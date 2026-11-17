@@ -1,16 +1,25 @@
 """One supported format must work across selection, ingestion and preview."""
-from photo_fixtures import private_owner
+from photo_fixtures import private_owner, raster
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
 
 
 SOURCE = Path(__file__).resolve().parents[1]
+# A Python with Pillow builds the fixtures; the decoder under test is the native raster step.
 DECODER = os.environ.get("LUMEN_PHOTO_AI_PYTHON", "/usr/bin/python")
+
+
+def registry(name):
+    """One table of the native registry (rust/src/photo_catalog.rs) as written in its source."""
+    source = (SOURCE / "rust/src/photo_catalog.rs").read_text()
+    table = source[source.index("const " + name + ":"):]
+    return dict(re.findall(r'\("([^"]+)", "([^"]+)"\)', table[:table.index("];")]))
 
 
 @pytest.mark.parametrize("extension,mime", [
@@ -26,10 +35,10 @@ DECODER = os.environ.get("LUMEN_PHOTO_AI_PYTHON", "/usr/bin/python")
     ("webm", "video/webm"), ("avi", "video/x-msvideo"), ("mkv", "video/x-matroska"),
 ])
 def test_shared_format_registry(extension, mime):
-    from server.photo_formats import FORMATS, normalize_mime, MIMES
-    assert FORMATS["." + extension] == mime
-    assert normalize_mime("Photo." + extension.upper(), "application/octet-stream") == mime
-    assert mime in MIMES
+    from photo_fixtures import ALIASES, FORMATS
+    assert registry("FORMATS")["." + extension] == mime
+    # The expectations of the upload and import tests are this registry, not a second one.
+    assert registry("FORMATS") == FORMATS and registry("ALIASES") == ALIASES
 
 
 def make_still(original, format):
@@ -57,11 +66,8 @@ def test_real_still_preview_preserves_original(tmp_path, format, extension, mime
     original = directory / "original"
     make_still(original, format)
     checksum = hashlib.sha256(original.read_bytes()).hexdigest()
-    result = subprocess.run([DECODER, "-m", "server.photo_decode", str(directory),
-                             str(os.getpid()), mime], cwd=SOURCE,
-                            env={"LANG": "C.UTF-8", "OMP_NUM_THREADS": "1"},
-                            capture_output=True, timeout=90)
-    assert result.returncode == 0, result.stderr.decode()
+    result = raster(directory, mime)
+    assert result.returncode == 0, result.stderr
     binary=Path(os.getenv('LUMEN_PHOTO_BIN',str(SOURCE/'media-tools/.test-lumen-media')))
     result = subprocess.run([str(binary), str(original), str(directory)], capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout
@@ -69,12 +75,6 @@ def test_real_still_preview_preserves_original(tmp_path, format, extension, mime
     assert (metadata["width"], metadata["height"]) == (96, 64)
     assert (directory / "preview.jpg").read_bytes().startswith(b"\xff\xd8")
     assert hashlib.sha256(original.read_bytes()).hexdigest() == checksum
-
-
-def test_unsupported_name_is_not_silently_accepted():
-    from server.photo_formats import normalize_mime
-    assert normalize_mime("page.html", "text/html") is None
-    assert normalize_mime("photo.heic", "text/html") is None
 
 
 def test_edit_raster_bounds_large_oriented_input_and_drops_source_tags(tmp_path):
@@ -86,26 +86,25 @@ Image.new('RGB',(6000,4000),(40,90,160)).save(root/'original',format='JPEG',exif
 '''
     subprocess.run([DECODER, "-c", script, str(tmp_path)], check=True, capture_output=True)
     before = hashlib.sha256((tmp_path / "original").read_bytes()).hexdigest()
-    decoded = subprocess.run([DECODER, "-m", "server.photo_decode", str(tmp_path), str(os.getpid()), "image/jpeg", "edit"],
-                             cwd=SOURCE, capture_output=True, timeout=90)
-    assert decoded.returncode == 0, decoded.stderr.decode()
+    decoded = raster(tmp_path, "image/jpeg", "edit")
+    assert decoded.returncode == 0, decoded.stderr
     metadata = json.loads((tmp_path / "edit-source.json").read_text())
     assert (metadata["width"], metadata["height"]) == (4000, 6000)
-    raster = tmp_path / "edit-source.png"
-    width, height = __import__("struct").unpack(">II", raster.read_bytes()[16:24])
+    working = tmp_path / "edit-source.png"
+    width, height = __import__("struct").unpack(">II", working.read_bytes()[16:24])
     assert width < height and width * height <= 8_000_000
-    assert b"iCCP" not in raster.read_bytes() and b"eXIf" not in raster.read_bytes()
+    assert b"iCCP" not in working.read_bytes() and b"eXIf" not in working.read_bytes()
     assert not (tmp_path / "preview-source.json").exists()
     assert hashlib.sha256((tmp_path / "original").read_bytes()).hexdigest() == before
 
 
-def test_raw_alias_edit_raster_loads_native_decoder_before_sandbox(tmp_path):
+def test_raw_alias_edit_raster_runs_the_camera_decoder_inside_the_sandbox(tmp_path):
     from photo_raw_fixture import dng
     (tmp_path / "original").write_bytes(dng())
-    decoded = subprocess.run([DECODER, "-m", "server.photo_decode", str(tmp_path), str(os.getpid()), "image/dng", "edit"],
-                             cwd=SOURCE, capture_output=True, timeout=90)
-    assert decoded.returncode == 0, decoded.stderr.decode()
+    decoded = raster(tmp_path, "image/dng", "edit")
+    assert decoded.returncode == 0, decoded.stderr
     assert (tmp_path / "edit-source.png").is_file()
+    assert json.loads((tmp_path / "edit-source.json").read_text()) == {"width": 96, "height": 64, "format": "raw"}
 
 
 @pytest.mark.parametrize("tag,profile,success", [("gamma", False, False), ("chromaticity", False, False), ("gamma", True, True), ("standard", False, True)])
@@ -121,42 +120,52 @@ Image.new('RGB',(16,16),(128,128,128)).save(Path(sys.argv[1])/'original',format=
 '''
     subprocess.run([DECODER, "-c", script, str(tmp_path), tag, str(profile)], check=True, capture_output=True)
     before = (tmp_path / "original").read_bytes()
-    result = subprocess.run([DECODER, "-m", "server.photo_decode", str(tmp_path), str(os.getpid()), "image/png", "edit"], cwd=SOURCE, capture_output=True, timeout=90)
-    assert (result.returncode == 0) is success, result.stderr.decode()
+    result = raster(tmp_path, "image/png", "edit")
+    assert (result.returncode == 0) is success, result.stderr
     assert (tmp_path / "edit-source.png").exists() is success
     assert (tmp_path / "original").read_bytes() == before
 
 
 def test_16_bit_tiff_preserves_gray_levels(tmp_path):
-    script='''from PIL import Image
-from server.photo_decode import working_image
-from pathlib import Path
+    make='''from PIL import Image
 import sys
-path=Path(sys.argv[1])/'original'
-Image.frombytes('I;16',(3,1),bytes([0,0,0,128,255,255])).save(path,format='TIFF')
-image,_=working_image(path,'image/tiff')
-values=[image.getpixel((x,0))[0] for x in range(3)]
-assert values[0]==0 and 100<values[1]<160 and values[2]==255,values
+Image.frombytes('I;16',(3,1),bytes([0,0,0,128,255,255])).save(sys.argv[1],format='TIFF')
 '''
-    result=subprocess.run([DECODER,'-c',script,str(tmp_path)],cwd=SOURCE,capture_output=True)
+    subprocess.run([DECODER,'-c',make,str(tmp_path/'original')],check=True,capture_output=True)
+    result=raster(tmp_path,'image/tiff')
+    assert result.returncode==0,result.stderr
+    check='''from PIL import Image
+import sys
+image=Image.open(sys.argv[1])
+values=[image.getpixel((x,0))[0] for x in range(3)]
+assert image.mode=='RGB' and values[0]==0 and 100<values[1]<160 and values[2]==255,values
+'''
+    result=subprocess.run([DECODER,'-c',check,str(tmp_path/'preview-source.png')],capture_output=True)
     assert result.returncode==0,result.stderr.decode()
 
 
 @pytest.mark.parametrize('mode,profile', [('CMYK','default_cmyk'),('LA','sgray')])
 def test_tiff_uses_its_profile_before_rgb_conversion(tmp_path, mode, profile):
-    script = '''from PIL import Image
-from server.photo_decode import working_image
+    make = '''from PIL import Image
 from pathlib import Path
 import sys
-path=Path(sys.argv[1])/'original'
 profile=Path('/usr/share/ghostscript/iccprofiles/'+sys.argv[3]+'.icc').read_bytes()
 mode=sys.argv[2]
-Image.new(mode,(96,64),(0,120,180,0) if mode=='CMYK' else (120,80)).save(path,format='TIFF',icc_profile=profile)
-image,metadata=working_image(path,'image/tiff')
+Image.new(mode,(96,64),(0,120,180,0) if mode=='CMYK' else (120,80)).save(sys.argv[1],format='TIFF',icc_profile=profile)
+'''
+    subprocess.run([DECODER, '-c', make, str(tmp_path / 'original'), mode, profile], check=True, capture_output=True)
+    result = raster(tmp_path, 'image/tiff')
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / 'preview-source.json').read_text()) == {'width': 96, 'height': 64, 'format': 'tiff'}
+    check = '''from PIL import Image
+import sys
+image=Image.open(sys.argv[1]);mode=sys.argv[2]
 assert image.mode==('RGBA' if mode=='LA' else 'RGB') and image.size==(96,64)
 if mode=='LA':assert image.getchannel('A').getextrema()==(80,80)
+# The profile decides the colour: uncalibrated inks would give pure (255, 135, 75).
+else:assert image.getpixel((0,0))!=(255,135,75),image.getpixel((0,0))
 '''
-    result = subprocess.run([DECODER, '-c', script, str(tmp_path), mode, profile], cwd=SOURCE, capture_output=True)
+    result = subprocess.run([DECODER, '-c', check, str(tmp_path / 'preview-source.png'), mode], capture_output=True)
     assert result.returncode == 0, result.stderr.decode()
 
 

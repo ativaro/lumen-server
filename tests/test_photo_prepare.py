@@ -121,31 +121,36 @@ def test_prepare_and_manual_requests_share_one_active_task(
 
 def test_active_import_owns_its_original_previews(import_source, monkeypatch, tmp_path):
     import os
+    from pathlib import Path
     import shlex
+    import shutil
     import time
 
     client, _, _, _ = import_source
     manifest = scan(import_source)
     task = start_import(client, manifest)
-    original = os.environ["LUMEN_PHOTO_AI_PYTHON"]
-    marker, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
+    original = os.environ["LUMEN_PHOTO_BIN"]
+    release = tmp_path / "decoder-release"
     wrapper = tmp_path / "held-decoder"
+    # The renderer runs behind `isolate`: it may write and execute only inside its job folder ($2).
+    # It reports there, waits for the release and then becomes the real renderer handed to it.
     wrapper.write_text(
-        "#!/bin/sh\n: > "
-        + shlex.quote(str(marker))
-        + "\nwhile ! test -f "
+        '#!/bin/sh\n: > "$2/held"\nwhile ! test -f '
         + shlex.quote(str(release))
-        + "; do /bin/sleep 0.02; done\nexec "
-        + shlex.quote(original)
-        + ' "$@"\n'
+        + ' || ! test -x "$2/renderer"; do /bin/sleep 0.02; done\nexec "$2/renderer" "$@"\n'
     )
     wrapper.chmod(0o700)
-    monkeypatch.setenv("LUMEN_PHOTO_AI_PYTHON", str(wrapper))
+    monkeypatch.setenv("LUMEN_PHOTO_BIN", str(wrapper))
+    jobs = Path(os.environ["LUMEN_DATA"]) / "photo-jobs"
+
+    def held():
+        return list(jobs.glob("*/held"))
+
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(execute, task["id"])
         try:
-            deadline = time.monotonic() + 5
-            while not marker.exists():
+            deadline = time.monotonic() + 10
+            while not held():
                 assert not future.done() and time.monotonic() < deadline
                 time.sleep(0.01)
             items = client.get("/api/photos/imports/" + manifest["id"]).json()["items"]
@@ -161,6 +166,13 @@ def test_active_import_owns_its_original_previews(import_source, monkeypatch, tm
                 assert preview_tasks(photo) == []
         finally:
             release.touch()
+            deadline = time.monotonic() + 30
+            while not future.done() and time.monotonic() < deadline:
+                for marker in held():
+                    if not marker.with_name("renderer").exists():
+                        shutil.copy(original, marker.with_name("renderer.new"))
+                        marker.with_name("renderer.new").rename(marker.with_name("renderer"))
+                time.sleep(0.02)
         future.result(timeout=30)
     done = client.get("/api/tasks/" + task["id"]).json()
     assert done["state"] == "completed", done

@@ -2,7 +2,6 @@
 
 import ctypes
 import hashlib
-import importlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import signal
 import sys
 
 
-def run(directory, models, parent, mime):
+def run(directory, models, parent):
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != int(parent):
         raise RuntimeError("Parent disappeared")
     # Import libraries before Landlock; decoded pixels and weights are read only after restriction.
@@ -22,12 +21,6 @@ def run(directory, models, parent, mime):
     from .sandbox import restrict
     from .photo_categories import CATEGORIES, select_categories
     from .photo_models import MODEL_FILES
-    from .photo_formats import ALIASES, RAW_MIMES
-
-    # Native codecs must load before restriction, as in photo_decode.run.
-    mime = ALIASES.get(mime, mime)
-    if mime in RAW_MIMES:
-        importlib.import_module('rawpy')
 
     restrict(
         directory,
@@ -45,8 +38,9 @@ def run(directory, models, parent, mime):
         with (Path(models) / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise RuntimeError("Model checksum mismatch")
-    from .photo_decode import working_image
-    image, _ = working_image(Path(directory) / 'original', mime)
+    from PIL import Image
+    # The native raster step's picture (photo_raster.rs): upright sRGB, at most 8 megapixels.
+    image = Image.open(Path(directory) / 'analysis-source.png')
     resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024, 512 * 1024))
     image = image.convert('RGB')
     image.thumbnail((1600, 1600))

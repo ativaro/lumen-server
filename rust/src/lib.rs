@@ -208,6 +208,7 @@ mod photo_organize;
 mod photo_places;
 mod photo_producer;
 pub mod photo_publish;
+pub mod photo_raster;
 mod photo_recipe;
 mod photo_submit;
 mod photo_timeline;

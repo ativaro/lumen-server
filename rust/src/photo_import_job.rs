@@ -83,13 +83,11 @@ async fn codec(
         .arg("preview")
         .arg(mime)
         .env_clear();
-    for key in ["LUMEN_PHOTO_AI_PYTHON", "LUMEN_PHOTO_BIN"] {
-        let value = std::env::var_os(key).ok_or(FAILED)?;
-        if !Path::new(&value).is_absolute() {
-            return Err(FAILED);
-        }
-        cmd.env(key, value);
+    let media = std::env::var_os("LUMEN_PHOTO_BIN").ok_or(FAILED)?;
+    if !Path::new(&media).is_absolute() {
+        return Err(FAILED);
     }
+    cmd.env("LUMEN_PHOTO_BIN", media);
     let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

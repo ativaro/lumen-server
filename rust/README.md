@@ -383,11 +383,22 @@ HTTPS load or installed mount qualification. The candidate remains uninstalled.
 
 The worker starts the installed `lumen-backend photo-codec` for each photo job.
 The original and any editing recipe are prepared in a private job directory.
-Rust orders the existing offline decoders, limits each stage, checks the render
-report before delivery, and ties child lifetime to the worker. No database or
+Rust orders the offline steps, limits each stage, checks the render report
+before delivery, and ties child lifetime to the worker. No database or
 provider credentials are inherited by decoders. The worker continues to verify
 access and the task generation, and publishes the results in its existing
-fenced transaction. This is not a replacement for the image codecs or models.
+fenced transaction.
+
+The working raster is native: `lumen-backend photo-raster DIR MIME MODE`
+(`src/photo_raster.rs`) runs behind `isolate` in the job directory. It decodes
+JPEG, PNG, GIF, BMP, TIFF, WebP (`image`) and JPEG XL (jxl-oxide), converts
+embedded ICC profiles to sRGB (moxcms), applies the EXIF orientation and bounds
+the raster to 8 megapixels. HEIC/HEIF/AVIF and the WebP delivery go through
+ImageMagick's `convert`, camera RAW through LibRaw's `dcraw_emu` and
+`raw-identify`, each as a child behind its own `isolate` request. Video posters
+and playback files come from ffprobe/ffmpeg, started by `photo_codec.rs` the
+same way. Python remains only for the photo AI (`server/photo_inference.py`,
+`server/photo_edit_inference.py`), which reads the native raster.
 
 For host-side photo tests build with `cargo build --locked --manifest-path rust/Cargo.toml`
 and set `LUMEN_RUST_TOOL_BINARY` to the absolute path of the resulting executable.

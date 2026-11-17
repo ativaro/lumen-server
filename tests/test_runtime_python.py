@@ -38,9 +38,12 @@ def imports(path):
 
 def test_the_image_ships_exactly_the_helper_programs_and_their_imports():
     names = shipped()
-    assert {"sandbox", "photo_decode"} <= names
+    assert {"sandbox", "photo_inference"} <= names
     # Native programs start behind `lumen-backend isolate`; their Python launchers are gone.
     assert not {"speech_exec", "voice_exec", "photo_ocr_exec", "code_engine"} & names
+    # Photo rasters and video previews are native (photo_raster.rs, photo_codec.rs).
+    gone = {"photo_decode", "photo_formats", "photo_exec", "photo_video_exec"}
+    assert not gone & names and not [name for name in gone if (SERVER / (name + ".py")).exists()]
     # The PDF workshop is the native document core: its Python engine and Qt runtime left with it.
     assert not {name for name in names if name.startswith("compose_")}
     assert not [*SERVER.glob("compose_*"), *(ROOT / "deploy").glob("compose_*")]

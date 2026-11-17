@@ -66,6 +66,16 @@ zeroize = "=1.9.1"
 # and `tokenizers` at the versions rust/Cargo.lock binds).
 lumen-sentence-encoder = { path = "shared/sentence-encoder" }
 tar = { version = "=0.4.46", default-features = false }
+# photo-raster: the working raster of a photo. Only the still formats of the Photos registry; HEIC/AVIF
+# and camera RAW arrive as PNG/TIFF from ImageMagick and LibRaw's dcraw_emu.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
+png = "=0.18.1"
+moxcms = "=0.8.1"
+jxl-oxide = { version = "=0.12.6", default-features = false, features = ["moxcms"] }
+# CMYK JPEG and TIFF with a profile: the inks themselves, which `image` does not hand out.
+zune-jpeg = "=0.5.15"
+zune-core = "=0.5.3"
+tiff = "=0.11.3"
 
 [dev-dependencies]
 h2 = "=0.4.20"

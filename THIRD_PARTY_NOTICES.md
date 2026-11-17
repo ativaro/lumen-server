@@ -1,7 +1,9 @@
 # Third-party notices — Lumen Server
 
-Photos format processing uses the separately executed system tools ImageMagick,
-libjxl-tools and FFmpeg, and the dynamically loaded rawpy/LibRaw codec. See
+Photos format processing decodes stills in the Rust backend (`image` 0.25.10 with zune-jpeg,
+png, gif, tiff and image-webp, jxl-oxide 0.12.6 for JPEG XL and moxcms 0.8.1 for ICC colour;
+see "Rust backend") and uses the separately executed programs ImageMagick, FFmpeg and LibRaw's
+`dcraw_emu`/`raw-identify` (LibRaw 0.22.1, LGPL 2.1, built from the supplied source). See
 [versions, license texts, matching sources and replacement details](licenses/photo-formats/README.md).
 
 Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own licenses; the EULA does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
@@ -501,6 +503,13 @@ no ONNX Runtime binary is downloaded or linked at build time) and tokenizers 0.2
 (Apache-2.0, with fancy-regex instead of the Oniguruma C library). Their resolved
 dependencies carry only MIT, Apache-2.0, ISC or Zlib terms; exact versions and
 original notices are included in the Rust manifest.
+
+Photo rasters use image 0.25.10 (MIT OR Apache-2.0) with zune-jpeg 0.5.15 (MIT OR
+Apache-2.0 OR Zlib), png 0.18.1, gif 0.14.2, tiff 0.11.3 and image-webp 0.2.4 (MIT OR
+Apache-2.0), jxl-oxide 0.12.6 (MIT OR Apache-2.0) for JPEG XL and moxcms 0.8.1
+(BSD-3-Clause OR Apache-2.0) for ICC profiles. Their resolved dependencies carry only MIT,
+Apache-2.0, BSD, Zlib, 0BSD or Unlicense terms; exact versions and original notices are
+included in the Rust manifest.
 
 The native Code project runtime reads and writes project archives with tar 0.4.46
 (MIT OR Apache-2.0) and filetime 0.2.29 (MIT OR Apache-2.0); their original

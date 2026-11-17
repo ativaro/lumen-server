@@ -1,6 +1,7 @@
-//! Internal worker command. Native programs start behind `isolate`; the Python decoders keep their
-//! own launchers with the same sandbox and budgets.
+//! Internal worker command. Every step is a child with its own budgets: native programs and the
+//! raster step behind `isolate`, the photo AI through its Python launcher with the same sandbox.
 use rustix::process::{Signal, getppid, set_parent_process_death_signal};
+use serde_json::{Value, json};
 use std::{
     env,
     fs::{File, OpenOptions},
@@ -30,18 +31,29 @@ fn report(path: &Path, max: u64) -> Result<std::io::Take<File>, i32> {
     }
     Ok(file.take(max + 1))
 }
+/// ffprobe prints numbers as text.
+fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
 struct Job<'a> {
     root: &'a Path,
+    dir: &'a str,
     kind: &'a str,
     mime: &'a str,
-    parent: String,
+    launcher: &'a str,
 }
 impl Job<'_> {
-    async fn step(
+    fn stage(&self, stage: &str) -> Result<(), i32> {
+        println!("{stage}");
+        io::stdout().flush().map_err(|_| CONFIG)
+    }
+    /// One child; its standard output is the new file `output` in the job folder.
+    async fn run(
         &self,
-        stage: &'static str,
         output: &str,
-        python: &Path,
+        program: &Path,
         args: &[&str],
         seconds: u64,
         error: i32,
@@ -51,9 +63,7 @@ impl Job<'_> {
             .create_new(true)
             .open(self.root.join(output))
             .map_err(|_| CONFIG)?;
-        println!("{stage}");
-        io::stdout().flush().map_err(|_| CONFIG)?;
-        let mut child = Command::new(python)
+        let mut child = Command::new(program)
             .args(args)
             .env_clear()
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -82,15 +92,207 @@ impl Job<'_> {
             }
         }
     }
+    /// A native program behind `isolate`: offline, restricted to this job folder and bound to this
+    /// process. `limits` are address space, file size and processor seconds.
+    async fn native(
+        &self,
+        output: &str,
+        argv: &[&str],
+        env: Value,
+        limits: [u64; 3],
+        seconds: u64,
+        error: i32,
+    ) -> Result<(), i32> {
+        let mut env = env;
+        env["HOME"] = json!(self.dir);
+        env["LANG"] = json!("C.UTF-8");
+        let request = lumen_isolate::arguments(&json!({
+            "root": self.dir,
+            "binary": argv[0],
+            "argv": argv,
+            "env": env,
+            "parent": std::process::id(),
+            "chdir": true,
+            "limits": {"memory": limits[0], "file": limits[1], "cpu": limits[2]},
+        }));
+        let launcher = Path::new(self.launcher);
+        self.run(
+            output,
+            launcher,
+            &[&request[0], &request[1]],
+            seconds,
+            error,
+        )
+        .await
+    }
+    /// The raster step (`photo_raster`): working raster or WebP delivery. Its codec programs
+    /// write full pixels into the job folder before the bounded raster exists.
+    async fn raster(&self, output: &str, mode: &str, error: i32) -> Result<(), i32> {
+        self.native(
+            output,
+            &[self.launcher, "photo-raster", self.dir, self.mime, mode],
+            json!({"TMPDIR": self.dir, "OMP_NUM_THREADS": "2"}),
+            [2 << 30, 512 << 20, 60],
+            90,
+            error,
+        )
+        .await
+    }
+    /// Offline, bounded video decoding; only a poster, an MP4 and their description leave it.
+    async fn video(&self) -> Result<(), i32> {
+        let path = |name: &str| format!("{}/{name}", self.dir);
+        let original = path("original");
+        // Closed demuxer/protocol lists prevent playlists and external references.
+        let source = [
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "mov,matroska,webm,avi",
+            "-threads",
+            "2",
+            "-i",
+            &original,
+        ];
+        let limits = [2 << 30, 128 << 20, 900];
+        let probe = [
+            &["/usr/bin/ffprobe", "-v", "error"],
+            &source[..],
+            &[
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,codec_name:stream_tags=rotate:stream_side_data=rotation:format=duration",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat();
+        self.native("probe.json", &probe, json!({}), limits, 30, 10)
+            .await?;
+        let listing = report(&self.root.join("probe.json"), 16384).map_err(|_| 10)?;
+        let listing: Value = serde_json::from_reader(listing).map_err(|_| 10)?;
+        let stream = &listing["streams"][0];
+        let (Some(mut width), Some(mut height)) =
+            (stream["width"].as_u64(), stream["height"].as_u64())
+        else {
+            return Err(10);
+        };
+        let duration = match &listing["format"]["duration"] {
+            Value::Null => 0.0,
+            value => number(value).ok_or(10)?,
+        };
+        if width.min(height) == 0 || !duration.is_finite() || duration < 0.0 {
+            return Err(10);
+        }
+        let mut rotation = match &stream["tags"]["rotate"] {
+            Value::Null => Some(0.0),
+            value => number(value),
+        };
+        for side in stream["side_data_list"].as_array().into_iter().flatten() {
+            if !side["rotation"].is_null() {
+                rotation = number(&side["rotation"]);
+            }
+        }
+        let rotation = rotation.filter(|turn| turn.is_finite()).ok_or(10)?;
+        if (rotation.round_ties_even() as i64).rem_euclid(180) == 90 {
+            (width, height) = (height, width);
+        }
+        let common = [
+            &[
+                "/usr/bin/ffmpeg",
+                "-v",
+                "error",
+                "-nostdin",
+                "-filter_threads",
+                "2",
+            ],
+            &source[..],
+            &[
+                "-map",
+                "0:v:0",
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-sn",
+                "-dn",
+            ],
+        ]
+        .concat();
+        let (seek, poster, playback) = (
+            (duration / 10.0).min(1.0).to_string(),
+            path("preview-source.png"),
+            path("playback.mp4"),
+        );
+        let still = [
+            &common[..],
+            &[
+                "-ss",
+                &seek,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=w='max(1,min(iw*sar,min(2048,2048*dar)))':h='max(1,ow/dar)',setsar=1",
+                "-threads",
+                "2",
+                &poster,
+            ],
+        ]
+        .concat();
+        self.native("poster.log", &still, json!({}), limits, 60, 10)
+            .await?;
+        let film = [
+            &common[..],
+            &[
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "scale=w='max(2,trunc(min(iw*sar,min(1920,1080*dar))/2)*2)':h='max(2,trunc(ow/dar/2)*2)',setsar=1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "2",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                &playback,
+            ],
+        ]
+        .concat();
+        self.native("playback.log", &film, json!({}), limits, 840, 10)
+            .await?;
+        let codec: String = stream["codec_name"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(64)
+            .collect();
+        let metadata = format!(
+            r#"{{"width": {width}, "height": {height}, "format": "video", "duration_ms": {}, "video_codec": {}}}"#,
+            (duration * 1000.0).round_ties_even() as u64,
+            Value::from(codec)
+        );
+        std::fs::write(self.root.join("preview-source.json"), metadata).map_err(|_| 10)
+    }
     async fn work(&self) -> Result<(), i32> {
-        let ai = program("LUMEN_PHOTO_AI_PYTHON")?;
         let media = program("LUMEN_PHOTO_BIN")?;
-        let dir = self.root.to_str().ok_or(CONFIG)?;
-        let parent = self.parent.as_str();
+        let (dir, parent) = (self.dir, std::process::id().to_string());
         if self.kind == "analysis" {
+            let ai = program("LUMEN_PHOTO_AI_PYTHON")?;
             let models = program("LUMEN_PHOTO_MODELS")?;
-            self.step(
-                "analysis",
+            self.stage("analysis_source")?;
+            self.raster("decode.log", "analysis", 16).await?;
+            self.stage("analysis")?;
+            self.run(
                 "result.json",
                 &ai,
                 &[
@@ -98,8 +300,7 @@ impl Job<'_> {
                     "server.photo_inference",
                     dir,
                     models.to_str().ok_or(CONFIG)?,
-                    parent,
-                    self.mime,
+                    &parent,
                 ],
                 180,
                 16,
@@ -111,42 +312,22 @@ impl Job<'_> {
             println!("result:{data}");
             return Ok(());
         }
-        let video = self.mime.starts_with("video/");
         if matches!(self.kind, "edit" | "enhanced") {
-            self.step(
-                "edit_source",
-                "decode.log",
-                &ai,
-                &["-m", "server.photo_decode", dir, parent, self.mime, "edit"],
-                90,
-                10,
-            )
-            .await?;
-        } else if video {
-            self.step(
-                "preview_source",
-                "decode.log",
-                &ai,
-                &["-m", "server.photo_video_exec", dir, parent],
-                900,
-                10,
-            )
-            .await?;
+            self.stage("edit_source")?;
+            self.raster("decode.log", "edit", 10).await?;
         } else {
-            self.step(
-                "preview_source",
-                "decode.log",
-                &ai,
-                &["-m", "server.photo_decode", dir, parent, self.mime],
-                90,
-                10,
-            )
-            .await?;
+            self.stage("preview_source")?;
+            if self.mime.starts_with("video/") {
+                self.video().await?;
+            } else {
+                self.raster("decode.log", "preview", 10).await?;
+            }
         }
         if self.kind == "enhanced" {
+            let ai = program("LUMEN_PHOTO_AI_PYTHON")?;
             let models = program("LUMEN_PHOTO_EDIT_MODELS")?;
-            self.step(
-                "model",
+            self.stage("model")?;
+            self.run(
                 "model.json",
                 &ai,
                 &[
@@ -154,7 +335,7 @@ impl Job<'_> {
                     "server.photo_edit_inference",
                     dir,
                     models.to_str().ok_or(CONFIG)?,
-                    parent,
+                    &parent,
                 ],
                 900,
                 11,
@@ -170,7 +351,6 @@ impl Job<'_> {
             File::create_new(self.root.join("ocr.request")).map_err(|_| CONFIG)?;
         }
         // Offline renderer, restricted to this job folder and its fixed binary.
-        let launcher = env::current_exe().map_err(|_| CONFIG)?;
         let media = media.to_str().ok_or(CONFIG)?;
         let source = if self.kind == "enhanced" {
             "variant.png"
@@ -182,21 +362,13 @@ impl Job<'_> {
         } else {
             8
         };
-        let request = lumen_isolate::arguments(&serde_json::json!({
-            "root": dir,
-            "binary": media,
-            "argv": [media, self.root.join(source).to_str().ok_or(CONFIG)?, dir],
-            "env": {"HOME": dir, "LANG": "C.UTF-8", "GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB"},
-            "parent": std::process::id(),
-            "chdir": true,
-            "limits": {"memory": 2u64 << 30, "file": megabytes << 20, "cpu": 60},
-        }));
+        self.stage("render")?;
         let render = self
-            .step(
-                "render",
+            .native(
                 "metadata.json",
-                &launcher,
-                &[&request[0], &request[1]],
+                &[media, &format!("{dir}/{source}"), dir],
+                json!({"GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB"}),
+                [2 << 30, megabytes << 20, 60],
                 90,
                 12,
             )
@@ -242,42 +414,25 @@ impl Job<'_> {
             return Err(15);
         }
         println!("result:{v}");
-        io::stdout().flush().map_err(|_| CONFIG)?;
-        self.step(
-            "delivery",
-            "delivery.log",
-            &ai,
-            &[
-                "-m",
-                "server.photo_decode",
-                dir,
-                parent,
-                self.mime,
-                "delivery",
-            ],
-            90,
-            13,
-        )
-        .await?;
+        self.stage("delivery")?;
+        self.raster("delivery.log", "delivery", 13).await?;
         if self.kind == "ocr" {
             // Offline Tesseract with bounded CPU and memory.
             let ocr = program("LUMEN_PHOTO_OCR_BIN")?;
-            let ocr = ocr.to_str().ok_or(CONFIG)?;
-            let picture = self.root.join("ocr.png");
-            let request = lumen_isolate::arguments(&serde_json::json!({
-                "root": dir,
-                "binary": ocr,
-                "argv": [ocr, picture.to_str().ok_or(CONFIG)?, "stdout", "-l", "deu+eng", "--psm", "3"],
-                "env": {"HOME": dir, "LANG": "C.UTF-8", "OMP_THREAD_LIMIT": "2"},
-                "parent": std::process::id(),
-                "chdir": true,
-                "limits": {"memory": 1u64 << 30, "file": 1u64 << 20, "cpu": 120},
-            }));
-            self.step(
-                "ocr",
+            self.stage("ocr")?;
+            self.native(
                 "text.txt",
-                &launcher,
-                &[&request[0], &request[1]],
+                &[
+                    ocr.to_str().ok_or(CONFIG)?,
+                    &format!("{dir}/ocr.png"),
+                    "stdout",
+                    "-l",
+                    "deu+eng",
+                    "--psm",
+                    "3",
+                ],
+                json!({"OMP_THREAD_LIMIT": "2"}),
+                [1 << 30, 1 << 20, 120],
                 150,
                 14,
             )
@@ -307,11 +462,13 @@ pub async fn run(args: &[String]) -> Result<(), i32> {
     {
         return Err(CONFIG);
     }
+    let launcher = env::current_exe().map_err(|_| CONFIG)?;
     Job {
         root,
+        dir,
         kind,
         mime,
-        parent: std::process::id().to_string(),
+        launcher: launcher.to_str().ok_or(CONFIG)?,
     }
     .work()
     .await

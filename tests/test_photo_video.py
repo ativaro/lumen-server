@@ -1,5 +1,5 @@
 """Real container inputs, poster frames and a browser playback derivative."""
-from photo_fixtures import private_owner
+from photo_fixtures import codec, private_owner
 import hashlib
 import json
 import os
@@ -9,25 +9,28 @@ import subprocess
 import pytest
 
 SOURCE = Path(__file__).resolve().parents[1]
+# A Python with Pillow builds the still fixture; the video step under test is the native codec.
 DECODER = os.environ.get("LUMEN_PHOTO_AI_PYTHON", "/usr/bin/python")
 
 
-@pytest.mark.parametrize("container,codec", [
-    ("mp4", "libx264"), ("mov", "libx264"), ("matroska", "libx264"),
-    ("webm", "libvpx-vp9"), ("avi", "mpeg4"),
+@pytest.mark.parametrize("container,encoder,mime", [
+    ("mp4", "libx264", "video/mp4"), ("mov", "libx264", "video/quicktime"),
+    ("matroska", "libx264", "video/x-matroska"), ("webm", "libvpx-vp9", "video/webm"),
+    ("avi", "mpeg4", "video/x-msvideo"),
 ])
-def test_real_video_poster_playback_and_original_integrity(tmp_path, container, codec):
+def test_real_video_poster_playback_and_original_integrity(tmp_path, container, encoder, mime):
     original = tmp_path / "original"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=160x96:r=10",
-                    "-t", "0.5", "-threads", "2", "-c:v", codec, "-f", container, str(original)],
+                    "-t", "0.5", "-threads", "2", "-c:v", encoder, "-f", container, str(original)],
                    capture_output=True, check=True, timeout=30)
     checksum = hashlib.sha256(original.read_bytes()).hexdigest()
-    child = subprocess.run([DECODER, "-m", "server.photo_video_exec", str(tmp_path), str(os.getpid())],
-                           cwd=SOURCE, capture_output=True, timeout=90)
-    assert child.returncode == 0, child.stderr.decode()
+    child = codec(tmp_path, "preview", mime)
+    assert child.returncode == 0, child.stdout
     data = json.loads((tmp_path / "preview-source.json").read_text())
     assert data['format'] == 'video' and (data['width'], data['height']) == (160, 96)
     assert data['duration_ms'] > 0
+    assert set(data) == {'width', 'height', 'format', 'duration_ms', 'video_codec'}
+    assert data['video_codec'] == {'libx264': 'h264', 'libvpx-vp9': 'vp9', 'mpeg4': 'mpeg4'}[encoder]
     assert (tmp_path / "preview-source.png").read_bytes().startswith(b"\x89PNG")
     playback = tmp_path / "playback.mp4"
     report = json.loads(subprocess.check_output([
@@ -39,9 +42,8 @@ def test_real_video_poster_playback_and_original_integrity(tmp_path, container, 
 
 def test_playlist_cannot_read_another_file(tmp_path):
     (tmp_path / 'original').write_text('#EXTM3U\n#EXTINF:1,\nfile:///etc/passwd\n')
-    child = subprocess.run([DECODER, "-m", "server.photo_video_exec", str(tmp_path), str(os.getpid())],
-                           cwd=SOURCE, capture_output=True, timeout=30)
-    assert child.returncode != 0
+    child = codec(tmp_path, "preview", "video/mp4", timeout=30)
+    assert child.returncode == 10, child.stdout
     assert not (tmp_path / 'playback.mp4').exists()
 
 
@@ -49,9 +51,8 @@ def test_video_audio_is_retained_as_browser_aac(tmp_path):
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=s=160x96:r=10',
         '-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','0.5','-threads','2',
         '-c:v','libx264','-c:a','pcm_s16le','-f','mov',str(tmp_path/'original')],check=True,capture_output=True)
-    child=subprocess.run([DECODER,'-m','server.photo_video_exec',str(tmp_path),str(os.getpid())],
-                         cwd=SOURCE,capture_output=True,timeout=90)
-    assert child.returncode==0,child.stderr.decode()
+    child=codec(tmp_path,'preview','video/quicktime')
+    assert child.returncode==0,child.stdout
     report=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries',
         'stream=codec_name,codec_type','-of','json',str(tmp_path/'playback.mp4')]))
     assert {(s['codec_type'],s['codec_name']) for s in report['streams']}=={('video','h264'),('audio','aac')}
@@ -62,9 +63,8 @@ def test_anamorphic_video_keeps_display_aspect_ratio(tmp_path):
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=720x576:r=10',
                     '-vf', 'setsar=16/15', '-t', '0.2', '-threads', '2', '-c:v', 'mpeg4',
                     '-f', 'avi', str(original)], check=True, capture_output=True)
-    child = subprocess.run([DECODER, '-m', 'server.photo_video_exec', str(tmp_path), str(os.getpid())],
-                           cwd=SOURCE, capture_output=True, timeout=90)
-    assert child.returncode == 0, child.stderr.decode()
+    child = codec(tmp_path, 'preview', 'video/x-msvideo')
+    assert child.returncode == 0, child.stdout
     for name in ('preview-source.png', 'playback.mp4'):
         stream = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
             'stream=width,height,sample_aspect_ratio', '-of', 'json', str(tmp_path/name)]))['streams'][0]

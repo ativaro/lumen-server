@@ -8,6 +8,7 @@ import subprocess
 import zlib
 
 from native_worker import binary
+from photo_fixtures import raster
 
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -31,11 +32,6 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def decode(directory):
-    return subprocess.run([PYTHON, '-m', 'server.photo_decode', str(directory), str(os.getpid())],
-                          cwd=SOURCE, env={'LANG': 'C.UTF-8'}, capture_output=True, text=True, timeout=90)
-
-
 def test_48mp_original_over_64_mib_builds_bounded_previews_without_mutation(tmp_path):
     assert MEDIA.is_file(), 'Build media-tools/.test-lumen-media before running the worker acceptance test'
     directory = tmp_path / 'large-photo'
@@ -47,7 +43,7 @@ def test_48mp_original_over_64_mib_builds_bounded_previews_without_mutation(tmp_
     assert original.stat().st_size > 64 * 1024**2
     before = digest(original)
 
-    prepared = decode(directory)
+    prepared = raster(directory, 'image/jpeg')
     assert prepared.returncode == 0, prepared.stderr
     metadata = json.loads((directory / 'preview-source.json').read_text())
     assert (metadata['width'], metadata['height'], metadata['format']) == (8000, 6000, 'jpeg')
@@ -70,17 +66,14 @@ def test_48mp_original_over_64_mib_builds_bounded_previews_without_mutation(tmp_
     assert not (directory / 'variant.png').exists()
 
 
-def test_detailed_23mp_jxl_can_decode_intermediate_over_64_mib(tmp_path):
+def test_detailed_23mp_jxl_builds_a_bounded_preview(tmp_path):
     system_python('from PIL import Image;import os,sys;'
                   'Image.frombytes("RGB",(4800,4800),os.urandom(4800*4800*3)).save(sys.argv[1])',tmp_path/'input.png')
     subprocess.run(['cjxl',str(tmp_path/'input.png'),str(tmp_path/'original'),
                     '--effort=1','--distance=1','--num_threads=2'],check=True,capture_output=True,timeout=60)
     before = digest(tmp_path/'original')
-    python = os.environ.get('LUMEN_PHOTO_AI_PYTHON','/usr/bin/python')
-    result = subprocess.run([python,'-m','server.photo_decode',str(tmp_path),str(os.getpid()),'image/jxl'],
-                            cwd=SOURCE,capture_output=True,text=True,timeout=90)
+    result = raster(tmp_path,'image/jxl')
     assert result.returncode==0,result.stderr
-    assert (tmp_path/'jxl-source.png').stat().st_size>64*1024**2
     data=json.loads((tmp_path/'preview-source.json').read_text())
     assert (data['width'],data['height'])==(4800,4800)
     assert dimensions(tmp_path/'preview-source.png')[0]**2<=8000000
@@ -99,7 +92,7 @@ def test_huge_malformed_dimensions_fail_in_bounded_child_without_published_outpu
             + chunk(b'IDAT', zlib.compress(b'\x00\x00\x00\x00')) + chunk(b'IEND', b''))
     original = directory / 'original'
     original.write_bytes(data)
-    result = decode(directory)
+    result = raster(directory, 'image/png')
     assert result.returncode != 0
     assert original.read_bytes() == data
     assert sorted(path.name for path in directory.iterdir()) == ['original']

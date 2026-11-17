@@ -48,6 +48,12 @@ FROM speech-build AS voice-build
 COPY deploy/fetch_voice.py server/media_models.json /tmp/
 RUN python /tmp/fetch_voice.py && cmake -S /build/llama.cpp-b11433 -B /build/voice -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF && cmake --build /build/voice --target llama-tts -j 4
 
+# Camera RAW: LibRaw's own programs, built from the source archive supplied with the licenses.
+FROM speech-build AS libraw-build
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config zlib1g-dev libjpeg62-turbo-dev && rm -rf /var/lib/apt/lists/*
+COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
+RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && tar -xzf /tmp/LibRaw-0.22.1.tar.gz -C /tmp && cd /tmp/LibRaw-0.22.1 && ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
+
 FROM speech-build AS photo-ai-build
 RUN python -m venv /opt/photo-ai
 COPY deploy/photo-ai-requirements-hashed.txt /tmp/photo-ai-requirements.txt
@@ -56,8 +62,6 @@ COPY deploy/photo-ai-build-requirements.txt /tmp/photo-ai-build-requirements.txt
 RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt
 RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/photo-ai-build-requirements.txt
 RUN /opt/photo-ai/bin/pip install --no-cache-dir --no-build-isolation --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-ai-requirements.txt
-COPY deploy/photo-format-requirements-hashed.txt /tmp/photo-format-requirements.txt
-RUN /opt/photo-ai/bin/pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /tmp/photo-format-requirements.txt
 COPY server/__init__.py server/photo_models.py /build/photo/server/
 COPY deploy/fetch_photo_models.py /build/photo/deploy/
 RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models
@@ -85,12 +89,13 @@ COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-ai-build /opt/photo-models /opt/photo-models
 COPY --from=photo-ai-build /opt/photo-edit-models /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
+# photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
+COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
 # Only the sandboxed helper programs the native owner starts; no Python server ships.
 COPY --chown=lumen:lumen server/__init__.py server/sandbox.py \
-    server/photo_decode.py server/photo_formats.py server/photo_exec.py server/photo_video_exec.py \
     server/photo_inference.py server/photo_edit_inference.py server/photo_models.py \
     server/photo_edit_models.py server/photo_categories.py ./server/
 COPY --chown=lumen:lumen server/photo_edit_vendor ./server/photo_edit_vendor

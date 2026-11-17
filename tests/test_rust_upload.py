@@ -90,8 +90,7 @@ def test_file_only_editor_can_replace_without_parent_access(destination, request
 
 
 def test_photos_registry_mobile_scope_and_library_change(destination, request):
-    from server.photo_formats import FORMATS
-    from server.photo_formats import ALIASES
+    from photo_fixtures import ALIASES, FORMATS
     with connection() as db:
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('photos','local-data') ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id")
@@ -110,6 +109,10 @@ def test_photos_registry_mobile_scope_and_library_change(destination, request):
         assert response.json()['mime'] == mime and response.json()['folder_id'] == folder['id']
     incompatible = rust.post('/api/files',headers=auth(mobile),files={'file':('wrong.png',b'synthetic','image/jpeg')},data={'photos':'true'})
     assert incompatible.status_code == 422, incompatible.text
+    # An unsupported name or a declared type outside the registry is not silently accepted.
+    for name, declared in (('page.html', 'text/html'), ('photo.heic', 'text/html')):
+        refused = rust.post('/api/files',headers=auth(mobile),files={'file':(name,b'synthetic',declared)},data={'photos':'true'})
+        assert refused.status_code == 422, (name, refused.text)
     with connection() as db:
         db.execute('UPDATE photo_libraries SET enabled=false WHERE folder_id=%s',(folder['id'],))
     disabled = rust.post('/api/files',headers=auth(mobile),files={'file':('after.png',b'synthetic','image/png')},data={'photos':'true'})

@@ -27,6 +27,15 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
 
+# Camera RAW: LibRaw's own programs, built from the source archive supplied with the licenses.
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS libraw-build
+RUN apt-get update && apt-get install -y --no-install-recommends g++ make pkg-config zlib1g-dev libjpeg62-turbo-dev && rm -rf /var/lib/apt/lists/*
+COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
+RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && \
+    tar -xzf /tmp/LibRaw-0.22.1.tar.gz -C /tmp && cd /tmp/LibRaw-0.22.1 && \
+    ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && \
+    make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
+
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
@@ -38,16 +47,11 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
-COPY requirements-hashed.txt /tmp/requirements-hashed.txt
-# Reuse the API's exact decoder pins and hashes without its application dependencies.
-RUN python -c 'from pathlib import Path; rows=[r for r in Path("/tmp/requirements-hashed.txt").read_text().splitlines() if r.startswith("pillow==")]; assert len(rows)==1; Path("/tmp/reader.txt").write_text("\n".join(rows)+"\n")' && \
-    pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /tmp/reader.txt && \
-    pip check && rm /tmp/requirements-hashed.txt /tmp/reader.txt
-COPY server/__init__.py server/sandbox.py server/photo_decode.py \
-    server/photo_formats.py server/photo_exec.py /app/server/
 COPY server/skills /app/server/skills
-COPY licenses/python/pillow /usr/share/lumen/licenses/python/pillow
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
+# photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
+COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/
+COPY licenses/photo-formats /usr/share/lumen/licenses/photo-formats
 COPY licenses/media-tools /usr/share/lumen/licenses/media-tools
 COPY --from=build /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
 # The document core shared with the desktop: the reader child behind `isolate`.

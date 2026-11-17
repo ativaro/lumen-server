@@ -7,6 +7,47 @@ from database import DataOwner
 from database import connection
 
 
+# The Photos inputs the tests expect; the registry itself is rust/src/photo_catalog.rs.
+FORMATS = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff",
+    ".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif",
+    ".avif": "image/avif", ".jxl": "image/jxl",
+    ".dng": "image/x-adobe-dng", ".cr2": "image/x-canon-cr2", ".cr3": "image/x-canon-cr3",
+    ".nef": "image/x-nikon-nef", ".arw": "image/x-sony-arw", ".raf": "image/x-fuji-raf",
+    ".orf": "image/x-olympus-orf", ".rw2": "image/x-panasonic-rw2",
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4",
+    ".webm": "video/webm", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
+}
+ALIASES = {"image/x-ms-bmp": "image/bmp", "image/x-tiff": "image/tiff",
+           "image/dng": "image/x-adobe-dng", "image/x-dng": "image/x-adobe-dng",
+           "image/x-fujifilm-raf": "image/x-fuji-raf", "video/x-m4v": "video/mp4"}
+
+
+def raster(directory, mime, mode='preview', timeout=90):
+    """The worker's own raster step (photo_codec.rs): `photo-raster` behind `lumen-backend isolate`."""
+    import json
+    import os
+    import subprocess
+    from native_worker import binary
+    program = str(binary())
+    spec = dict(root=str(directory), binary=program, argv=[program, 'photo-raster', str(directory), mime, mode],
+                env={'HOME': str(directory), 'TMPDIR': str(directory), 'LANG': 'C.UTF-8', 'OMP_NUM_THREADS': '2'},
+                parent=os.getpid(), chdir=True, limits=dict(memory=2 << 30, file=512 << 20, cpu=60))
+    return subprocess.run([program, 'isolate', json.dumps(spec)], capture_output=True, text=True, timeout=timeout)
+
+
+def codec(directory, kind, mime, timeout=120):
+    """One whole codec run (`photo-codec`) as the worker starts it; returns the finished process."""
+    import os
+    import subprocess
+    from native_worker import binary
+    media = os.environ.get('LUMEN_PHOTO_BIN', Path(__file__).resolve().parents[1] / 'media-tools/.test-lumen-media')
+    env = {'LUMEN_PHOTO_BIN': str(media)}
+    return subprocess.run([str(binary()), 'photo-codec', str(directory), str(os.getpid()), kind, mime],
+                          env=env, capture_output=True, text=True, timeout=timeout)
+
+
 @pytest.fixture
 def system_data():
     with TemporaryDirectory(prefix='lumen-photo-system-',dir='/tmp') as root:

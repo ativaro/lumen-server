@@ -411,17 +411,10 @@ impl<G: Guard> Photo<'_, G> {
                 self.guard.progress("Fotoimport wird vorbereitet …").await?;
                 let job = json!({"parent":std::process::id(),"task":identity,"generation":task["generation"]});
                 // An import has no deadline of its own; its lease and consent bound it.
-                let env = [
-                    (
-                        "LUMEN_PHOTO_AI_PYTHON",
-                        std::env::var_os("LUMEN_PHOTO_AI_PYTHON")
-                            .unwrap_or_else(|| "/opt/photo-ai/bin/python".into()),
-                    ),
-                    (
-                        "LUMEN_PHOTO_BIN",
-                        program("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")?.into(),
-                    ),
-                ];
+                let env = [(
+                    "LUMEN_PHOTO_BIN",
+                    program("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")?.into(),
+                )];
                 let result = isolated_mode("photo-import", &job, 7 * 24 * 3600, &env)
                     .await
                     .map_err(other)?;
