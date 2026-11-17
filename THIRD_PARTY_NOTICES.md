@@ -535,8 +535,8 @@ notices are included in `licenses/rust/manifest.json`.
 The program Lumen uploads to SSH build machines, `lumen-code-agent` (`rust/code-agent`,
 its own lock), is linked statically for Linux on x86_64 and aarch64. Its locked crates
 (all MIT, Apache-2.0, BSD, ISC, Unicode-3.0 or Unlicense alternatives) include Rustls
-0.23.46 with the RustCrypto provider rustls-rustcrypto 0.1.0-pre.0 and its RustCrypto
-algorithms; their original notice texts are in `licenses/code-agent/manifest.json`.
+0.23.46 with its ring 0.17.14 provider (Apache-2.0 AND ISC), as in the Rust backend;
+their original notice texts are in `licenses/code-agent/manifest.json`.
 It contains musl libc 1.2.5 (MIT) from the Rust musl targets; its COPYRIGHT is
 `licenses/code-agent/musl-COPYRIGHT`. LLVM's libunwind from the same targets is
 Apache-2.0 WITH LLVM-exception (Rust standard-library notices).

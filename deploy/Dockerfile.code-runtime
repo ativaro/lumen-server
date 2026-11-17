@@ -3,10 +3,13 @@
 # Self-contained: external builds need no internal registry.
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS runtime-build
 WORKDIR /build
-# code-agent: the program the runtime uploads to SSH build machines, static for both their architectures;
-# musl and rust-lld, no C compiler.
-RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+# code-agent: the program the runtime uploads to SSH build machines, static for both their architectures
+# (musl, rust-lld). clang compiles ring's C and assembly for each target; no libc headers are needed.
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl && \
+    apt-get update && apt-get install -y --no-install-recommends clang && rm -rf /var/lib/apt/lists/*
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+    CC_x86_64_unknown_linux_musl=clang CFLAGS_x86_64_unknown_linux_musl=--target=x86_64-unknown-linux-musl \
+    CC_aarch64_unknown_linux_musl=clang CFLAGS_aarch64_unknown_linux_musl=--target=aarch64-unknown-linux-musl
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \

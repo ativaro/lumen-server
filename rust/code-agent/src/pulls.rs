@@ -391,12 +391,13 @@ fn exchange(
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    let config =
-        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|_| Fault::Unreachable)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| Fault::Unreachable)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let name =
         rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| Fault::Unreachable)?;
     let connection =
