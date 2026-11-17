@@ -71,6 +71,8 @@ async fn video_export(
         speech["prompt"] = Value::String(scene.narration.clone());
         speech["speech_language"] = Value::String(video.content.language.clone());
         let wav = crate::taskexec_audio::render(db, &speech, guard).await?;
+        let duration = crate::taskexec_audio::wav_duration(&wav)
+            .ok_or_else(|| Failure::Shown("Die Szenenvertonung ist ungültig.".into()))?;
         tokio::fs::write(scratch.path().join("scene.wav"), wav)
             .await
             .map_err(|_| Failure::Other)?;
@@ -106,6 +108,9 @@ async fn video_export(
             "-c:a".into(),
             "aac".into(),
             "-shortest".into(),
+            // The looped image can outlast audio while FFmpeg buffers video frames.
+            "-t".into(),
+            duration.to_string(),
             "-movflags".into(),
             "+faststart".into(),
             format!("{root}/part{i}.mp4"),

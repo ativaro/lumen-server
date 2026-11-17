@@ -7,6 +7,7 @@ from test_project_chat import setup
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from native_worker import execute
+from test_taskexec_audio import media as media
 
 
 def output(fmt,note):
@@ -140,6 +141,26 @@ def test_real_local_media(rust_server,monkeypatch,fmt,extension):
         assert {s['codec_type'] for s in probe['streams']}=={'video','audio'}
         assert float(probe['format']['duration'])>1
         (target.parent/'video-ffprobe.json').write_text(json.dumps(probe,indent=2))
+
+
+def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_path):
+    import io,subprocess,wave
+    from native_worker import script
+    data=io.BytesIO()
+    with wave.open(data,'wb') as out:out.setparams((1,2,24000,0,'NONE','not compressed'));out.writeframes(b'\0\0'*24000)
+    header=''.join('\\%03o'%b for b in data.getvalue()[:44])
+    monkeypatch.setenv('LUMEN_TTS_BIN',script(media/'timed-voice',"echo 'generated 12 frames' >&2\nprintf '"+header+"' > audio.wav\nprintf '%48000s' '' >> audio.wav"))
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    owner,user,project,note=setup();task=start(rust_server,owner,project,note,'video');result=output('video',note)
+    result['content']['scenes'].append({**result['content']['scenes'][0],'title':'Second scene'})
+    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(result)}])
+    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    execute(UUID(task['id']))
+    completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert completed['state']=='completed',completed.get('error')
+    path=f"/api/project-collections/{project['id']}/outputs/{task['id']}/content";response=rust_server.get(path,headers=auth(owner));assert response.status_code==200
+    target=tmp_path/'timed.mp4';target.write_bytes(response.content)
+    probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_format','-of','json',str(target)]))
+    assert 1.8<float(probe['format']['duration'])<2.6,probe
 
 
 def test_bound_desktop_can_read_export_and_loses_it_with_source_grant(rust_server,monkeypatch):

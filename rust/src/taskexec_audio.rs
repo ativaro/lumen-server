@@ -142,6 +142,15 @@ fn wav(raw: &[u8]) -> Option<Wav> {
     None
 }
 
+pub(crate) fn wav_duration(raw: &[u8]) -> Option<f64> {
+    let audio = wav(raw)?;
+    (audio.rate > 0
+        && audio.frames > 0
+        && audio.data.len() as u64
+            == audio.frames * u64::from(audio.channels) * u64::from(audio.width))
+    .then(|| audio.frames as f64 / f64::from(audio.rate))
+}
+
 /// The process group of an isolated child; whatever is left of it dies with this value.
 pub(crate) struct Group(Option<rustix::process::Pid>);
 impl Group {
@@ -698,6 +707,8 @@ mod tests {
 
     #[test]
     fn wav_round_trip_and_rejections() {
+        assert_eq!(wav_duration(&pcm(&[0; 48000], 24000)), Some(1.0));
+        assert!(wav_duration(&pcm(&[0, 0], 0)).is_none());
         let audio = wav(&pcm(&[1, 0, 2, 0], 16000)).unwrap();
         assert_eq!(
             (
@@ -712,6 +723,7 @@ mod tests {
         // A cut-off file keeps its declared length and shows fewer samples.
         let mut cut = pcm(&[1, 0, 2, 0], 16000);
         cut.truncate(46);
+        assert!(wav_duration(&cut).is_none());
         let audio = wav(&cut).unwrap();
         assert_eq!((audio.frames, audio.data.len()), (2, 2));
         let mut compressed = pcm(&[0, 0], 16000);
