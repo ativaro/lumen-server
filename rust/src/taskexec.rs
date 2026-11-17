@@ -7,7 +7,7 @@ use crate::{
     api::ApiError,
     file_upload::{Owner, python_json},
     notification_delivery::{self, Notice},
-    task_read::DENIED,
+    task_read::{BUSY, DENIED},
     taskexec_context::{self as context, head, uuid},
     taskexec_engine::{self as engine, Binding, Failure, Guard, Run},
     taskexec_watch::Watch,
@@ -43,6 +43,8 @@ fn hidden(error: ApiError) -> Failure {
     }
     if error.0 == StatusCode::FORBIDDEN && error.1 == DENIED {
         Failure::Denied
+    } else if busy(&error) {
+        shown(BUSY)
     } else {
         Failure::Other
     }
@@ -88,6 +90,34 @@ async fn guard(
         .execute(tx.connection())
         .await?;
     crate::task_control::bound(db, tx, id, task, db.origin(), true).await
+}
+
+fn busy(error: &ApiError) -> bool {
+    error.0 == StatusCode::SERVICE_UNAVAILABLE && error.1 == BUSY
+}
+
+async fn guarded_actor(
+    db: &Database,
+    actor: Uuid,
+    id: Uuid,
+    task: &Value,
+) -> Result<(RequestTransaction, bool), ApiError> {
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let mut tx = db.mcp_actor(actor).await?;
+        match guard(db, &mut tx, id, task).await {
+            Ok(bound) => return Ok((tx, bound)),
+            Err(error) if busy(&error) => {
+                // Release the task fence before waiting: app requests lock device then task.
+                tx.rollback().await?;
+                if tokio::time::Instant::now() >= until {
+                    return Err(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 impl Body {
@@ -136,8 +166,7 @@ impl Body {
     /// the lease, every selected source and every source an earlier turn relied on.
     async fn check(&self) -> Result<(), Failure> {
         let task = self.row();
-        let mut tx = self.actor().await?;
-        guard(&self.db, &mut tx, self.id, &task)
+        let (mut tx, _) = guarded_actor(&self.db, self.actor, self.id, &task)
             .await
             .map_err(hidden)?;
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
@@ -154,8 +183,7 @@ impl Body {
         tx.commit().await?;
 
         let phone = crate::taskexec_device::phone(&self.db, &task, &self.phone).await?;
-        let mut tx = self.actor().await?;
-        let bound = guard(&self.db, &mut tx, self.id, &task)
+        let (mut tx, bound) = guarded_actor(&self.db, self.actor, self.id, &task)
             .await
             .map_err(hidden)?;
         self.bound.store(bound, Ordering::Relaxed);
@@ -255,8 +283,7 @@ impl Body {
     async fn progress(&self, text: &str) -> Result<(), Failure> {
         self.check().await?;
         let task = self.row();
-        let mut tx = self.actor().await?;
-        guard(&self.db, &mut tx, self.id, &task)
+        let (mut tx, _) = guarded_actor(&self.db, self.actor, self.id, &task)
             .await
             .map_err(hidden)?;
         sqlx::query("UPDATE tasks SET result=$1,updated=now() WHERE id=$2 AND state='running' AND generation=$3")
@@ -834,8 +861,7 @@ impl Body {
         let prepared = crate::project_outputs::prepare(&self.db, &task, result, self).await?;
         let result = prepared.as_ref().map(|p| p.text.as_str()).unwrap_or(result);
         let quiet = task["photo_background"] == true || task["inbox_notice"] == true;
-        let mut tx = self.actor().await?;
-        guard(&self.db, &mut tx, self.id, &task)
+        let (mut tx, _) = guarded_actor(&self.db, self.actor, self.id, &task)
             .await
             .map_err(hidden)?;
         if let Some(prepared) = &prepared {
@@ -1312,10 +1338,11 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     // Claim under the originating app or device fence; a withdrawn grant cancels the task.
     let row = &row;
     let claim = |guarded: bool| async move {
-        let mut tx = db.mcp_actor(actor).await?;
-        if guarded {
-            guard(db, &mut tx, id, row).await?;
-        }
+        let mut tx = if guarded {
+            guarded_actor(db, actor, id, row).await?.0
+        } else {
+            db.mcp_actor(actor).await?
+        };
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
         let task: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE tasks t SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=$1 AND state='queued' AND target='server' AND generation=$2 AND kind!='memory_learning' RETURNING to_jsonb(t)||jsonb_build_object('inbox_notice',t.kind='text_transform' AND EXISTS(SELECT 1 FROM inbox_mail_analyses WHERE task_id=t.id AND automatic AND purpose='summary'))")
             .bind(id).bind(generation).fetch_optional(tx.connection()).await?;
@@ -1372,9 +1399,8 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     });
     let ran = async {
         body.check().await?;
-        let mut tx = body.actor().await?;
         let task = body.row();
-        guard(db, &mut tx, id, &task).await.map_err(hidden)?;
+        let (mut tx, _) = guarded_actor(db, actor, id, &task).await.map_err(hidden)?;
         crate::drive_edit::event(
             &mut tx,
             &body.owner,

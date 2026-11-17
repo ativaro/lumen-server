@@ -37,31 +37,39 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
 }
 async function requestBody<T>(path: string, body: unknown, method: string, signal: AbortSignal): Promise<T> {
   const form = body instanceof FormData;
-  const response = await fetch("/api" + path, {
-    signal,
-    method,
-    headers: {
-      ...(body !== undefined && !form
-        ? { "Content-Type": "application/json" }
-        : {}),
-      ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
-    },
-    body: body === undefined ? undefined : form ? body : JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({
-    detail: tr("Der Server hat keine gültige Antwort gesendet."),
-  }));
-  signal.throwIfAborted();
-  if (!response.ok)
-    throw Object.assign(
-      new Error(
-        typeof data.detail === "string"
-          ? tr(data.detail)
-          : tr("Bitte prüfe deine Eingaben."),
-      ),
-      { status: response.status },
-    );
-  return data;
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const response = await fetch("/api" + path, {
+      signal,
+      method,
+      headers: {
+        ...(body !== undefined && !form
+          ? { "Content-Type": "application/json" }
+          : {}),
+        ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
+      },
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({
+      detail: tr("Der Server hat keine gültige Antwort gesendet."),
+    }));
+    signal.throwIfAborted();
+    if (method === 'GET' && response.status === 503 &&
+        data.detail === 'Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.' && attempt < 3) {
+      await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+      continue;
+    }
+    if (!response.ok)
+      throw Object.assign(
+        new Error(
+          typeof data.detail === "string"
+            ? tr(data.detail)
+            : tr("Bitte prüfe deine Eingaben."),
+        ),
+        { status: response.status },
+      );
+    return data;
+  }
 }
 export type Profile = {
   installation_pending?: boolean;

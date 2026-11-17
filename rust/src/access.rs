@@ -374,6 +374,10 @@ impl RequestTransaction {
     pub async fn commit(self) -> Result<(), Error> {
         self.transaction.commit().await.map_err(Into::into)
     }
+
+    pub(crate) async fn rollback(self) -> Result<(), Error> {
+        self.transaction.rollback().await.map_err(Into::into)
+    }
 }
 
 #[derive(Clone)]

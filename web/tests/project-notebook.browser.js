@@ -64,15 +64,25 @@ async page => {
  await sidebar.getByRole('checkbox',{name:/Für Antworten verwenden: Anforderungen/}).check();
  await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();
  await article.getByRole('button',{name:/Vergleich Gemeinsamkeiten/}).click();
- await article.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).fill('Vergleiche die belegten Anforderungen.');
+ assert((await article.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).getAttribute('placeholder')).includes('Widersprüche'),'Comparison does not explain its actual work');
+ await article.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).fill('');
  await page.screenshot({path:'output/playwright/project-notebook/studio-graphit.png',fullPage:true,animations:'disabled'});
  await article.getByRole('button',{name:'Vergleich erstellen',exact:true}).click();await article.getByRole('heading',{name:'Belegtes Ergebnis',exact:true}).waitFor();
  await article.getByRole('button',{name:/Quelle 1: Anforderungen/}).first().click();await preview.getByText('Eine geprüfte Quelle mit konkretem Inhalt.').waitFor();assert(new URL(page.url()).searchParams.get('app')==='projects','Citation left the project');await preview.getByRole('button',{name:'Fertig',exact:true}).click();
  const output=writes.filter(w=>w.path.endsWith('/questions')).at(-1).body;assert(output.format==='comparison'&&output.purpose==='analysis'&&output.sources[0].id===noteId&&output.sources[0].revision===1,'Output lost format or exact source boundary');
+ assert(output.question.includes('Vergleiche')&&output.question.includes('Widersprüche'),'Comparison submitted a generic summary prompt');
  await article.getByRole('button',{name:'Aufgabe erstellen',exact:true}).click();const taskDialog=page.getByRole('dialog',{name:'Aufgabe aus Ergebnis'});await taskDialog.getByRole('textbox',{name:'Aufgabe',exact:true}).fill('Offene Frage klären');await taskDialog.getByRole('button',{name:'Aufgabe erstellen',exact:true}).click();
  await article.getByRole('textbox',{name:'Titel',exact:true}).waitFor();assert(items.length===1&&items[0].notes.includes('app=conversations&task='),'Result task lost its provenance');
  await article.getByRole('navigation',{name:'Projektansichten',exact:true}).getByRole('button',{name:'Gespräch',exact:true}).click();const back=article.getByRole('button',{name:/^(Gesprächsübersicht|Alle Ausarbeitungen)$/,exact:true});if(await back.count())await back.click();
  await page.screenshot({path:'output/playwright/project-notebook/conversation-graphit.png',fullPage:true,animations:'disabled'});
+ await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();
+ await article.getByRole('button',{name:/Bericht Erkenntnisse/}).click();
+ await article.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).fill('');
+ await article.getByRole('button',{name:'Bericht erstellen',exact:true}).click();
+ await article.getByRole('heading',{name:'Belegtes Ergebnis',exact:true}).waitFor();
+ const report=writes.filter(w=>w.path.endsWith('/questions')).at(-1).body;
+ assert(report.format==='report'&&report.question!==output.question&&report.question.includes('zusammenhängenden Bericht'),'Report and comparison submit the same work');
+ await article.getByRole('button',{name:'Alle Ausarbeitungen',exact:true}).click();
  const sizes=[];for(const width of [1056,736,390,320]){
   await page.setViewportSize({width,height:900});
   await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();

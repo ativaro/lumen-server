@@ -71,6 +71,45 @@ def test_desktop_project_question_tools_answer_and_followup(monkeypatch):
     assert denied.value.status_code in (403,503)  # The finished project turn has no running tool run.
 
 
+@pytest.mark.parametrize('withdraw,hold,publish',[(False,.25,False),(True,.25,False),(False,1.5,False),(False,.25,True)])
+def test_desktop_project_transient_device_lock_rechecks_consent(monkeypatch,withdraw,hold,publish):
+    from threading import Event,Thread
+    from native_worker import execute
+    owner,user,device,native,app,project,note=environment()
+    task=start(app,project).json()['task']
+    locked,released=Event(),Event()
+    def lock_device():
+        with connection() as db:
+            db.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE',(device['id'],))
+            locked.set()
+            assert released.wait(3)
+            if withdraw:db.execute('UPDATE devices SET revoked=true WHERE id=%s',(device['id'],))
+    holder=None
+    calls=[]
+    def respond(task,context,check,progress):
+        nonlocal holder
+        calls.append(task['id'])
+        holder=Thread(target=lock_device)
+        holder.start();assert locked.wait(3)
+        # A real app poll can hold this lock during a live check or result publication.
+        from threading import Timer
+        release=Timer(hold,released.set);release.start()
+        if publish:return json.dumps({'action':'answer','text':'Die Antwort ist 37.'})
+        try:check()
+        finally:released.set();holder.join(3);release.join()
+        return json.dumps({'action':'answer','text':'Die Antwort ist 37.'})
+    monkeypatch.setattr('native_worker.respond',respond)
+    try:execute(UUID(task['id']))
+    finally:
+        released.set()
+        if holder:holder.join(3)
+    saved=owner.get('/api/tasks/'+task['id']).json()
+    assert len(calls)==1
+    assert saved['state']==('cancelled' if withdraw else 'failed' if hold>1 else 'completed'),saved
+    if hold>1:assert saved['error']=='Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.'
+    elif not withdraw:assert saved['result']=='Die Antwort ist 37.'
+
+
 def test_desktop_project_current_cookie_and_original_revision_are_both_required(monkeypatch):
     owner,user,device,native,app,project,note=environment()
     first=start(app,project).json()['task']
@@ -123,12 +162,13 @@ def test_desktop_project_does_not_gain_tasks_or_other_app_rights():
 
 
 def test_desktop_project_browser_conversation_can_be_opened_but_not_another_project_tool():
+    from rust_tool_fixture import invoke_project_tool
     owner,user,device,native,app,project,note=environment()
     first=start(owner,project).json()['task']
     assert app.get('/api/tasks/'+first['id']).status_code==200
     other=create(owner,'Lumen anderes Projekt')
     with pytest.raises(HTTPException) as denied:
-        tools.invoke(raw(first['id']),'lumen_project_read',{'project_id':other['id']},uuid4())
+        invoke_project_tool(raw(first['id']),'lumen_project_read',{'project_id':other['id']},uuid4())
     assert denied.value.status_code==403
 
 
