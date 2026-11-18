@@ -69,7 +69,8 @@ async fn rows(db: &Database, headers: &HeaderMap, after: i64) -> Result<Vec<Valu
     let mut tx = begin(db, headers).await?;
     barrier(&mut tx).await?;
     let rows: Vec<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT to_jsonb(e) FROM events e WHERE id>$1 ORDER BY id LIMIT 200")
+        // subject and family are the generated lookup columns of migration 198, not event fields.
+        sqlx::query_scalar("SELECT to_jsonb(e)-'subject'-'family' FROM events e WHERE id>$1 ORDER BY id LIMIT 200")
             .bind(after)
             .fetch_all(tx.connection())
             .await?;
