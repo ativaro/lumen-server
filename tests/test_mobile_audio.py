@@ -82,18 +82,43 @@ def audio_rows(reader, count=1, kind='radio_script', data_owner=None):
 def test_audio_reader_task_wait_rechecks_exact_cookie_expiry(audio_reader):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
+    from time import monotonic
 
     identity = audio_rows(audio_reader)[0]
-    with connection() as db:
-        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s",
-                   (audio_reader.actor['csrf'],))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as blocker:
-            blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (identity,))
-            attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
-            wait_blocked(blocker.info.backend_pid, attempt)
-            Event().wait(1.05)
-        response = attempt.result(timeout=8)
+    csrf = audio_reader.actor['csrf']
+
+    def blocked(blocker, future):
+        """True once the request waits on `blocker`, False when it answered without waiting."""
+        deadline = monotonic() + 60
+        while not future.done():
+            with connection() as db:
+                if db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker,)).fetchone():
+                    return True
+            assert monotonic() < deadline, 'The request neither waited nor answered'
+            Event().wait(0.01)
+        return False
+
+    # The request must pass its session check while the cookie is valid and then wait on the task
+    # row while it expires. Under load reaching the wait can take longer than the cookie's window:
+    # such an attempt answers early without proving anything, so the window grows until it waits.
+    for window in (1, 2, 4, 8, 16):
+        with connection() as db:
+            assert db.execute("UPDATE sessions SET expires=clock_timestamp()+make_interval(secs=>%s) WHERE csrf=%s",
+                              (window, csrf)).rowcount == 1
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with connection() as blocker:
+                blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (identity,))
+                attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
+                waited = blocked(blocker.info.backend_pid, attempt)
+                while waited:
+                    with connection() as db:
+                        if db.execute('SELECT expires<=clock_timestamp() AS gone FROM sessions WHERE csrf=%s', (csrf,)).fetchone()['gone']:
+                            break
+                    Event().wait(0.01)
+            response = attempt.result(timeout=60)
+        if waited:
+            break
+    assert waited, 'The request never waited on the task row before its cookie expired'
     assert response.status_code == 403, response.text
 
 

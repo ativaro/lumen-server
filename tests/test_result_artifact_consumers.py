@@ -64,10 +64,12 @@ def test_actual_native_without_tasks_opens_previews_and_replays(native_files, ki
     assert preview.json()['file_id'] == str(source)
     claimed = native.post(path, json={'revision': 1, 'state': 'claimed'})
     assert claimed.status_code == 200, claimed.text
-    assert native.post(path, json={'revision': 1, 'state': 'claimed'}).json()['replayed']
+    replay = native.post(path, json={'revision': 1, 'state': 'claimed'})
+    assert replay.status_code == 200 and replay.json().get('replayed'), replay.text
     completed = native.post(path, json={'revision': 2, 'state': 'completed'})
     assert completed.status_code == 200, completed.text
-    assert native.post(path, json={'revision': 2, 'state': 'completed'}).json()['replayed']
+    replay = native.post(path, json={'revision': 2, 'state': 'completed'})
+    assert replay.status_code == 200 and replay.json().get('replayed'), replay.text
 
 
 def test_parallel_actual_mcp_self_sends_terminate_without_lock_upgrades(native_files):

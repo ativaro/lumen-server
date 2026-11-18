@@ -1075,10 +1075,12 @@ def test_native_deposit_upload_over_64mib_keeps_complete_opaque_envelope(rust_se
     size=65*1024**2+7
     body=b'LMPHOT02'+struct.pack('>IIQ',416,32,size)+bytes(416+32+size+((size+1024**2-1)//1024**2)*16)
     route='/api/photos/locked/assets/'+str(uuid4());headers={**auth(owner),'Content-Type':'application/octet-stream'}
-    result=rust_server.put(route,content=body,headers=headers);assert result.status_code==200,result.text
+    # The server answers once the whole envelope is stored: allow a floor of 1 MiB/s, whatever the load.
+    scaled=max(3.0,len(body)/1024**2)
+    result=rust_server.put(route,content=body,headers=headers,timeout=scaled);assert result.status_code==200,result.text
     assert owner.get(route+'/header').content==body[:472]
     assert hashlib.sha256(owner.get(route+'/content').content).digest()==hashlib.sha256(body).digest()
-    missing=rust_server.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:-1],headers=headers);assert missing.status_code==422
+    missing=rust_server.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:-1],headers=headers,timeout=scaled);assert missing.status_code==422
     assert len(owner.get('/api/photos/locked/assets').json()['items'])==1
 
 

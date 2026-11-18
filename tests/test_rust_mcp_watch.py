@@ -629,6 +629,12 @@ def test_desktop_project_app_reads_only_with_live_services_grant(peer,rust_serve
     result=rust_server.get(path,headers=auth(web))
     assert result.status_code==200,result.text
     assert result.json()[0]['name']=='read_state'
+    if peer['mode']=='handshake':
+        # The listing's MCP session is closed by a background DELETE; count calls only after it.
+        deadline=time.monotonic()+30
+        while 'DELETE' not in peer['methods']:
+            assert time.monotonic()<deadline,'The listing never closed its MCP session'
+            time.sleep(.01)
     current=owner.get('/api/devices/'+device['id']+'/data-access').json()
     owner.put('/api/devices/'+device['id']+'/data-access',json=dict(areas=['projects'],revision=current['revision'])).raise_for_status()
     before=len(peer['methods'])
