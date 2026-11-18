@@ -6,7 +6,7 @@ ADD --checksum=sha256:7cb2a09467de032332c743bc967007f016598c66c9c9ebc54a5b66d3d9
     https://files.pythonhosted.org/packages/25/1e/17570a07f9db19014f5df9cc5de2b4acfb47834e9921e019372b51d7cc03/dlib-20.0.1.tar.gz /tmp/dlib-20.0.1.tar.gz
 COPY LICENSE ./LICENSE
 COPY rust ./rust
-COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \
+COPY server/media_models.json server/tool_contract.json server/native_skills.json \
     server/inbox_templates.json server/code_capabilities.json server/engine_contract.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations

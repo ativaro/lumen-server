@@ -179,7 +179,7 @@ pub(crate) fn payload(
         }
     }
     if !run.learning() {
-        system += &crate::persona::instruction(persona).map_err(|_| Failure::Other)?;
+        system += &crate::persona::instruction(persona);
     }
     if let Some(protocol) = run.service_protocol {
         system += "\n";
@@ -1133,9 +1133,7 @@ mod tests {
             let persona = crate::persona::chosen(
                 row.get("profile").unwrap_or(&json!({})),
                 task["persona_choice"].as_str().unwrap_or(""),
-            )
-            .ok()
-            .unwrap();
+            );
             let built = payload(
                 &run,
                 row["context"].as_str().unwrap(),

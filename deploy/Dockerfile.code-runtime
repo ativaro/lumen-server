@@ -12,7 +12,7 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_
     CC_aarch64_unknown_linux_musl=clang CFLAGS_aarch64_unknown_linux_musl=--target=aarch64-unknown-linux-musl
 COPY LICENSE ./LICENSE
 COPY rust ./rust
-COPY server/media_models.json server/persona_catalog.json server/tool_contract.json server/native_skills.json \
+COPY server/media_models.json server/tool_contract.json server/native_skills.json \
     server/inbox_templates.json server/code_capabilities.json server/engine_contract.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
