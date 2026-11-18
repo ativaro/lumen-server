@@ -146,7 +146,9 @@ async fn sources(
     ids.dedup();
     if !ids.is_empty() {
         source_area(tx, "notes").await?;
-        let rows:Vec<(Uuid,String)>=sqlx::query_as("SELECT id,data_owner::text FROM documents WHERE id=ANY($1) AND kind='note' AND ai_allowed AND NOT deleted ORDER BY id FOR SHARE")
+        // No row lock: FOR SHARE applies the UPDATE policy and would hide notes the user may only read.
+        // The data-owner locks below fence concurrent consent changes, as for task and run sources.
+        let rows:Vec<(Uuid,String)>=sqlx::query_as("SELECT id,data_owner::text FROM documents WHERE id=ANY($1) AND kind='note' AND ai_allowed AND NOT deleted ORDER BY id")
             .bind(&ids).fetch_all(tx.connection()).await?;
         if rows.len() != ids.len() {
             return Err(ApiError(
