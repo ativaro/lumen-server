@@ -412,7 +412,8 @@ pub(crate) fn scratch() -> Result<(PathBuf, std::fs::File), ApiError> {
     {
         return Err(DAMAGED);
     }
-    let file = tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| DAMAGED)?;
+    let file =
+        tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| DAMAGED)?;
     Ok((path, file))
 }
 
@@ -873,6 +874,49 @@ pub(crate) async fn compose_pdf(
     .await
 }
 
+/// The same bounded streaming path, with project/device/source authority rechecked per read.
+pub(crate) async fn project_output(
+    State(database): State<Database>,
+    Path((project, turn)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = crate::project_collections::begin(&database, &headers, &Method::GET, &uri).await?;
+    let (task, _) =
+        crate::project_file_updates::authorize(&mut tx, database.origin(), project, turn, false)
+            .await?;
+    let identity = task["artifact_id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or(CHANGED)?;
+    tx.commit().await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let preview = match params.get("preview").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err(invalid()),
+    };
+    serve(
+        Reader {
+            database,
+            headers,
+            identity,
+            bridge: false,
+            photo: None,
+            locked_header: None,
+            pdf: None,
+            note_asset: None,
+            inbox_attachment: None,
+            recording: false,
+            artifact: false,
+            project_output: Some((project, turn)),
+        },
+        preview,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,47 +963,4 @@ mod tests {
                 .partial
         );
     }
-}
-
-/// The same bounded streaming path, with project/device/source authority rechecked per read.
-pub(crate) async fn project_output(
-    State(database): State<Database>,
-    Path((project, turn)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Result<Response, ApiError> {
-    let mut tx = crate::project_collections::begin(&database, &headers, &Method::GET, &uri).await?;
-    let (task, _) =
-        crate::project_file_updates::authorize(&mut tx, database.origin(), project, turn, false)
-            .await?;
-    let identity = task["artifact_id"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or(CHANGED)?;
-    tx.commit().await?;
-    let Query(params) =
-        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
-    let preview = match params.get("preview").map(String::as_str) {
-        None | Some("false") => false,
-        Some("true") => true,
-        _ => return Err(invalid()),
-    };
-    serve(
-        Reader {
-            database,
-            headers,
-            identity,
-            bridge: false,
-            photo: None,
-            locked_header: None,
-            pdf: None,
-            note_asset: None,
-            inbox_attachment: None,
-            recording: false,
-            artifact: false,
-            project_output: Some((project, turn)),
-        },
-        preview,
-    )
-    .await
 }
