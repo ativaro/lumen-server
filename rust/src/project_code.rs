@@ -826,7 +826,7 @@ pub(crate) async fn advance(
                 crate::code_context::read(
                     &db,
                     tx,
-                    (&headers, &method, &uri),
+                    &crate::project_source::projects(&db, &headers, &method, &uri),
                     &run["value"]["contents"],
                     source,
                 )
@@ -844,7 +844,7 @@ pub(crate) async fn advance(
                 crate::project_source::content(
                     &db,
                     tx,
-                    (&headers, &method, &uri),
+                    &crate::project_source::projects(&db, &headers, &method, &uri),
                     None,
                     &source,
                     false,

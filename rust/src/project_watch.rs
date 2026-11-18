@@ -252,7 +252,7 @@ pub(crate) async fn capture_context(
         let (next, content) = crate::project_source::content(
             db,
             tx,
-            (&headers, &Method::GET, &uri),
+            &crate::project_source::projects(db, &headers, &Method::GET, &uri),
             None,
             &input,
             false,

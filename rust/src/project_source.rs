@@ -11,11 +11,27 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
+use futures_util::{FutureExt, future::BoxFuture};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
+
+/// The caller's own session check (its route, app and device grants), repeated after a read
+/// outside the transaction.
+pub(crate) type Reopen<'r, 'a> =
+    &'r (dyn Fn() -> BoxFuture<'a, Result<RequestTransaction, ApiError>> + Send + Sync + 'r);
+
+/// A Projects route reopens through the Projects session check.
+pub(crate) fn projects<'a>(
+    db: &'a Database,
+    headers: &'a HeaderMap,
+    method: &'a Method,
+    uri: &'a Uri,
+) -> impl Fn() -> BoxFuture<'a, Result<RequestTransaction, ApiError>> + Send + Sync {
+    move || project_collections::begin(db, headers, method, uri).boxed()
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,7 +176,7 @@ pub(crate) async fn preview(
     let (tx, mut result) = match content(
         &db,
         tx,
-        (&headers, &method, &uri),
+        &projects(&db, &headers, &method, &uri),
         Some(project),
         &source,
         false,
@@ -191,12 +207,11 @@ pub(crate) async fn preview(
 pub(crate) async fn content(
     db: &Database,
     mut tx: RequestTransaction,
-    access: (&HeaderMap, &Method, &Uri),
+    reopen: Reopen<'_, '_>,
     project: Option<Uuid>,
     source: &Source,
     metadata_only: bool,
 ) -> Result<(RequestTransaction, Value), Error> {
-    let (headers, method, uri) = access;
     let revision = project_collections::revision(&source.revision)?;
     if revision > i64::from(i32::MAX) {
         return Err(invalid().into());
@@ -236,7 +251,7 @@ pub(crate) async fn content(
             tx = if let Some(actor) = actor {
                 db.mcp_actor(actor).await?
             } else {
-                project_collections::begin(db, headers, method, uri).await?
+                reopen().await?
             };
             result
         } else {

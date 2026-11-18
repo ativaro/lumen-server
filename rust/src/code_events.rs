@@ -12,6 +12,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
@@ -623,7 +624,7 @@ fn explain() -> String {
 async fn input(
     db: &Database,
     mut tx: RequestTransaction,
-    access: (&HeaderMap, &Method, &Uri),
+    reopen: crate::project_source::Reopen<'_, '_>,
     plan: &Value,
     source: &Value,
     proof: &crate::project_code::CodeTask,
@@ -671,7 +672,7 @@ async fn input(
         output["success"] = json!(true);
     } else if source.get("blocks").is_some() {
         let contents = crate::code_context::metadata(&mut tx, plan, proof, None).await?;
-        let (next, value) = crate::code_context::read(db, tx, access, &contents, source)
+        let (next, value) = crate::code_context::read(db, tx, reopen, &contents, source)
             .await
             .map_err(read)?;
         tx = next;
@@ -711,7 +712,7 @@ async fn input(
             kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
             revision: reference["revision"].clone(),
         };
-        let (next, value) = crate::project_source::content(db, tx, access, None, &selected, false)
+        let (next, value) = crate::project_source::content(db, tx, reopen, None, &selected, false)
             .await
             .map_err(read)?;
         tx = next;
@@ -822,16 +823,8 @@ pub(crate) async fn test(
     crate::code_workflow::local_source(&mut tx, &source, principal)
         .await
         .map_err(setup)?;
-    let (tx, mut data) = input(
-        &db,
-        tx,
-        (&headers, &method, &uri),
-        &plan,
-        &source,
-        &proof,
-        principal,
-    )
-    .await?;
+    let reopen = || open(&db, &headers, &method, &uri).boxed();
+    let (tx, mut data) = input(&db, tx, &reopen, &plan, &source, &proof, principal).await?;
     tx.commit().await?;
     for (key, value) in event.as_object().ok_or_else(invalid)? {
         data[key] = value.clone();

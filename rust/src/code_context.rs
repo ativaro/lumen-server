@@ -6,7 +6,7 @@ use crate::{
     document_source::Error,
     project_code::CodeTask,
 };
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -90,7 +90,7 @@ fn ordered(value: &Value, keys: &[&str]) -> Result<String, ApiError> {
 pub(crate) async fn read(
     db: &Database,
     mut tx: RequestTransaction,
-    access: (&HeaderMap, &Method, &Uri),
+    reopen: crate::project_source::Reopen<'_, '_>,
     contents: &Value,
     source: &Value,
 ) -> Result<(RequestTransaction, Value), Error> {
@@ -181,7 +181,7 @@ pub(crate) async fn read(
                         revision: item["revision"].clone(),
                     };
                     let (after, data) =
-                        crate::project_source::content(db, tx, access, None, &source, false)
+                        crate::project_source::content(db, tx, reopen, None, &source, false)
                             .await?;
                     tx = after;
                     if data["truncated"] == true || !data["next_offset"].is_null() {

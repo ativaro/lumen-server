@@ -355,7 +355,7 @@ pub(crate) async fn prepare(
             let (next, content) = project_source::content(
                 db,
                 tx,
-                access,
+                &project_source::projects(db, access.0, access.1, access.2),
                 None,
                 &material.source(),
                 material.mode == "reference",

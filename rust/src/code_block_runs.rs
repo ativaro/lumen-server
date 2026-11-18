@@ -11,6 +11,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -458,12 +459,6 @@ pub(crate) async fn step(
     action: &str,
 ) -> Result<Value, ApiError> {
     let db = db.clone();
-    let (empty, root) = (HeaderMap::new(), Uri::from_static("/"));
-    let (headers, uri): (&HeaderMap, &Uri) = match caller {
-        Caller::Http(headers, uri) => (headers, uri),
-        Caller::Clock(..) => (&empty, &root),
-    };
-    let method = Method::POST;
     {
         let mut tx = caller.begin(&db).await?;
         if !matches!(action, "pause" | "cancel") {
@@ -620,9 +615,10 @@ pub(crate) async fn step(
                 crate::code_plan::labels(&mut tx, &run["value"]["plan"], &proof).await?;
             }
             let before = (run["id"].clone(), run["revision"].clone(), proof);
-            let access = (headers, &method, uri);
+            // The read reopens the caller's own session: the Code app holds no Projects grant.
+            let again = || caller.begin(&db).boxed();
             let read = if let Some(blocks) = reference.get("blocks") {
-                crate::code_context::read(&db, tx, access, &run["value"]["contents"], blocks)
+                crate::code_context::read(&db, tx, &again, &run["value"]["contents"], blocks)
                     .await
                     .map(|(tx, value)| (tx, json!({"contents":value})))
             } else {
@@ -634,7 +630,7 @@ pub(crate) async fn step(
                     kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
                     revision: reference["revision"].clone(),
                 };
-                crate::project_source::content(&db, tx, access, None, &source, false).await
+                crate::project_source::content(&db, tx, &again, None, &source, false).await
             };
             let value = match read {
                 Ok((done, value)) => {
