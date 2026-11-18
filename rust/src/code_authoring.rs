@@ -527,6 +527,8 @@ pub(crate) async fn run(
 ) -> Result<Response, ApiError> {
     let (headers, uri, value) = input(&db, request).await?;
     let id = identity(&id)?;
+    // The route's session gate answers first: a session it refuses learns nothing about the body.
+    let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Runs).await?;
     let body: Run = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.revision.is_some_and(|r| r < 1)
         || body.input.chars().count() > 20000
@@ -538,7 +540,6 @@ pub(crate) async fn run(
     {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Runs).await?;
     let (_, grant) = bound(&mut tx).await?;
     let mut admitted = admit(&mut tx, id, &body, grant).await?;
     let mut attachments = json!([]);
