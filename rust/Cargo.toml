@@ -94,6 +94,12 @@ h2 = "=0.4.20"
 [lints.rust]
 unsafe_code = "forbid"
 
+# Tests run the debug binary under the production limits of the media renderers (60 s CPU for a
+# 23 MP raster); unoptimized pixel crates took about 50 s of it. Dependencies are optimized in
+# debug builds too; the backend's own code keeps its debug checks.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 strip = "symbols"
