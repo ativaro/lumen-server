@@ -21,7 +21,7 @@ Gespeicherte Projektgespräche behalten ihren eigenen begrenzten Weg. Routinen,
 fest gewählte Dienstreferenzen und der nachgelagerte Lerner werden dadurch
 nicht auf einen anderen Ausführungspfad umgestellt.
 
-`rust/src/engine_host.rs` startet unter `engines/<user>/account/native/<lauf-id>` ein
+`rust/src/engine_process.rs` startet unter `engines/<user>/account/native/<lauf-id>` ein
 eigenes temporäres Engine-Profil mit dem gewöhnlichen
 `skill`-Werkzeug und einem MCP-Server. Die freigegebenen Skills `lumen-memory`,
 `lumen-audio` und `lumen-service-access` werden passend zum Auftrag entdeckt.

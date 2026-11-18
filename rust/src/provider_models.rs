@@ -497,6 +497,7 @@ pub(crate) async fn code(
 }
 
 impl crate::engine_response::Observer for Probe {
+    type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
         Probe::check(self).await
     }

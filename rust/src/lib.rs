@@ -6,8 +6,8 @@ mod audio;
 mod audio_media; // audio
 mod audio_records;
 mod audio_setup;
-pub mod container_install; // audio // audio
 pub mod chart_init; // chart: the init container of the Helm chart
+pub mod container_install; // audio // audio
 pub mod http_probe; // health checks of the images and the chart test
 pub mod server_updates; // the admin bridge to the update service and its maintenance marker
 // backups-admin
@@ -81,9 +81,8 @@ mod drive_edit;
 mod drive_listing;
 mod drive_share;
 mod drive_upload;
-pub mod engine_host;
 mod engine_process;
-pub mod engine_response;
+mod engine_response;
 mod engine_session;
 mod events;
 mod file_content;
@@ -340,9 +339,9 @@ mod devices_registry;
 // devices2
 mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 pub mod coderun;
-pub mod diagnostics;
 mod device_actions;
 mod device_management;
+pub mod diagnostics;
 mod inbox_tools;
 mod media_tools; // r24: Audio Studio tools of the assistant
 pub mod migrate; // r24: native schema migrations and first-start files

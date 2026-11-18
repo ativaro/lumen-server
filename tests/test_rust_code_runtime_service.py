@@ -777,7 +777,7 @@ def test_the_engine_uses_only_the_bundled_plugin_and_keeps_the_model_choice(runt
     assert len(config["plugin"]) == 1 and config["plugin"][0].endswith("/plugins/lumen-continuity.mjs")
     assert config["model"] == "selected-provider/selected-model"
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
-    assert "COPY server/plugins/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs" in (
+    assert "COPY rust/shared/engine/src/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs" in (
         Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()
 
 

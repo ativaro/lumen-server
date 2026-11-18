@@ -10,7 +10,7 @@ def test_compaction_hook_preserves_native_prompt_and_context():
     node = shutil.which('node')
     if not node:
         pytest.skip('Node is required to execute the bundled JavaScript contract')
-    asset = Path(__file__).parents[1] / 'server/plugins/lumen-continuity.mjs'
+    asset = Path(__file__).parents[1] / 'rust/shared/engine/src/lumen-continuity.mjs'
     result = subprocess.run([node, '--input-type=module', '-e', '''
 import assert from 'node:assert/strict';
 const {LumenContinuity} = await import(process.argv[1]);

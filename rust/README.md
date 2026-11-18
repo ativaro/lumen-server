@@ -351,7 +351,10 @@ copy of a pinned Desktop revision in `shared/document-core`, updated and checked
 `../scripts/update_shared_crates.py`; its own `Cargo.lock`, notices in
 `../licenses/document-core`). The memory search's sentence encoder is shared the same way
 (`shared/sentence-encoder`, a library of this crate bound by `Cargo.lock`; `src/memory_encoder.rs`
-only names the bundle's files and checks them). It runs behind `lumen-backend isolate` without
+only names the bundle's files and checks them), and so is the control of OpenCode
+(`shared/engine`: the loopback client, process reaping, the reply loop of one prompt, SSE/JSON frame
+checks and the compaction plugin; profiles, sandbox and session policy stay in
+`src/engine_process.rs`, `src/engine_session.rs` and `src/engine_response.rs`). It runs behind `lumen-backend isolate` without
 network or credentials and reports located text blocks as JSON lines; offset,
 budget and bookmark stay in `src/document_read.rs`. `LUMEN_DOCUMENT_BIN` names the
 program (default `/usr/local/bin/lumen-document`). No Python takes part in reading.

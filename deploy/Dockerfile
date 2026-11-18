@@ -10,7 +10,6 @@ COPY server/media_models.json server/persona_catalog.json server/tool_contract.j
     server/inbox_templates.json server/code_capabilities.json server/engine_contract.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
-COPY server/plugins/lumen-continuity.mjs ./server/plugins/lumen-continuity.mjs
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
     tar -xzf /tmp/dlib-20.0.1.tar.gz -C /tmp && \

@@ -26,7 +26,7 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 - `rust/src/project_watch.rs`: Konfiguration, ereignisgesteuerte Prüfung, Fassungsbindung,
   validierte Quellenbelege und revisionsgeschütztes Feedback.
-- `rust/src/routines.rs`, `rust/src/worker.rs`, `rust/src/engine_host.rs`: vorhandene Ausführung und Jobwarteschlange; keine zusätzliche Modellinstanz. Rechte und Quellen werden direkt vor dem
+- `rust/src/routines.rs`, `rust/src/worker.rs`, `rust/src/engine_process.rs`: vorhandene Ausführung und Jobwarteschlange; keine zusätzliche Modellinstanz. Rechte und Quellen werden direkt vor dem
   Modellaufruf und vor Veröffentlichung erneut geprüft.
 - `server/migrations/067_project_watch.sql`: additive Felder auf Routinen, Aufträgen
   und Befunden. Migration 105 trennt die Projekt-ID vom technischen Speichercontainer.

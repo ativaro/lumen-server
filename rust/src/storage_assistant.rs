@@ -304,6 +304,7 @@ impl Guard {
 }
 
 impl crate::engine_response::Observer for Guard {
+    type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
         if Instant::now() > self.deadline {
             return Err(FAILED);

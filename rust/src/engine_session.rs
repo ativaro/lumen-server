@@ -5,13 +5,10 @@ use crate::{
     engine_response::{Observer, TIMEOUT},
 };
 use axum::http::{Method, StatusCode};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Setup {
     pub title: String,
     pub native: bool,
@@ -51,7 +48,7 @@ pub(crate) async fn create(
     setup: &Setup,
     payload: &mut Value,
     deadline: Instant,
-    observer: &impl Observer,
+    observer: &impl Observer<Error = ApiError>,
 ) -> Result<String, ApiError> {
     if setup.title.chars().count() > 200
         || setup.remote.len() > 32
@@ -169,7 +166,7 @@ pub(crate) async fn finish(
     session: &str,
     setup: &Setup,
     submitted: bool,
-    observer: &impl Observer,
+    observer: &impl Observer<Error = ApiError>,
 ) {
     let path = format!(
         "/session/{}",

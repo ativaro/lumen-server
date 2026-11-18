@@ -36,21 +36,23 @@ a tool, update its declaration and run `tests/test_tool_contract.py`, which chec
 every schema and description against the registered handlers. Per-request schema
 constraints use copies so they cannot change another user's catalogue.
 
-The worker starts OpenCode through `lumen-backend engine-start`. The private
-stdin carries its provider configuration; the child environment omits database
-and server credentials. Rust prepares an isolated, temporary profile, owns the
-OpenCode process, and removes that profile after reaping it. A parent-death signal
-also stops OpenCode when its native controller is killed. Ordinary shared skills
-come from `server/native_skills.json`; the learning skill is separately checked
-against the shared Desktop/Server learning contract and is not published there.
+The worker starts OpenCode itself (`rust/src/engine_process.rs`) behind
+`lumen-backend isolate`. The provider configuration goes only into the engine's
+environment, which omits database and server credentials. Rust prepares an
+isolated, temporary profile, owns the OpenCode process, and removes that profile
+after reaping it; `isolate` binds the engine to the worker, so it also ends when
+the worker is killed. Ordinary shared skills come from `server/native_skills.json`;
+the learning skill is separately checked against the shared Desktop/Server
+learning contract and is not published there.
 
-For each reply, `engine-response` checks the required MCP connections and skills,
-creates the deny-by-default session, and waits for the worker's renewed source
-and provider check before submitting a prompt. Its fixed private pipe reports
-public phase names, session identity, text and aggregate counters. The native
-process owns response deadlines, abort and ephemeral-session deletion; cancelled
-setup never submits source text or records unused token counters. No HTTP retry
-can resubmit a prompt automatically.
+For each reply (`rust/src/engine_response.rs`), the worker checks the required
+MCP connections and skills, creates the deny-by-default session, and renews its
+source and provider check before submitting a prompt. The worker owns response
+deadlines, abort and ephemeral-session deletion; cancelled setup never submits
+source text or records unused token counters. The client and the reply loop are
+the engine crate shared with the desktop (`rust/shared/engine`, a pinned copy of
+the desktop's `native/engine`): it sends each prompt once, never retries an HTTP
+request, and reopens a lost event stream without repeating the prompt.
 
 `lumen-backend tool-host` serves the loopback MCP endpoint and the scoped
 remote-MCP, SSH-stdio and model capabilities. It validates bearer tokens and

@@ -1,7 +1,7 @@
-//! Private OpenCode metadata/probe processes. The shared OS launcher enforces Landlock/seccomp.
+//! Private OpenCode metadata/probe processes. The shared OS launcher enforces Landlock/seccomp. The
+//! connection to a running engine is the engine crate shared with the desktop (`lumen_engine`).
 use crate::api::ApiError;
-use axum::http::{Method, StatusCode};
-use serde::Deserialize;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -16,10 +16,7 @@ use tokio::{
 };
 
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(4)));
-pub(crate) const FAILED: ApiError = ApiError(
-    StatusCode::BAD_GATEWAY,
-    "Modelle nicht verfügbar. Engine und Anbindung in Einstellungen prüfen.",
-);
+pub(crate) const FAILED: ApiError = ApiError(lumen_engine::FAILED.0, lumen_engine::FAILED.1);
 
 fn private_dir(path: &Path) -> Result<(), ApiError> {
     use std::os::unix::fs::DirBuilderExt;
@@ -49,10 +46,11 @@ fn sdk(directory: &Path) -> Result<(), ApiError> {
     let package = read(&source.join("package.json"))?;
     let lock = read(&source.join("package-lock.json"))?;
     let installed = read(&source.join("node_modules/@opencode-ai/plugin/package.json"))?;
-    if package["dependencies"]["@opencode-ai/plugin"] != "1.18.34"
-        || lock["packages"][""]["dependencies"]["@opencode-ai/plugin"] != "1.18.34"
-        || lock["packages"]["node_modules/@opencode-ai/plugin"]["version"] != "1.18.34"
-        || installed["version"] != "1.18.34"
+    let version = lumen_engine::VERSION;
+    if package["dependencies"]["@opencode-ai/plugin"] != version
+        || lock["packages"][""]["dependencies"]["@opencode-ai/plugin"] != version
+        || lock["packages"]["node_modules/@opencode-ai/plugin"]["version"] != version
+        || installed["version"] != version
         || !source
             .join("node_modules/@opencode-ai/plugin/dist/index.js")
             .is_file()
@@ -68,25 +66,17 @@ fn sdk(directory: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Native {
     pub url: String,
     pub token: String,
     pub port: u16,
-    #[serde(default)]
     pub remote_mcp: serde_json::Map<String, Value>,
-    #[serde(default)]
     pub remote_ports: Vec<u16>,
-    #[serde(default)]
     pub learning: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Runtime {
     pub native: Option<Native>,
-    #[serde(default)]
     pub vision: bool,
 }
 
@@ -157,11 +147,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     let address = cfg["base_url"].as_str().unwrap_or("");
     let plugin = root.join("engine-plugins/lumen-continuity.mjs");
     private_dir(plugin.parent().ok_or(FAILED)?)?;
-    std::fs::write(
-        &plugin,
-        include_str!("../../server/plugins/lumen-continuity.mjs"),
-    )
-    .map_err(|_| FAILED)?;
+    std::fs::write(&plugin, lumen_engine::PLUGIN).map_err(|_| FAILED)?;
     let plugin_url = reqwest::Url::from_file_path(plugin).map_err(|_| FAILED)?;
     let mut out = json!({"permission":{"*":"deny"}, "plugin":[plugin_url.as_str()], "agent":{"lumen-tools":{"mode":"primary","description":"Lumen Server application decision worker","prompt":"You are Lumen Server's application assistant. Follow the supplied task protocol. Never fabricate results."}}});
     if !key.is_empty() && !provider.is_empty() {
@@ -250,9 +236,15 @@ pub(crate) struct Engine {
     child: Option<Child>,
     root: Option<tempfile::TempDir>,
     slot: Option<OwnedSemaphorePermit>,
-    url: String,
-    password: String,
-    client: reqwest::Client,
+    client: lumen_engine::Client,
+}
+
+/// The reply loop and the event stream use the shared client directly.
+impl std::ops::Deref for Engine {
+    type Target = lumen_engine::Client;
+    fn deref(&self) -> &lumen_engine::Client {
+        &self.client
+    }
 }
 
 impl Engine {
@@ -332,13 +324,8 @@ impl Engine {
             Some(program) => PathBuf::from(program),
             None => std::env::current_exe().map_err(|_| FAILED)?,
         };
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(2))
-            .build()
-            .map_err(|_| FAILED)?;
+        let client =
+            lumen_engine::Client::attached(&format!("http://127.0.0.1:{port}"), &password)?;
         drop(listener);
         let mut scope = json!({"network": true, "port": port});
         if let Some(native) = runtime.and_then(|r| r.native.as_ref()) {
@@ -381,69 +368,30 @@ impl Engine {
             child: Some(child),
             root: Some(root),
             slot: Some(slot),
-            url: format!("http://127.0.0.1:{port}"),
-            password,
             client,
         })
     }
 
-    pub(crate) fn connection(&self) -> (&str, &str) {
-        (&self.url, &self.password)
-    }
-
-    pub(crate) fn alive(&mut self) -> bool {
-        self.child
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
-    }
-
-    pub(crate) fn attached(url: &str, password: &str) -> Result<Self, ApiError> {
-        let parsed = reqwest::Url::parse(url).map_err(|_| FAILED)?;
-        if parsed.scheme() != "http"
-            || parsed.host_str() != Some("127.0.0.1")
-            || parsed.port().is_none()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-            || parsed.path() != "/"
-            || password.is_empty()
-            || password.len() > 256
-        {
-            return Err(FAILED);
-        }
-        Ok(Self {
-            child: None,
-            root: None,
-            slot: None,
-            url: url.trim_end_matches('/').into(),
-            password: password.into(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(2))
-                .build()
-                .map_err(|_| FAILED)?,
-        })
-    }
-
+    /// A local test engine another process serves; it is not stopped here.
     #[cfg(test)]
-    pub(crate) fn test_client(url: String) -> Self {
+    pub(crate) fn test_client(url: &str) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self {
             child: None,
             root: None,
             slot: None,
-            url,
-            password: "test-only".into(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()
-                .unwrap(),
+            client: lumen_engine::Client::attached(url, "test-only").expect("loopback engine"),
         }
+    }
+
+    /// A request of the shared client, refused as `ApiError` like every server call.
+    pub(crate) async fn request(
+        &self,
+        method: axum::http::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        Ok(self.client.request(method, path, body).await?)
     }
 
     pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {
@@ -465,15 +413,7 @@ impl Engine {
                     FAILED
                 });
             }
-            if self
-                .client
-                .get(format!("{}/global/health", self.url))
-                .basic_auth("opencode", Some(&self.password))
-                .timeout(Duration::from_secs(1))
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
+            if self.client.health(Duration::from_secs(1)).await {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -483,90 +423,10 @@ impl Engine {
         }
     }
 
-    pub(crate) async fn events(&self) -> Result<Option<reqwest::Response>, ApiError> {
-        let response = self
-            .client
-            .get(format!("{}/event", self.url))
-            .basic_auth("opencode", Some(&self.password))
-            .timeout(Duration::from_secs(190))
-            .send()
-            .await
-            .map_err(|_| FAILED)?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !response.status().is_success()
-            || !response
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.split(';').next() == Some("text/event-stream"))
-        {
-            return Err(FAILED);
-        }
-        Ok(Some(response))
-    }
-
-    pub(crate) async fn request(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, ApiError> {
-        let mut request = self
-            .client
-            .request(method.clone(), format!("{}{path}", self.url))
-            .basic_auth("opencode", Some(&self.password))
-            .timeout(Duration::from_secs(
-                if method == Method::POST && path.ends_with("/message") {
-                    190
-                } else {
-                    20
-                },
-            ));
-        if let Some(body) = body {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(serde_json::to_vec(&body).map_err(|_| FAILED)?);
-        }
-        let mut response = request.send().await.map_err(|_| FAILED)?;
-        if !response.status().is_success() {
-            return Err(FAILED);
-        }
-        let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? {
-            if data.len() + chunk.len() > 2 * 1024 * 1024 {
-                return Err(FAILED);
-            }
-            data.extend_from_slice(&chunk);
-        }
-        if data.is_empty() {
-            Ok(Value::Null)
-        } else {
-            serde_json::from_slice(&data).map_err(|_| FAILED)
-        }
-    }
-
     pub(crate) async fn close(mut self) {
         if let Some(mut child) = self.child.take() {
-            reap(&mut child).await;
+            lumen_engine::reap(&mut child, false).await;
         }
-    }
-}
-
-async fn reap(child: &mut Child) {
-    if let Some(id) = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process(id, rustix::process::Signal::TERM);
-    }
-    if !matches!(
-        tokio::time::timeout(Duration::from_secs(5), child.wait()).await,
-        Ok(Ok(_))
-    ) {
-        let _ = child.kill().await;
     }
 }
 
@@ -577,10 +437,262 @@ impl Drop for Engine {
             let slot = self.slot.take();
             // Keep the slot and private files until the process has actually exited.
             tokio::spawn(async move {
-                reap(&mut child).await;
+                lumen_engine::reap(&mut child, false).await;
                 drop(root);
                 drop(slot);
             });
         }
+    }
+}
+
+/// The private engine profile, its reaping and refusals, as the retired `engine-start` host checked
+/// them. A launcher script stands in for `isolate` and OpenCode: it records its environment and
+/// process ID in the profile and waits.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The tests need their own `LUMEN_*` environment, which a running test cannot set (`set_var` is
+    /// unsafe here): each test runs again as a child test process with it. `None` in the parent
+    /// once that child passed; the fixture folder in the child.
+    fn child(test: &str, launcher: &str) -> Option<PathBuf> {
+        if let Some(root) = std::env::var_os("LUMEN_TEST_ENGINE_ROOT") {
+            // As `main` does: the HTTP client needs the process's TLS provider.
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            return Some(root.into());
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let write = |name: &str, text: &str| {
+            let file = path.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let version = lumen_engine::VERSION;
+        write(
+            "sdk/package.json",
+            &json!({"dependencies":{"@opencode-ai/plugin":version}}).to_string(),
+        );
+        write(
+            "sdk/package-lock.json",
+            &json!({"packages":{"":{"dependencies":{"@opencode-ai/plugin":version}},"node_modules/@opencode-ai/plugin":{"version":version}}}).to_string(),
+        );
+        write(
+            "sdk/node_modules/@opencode-ai/plugin/package.json",
+            &json!({"version":version}).to_string(),
+        );
+        write("sdk/node_modules/@opencode-ai/plugin/dist/index.js", "");
+        write("opencode", "");
+        write("launcher", launcher);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            path.join("launcher"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env("LUMEN_TEST_ENGINE_ROOT", path)
+            .env("LUMEN_DATA", path.join("data"))
+            .env("LUMEN_ENGINE_SDK", path.join("sdk"))
+            .env(
+                "LUMEN_ENGINE_SKILLS",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../server/skills"),
+            )
+            .env("LUMEN_OPENCODE_BIN", path.join("opencode"))
+            .env("LUMEN_ENGINE_SANDBOX", path.join("launcher"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{test} failed in its child process");
+        None
+    }
+
+    const RECORDING: &str =
+        "#!/bin/sh\nenv > \"$HOME/environment.txt\"\necho $$ > \"$HOME/pid\"\nexec sleep 30\n";
+
+    fn profiles(root: &Path) -> Vec<PathBuf> {
+        let mut found = vec![];
+        let engines = root.join("data/engines");
+        for user in std::fs::read_dir(&engines).into_iter().flatten().flatten() {
+            for kind in ["runtime", "setup"] {
+                let folder = user.path().join("account").join(kind);
+                for profile in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                    found.push(profile.path());
+                }
+            }
+        }
+        found
+    }
+
+    fn gone(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+            stat.rsplit(") ")
+                .next()
+                .is_some_and(|rest| rest.starts_with('Z'))
+        })
+    }
+
+    /// The recorded environment and process ID of the only profile, once the launcher wrote them.
+    async fn recorded(root: &Path) -> (PathBuf, BTreeMap<String, String>, i32) {
+        let started = Instant::now();
+        loop {
+            if let [profile] = profiles(root).as_slice()
+                && let Ok(pid) = std::fs::read_to_string(profile.join("pid"))
+                && let Ok(text) = std::fs::read_to_string(profile.join("environment.txt"))
+            {
+                let environment = text
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                    .collect();
+                return (profile.clone(), environment, pid.trim().parse().unwrap());
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "no engine started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    use std::collections::BTreeMap;
+
+    fn configuration() -> Value {
+        json!({"provider":"fixture","model":"fixture/one","api_key":"private-engine-test"})
+    }
+
+    #[tokio::test]
+    async fn spawn_builds_the_exact_private_profile_and_reaps() {
+        let Some(root) = child(
+            "engine_process::tests::spawn_builds_the_exact_private_profile_and_reaps",
+            RECORDING,
+        ) else {
+            return;
+        };
+        for kind in ["normal", "native", "learning", "vision"] {
+            let native = matches!(kind, "native" | "learning").then(|| Native {
+                url: "http://127.0.0.1:39127/mcp".into(),
+                token: "private-tool-test".into(),
+                port: 39127,
+                remote_mcp: serde_json::Map::new(),
+                remote_ports: vec![],
+                learning: kind == "learning",
+            });
+            let runtime = Runtime {
+                native,
+                vision: kind == "vision",
+            };
+            let engine = Engine::spawn_runtime(uuid::Uuid::new_v4(), &configuration(), &runtime)
+                .unwrap_or_else(|e| panic!("{kind}: {}", e.1));
+            let (profile, environment, pid) = recorded(&root).await;
+            assert!(!environment.keys().any(|key| key.starts_with("LUMEN_")));
+            let cfg: Value = serde_json::from_str(&environment["OPENCODE_CONFIG_CONTENT"]).unwrap();
+            assert_eq!(cfg["model"], "fixture/one");
+            assert_eq!(
+                cfg["provider"]["fixture"]["options"]["apiKey"],
+                "private-engine-test"
+            );
+            assert_eq!(
+                std::fs::read_to_string(profile.join("engine-plugins/lumen-continuity.mjs"))
+                    .unwrap(),
+                lumen_engine::PLUGIN
+            );
+            match kind {
+                "native" | "learning" => {
+                    let names: Value =
+                        serde_json::from_str(include_str!("../../server/native_skills.json"))
+                            .unwrap();
+                    let key = if kind == "learning" {
+                        "learning"
+                    } else {
+                        "normal"
+                    };
+                    for name in names[key].as_array().unwrap() {
+                        let name = name.as_str().unwrap();
+                        assert_eq!(cfg["permission"]["skill"][name], "allow");
+                        assert!(
+                            profile
+                                .join("config/opencode/skills")
+                                .join(name)
+                                .join("SKILL.md")
+                                .is_file()
+                        );
+                    }
+                    assert_eq!(
+                        cfg["mcp"]["lumen"]["headers"]["Authorization"],
+                        "Bearer private-tool-test"
+                    );
+                }
+                "vision" => assert_eq!(
+                    cfg["provider"]["fixture"]["models"]["one"]["modalities"]["input"],
+                    json!(["text", "image"])
+                ),
+                _ => assert_eq!(cfg["permission"], json!({"*":"deny"})),
+            }
+            engine.close().await;
+            assert!(gone(pid), "{kind}: engine survived");
+            assert!(!profile.exists(), "{kind}: profile left behind");
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_an_engine_reaps_it_and_removes_its_profile() {
+        let Some(root) = child(
+            "engine_process::tests::dropping_an_engine_reaps_it_and_removes_its_profile",
+            RECORDING,
+        ) else {
+            return;
+        };
+        let engine = Engine::spawn(uuid::Uuid::new_v4(), &configuration())
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let (profile, _, pid) = recorded(&root).await;
+        drop(engine);
+        let started = Instant::now();
+        while !gone(pid) || profile.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(7),
+                "orphan engine or profile"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linked_account_folder_is_refused_before_anything_is_written() {
+        let Some(root) = child(
+            "engine_process::tests::a_linked_account_folder_is_refused_before_anything_is_written",
+            RECORDING,
+        ) else {
+            return;
+        };
+        let user = uuid::Uuid::new_v4();
+        let account = root.join("data/engines").join(user.to_string());
+        std::fs::create_dir_all(&account).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, account.join("account")).unwrap();
+        assert!(Engine::spawn(user, &configuration()).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_isolation_failure_is_reported_and_its_profile_removed() {
+        let Some(root) = child(
+            "engine_process::tests::an_isolation_failure_is_reported_and_its_profile_removed",
+            "#!/bin/sh\nexit 126\n",
+        ) else {
+            return;
+        };
+        let runtime = Runtime {
+            native: None,
+            vision: false,
+        };
+        let mut engine = Engine::spawn_runtime(uuid::Uuid::new_v4(), &configuration(), &runtime)
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let error = engine.ready().await.unwrap_err();
+        assert!(error.1.contains("Engine-Isolation"), "{}", error.1);
+        engine.close().await;
+        assert!(profiles(&root).is_empty());
     }
 }

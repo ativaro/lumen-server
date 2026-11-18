@@ -6,11 +6,11 @@ Seit 04.11.2026 sind anonyme OpenCode-Inferenzen und deren automatische Modellwa
 deaktiviert. Eingerichtete Zugänge, OpenCode mit eigenem Schlüssel und explizite
 freigegebene Anbieteradressen bleiben erhalten. Das ändert keine gespeicherten
 Verbindungsdaten. Engine-, Skill- und Plugin-Metadaten benötigen keine KI-Anbindung;
-`tests/test_engine_host.py` prüft den nativen Engine-Start mit einer synthetischen
-Engine und ist kein Inferenznachweis. Echte Modellläufe prüft die Release-Abnahme auf
+Die Rust-Tests in `rust/src/engine_process.rs` prüfen den Engine-Start mit einem
+synthetischen Starter und sind kein Inferenznachweis. Echte Modellläufe prüft die Release-Abnahme auf
 Staging mit dem synthetischen Simulator-Konto.
 
-`rust/src/engine_host.rs` startet OpenCode 1.18.34 kontogebunden unter
+`rust/src/engine_process.rs` startet OpenCode 1.18.34 kontogebunden unter
 `engines/<user>/account`, mit eigenem HOME, Konfiguration, Cache, temporären Dateien
 und Basic-Auth-Schlüssel. Die Prozesskennung enthält Konto und Konfigurationshash;
 Einrichtungsproben und native Läufe sind getrennt. Jeder `respond`-Aufruf erzeugt
@@ -72,8 +72,8 @@ startenden Prozess, danach wird er zum Zielprogramm. `server/sandbox.py` folgt d
 ausgeliefert und dient nur noch den Tests als Vergleich.
 
 Prüfwege: `pytest tests/test_rust_isolate.py tests/test_sandbox.py tests/test_native_pipes.py` führt reale
-Kernel-Negativtests in einem Kindprozess durch, dieselben Szenarien hinter beiden Startern; `tests/test_engine_host.py` startet den nativen Engine-Host mit
-eigenem Profil und prüft Aufräumen und Kindprozess-Ende. Kein echter
+Kernel-Negativtests in einem Kindprozess durch, dieselben Szenarien hinter beiden Startern; die Rust-Tests in
+`rust/src/engine_process.rs` starten die Engine mit eigenem Profil und prüfen Aufräumen und Prozessende. Kein echter
 Benutzerkontext, keine Provider-Anfrage. Live-Inferenz wird separat geprüft.
 
 Quelle: [Linux Landlock UAPI](https://docs.kernel.org/userspace-api/landlock.html).

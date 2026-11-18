@@ -33,6 +33,11 @@ pub(crate) fn carried(status: StatusCode, detail: &str, fallback: &'static str) 
     ApiError(status, kept)
 }
 
+impl From<lumen_engine::Error> for ApiError {
+    fn from(error: lumen_engine::Error) -> Self {
+        Self(error.0, error.1)
+    }
+}
 impl From<Error> for ApiError {
     fn from(value: Error) -> Self {
         let (status, detail) = value.response();
@@ -123,7 +128,10 @@ pub fn router(database: Database) -> Router {
             "/api/health",
             get(crate::access::auth_sessions::health).head(not_allowed),
         )
-        .route("/api/diagnostics", get(crate::diagnostics::app::report).head(not_allowed))
+        .route(
+            "/api/diagnostics",
+            get(crate::diagnostics::app::report).head(not_allowed),
+        )
         .route(
             "/api/auth/setup",
             axum::routing::post(crate::access::auth_sessions::setup),

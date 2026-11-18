@@ -619,6 +619,7 @@ async fn record(
 }
 
 impl<G: Guard> Observer for Session<'_, G> {
+    type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
         self.current(false)
             .await
@@ -966,6 +967,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
 /// The observer of one image analysis: only the caller's live guard matters.
 struct Vision<'a, G: Guard>(&'a G);
 impl<G: Guard> Observer for Vision<'_, G> {
+    type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
         self.0.check().await.map_err(|_| IMAGE_CHANGED)
     }

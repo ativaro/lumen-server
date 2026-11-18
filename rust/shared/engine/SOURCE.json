@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "source": {
+    "repository": "lumen-desktop",
+    "path": "native/engine",
+    "revision": "af038a0b76e3de98edd6692683221e2d462a4df6"
+  },
+  "files": {
+    "Cargo.toml": "22f7ba9a9b0b03146a7dd0e569ae07cd32bdb6841ed6db657bf87e5cddd8af43",
+    "README.md": "f5e38cbf777265b98f234f7c91bc879fde0b6031cddb3cfa1314628a8e6835e1",
+    "src/frames.rs": "f53b7e95fdae4938785e4a025b85c957fa91ac138003818645e755bde18a60a5",
+    "src/lib.rs": "d705556a24cb4140f16d3bda98a49c87d3f0274b8ba7aeed484b7a95289ec979",
+    "src/lumen-continuity.mjs": "ca1358f170f1e21b44da34115fd595d3e1dc71c65124fef69d774a89dd3895b1",
+    "src/python.rs": "1878094e6d14ded092ad67636a99c2b9dd9c2b6f472c3e71a17d590ac269b0ce",
+    "src/response.rs": "de29d1408d822352233176e84b284646a29e9351c04a8875f1f816a6184f0c38"
+  }
+}

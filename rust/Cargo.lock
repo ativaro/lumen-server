@@ -2170,6 +2170,7 @@ dependencies = [
  "jxl-oxide",
  "log",
  "lumen-code-agent",
+ "lumen-engine",
  "lumen-isolate",
  "lumen-sentence-encoder",
  "mail-parser",
@@ -2218,6 +2219,19 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tar",
+]
+
+[[package]]
+name = "lumen-engine"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "percent-encoding",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
