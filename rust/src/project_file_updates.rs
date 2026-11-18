@@ -154,7 +154,7 @@ async fn offers(
     decision: Option<Choice>,
     settled: bool,
 ) -> Result<Value, ApiError> {
-    let (task,grants)=authorize(tx,origin,project,turn,decision.is_some()).await?;
+    let (task, grants) = authorize(tx, origin, project, turn, decision.is_some()).await?;
     let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|a| a == area));
     let actor = tx.session.id;
     let conversation = task["conversation_id"]
