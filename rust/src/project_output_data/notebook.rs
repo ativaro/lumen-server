@@ -199,7 +199,7 @@ impl Scenario {
             })
             && self.terms.iter().all(|t| {
                 t.coefficient.abs() <= 1e12
-                    && count(t.factors.len(), 4)
+                    && t.factors.len() <= 4
                     && t.factors
                         .iter()
                         .all(|i| (1..=self.parameters.len()).contains(i))
@@ -249,6 +249,14 @@ mod tests {
         assert_eq!(b.calculate(&[30., 700.]).unwrap()["value"], 1450.0);
         assert_eq!(a.calculate(&[25., 950.]), b.calculate(&[25., 700.]));
         assert!(b.calculate(&[f64::NAN, 700.]).is_none());
+        let mut fixed = venue(700., 25.);
+        fixed.parameters.pop();
+        fixed.terms[1] = Term {
+            coefficient: 700.,
+            factors: vec![],
+        };
+        assert!(fixed.valid(1));
+        assert_eq!(fixed.calculate(&[25.]).unwrap()["value"], 1325.);
         let mut bad = venue(500., 25.);
         bad.terms[0].factors = vec![0];
         assert!(!bad.valid(1));

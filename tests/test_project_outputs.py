@@ -223,17 +223,33 @@ def test_debate_audio_uses_verified_dialogue(rust_server,media,monkeypatch):
     with wave.open(io.BytesIO(wav.content)) as stream: assert stream.getnframes()>0
 
 
-def test_explainer_rejects_unread_quote(rust_server,monkeypatch):
+@pytest.mark.parametrize('fmt,repair',[('explainer',True),('explainer',False),('scenario',True)])
+def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt,repair):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
-    owner,_,project,note=setup()
-    task=start(rust_server,owner,project,note,'explainer')
-    doc=output('explainer',note);doc['content']['details'][0]['quote']='This sentence is absent.'
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(doc)}])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    owner,_,project,note=setup();task=start(rust_server,owner,project,note,fmt)
+    good=output(fmt,note);bad=json.loads(json.dumps(good))
+    if fmt=='explainer':bad['content']['details'][0]['quote']='This sentence is absent.'
+    else:bad['content']['terms'][0]['factors']=[2]
+    calls=[]
+    def respond(run,context,*args):
+        calls.append(run)
+        if len(calls)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}})
+        if len(calls)==2:return json.dumps({'action':'answer','text':json.dumps(bad)})
+        assert not run.get('_native') and not run.get('_service_protocol')
+        assert 'Validation feedback:' in context
+        if fmt=='explainer':assert 'Measured value 37.' in context and 'excerpt' in context
+        return json.dumps(good if repair else bad)
+    monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
-    failed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
-    assert failed['state']=='failed' and 'Belegstelle' in failed['error']
-    assert not failed.get('artifact_id')
+    result=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
+    if repair:
+        assert result['state']=='completed',result.get('error')
+        opened=rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}",headers=auth(owner)).json()
+        assert opened['document']==good
+    else:
+        assert result['state']=='failed' and 'Belegstelle' in result['error']
+        assert not result.get('artifact_id')
+    assert len(calls)==(3 if repair else 4)
 
 
 def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_path):
