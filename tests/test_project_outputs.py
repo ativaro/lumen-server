@@ -176,6 +176,33 @@ def test_model_format_repair_is_bounded_and_has_no_tools(rust_server,monkeypatch
     with connection() as db:assert db.execute('SELECT count(*) AS n FROM project_outputs WHERE task_id=%s',(task['id'],)).fetchone()['n']==int(repair)
 
 
+@pytest.mark.parametrize('review',['supported','insufficient','revoked'])
+def test_empty_decision_rechecks_real_readings_once(rust_server,monkeypatch,review):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    owner,_,project,note=setup();task=start(rust_server,owner,project,note,'decision')
+    good=output('decision',note);empty={**good,'content':{'criteria':[],'options':[]}}
+    calls=[]
+    def respond(run,context,*args):
+        calls.append(run)
+        if len(calls)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}})
+        if len(calls)==2:
+            if review=='revoked':
+                with connection() as db:db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(note['id'],))
+            return json.dumps({'action':'answer','text':json.dumps(empty)})
+        assert not run.get('_native') and not run.get('_service_protocol')
+        assert 'Read source excerpts for this task' in context and 'Measured value 37.' in context
+        return json.dumps(good if review=='supported' else empty)
+    monkeypatch.setattr('native_worker.respond',respond)
+    execute(UUID(task['id']))
+    row=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
+    if review=='revoked':
+        assert len(calls)==2 and not row.get('artifact_id')
+    else:
+        assert len(calls)==3 and row['state']=='completed',row.get('error')
+        doc=rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}",headers=auth(owner)).json()['document']
+        assert doc==(good if review=='supported' else empty)
+
+
 @pytest.mark.parametrize('fmt,extension',[('audio','wav'),('video','mp4')])
 def test_real_local_media(rust_server,monkeypatch,fmt,extension):
     import os,subprocess,wave,io

@@ -68,6 +68,39 @@ async fn unmatched_quotes(
     .await
 }
 
+/// A correction has no tools of its own. Reuse only text actually read in this task,
+/// after rechecking its project membership, version and present AI permission.
+pub(crate) async fn repair_readings(
+    db: &Database,
+    actor: Uuid,
+    task: Uuid,
+    scope: &Value,
+) -> Result<Vec<Value>, crate::taskexec_engine::Failure> {
+    let project = serde_json::from_value(scope["project_id"].clone())
+        .map_err(|_| crate::taskexec_engine::Failure::Other)?;
+    let mut tx = db.mcp_actor(actor).await?;
+    let readings: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"
+        SELECT DISTINCT ON (s->>'kind',s->>'id')
+          jsonb_build_object('source',jsonb_build_object('kind',s->'kind','id',s->'id','revision',s->'revision'),
+                             'title',left(s->>'title',200),'text',left(c.result->>'text',1000))
+        FROM assistant_tool_calls c JOIN jsonb_array_elements($2::jsonb) s
+          ON c.result->'source' @> jsonb_build_object('kind',s->'kind','id',s->'id','revision',s->'revision')
+        WHERE c.task_id=$1 AND c.name='lumen_project_source_read' AND c.state='completed'
+          AND s->'eligible'='true'::jsonb AND s->'request_only' IS DISTINCT FROM 'true'::jsonb
+          AND c.result->>'content_status' IS DISTINCT FROM 'metadata_only' AND coalesce(c.result->>'text','')<>''
+        ORDER BY s->>'kind',s->>'id',c.created DESC,c.id DESC LIMIT 60"#)
+        .bind(task).bind(SqlJson(&scope["sources"])).fetch_all(tx.connection()).await?;
+    let refs = readings
+        .iter()
+        .map(|r| r.0["source"].clone())
+        .collect::<Vec<_>>();
+    check_references(&mut tx, project, &refs, true)
+        .await
+        .map_err(crate::taskexec_engine::shown)?;
+    tx.commit().await?;
+    Ok(readings.into_iter().take(12).map(|r| r.0).collect())
+}
+
 // The repair turn can correct model data only. The publisher independently rechecks all grants and receipts.
 pub(crate) async fn notebook_correction(
     db: &Database,
@@ -217,7 +250,16 @@ pub(crate) async fn evidence(
         .map(|c| c.reference())
         .filter(|r| r["kind"] != "web")
         .collect::<Vec<_>>();
-    let visible = crate::project_tool::source_versions(tx, project, &refs).await?;
+    check_references(tx, project, &refs, strict).await
+}
+
+async fn check_references(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    refs: &[Value],
+    strict: bool,
+) -> Result<(), ApiError> {
+    let visible = crate::project_tool::source_versions(tx, project, refs).await?;
     for r in refs {
         let kind = r["kind"].as_str().ok_or_else(invalid)?.to_owned();
         let id = r["id"]
