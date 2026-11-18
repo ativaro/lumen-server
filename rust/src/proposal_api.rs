@@ -1,6 +1,6 @@
 //! Human proposal controls share the exact native writer and CAS application path.
 use crate::{
-    access::{Database, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
     file_upload::Owner,
 };
@@ -21,6 +21,28 @@ async fn proposal(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiErr
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden."))?;
     Ok(row.0)
 }
+/// Browser and Mobile sessions need the tasks area. Of the desktop apps the Code app manages
+/// its tools' proposals and the Inbox app reads them, as the former owner allowed; every
+/// proposal is then checked against its task as before.
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = db.begin(headers, method, Scope::Profile).await?;
+    match &tx.session.device {
+        Device::Desktop { id, app }
+            if app == "code" || (app == "inbox" && method == Method::GET) =>
+        {
+            let (id, app) = (*id, app.clone());
+            crate::task_access::app_reader(&mut tx, id, &app, db.origin()).await?;
+        }
+        Device::Browser => {}
+        Device::Mobile(_) if tx.session.capabilities.iter().any(|c| c == "tasks") => {}
+        _ => return Err(crate::access::Error::Scope.into()),
+    }
+    Ok(tx)
+}
 fn identity(value: &Value) -> Result<Uuid, ApiError> {
     value
         .as_str()
@@ -33,10 +55,11 @@ pub(crate) async fn listing(
     Path(task): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::GET, Scope::Area("tasks"))
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
     crate::task_api::result(&mut tx, task, db.origin(), crate::task_read::Columns::Full).await?;
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "code") {
+        crate::task_access::tool_sources(&db, &mut tx, task).await?;
+    }
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('expired',expires<=clock_timestamp()) FROM proposals p WHERE task_id=$1 ORDER BY created,id")
         .bind(task).fetch_all(tx.connection()).await?;
     let mut result = Vec::new();
@@ -69,19 +92,11 @@ pub(crate) async fn create(
     Path(task): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) = crate::notes::input(
-        &db,
-        request,
-        128 * 1024,
-        Some(Scope::Area("tasks")),
-        "tasks",
-    )
-    .await?;
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 128 * 1024, Some(Scope::Profile), "tasks").await?;
     let body: crate::memory_proposals::Proposal =
         serde_json::from_value(value).map_err(|_| invalid())?;
-    let mut tx = db
-        .begin(&headers, &Method::POST, Scope::Area("tasks"))
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let result = create_in(&db, &mut tx, task, body).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -110,9 +125,7 @@ pub(crate) async fn approve(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::POST, Scope::Area("tasks"))
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let visible = proposal(&mut tx, id).await?;
     let result = crate::proposal_decision::apply(
         &db,
@@ -132,9 +145,7 @@ pub(crate) async fn revoke(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::DELETE, Scope::Area("tasks"))
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let visible = proposal(&mut tx, id).await?;
     let task = identity(&visible["task_id"])?;
     crate::proposal_decision::authorize(&db, &mut tx, task, &visible, true, false).await?;
@@ -160,9 +171,7 @@ pub(crate) async fn undo(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::POST, Scope::Area("tasks"))
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
     let visible = proposal(&mut tx, id).await?;
     let task = identity(&visible["task_id"])?;
     crate::proposal_decision::authorize(&db, &mut tx, task, &visible, true, true).await?;
