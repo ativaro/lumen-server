@@ -654,14 +654,17 @@ pub(crate) async fn step(
         }
         let run = crate::code_flow::advance(&db, &mut tx, run, &proof, revision, action, prepared)
             .await?;
-        // Typed results are shown only against the caller's current and original permissions;
-        // the clock has no viewer and must not read the provider again inside its locks.
-        let run = if run["value"]["plan"]["version"] == 3 && matches!(caller, Caller::Http(..)) {
-            crate::code_flow::public(&db, &mut tx, run).await?
-        } else {
-            run
-        };
         tx.commit().await?;
+        // Typed results are shown only against the caller's current and original permissions;
+        // the clock has no viewer. That check reads the provider again, which records the
+        // message on its own connection: it runs after the step's locks (a mail effect holds
+        // its message row) are committed, never inside them.
+        if run["value"]["plan"]["version"] == 3 && matches!(caller, Caller::Http(..)) {
+            let mut tx = caller.begin(&db).await?;
+            let run = crate::code_flow::public(&db, &mut tx, run).await?;
+            tx.commit().await?;
+            return Ok(run);
+        }
         Ok(run)
     }
 }
