@@ -94,7 +94,7 @@ pub(crate) fn markdown(out: &Output) -> String {
                 section(s);
             }
         }
-        Output::Audio(v) => {
+        Output::Debate(v) | Output::DebateAudio(v) | Output::Audio(v) => {
             for s in &v.content.sections {
                 section(s);
             }
@@ -102,6 +102,22 @@ pub(crate) fn markdown(out: &Output) -> String {
         Output::Infographic(v) => {
             for s in &v.content.blocks {
                 section(s);
+            }
+        }
+        Output::Explainer(v) => {
+            for n in &v.content.diagram.nodes {
+                text.push_str(&format!(
+                    "\n## {}\n\n{} {}\n",
+                    n.title,
+                    n.text,
+                    refs(&n.sources)
+                ));
+                if let Some(d) = v.content.details.iter().find(|d| d.node == n.id) {
+                    text.push_str(&format!(
+                        "\n{}\n\n{}\n\n{} [{}]\n",
+                        d.term, d.example, d.quote, d.source
+                    ));
+                }
             }
         }
         Output::Mindmap(v) => {
@@ -167,6 +183,66 @@ pub(crate) fn markdown(out: &Output) -> String {
         Output::Slides(v) => {
             for s in &v.content.slides {
                 slide_text(&mut text, s);
+            }
+        }
+        Output::Living(v) | Output::Gaps(v) | Output::ActionPlan(v) => {
+            for f in &v.content.findings {
+                text.push_str(&format!(
+                    "\n## {}\n\n{} {}\n\n{}\n",
+                    f.title,
+                    f.evidence,
+                    refs(&f.sources),
+                    f.next
+                ));
+            }
+        }
+        Output::Decision(v) => {
+            for opt in &v.content.options {
+                text.push_str(&format!(
+                    "\n## {} {}\n\n{}\n\n{}\n",
+                    opt.title,
+                    refs(&opt.sources),
+                    opt.benefit,
+                    opt.drawback
+                ));
+                for ((c, reason), score) in
+                    v.content.criteria.iter().zip(&opt.reasons).zip(&opt.scores)
+                {
+                    text.push_str(&format!(
+                        "\n- {} ({}): {} · {}\n",
+                        c.title,
+                        c.weight,
+                        score.map_or_else(|| "offen".into(), |s| s.to_string()),
+                        reason
+                    ));
+                }
+            }
+        }
+        Output::Scenario(v) => {
+            text.push_str(&v.content.explanation);
+            for p in &v.content.parameters {
+                text.push_str(&format!(
+                    "\n- {}: {} {} ({}–{}). {} {}\n",
+                    p.title,
+                    p.base,
+                    p.unit,
+                    p.min,
+                    p.max,
+                    p.assumption,
+                    refs(&p.sources)
+                ));
+            }
+            let base = v
+                .content
+                .parameters
+                .iter()
+                .map(|p| p.base)
+                .collect::<Vec<_>>();
+            if let Some(result) = v.content.calculate(&base) {
+                text.push_str(&format!(
+                    "\nErgebnis: {} {}\n",
+                    result["value"], v.content.unit
+                ));
             }
         }
         Output::Video(v) => {

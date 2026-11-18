@@ -336,13 +336,18 @@ impl Body {
                 .map_err(hidden)?;
         }
         // A run with tools reads memories and referenced sources itself, at their current state.
-        let project = if assistant {
+        let mut project = if assistant {
             crate::project_chat::lookup(&mut tx, self.id)
                 .await
                 .map_err(hidden)?
         } else {
             None
         };
+        if let Some(scope) = project.as_mut() {
+            crate::project_outputs::living_baseline(&mut tx, self.db.origin(), scope)
+                .await
+                .map_err(hidden)?;
+        }
         let tooled = connected || project.is_some();
         if assistant && !tooled && self.watch().is_none() {
             let recalled = crate::memory_sources::recall(&mut tx, &task)

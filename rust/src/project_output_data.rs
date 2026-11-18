@@ -1,5 +1,7 @@
 //! Source-bound documents consumed by the real renderers; model JSON is never executable UI.
+pub(crate) mod notebook;
 use crate::project_output::Format;
+use notebook::{Decision, Findings, Scenario};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -150,6 +152,14 @@ pub(crate) enum Output {
     Infographic(Payload<Infographic>),
     Audio(Payload<Audio>),
     Video(Payload<Video>),
+    Living(Payload<Findings>),
+    Decision(Payload<Decision>),
+    Scenario(Payload<Scenario>),
+    Gaps(Payload<Findings>),
+    Explainer(Payload<notebook::Explanation>),
+    Debate(Payload<Audio>),
+    DebateAudio(Payload<Audio>),
+    ActionPlan(Payload<Findings>),
 }
 
 const INVALID: &str =
@@ -200,6 +210,14 @@ impl Output {
             Self::Infographic(_) => Format::Infographic,
             Self::Audio(_) => Format::Audio,
             Self::Video(_) => Format::Video,
+            Self::Living(_) => Format::Living,
+            Self::Decision(_) => Format::Decision,
+            Self::Scenario(_) => Format::Scenario,
+            Self::Gaps(_) => Format::Gaps,
+            Self::Explainer(_) => Format::Explainer,
+            Self::Debate(_) => Format::Debate,
+            Self::DebateAudio(_) => Format::DebateAudio,
+            Self::ActionPlan(_) => Format::ActionPlan,
         }
     }
     pub(crate) fn header(&self) -> (&str, &str, &[Citation]) {
@@ -218,6 +236,11 @@ impl Output {
             Self::Infographic(v) => header!(v),
             Self::Audio(v) => header!(v),
             Self::Video(v) => header!(v),
+            Self::Living(v) | Self::Gaps(v) | Self::ActionPlan(v) => header!(v),
+            Self::Decision(v) => header!(v),
+            Self::Scenario(v) => header!(v),
+            Self::Explainer(v) => header!(v),
+            Self::Debate(v) | Self::DebateAudio(v) => header!(v),
         }
     }
     pub(crate) fn parse(
@@ -296,6 +319,10 @@ impl Output {
                             && refs(&r.sources, total)
                     })
             }
+            Self::Living(v) | Self::Gaps(v) | Self::ActionPlan(v) => v.content.valid(format, total),
+            Self::Decision(v) => v.content.valid(total),
+            Self::Scenario(v) => v.content.valid(total),
+            Self::Explainer(v) => v.content.valid(total),
             Self::Mindmap(v) => valid_map(&v.content, total),
             Self::Flashcards(v) => {
                 count(v.content.cards.len(), 60)
@@ -317,8 +344,17 @@ impl Output {
             }
             Self::Slides(v) => slides(&v.content.slides, 24, total),
             Self::Infographic(v) => sections(&v.content.blocks, 12, total),
-            Self::Audio(v) => {
-                crate::media_catalog::language(&v.content.language)
+            Self::Debate(v) | Self::DebateAudio(v) | Self::Audio(v) => {
+                let parts = &v.content.sections;
+                let dialogue = format == Format::Audio
+                    || (parts.len() >= 2
+                        && parts[0].heading != parts[1].heading
+                        && parts
+                            .iter()
+                            .enumerate()
+                            .all(|(i, p)| p.heading == parts[i % 2].heading));
+                dialogue
+                    && crate::media_catalog::language(&v.content.language)
                     && sections(&v.content.sections, 16, total)
                     && v.content
                         .sections

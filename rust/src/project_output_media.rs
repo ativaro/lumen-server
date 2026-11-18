@@ -14,7 +14,7 @@ pub(crate) async fn render(
     guard: &impl Guard,
 ) -> Result<Artifact, Failure> {
     match document {
-        Output::Audio(audio) => {
+        Output::DebateAudio(audio) | Output::Audio(audio) => {
             let mut speech = task.clone();
             speech["prompt"] = Value::String(
                 audio

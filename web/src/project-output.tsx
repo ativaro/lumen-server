@@ -2,6 +2,7 @@ import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {ChevronLeft,ChevronRight,Download,Maximize2,RotateCcw,ZoomIn,ZoomOut} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
+import {Calculator, Findings, ReadDialogue, type NotebookContent, type OutputActions} from './project-notebook-tools';
 import {Answer} from './answer';
 import './project-output.css';
 
@@ -11,44 +12,51 @@ type Section=Sources&{heading:string;text:string};
 type Slide=Sources&{title:string;bullets:string[];narration:string};
 type Node=Sources&{id:string;parent:string|null;title:string;text:string};
 type Question=Sources&{question:string;options:string[]};
-type Content={sections?:Section[];blocks?:Section[];nodes?:Node[];slides?:Slide[];scenes?:Slide[];cards?:(Sources&{question:string;answer:string})[];questions?:Question[];columns?:string[];rows?:(Sources&{cells:string[]})[]};
+type Detail={node:string;term:string;example:string;source:number;quote:string};
+type Content=NotebookContent&{language?:string;diagram?:{nodes:Node[]};details?:Detail[];sections?:Section[];blocks?:Section[];nodes?:Node[];slides?:Slide[];scenes?:Slide[];cards?:(Sources&{question:string;answer:string})[];questions?:Question[];columns?:string[];rows?:(Sources&{cells:string[]})[]};
 type Document={format:string;title:string;summary:string;citations:Citation[];content:Content};
 type Layout={width:number;height:number;nodes:(Sources&{id:string;parent:string|null;x:number;y:number;width:number;height:number;lines:string[];hidden:number})[]};
-type Result={document:Document;layout:Layout|null;artifact_id:string;content_url:string};
-type Reference={kind:'file'|'note'|'conversation';id:string;revision:number};
+type Result={settings?:number[][];editions?:string[];adopted?:(string|null)[];previous_output?:string;calculation?:{value?:number;scores?:(number|null)[]};document:Document;layout:Layout|null;artifact_id:string;content_url:string};
+type Reference={quote?:string;kind:'file'|'note'|'conversation';id:string;revision:number};
 
-export function ProjectOutput({project,turn,previewSource}:{project:string;turn:string;previewSource:(s:Reference)=>void}){
+export function ProjectOutput({project,turn,previewSource,actions}:{actions?:OutputActions;project:string;turn:string;previewSource:(s:Reference)=>void}){
  const [result,setResult]=useState<Result|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0),[collapsed,setCollapsed]=useState<string[]>([]);
  const path=`/project-collections/${project}/outputs/${turn}`;
  useEffect(()=>{const c=new AbortController();setError('');void api<Result>(path+(collapsed.length?'?collapsed='+encodeURIComponent(collapsed.join(',')):''),undefined,undefined,c.signal).then(r=>{if(!c.signal.aborted)setResult(r);}).catch(e=>{if(!c.signal.aborted){setResult(null);setError(e.message);}});return()=>c.abort();},[path,collapsed,retry]);
  if(error)return <div role="alert"><p>{error}</p><button onClick={()=>setRetry(r=>r+1)}>{tr('Erneut laden')}</button></div>;
  if(!result)return <div className="lpo-loading" role="status" aria-label={tr('Ausarbeitung wird geladen')}><span/><span/><span/></div>;
  const {document:d}=result;
- function sources(indices:number[]){return <span className="lpo-citations">{indices.map(i=>{const c=d.citations[i-1];return c&&<button key={i} title={c.title} aria-label={`${tr('Quelle')} ${i}: ${c.title}`} onClick={()=>{if(c.kind==='web')window.open(c.url,'_blank','noopener,noreferrer');else previewSource(c);}}>[{i}]</button>;})}</span>;}
+ function sources(indices:number[],quote?:string){return <span className="lpo-citations">{indices.map(i=>{const c=d.citations[i-1];return c&&<button key={i} title={c.title} aria-label={`${tr('Quelle')} ${i}: ${c.title}`} onClick={()=>{if(c.kind==='web')window.open(c.url,'_blank','noopener,noreferrer');else previewSource({...c,quote});}}>[{i}]</button>;})}</span>;}
  const props={sources};
  return <article className="lpo-output" aria-label={tr('Ausarbeitung')}>
-  <header><div><p className="eyebrow">{tr('Ausarbeitung')}</p><h2>{d.title}</h2></div><a className="lpo-download" href={result.content_url} download><Download size={17}/>{tr('Herunterladen')}</a></header>
+  <header><div><p className="eyebrow">{tr('Ausarbeitung')} · <a href={'/?app=projects&project='+project+'&output='+turn}>{tr('Direktlink')}</a></p><h2>{d.title}</h2></div><a className="lpo-download" href={result.content_url} download><Download size={17}/>{tr('Herunterladen')}</a></header>
   <p className="lpo-summary">{d.summary}</p>
-  {d.format==='mindmap'&&result.layout&&<Mindmap key={turn} nodes={d.content.nodes!} layout={result.layout} collapsed={collapsed} toggle={id=>setCollapsed(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])} {...props}/>}
+  {['debate','debate_audio'].includes(d.format)&&<p className="muted">{tr('Zwei KI-Perspektiven auf die ausgewählten Quellen')}</p>}
+  {d.format==='debate'&&<ReadDialogue sections={d.content.sections!} language={d.content.language??'de'}/>}
+  {d.format==='living'&&<nav className="lpo-controls" aria-label={tr('Fassungen')}>{!!result.editions?.length&&<label>{tr('Fassung')} <select value={turn} onChange={e=>location.assign('/?app=projects&project='+project+'&output='+e.target.value)}>{result.editions.map((id,i)=><option value={id} key={id}>{i+1}</option>)}</select></label>}{result.previous_output&&<a href={'/?app=projects&project='+project+'&output='+result.previous_output}>{tr('Vorherige Fassung öffnen')}</a>}{actions?.editable&&<button onClick={actions.regenerate}>{tr('Neue Fassung mit aktueller Auswahl')}</button>}</nav>}
+  {d.content.findings&&<Findings key={turn} adopted={result.adopted} items={d.content.findings} format={d.format} path={path} sources={sources} actions={actions}/>}
+  {['scenario','decision'].includes(d.format)&&<Calculator key={turn} content={d.content} path={path} sources={sources} initial={result.calculation} saved={result.settings} editable={!!actions?.editable}/>}
+  {['explainer','mindmap'].includes(d.format)&&result.layout&&<Mindmap followup={d.format==='explainer'&&actions?.editable?actions.followup:undefined} key={turn} details={d.content.details} nodes={d.content.diagram?.nodes??d.content.nodes!} layout={result.layout} collapsed={collapsed} toggle={id=>setCollapsed(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])} {...props}/>}
   {d.format==='flashcards'&&<Cards key={turn} cards={d.content.cards!} {...props}/>}
   {d.format==='quiz'&&<Quiz key={turn} path={path} questions={d.content.questions!} {...props}/>}
   {d.format==='slides'&&<Slides key={turn} slides={d.content.slides!} {...props}/>}
   {d.format==='infographic'&&<img className="lpo-infographic" src={result.content_url+'?preview=true'} alt={d.title} onError={()=>setError(tr('Die Grafik konnte nicht geladen werden.'))}/>}
-  {(d.format==='audio'||d.format==='video')&&<div className="lpo-media">
-   {d.format==='audio'?<audio controls preload="metadata" src={result.content_url+'?preview=true'} onError={()=>setError(tr('Audio konnte nicht geladen werden. Bitte erneut laden.'))}/>:<video controls playsInline preload="metadata" src={result.content_url+'?preview=true'} onError={()=>setError(tr('Video konnte nicht geladen werden. Bitte erneut laden.'))}/>}
+  {(['audio','debate_audio','video'].includes(d.format))&&<div className="lpo-media">
+   {d.format!=='video'?<audio controls preload="metadata" src={result.content_url+'?preview=true'} onError={()=>setError(tr('Audio konnte nicht geladen werden. Bitte erneut laden.'))}/>:<video controls playsInline preload="metadata" src={result.content_url+'?preview=true'} onError={()=>setError(tr('Video konnte nicht geladen werden. Bitte erneut laden.'))}/>}
    <details><summary>{tr('Transkript und Quellen')}</summary>{d.content.sections?.map((s,i)=><section key={i}><h3>{s.heading}</h3><p>{s.text}</p>{sources(s.sources)}</section>)}{d.content.scenes?.map((s,i)=><section key={i}><h3>{s.title}</h3><p>{s.narration}</p>{sources(s.sources)}</section>)}</details>
   </div>}
   {(d.content.columns&&d.content.rows)&&<div className="lpo-table" tabIndex={0} aria-label={tr('Ergebnistabelle')}><table><thead><tr>{d.content.columns.map((c,i)=><th key={i}>{c}</th>)}<th>{tr('Quellen')}</th></tr></thead><tbody>{d.content.rows.map((r,i)=><tr key={i}>{r.cells.map((c,j)=><td key={j}>{c}</td>)}<td>{sources(r.sources)}</td></tr>)}</tbody></table></div>}
-  {!['audio','video'].includes(d.format)&&d.content.sections?.map((s,i)=><section key={i}><h3>{s.heading}</h3><Answer text={s.text}/>{sources(s.sources)}</section>)}
+  {!['audio','debate_audio','video'].includes(d.format)&&d.content.sections?.map((s,i)=><section key={i}><h3>{s.heading}</h3><Answer text={s.text}/>{sources(s.sources)}</section>)}
   {d.format==='infographic'&&<details><summary>{tr('Textansicht')}</summary>{d.content.blocks?.map((s,i)=><section key={i}><h3>{s.heading}</h3><p>{s.text}</p>{sources(s.sources)}</section>)}</details>}
   <details className="lpo-source-list"><summary>{d.citations.length} {tr('Quellen')}</summary><ol>{d.citations.map((c,i)=><li key={i}>{sources([i+1])} {c.title}{c.kind!=='web'&&<small> · {tr('Version')} {c.revision}</small>}</li>)}</ol></details>
  </article>;
 }
-type SourceButtons={sources:(indices:number[])=>ReactNode};
-function Mindmap({nodes,layout,collapsed,toggle,sources}:{nodes:Node[];layout:Layout;collapsed:string[];toggle:(id:string)=>void}&SourceButtons){
+type SourceButtons={sources:(indices:number[],quote?:string)=>ReactNode};
+function Mindmap({nodes,layout,collapsed,toggle,sources,followup,details}:{details?:Detail[];followup?:(text:string)=>void;nodes:Node[];layout:Layout;collapsed:string[];toggle:(id:string)=>void}&SourceButtons){
  const [selected,setSelected]=useState(nodes.find(n=>!n.parent)!.id),[zoom,setZoom]=useState(1);const viewport=useRef<HTMLDivElement>(null),drag=useRef<{x:number;y:number;left:number;top:number}|null>(null);
  useEffect(()=>{const v=viewport.current,n=layout.nodes.find(n=>n.id===selected)||layout.nodes[0];if(v&&n){v.scrollTop=n.y*zoom-v.clientHeight/2+n.height*zoom/2;}},[layout]);
  const node=nodes.find(n=>n.id===selected)!;
+ const detail=details?.find(d=>d.node===selected);
  return <section className="lpo-mindmap" aria-label={tr('Mindmap')}>
   <div className="lpo-controls"><button aria-label={tr('Verkleinern')} disabled={zoom<=.25} onClick={()=>setZoom(z=>Math.max(.25,z-.25))}><ZoomOut size={17}/></button><span>{Math.round(zoom*100)}%</span><button aria-label={tr('Vergrößern')} disabled={zoom>=2} onClick={()=>setZoom(z=>Math.min(2,z+.25))}><ZoomIn size={17}/></button><button onClick={()=>{setZoom(1);const v=viewport.current;if(v){v.scrollLeft=0;v.scrollTop=(layout.nodes[0].y-180);}}}><RotateCcw size={16}/>{tr('Zentrum')}</button><span className="muted">{tr('Zweig wählen · Ziehen zum Bewegen')}</span></div>
   <div className="lpo-map-viewport" ref={viewport} tabIndex={0} aria-label={tr('Grafische Mindmap verschieben')} onPointerDown={e=>{if(e.button!==0||(e.target as Element).closest('[role="button"]'))return;drag.current={x:e.clientX,y:e.clientY,left:e.currentTarget.scrollLeft,top:e.currentTarget.scrollTop};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={e=>{if(drag.current){e.currentTarget.scrollLeft=drag.current.left+drag.current.x-e.clientX;e.currentTarget.scrollTop=drag.current.top+drag.current.y-e.clientY;}}} onPointerUp={()=>{drag.current=null;}} onPointerCancel={()=>{drag.current=null;}}>
@@ -57,7 +65,7 @@ function Mindmap({nodes,layout,collapsed,toggle,sources}:{nodes:Node[];layout:La
     {layout.nodes.map(n=><g key={n.id} role="button" tabIndex={0} aria-label={nodes.find(x=>x.id===n.id)!.title} aria-pressed={selected===n.id} className={'lpo-map-node'+(selected===n.id?' selected':'')} onClick={()=>setSelected(n.id)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setSelected(n.id);}}}><rect x={n.x} y={n.y} width={n.width} height={n.height} rx={12}/>{n.lines.map((line,i)=><text key={i} x={n.x+16} y={n.y+30+i*22}>{line}</text>)}<text className="lpo-map-meta" x={n.x+16} y={n.y+n.height-12}>{n.sources.map(i=>`[${i}]`).join(' ')}{n.hidden>0?` · +${n.hidden}`:''}</text></g>)}
    </svg>
   </div>
-  <div className="lpo-node-detail" aria-live="polite"><h3>{node.title}</h3><p>{node.text}</p>{sources(node.sources)}{nodes.some(n=>n.parent===node.id)&&<button onClick={()=>toggle(node.id)} aria-expanded={!collapsed.includes(node.id)}>{tr(collapsed.includes(node.id)?'Zweig aufklappen':'Zweig zuklappen')}</button>}</div>
+  <div className="lpo-node-detail" aria-live="polite"><h3>{node.title}</h3><p>{node.text}</p>{detail&&<><h4>{tr("Begriff")}</h4><p>{detail.term}</p><h4>{tr("Beispiel")}</h4><p>{detail.example}</p>{detail.quote&&<blockquote>{detail.quote} {sources([detail.source],detail.quote)}</blockquote>}</>}{sources(node.sources)}{followup&&<button onClick={()=>followup(tr("Erkläre mir diesen Zusammenhang genauer.")+" "+node.title)}>{tr("Zu diesem Zusammenhang fragen")}</button>}{nodes.some(n=>n.parent===node.id)&&<button onClick={()=>toggle(node.id)} aria-expanded={!collapsed.includes(node.id)}>{tr(collapsed.includes(node.id)?'Zweig aufklappen':'Zweig zuklappen')}</button>}</div>
   <details><summary>{tr('Alle Themen als Liste')}</summary>{nodes.map(n=><section key={n.id}><h4>{n.title}</h4><p>{n.text}</p>{sources(n.sources)}</section>)}</details>
  </section>;
 }

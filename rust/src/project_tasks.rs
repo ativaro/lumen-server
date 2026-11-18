@@ -256,7 +256,7 @@ pub(crate) async fn values(
         .is_none_or(|v| v.iter().any(|s| s == "tasks"))
     {
         let texts = ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
-        sqlx::query_as("SELECT DISTINCT ON(e.payload->>'item_id') (e.payload->>'item_id')::uuid,jsonb_build_object('id',t.id,'available',t.id IS NOT NULL) FROM events e LEFT JOIN tasks t ON t.id=(e.payload->>'source_task')::uuid AND t.context_revision=(e.payload->>'source_revision')::int AND t.state='completed' AND NOT t.dismissed WHERE e.project_id=$1 AND e.kind='project.suggestion-task' AND e.payload->>'item_id'=ANY($2) ORDER BY e.payload->>'item_id',e.id DESC")
+        sqlx::query_as("SELECT DISTINCT ON(e.payload->>'item_id') (e.payload->>'item_id')::uuid,jsonb_build_object('id',t.id,'available',t.id IS NOT NULL) || jsonb_strip_nulls(jsonb_build_object('finding',e.payload->'finding','proposal_kind',e.payload->'proposal_kind')) FROM events e LEFT JOIN tasks t ON t.id=(e.payload->>'source_task')::uuid AND t.context_revision=(e.payload->>'source_revision')::int AND t.state='completed' AND NOT t.dismissed WHERE e.project_id=$1 AND e.kind='project.suggestion-task' AND e.payload->>'item_id'=ANY($2) ORDER BY e.payload->>'item_id',e.id DESC")
             .bind(project).bind(texts).fetch_all(tx.connection()).await?.into_iter().collect()
     } else {
         HashMap::new()

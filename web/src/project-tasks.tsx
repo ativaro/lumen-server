@@ -8,7 +8,7 @@ import './project-tasks.css';
 
 type Action={id:string;title:string;kind:'tool'|'automation';revision:number;description?:string;available?:boolean};
 export type ProjectTask={id:string;project_id:string;title:string;notes:string;done:boolean;due:string|null;archived:boolean;revision:number;
-  origin?:{id:string|null;available:boolean};code_entry_id:string|null;code_revision:number|null;action:(Partial<Action>&{available:boolean})|null;reminder_revision?:number;
+  origin?:{id:string|null;available:boolean;finding?:number;proposal_kind?:string};code_entry_id:string|null;code_revision:number|null;action:(Partial<Action>&{available:boolean})|null;reminder_revision?:number;
   reminder:{due:string;phone:boolean;revision?:number}|null;last_action:{kind:'flow'|'task';id:string;entry_id:string}|null};
 type Run={kind:'flow'|'task';run:{id:string;state:string;revision:number;result?:string;error?:string;cursor?:number;
   value?:{redacted?:boolean;text:string;plan:{version:number;nodes:{id:string;title:string}[]};steps:{state:string;output:string;error:string}[]}}};
@@ -149,9 +149,9 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
         <button className="lpt-trash-switch" disabled={busy} onClick={askTrash}>{trash?<ArrowLeft size={16}/>:<Trash2 size={16}/>} {tr(trash?'Zur Aufgabenliste':'Papierkorb')}</button>
       </section>
       {draft&&<aside className="lpt-detail" aria-label={tr('Aufgabe bearbeiten')}>
-        <header><span>{tr(trash?'Im Papierkorb':'Aufgabe')}</span><button className="lpt-back" disabled={busy} onClick={()=>select(null)}><ArrowLeft size={16}/>{tr('Zur Liste')}</button><button className="lpt-close" aria-label={tr('Aufgabendetails schließen')} disabled={busy} onClick={()=>select(null)}><X size={17}/></button></header>
+        <header><span>{tr(trash?'Im Papierkorb':draft.origin?.proposal_kind==='milestone'?'Meilenstein':draft.origin?.proposal_kind==='reminder'?'Erinnerung':'Aufgabe')}</span><button className="lpt-back" disabled={busy} onClick={()=>select(null)}><ArrowLeft size={16}/>{tr('Zur Liste')}</button><button className="lpt-close" aria-label={tr('Aufgabendetails schließen')} disabled={busy} onClick={()=>select(null)}><X size={17}/></button></header>
         <label className="lpt-title"><span className="sr-only">{tr('Titel')}</span><textarea rows={2} maxLength={160} value={draft.title} disabled={!editable||busy} onChange={e=>patch({title:e.target.value})}/></label>
-        {draft.origin&&<p className="muted">{draft.origin.available?<a href={"?app=conversations&task="+draft.origin.id}>{tr("Ursprünglichen Hinweis öffnen")}</a>:tr("Ursprünglicher Hinweis ist nicht mehr freigegeben.")}</p>}
+        {draft.origin&&<p className="muted">{draft.origin.available?<a href={draft.origin.finding?'/?app=projects&project='+project.id+'&output='+draft.origin.id+'#finding-'+draft.origin.finding:'?app=conversations&task='+draft.origin.id}>{tr(draft.origin.finding?'Ursprüngliche Erkenntnis öffnen':'Ursprünglichen Hinweis öffnen')}</a>:tr("Ursprünglicher Hinweis ist nicht mehr freigegeben.")}</p>}
         <label className="lpt-status"><input type="checkbox" checked={draft.done} disabled={!editable||busy} onChange={()=>void action(()=>toggle(draft))}/>{tr(draft.done?'Erledigt':'Als erledigt markieren')}</label>
         <label>{tr('Notiz')}<textarea rows={3} value={draft.notes} disabled={!editable||busy} maxLength={12000} onChange={e=>patch({notes:e.target.value})} placeholder={tr('Was ist zu tun?')}/></label>
         <div className="lpt-fields"><label>{tr('Fällig am · optional')}<input type="date" value={draft.due??''} disabled={!editable||busy} onChange={e=>patch({due:e.target.value||null})}/></label>

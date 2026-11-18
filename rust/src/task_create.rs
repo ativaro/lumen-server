@@ -528,7 +528,7 @@ async fn submit_to(
         .bind(intent.photo_import_id)
         .execute(tx.connection()).await?;
     if let Some(project) = &project {
-        crate::project_chat::inherit(tx, id, project, &intent.attachments, origin).await?;
+        crate::project_chat::inherit(tx, id, project, &intent.attachments, origin, false).await?;
     }
     task_read::audio_sources(tx, id).await?;
     if intent.target == "server" {

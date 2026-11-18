@@ -12,7 +12,7 @@ import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
 export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task" | "folder" | "url";
-type Resource = { id: string; title: string; url?: string; kind?: string; task_kind?: string; format?:string; archived?: boolean; state?: string; done?: boolean; revision?: number };
+type Resource = { output?:Pick<Resource,"id"|"title"|"kind"|"format"|"state">;id: string; title: string; url?: string; kind?: string; task_kind?: string; format?:string; archived?: boolean; state?: string; done?: boolean; revision?: number };
 export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
 type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
 type Page<T> = { items: T[]; next_offset: number | null };
@@ -51,6 +51,15 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
   useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || outputFocus.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, outputFocus, membersDirty, picking, kind, webLink, onDirty]);
   useEffect(() => { setQuestion(""); setOutputFocus(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected,initialTask]);
+  useEffect(()=>{
+    const params=new URLSearchParams(location.search),output=params.get('output');
+    if(!selected || selected!==params.get('project') || !output)return;
+    const request=new AbortController();
+    void api<Task>('/tasks/'+encodeURIComponent(output),undefined,undefined,request.signal).then(turn=>{
+      if(!request.signal.aborted && turn.project_context?.id===selected && turn.project_context.format){setChat(turn);setView('journal');}
+    }).catch(e=>{if(!request.signal.aborted)setError(e.message);});
+    return()=>request.abort();
+  },[selected]);
   useEffect(()=>{
     if(!folder){folderDialog.current?.close();return;}
     folderDialog.current?.showModal();setFolderFiles([]);setFolderNext(null);
@@ -161,11 +170,11 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     await api(`/project-collections/${data.project.id}/links`, { revision: data.project.revision, kind: ref.kind, resource_id: ref.resource_id }, remove ? "DELETE" : "POST");
     setPicking(false); setRefresh(x => x + 1);
   }
-  function openReference(ref: ProjectReference) {
+  function openReference(ref: ProjectReference,output=false) {
     if((tasksDirty||chatDirty)&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
     if(ref.kind==="project_task"&&ref.resource?.kind==="manual"){setTaskFocus(ref.resource_id);setView("tasks");return;}
     if (!ref.available || !ref.resource || embedded&&!["project_task","conversation","folder"].includes(ref.kind)) return;
-    if(ref.kind==="conversation") { void action(async()=>{setChat(await api<Task>("/conversations/"+ref.resource_id));setView("journal");}); }
+    if(ref.kind==="conversation") { void action(async()=>{setChat(await api<Task>(output&&ref.resource?.output?"/tasks/"+ref.resource.output.id:"/conversations/"+ref.resource_id));setView("journal");}); }
     else if (ref.kind === "folder") setFolder(ref.resource);
     else if(ref.kind === "url" && /^https?:\/\//.test(ref.resource.url||""))window.open(ref.resource.url,"_blank","noopener,noreferrer");
     else if (ref.kind !== "url") {

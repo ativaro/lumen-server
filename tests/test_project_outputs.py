@@ -13,11 +13,21 @@ from test_taskexec_audio import media as media
 def output(fmt,note):
     section={'heading':'Evidence','text':'Measured value 37.','sources':[1]}
     slide={'title':'Measured value','bullets':['Measured value 37.'],'narration':'The measured value is thirty seven.','sources':[1]}
+    finding={'title':'Verify measurement','evidence':'The source reports 37.','next':'Check the measurement method.','sources':[1]}
+    option={'title':'A','eligibility':'met','benefit':'Low cost','drawback':'Slower','scores':[8,2],'reasons':['Measured','Estimated'],'sources':[1]}
+    nodes=[{'id':'root','parent':None,'title':'Measurement','text':'Measured value 37.','sources':[1]},{'id':'a','parent':'root','title':'Evidence','text':'The source records 37.','sources':[1]}]
+    dialogue={'language':'en','sections':[section,{**section,'heading':'Reviewer','text':'The range is unclear.'}]}
     content={
+      'living':{'findings':[{**finding,'kind':'finding'}]},
+      'gaps':{'findings':[{**finding,'kind':'question'},{**finding,'kind':'research'}]},
+      'action_plan':{'findings':[{**finding,'kind':kind} for kind in ('task','milestone','reminder')]},
+      'decision':{'criteria':[{'title':'Cost','weight':80},{'title':'Time','weight':20}],'options':[option,{**option,'title':'B','scores':[2,8]},{**option,'title':'C','scores':[None,10]}]},
+      'scenario':{'parameters':[{'title':'Hours','unit':'h','base':37,'min':1,'max':100,'assumption':'Source estimate','sources':[1]}],'unit':'min','terms':[{'coefficient':60,'factors':[1]}],'explanation':'Hours to minutes.'},
+      'explainer':{'diagram':{'nodes':nodes},'details':[{'node':n['id'],'term':'Measured input','example':'Repeat the reading','source':1,'quote':'Measured value 37.'} for n in nodes]},'debate':dialogue,'debate_audio':dialogue,
       'summary':{'sections':[section]},'report':{'sections':[section]},'research':{'sections':[section]},
       'table':{'columns':['Value'],'rows':[{'cells':['37'],'sources':[1]}]},
       'comparison':{'columns':['Value'],'rows':[{'cells':['37'],'sources':[1]}]},
-      'mindmap':{'nodes':[{'id':'root','parent':None,'title':'Measurement','text':'Measured value 37.','sources':[1]},{'id':'a','parent':'root','title':'Evidence','text':'The source records 37.','sources':[1]}]},
+      'mindmap':{'nodes':nodes},
       'flashcards':{'cards':[{'question':'What is the value?','answer':'37','sources':[1]}]},
       'quiz':{'questions':[{'question':'What is the value?','options':['17','37'],'correct':1,'explanation':'The source says 37.','sources':[1]}]},
       'slides':{'slides':[slide]},'infographic':{'blocks':[section]},
@@ -32,7 +42,7 @@ def start(rust_server,owner,project,note,fmt):
     return r.json()['task']
 
 
-@pytest.mark.parametrize('fmt,mime,signature',[('summary','text/markdown',b'# '),('comparison','text/markdown',b'# '),('report','text/markdown',b'# '),('table','text/markdown',b'# '),('mindmap','image/svg+xml',b'<svg'),('flashcards','application/json',b'{'),('quiz','application/json',b'{'),('slides','application/vnd.openxmlformats-officedocument.presentationml.presentation',b'PK'),('infographic','image/svg+xml',b'<svg')])
+@pytest.mark.parametrize('fmt,mime,signature',[*((fmt,'text/markdown',b'# ') for fmt in ('living','decision','scenario','gaps','explainer','debate','action_plan')),('summary','text/markdown',b'# '),('comparison','text/markdown',b'# '),('report','text/markdown',b'# '),('table','text/markdown',b'# '),('mindmap','image/svg+xml',b'<svg'),('flashcards','application/json',b'{'),('quiz','application/json',b'{'),('slides','application/vnd.openxmlformats-officedocument.presentationml.presentation',b'PK'),('infographic','image/svg+xml',b'<svg')])
 def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,signature):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,fmt)
@@ -41,7 +51,7 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
     monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
-    assert completed['state']=='completed',completed
+    assert completed['state']=='completed',completed.get('error')
     assert completed['result'].startswith('# Source-grounded result')
     path=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
     opened=rust_server.get(path,headers=auth(owner));assert opened.status_code==200,opened.text
@@ -57,7 +67,55 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
     again=rust_server.get(path+'/content',headers=auth(owner));assert again.content==downloaded.content
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM project_outputs WHERE task_id=%s',(task['id'],)).fetchone()['n']==1
-    if fmt=='mindmap':
+    if fmt=='decision':
+        assert opened.json()['calculation']['scores']==[6.8,3.2,None]
+        assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[20,80]}).json()['scores']==[3.2,6.8,None]
+        assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[0,0]}).json()['scores']==[None]*3
+    if fmt=='scenario':
+        assert opened.json()['calculation']=={'value':2220}
+        for _ in range(2): assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[42],'save':True}).status_code==200
+        assert rust_server.get(path,headers=auth(owner)).json()['settings']==[[42]]
+        assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[50]}).json()=={'value':3000}
+        assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[999]}).status_code==422
+    if fmt=='action_plan':
+        from datetime import datetime, timedelta, timezone
+        later=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()
+        for index in range(3):
+            body={'index':index,'reminder':later if index==2 else None}
+            response=rust_server.post(path+'/adopt',headers=auth(owner),json=body)
+            assert response.status_code==200,response.text
+            item=response.json()['id']
+            assert rust_server.post(path+'/adopt',headers=auth(owner),json=body).json()=={'id':item}
+            row=rust_server.get(f"/api/project-collections/{project['id']}/tasks/{item}",headers=auth(owner)).json()
+            assert row['origin']['id']==task['id'] and row['origin']['finding']==index+1
+            assert result['content']['findings'][index]['evidence'] not in row['notes']
+            assert bool(row['reminder'])==(index==2)
+    if fmt=='living':
+        with connection() as db:
+            db.execute("UPDATE documents SET body='Corrected measurement: 41.',revision=revision+1 WHERE id=%s",(note['id'],))
+        revision=note['revision']+1
+        updated=output('living',{**note,'revision':revision})
+        updated['content']['findings'][0].update(kind='review',evidence='The source now reports 41.')
+        value={'request_id':str(uuid4()),'revision':task['project_context']['revision'],'question':'Update the findings','project_chat':True,'purpose':'analysis','format':'living','previous_output':task['id'],'sources':[{'kind':'note','id':note['id'],'revision':revision}]}
+        newer=rust_server.post(f"/api/project-collections/{project['id']}/questions",headers=auth(owner),json=value)
+        assert newer.status_code==200,newer.text
+        nxt=newer.json()['task']['id']
+        checks=[]
+        def update(run,context,*args):
+            checks.append(context)
+            if len(checks)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':value['sources'][0]})
+            return json.dumps({'action':'answer','text':json.dumps(updated)})
+        monkeypatch.setattr('native_worker.respond',update)
+        execute(UUID(nxt))
+        assert any('previous_findings' in context and 'Verify measurement' in context for context in checks)
+        second=rust_server.get(path.replace(task['id'],nxt),headers=auth(owner)).json()
+        assert second['previous_output']==task['id'] and second['document']==updated
+        first=rust_server.get(path,headers=auth(owner)).json()
+        assert first['document']==result and first['editions']==[task['id'],nxt]
+        status=rust_server.get(path.replace('/outputs/','/conversations/')+'/source-status',headers=auth(owner)).json()
+        assert status['changed']==1 and status['added']==0
+
+    if fmt in ('mindmap','explainer'):
         collapsed=rust_server.get(path+'?collapsed=root',headers=auth(owner));assert len(collapsed.json()['layout']['nodes'])==1
         assert rust_server.get(path+'?collapsed=unknown',headers=auth(owner)).status_code==422
     if fmt=='quiz':
@@ -75,6 +133,10 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
     assert rust_server.get(path,headers=auth(other)).status_code in (403,404)
     assert rust_server.get(path+'/content',headers=auth(other)).status_code in (403,404)
     with connection() as db:db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(note['id'],))
+    if fmt=='action_plan':
+        assert rust_server.post(path+'/adopt',headers=auth(owner),json={'index':0}).status_code in (403,409)
+    if fmt in ('decision','scenario'):
+        assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[1]}).status_code in (403,409)
     denied=rust_server.get(path,headers=auth(owner));assert denied.status_code in (403,409),denied.text
     assert rust_server.get(path+'/content',headers=auth(owner)).status_code in (403,409)
 
@@ -141,6 +203,37 @@ def test_real_local_media(rust_server,monkeypatch,fmt,extension):
         assert {s['codec_type'] for s in probe['streams']}=={'video','audio'}
         assert float(probe['format']['duration'])>1
         (target.parent/'video-ffprobe.json').write_text(json.dumps(probe,indent=2))
+
+
+def test_debate_audio_uses_verified_dialogue(rust_server,media,monkeypatch):
+    import wave,io
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    owner,_,project,note=setup()
+    task=start(rust_server,owner,project,note,'debate_audio')
+    document=output('debate_audio',note)
+    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(document)}])
+    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    execute(UUID(task['id']))
+    url=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
+    view=rust_server.get(url,headers=auth(owner))
+    assert view.status_code==200,view.text
+    assert view.json()['document']==document
+    wav=rust_server.get(url+'/content?preview=true',headers=auth(owner))
+    assert wav.headers['content-type']=='audio/wav'
+    with wave.open(io.BytesIO(wav.content)) as stream: assert stream.getnframes()>0
+
+
+def test_explainer_rejects_unread_quote(rust_server,monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    owner,_,project,note=setup()
+    task=start(rust_server,owner,project,note,'explainer')
+    doc=output('explainer',note);doc['content']['details'][0]['quote']='This sentence is absent.'
+    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(doc)}])
+    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    execute(UUID(task['id']))
+    failed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
+    assert failed['state']=='failed' and 'Belegstelle' in failed['error']
+    assert not failed.get('artifact_id')
 
 
 def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_path):

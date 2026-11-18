@@ -46,6 +46,14 @@ pub(crate) async fn read(
         .collect::<Vec<_>>();
     let own: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tasks WHERE id=ANY($2) AND conversation_id=(SELECT conversation_id FROM tasks WHERE id=$1)")
         .bind(turn).bind(candidates).fetch_all(tx.connection()).await?;
+    let mut own = own;
+    if scope["metadata"]["format"] == "living" {
+        let root = scope["metadata"]["living_root"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(turn);
+        own.extend(living_turns(&mut tx, project, root).await?);
+    }
     let own = own
         .into_iter()
         .map(|id| id.to_string())
@@ -78,6 +86,14 @@ pub(crate) async fn read(
     );
     tx.commit().await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn living_turns(
+    tx: &mut crate::access::RequestTransaction,
+    project: Uuid,
+    root: Uuid,
+) -> Result<Vec<Uuid>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT task_id FROM project_chat_contexts WHERE project_id=$1 AND metadata->>'format'='living' AND (task_id=$2 OR metadata->>'living_root'=$2::uuid::text)").bind(project).bind(root).fetch_all(tx.connection()).await?)
 }
 
 fn compare(previous: &[Value], current: &[Value]) -> Value {

@@ -73,6 +73,20 @@ pub(crate) async fn prepare(
             return Err(Failure::Shown("Eine zitierte Quelle wurde nicht inhaltlich gelesen. Bitte die Ausarbeitung erneut erstellen.".into()));
         }
     }
+    if let Output::Explainer(v) = &document {
+        let mut tx = db.mcp_actor(actor).await?;
+        let quotes=v.content.details.iter().filter(|d|!d.quote.is_empty()).map(|d|{
+            let r=v.citations[d.source-1].reference();
+            json!({"source":{"kind":r["kind"],"id":r["id"],"revision":r["revision"]},"quote":d.quote})
+        }).collect::<Vec<_>>();
+        let valid:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM jsonb_array_elements($2) q WHERE NOT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=$1 AND c.state='completed' AND c.name='lumen_project_source_read' AND c.result->'source' @> (q->'source') AND strpos(c.result->>'text',q->>'quote')>0))").bind(id).bind(SqlJson(quotes)).fetch_one(tx.connection()).await?;
+        if !valid {
+            return Err(Failure::Shown(
+                "Die angegebene Belegstelle wurde im gelesenen Quelltext nicht gefunden.".into(),
+            ));
+        }
+        tx.commit().await?;
+    }
     guard.check().await?;
     guard
         .progress("Ausarbeitung wird geprüft und als Datei erstellt …")
@@ -180,6 +194,60 @@ pub(crate) async fn document(tx: &mut RequestTransaction, turn: Uuid) -> Result<
         )
     })
 }
+/// Only pass claims whose complete source set is still inside this run's selection.
+pub(crate) async fn living_baseline(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    scope: &mut Value,
+) -> Result<(), ApiError> {
+    let Some(previous) = scope["metadata"]["previous_output"].as_str() else {
+        return Ok(());
+    };
+    let turn = previous.parse::<Uuid>().map_err(|_| invalid())?;
+    let project = serde_json::from_value(scope["project_id"].clone()).map_err(|_| invalid())?;
+    crate::project_file_updates::authorize(tx, origin, project, turn, false).await?;
+    let Output::Living(prior) = document(tx, turn).await? else {
+        return Err(invalid());
+    };
+    let sources = scope["sources"].as_array().ok_or_else(invalid)?;
+    let refs = prior
+        .citations
+        .iter()
+        .map(|c| c.reference())
+        .collect::<Vec<_>>();
+    let current = crate::project_tool::source_versions(tx, project, &refs).await?;
+    let mut allowed = HashSet::new();
+    for (i, r) in refs.iter().enumerate() {
+        let id = serde_json::from_value(r["id"].clone()).map_err(|_| invalid())?;
+        let kind = r["kind"].as_str().ok_or_else(invalid)?;
+        let Some(rev) = current.get(&(kind.to_owned(), id)) else {
+            continue;
+        };
+        if sources.iter().any(|s| {
+            s["eligible"] == true
+                && s["request_only"] != true
+                && s["id"] == r["id"]
+                && s["kind"] == kind
+                && s["revision"] == *rev
+        }) {
+            crate::project_source::check(
+                tx,
+                Some(project),
+                &crate::project_source::Source {
+                    id,
+                    kind: kind.into(),
+                    revision: json!(rev),
+                },
+                i64::from(*rev),
+            )
+            .await?;
+            allowed.insert(i + 1);
+        }
+    }
+    let claims=prior.content.findings.iter().filter(|f|f.sources.iter().all(|i|allowed.contains(i))).map(|f|json!({"claim":f.title,"evidence":f.evidence,"implication":f.next,"sources":f.sources.iter().map(|i|&refs[i-1]).collect::<Vec<_>>()})).collect::<Vec<_>>();
+    scope["metadata"]["previous_findings"] = json!(claims);
+    Ok(())
+}
 pub(crate) async fn read(
     State(db): State<Database>,
     Path((project, turn)): Path<(Uuid, Uuid)>,
@@ -197,18 +265,161 @@ pub(crate) async fn read(
         .filter(|s| !s.is_empty())
         .map(|s| s.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
-    let layout = if let Output::Mindmap(v) = &document {
-        Some(crate::project_output_render::layout(&v.content, &collapsed).map_err(|_| invalid())?)
+    let diagram = match &document {
+        Output::Mindmap(v) => Some(&v.content),
+        Output::Explainer(v) => Some(&v.content.diagram),
+        _ => None,
+    };
+    let layout = if let Some(map) = diagram {
+        Some(crate::project_output_render::layout(map, &collapsed).map_err(|_| invalid())?)
     } else {
         if !collapsed.is_empty() {
             return Err(invalid());
         }
         None
     };
+    let calculation = match &document {
+        Output::Decision(d) => d.content.calculate(
+            &d.content
+                .criteria
+                .iter()
+                .map(|c| f64::from(c.weight))
+                .collect::<Vec<_>>(),
+        ),
+        Output::Scenario(s) => s.content.calculate(
+            &s.content
+                .parameters
+                .iter()
+                .map(|p| p.base)
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    };
+    let settings: Vec<SqlJson<Value>> = if matches!(
+        document,
+        Output::Scenario(_) | Output::Decision(_)
+    ) {
+        sqlx::query_scalar("SELECT inputs FROM project_output_settings WHERE task_id=$1 AND generation=$2 ORDER BY created").bind(turn).bind(task["generation"].as_i64().ok_or_else(invalid)? as i32).fetch_all(tx.connection()).await?
+    } else {
+        vec![]
+    };
+    let previous: Option<Uuid> = if matches!(document, Output::Living(_)) {
+        sqlx::query_scalar("SELECT (metadata->>'previous_output')::uuid FROM project_chat_contexts WHERE task_id=$1").bind(turn).fetch_one(tx.connection()).await?
+    } else {
+        None
+    };
+    let editions: Vec<Uuid> = if matches!(document, Output::Living(_)) {
+        sqlx::query_scalar("SELECT t.id FROM project_chat_contexts p JOIN tasks t ON t.id=p.task_id JOIN project_outputs o ON o.task_id=t.id AND o.generation=t.generation WHERE p.project_id=$1 AND t.actor_id=lumen_uid() AND t.state='completed' AND coalesce(p.metadata->>'living_root',p.task_id::text)=(SELECT coalesce(metadata->>'living_root',task_id::text) FROM project_chat_contexts WHERE task_id=$2) ORDER BY t.created,t.id").bind(project).bind(turn).fetch_all(tx.connection()).await?
+    } else {
+        vec![]
+    };
+    let taken: Vec<Uuid> = if let Output::ActionPlan(v) = &document {
+        let ids = (0..v.content.findings.len())
+            .map(|i| finding_id(turn, i))
+            .collect::<Vec<_>>();
+        sqlx::query_scalar(
+            "SELECT id FROM project_items WHERE project_id=$1 AND id=ANY($2) AND kind='manual'",
+        )
+        .bind(project)
+        .bind(ids)
+        .fetch_all(tx.connection())
+        .await?
+    } else {
+        vec![]
+    };
+    let adopted = if let Output::ActionPlan(v) = &document {
+        (0..v.content.findings.len())
+            .map(|i| {
+                let id = finding_id(turn, i);
+                taken.contains(&id).then_some(id)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
     tx.commit().await?;
     Ok(Json(
-        json!({"document":document,"layout":layout,"artifact_id":task["artifact_id"],"content_url":format!("/api/project-collections/{project}/outputs/{turn}/content")}),
+        json!({"adopted":adopted,"editions":editions,"settings":settings,"calculation":calculation,"previous_output":previous,"document":document,"layout":layout,"artifact_id":task["artifact_id"],"content_url":format!("/api/project-collections/{project}/outputs/{turn}/content")}),
     ))
+}
+fn finding_id(turn: Uuid, index: usize) -> Uuid {
+    Uuid::new_v5(&turn, format!("project-finding:{index}").as_bytes())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Adoption {
+    index: usize,
+    reminder: Option<String>,
+}
+pub(crate) async fn adopt(
+    State(db): State<Database>,
+    Path((project, turn)): Path<(Uuid, Uuid)>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        4096,
+        Some(Scope::Area("projects")),
+        "projects",
+    )
+    .await?;
+    let body: Adoption = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut tx = crate::project_collections::begin(&db, &headers, &method, &uri).await?;
+    let (task, _) =
+        crate::project_file_updates::authorize(&mut tx, db.origin(), project, turn, true).await?;
+    crate::project_collections::writable(&mut tx, project).await?;
+    let output = document(&mut tx, turn).await?;
+    evidence(&mut tx, project, &output, false).await?;
+    let Output::ActionPlan(plan) = output else {
+        return Err(invalid());
+    };
+    let f = plan.content.findings.get(body.index).ok_or_else(invalid)?;
+    if (f.kind == "reminder") != body.reminder.is_some() {
+        return Err(invalid());
+    }
+    let id = finding_id(turn, body.index);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("project:{project}"))
+        .execute(tx.connection())
+        .await?;
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_items WHERE project_id=$1 AND id=$2 AND kind='manual')").bind(project).bind(id).fetch_one(tx.connection()).await?;
+    if !exists {
+        let row = crate::project_items::insert_with_notes(
+            &mut tx,
+            project,
+            &crate::project_items::Create {
+                id,
+                parent_id: project,
+                kind: "manual".into(),
+                title: f.title.clone(),
+            },
+            None,
+        )
+        .await?;
+        let provenance = json!({"item_id":id,"source_task":turn,"source_revision":task["context_revision"],"finding":body.index+1,"proposal_kind":f.kind});
+        sqlx::query(
+            "INSERT INTO events(project_id,kind,payload) VALUES($1,'project.suggestion-task',$2)",
+        )
+        .bind(project)
+        .bind(SqlJson(provenance))
+        .execute(tx.connection())
+        .await?;
+        if let Some(due) = body.reminder {
+            crate::project_reminders::apply(
+                &mut tx,
+                project,
+                id,
+                json!({"revision":row["revision"],"due":due,"phone":false}),
+            )
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -247,12 +458,54 @@ pub(crate) async fn check(
         "projects",
     )
     .await?;
-    let body: Answers = serde_json::from_value(value).map_err(|_| invalid())?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Inputs {
+        values: Vec<f64>,
+        #[serde(default)]
+        save: bool,
+    }
     let mut tx = crate::project_collections::begin(&db, &headers, &method, &uri).await?;
-    crate::project_file_updates::authorize(&mut tx, db.origin(), project, turn, false).await?;
+    let (task, _) =
+        crate::project_file_updates::authorize(&mut tx, db.origin(), project, turn, false).await?;
     let output = document(&mut tx, turn).await?;
     evidence(&mut tx, project, &output, false).await?;
-    let result = grade(&output, &body.answers)?;
+    let result = match &output {
+        Output::Decision(_) | Output::Scenario(_) => {
+            let inputs = serde_json::from_value::<Inputs>(value).map_err(|_| invalid())?;
+            let result = match &output {
+                Output::Decision(d) => d.content.calculate(&inputs.values),
+                Output::Scenario(s) => s.content.calculate(&inputs.values),
+                _ => None,
+            }
+            .ok_or_else(invalid)?;
+            if inputs.save {
+                crate::project_collections::writable(&mut tx, project).await?;
+                let generation = task["generation"].as_i64().ok_or_else(invalid)? as i32;
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(format!("project-output:{turn}"))
+                    .execute(tx.connection())
+                    .await?;
+                let (count,exists):(i64,bool)=sqlx::query_as("SELECT count(*),coalesce(bool_or(inputs=$3),false) FROM project_output_settings WHERE task_id=$1 AND generation=$2").bind(turn).bind(generation).bind(SqlJson(&inputs.values)).fetch_one(tx.connection()).await?;
+                if !exists {
+                    if count >= 32 {
+                        return Err(ApiError(
+                            StatusCode::CONFLICT,
+                            "Für diese Ausarbeitung sind bereits 32 Varianten gespeichert.",
+                        ));
+                    }
+                    sqlx::query("INSERT INTO project_output_settings(task_id,generation,inputs) VALUES($1,$2,$3)").bind(turn).bind(generation).bind(SqlJson(&inputs.values)).execute(tx.connection()).await?;
+                }
+            }
+            result
+        }
+        _ => grade(
+            &output,
+            &serde_json::from_value::<Answers>(value)
+                .map_err(|_| invalid())?
+                .answers,
+        )?,
+    };
     tx.commit().await?;
     Ok(Json(result))
 }

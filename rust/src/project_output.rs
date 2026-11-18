@@ -16,6 +16,14 @@ pub(crate) enum Format {
     Infographic,
     Audio,
     Video,
+    Living,
+    Decision,
+    Scenario,
+    Gaps,
+    Explainer,
+    Debate,
+    DebateAudio,
+    ActionPlan,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,6 +45,15 @@ impl Format {
         let slide =
             serde_json::json!({"title":"...","bullets":["..."],"narration":"...","sources":[1]});
         let content = match self {
+            Self::Living | Self::Gaps | Self::ActionPlan => {
+                serde_json::json!({"findings":[{"kind":"...","title":"...","evidence":"...","next":"...","sources":[1]}]})
+            }
+            Self::Decision => {
+                serde_json::json!({"criteria":[{"title":"...","weight":50}],"options":[{"title":"...","eligibility":"met","benefit":"...","drawback":"...","reasons":["..."],"scores":[5],"sources":[1]}]})
+            }
+            Self::Scenario => {
+                serde_json::json!({"parameters":[{"title":"...","unit":"...","base":2,"min":0,"max":10,"assumption":"...","sources":[1]}],"terms":[{"coefficient":1,"factors":[1]}],"unit":"...","explanation":"..."})
+            }
             Self::Summary | Self::Research | Self::Report => {
                 serde_json::json!({"sections":[section]})
             }
@@ -46,6 +63,9 @@ impl Format {
             Self::Mindmap => {
                 serde_json::json!({"nodes":[{"id":"root","parent":null,"title":"...","text":"...","sources":[1]},{"id":"branch","parent":"root","title":"...","text":"...","sources":[1]}]})
             }
+            Self::Explainer => {
+                serde_json::json!({"diagram":{"nodes":[{"id":"root","parent":null,"title":"...","text":"...","sources":[1]}]},"details":[{"node":"root","term":"...","example":"...","source":1,"quote":"..."}]})
+            }
             Self::Flashcards => {
                 serde_json::json!({"cards":[{"question":"...","answer":"...","sources":[1]}]})
             }
@@ -54,7 +74,9 @@ impl Format {
             }
             Self::Slides => serde_json::json!({"slides":[slide]}),
             Self::Infographic => serde_json::json!({"blocks":[section]}),
-            Self::Audio => serde_json::json!({"language":"de","sections":[section]}),
+            Self::Debate | Self::DebateAudio | Self::Audio => {
+                serde_json::json!({"language":"de","sections":[section]})
+            }
             Self::Video => serde_json::json!({"language":"de","scenes":[slide]}),
         };
         serde_json::json!({"format":self,"title":"...","summary":"...","citations":[{"kind":"note","id":"UUID of an actually read permitted source","revision":1,"title":"..."}],"content":content})
@@ -63,6 +85,14 @@ impl Format {
     pub(crate) fn schema(self) -> serde_json::Value {
         use serde_json::{Value, json};
         fn schema(value: &Value, key: &str) -> Value {
+            if value.is_number() {
+                match key {
+                    "scores" => return json!({"type":["integer","null"],"minimum":0,"maximum":10}),
+                    "weight" => return json!({"type":"integer","minimum":0,"maximum":100}),
+                    "base" | "min" | "max" | "coefficient" => return json!({"type":"number"}),
+                    _ => {}
+                }
+            }
             if key == "parent" {
                 return json!({"type":["string","null"]});
             }
@@ -71,13 +101,30 @@ impl Format {
                     json!({"type":"object","additionalProperties":false,"required":values.keys().collect::<Vec<_>>(),"properties":values.iter().map(|(k,v)|(k.clone(),schema(v,k))).collect::<serde_json::Map<_,_>>()})
                 }
                 Value::Array(values) => {
-                    json!({"type":"array","minItems":1,"items":schema(&values[0],key)})
+                    json!({"type":"array","minItems":usize::from(!matches!(key,"criteria"|"terms"|"parameters")),"items":schema(&values[0],key)})
                 }
                 Value::Number(_) => json!({"type":"integer","minimum":if key=="correct"{0}else{1}}),
                 _ => json!({"type":"string"}),
             }
         }
         let mut result = schema(&self.shape(), "");
+        if self == Self::Decision {
+            result["properties"]["content"]["properties"]["options"]["minItems"] = json!(0);
+        }
+        let kinds: &[&str] = match self {
+            Self::Living => &["finding", "new", "contradiction", "review"],
+            Self::ActionPlan => &["task", "milestone", "reminder"],
+            Self::Gaps => &["question", "research"],
+            _ => &[],
+        };
+        if !kinds.is_empty() {
+            result["properties"]["content"]["properties"]["findings"]["items"]["properties"]["kind"] =
+                json!({"enum":kinds});
+        }
+        if self == Self::Decision {
+            result["properties"]["content"]["properties"]["options"]["items"]["properties"]["eligibility"] =
+                json!({"enum":["met","unmet","unknown"]});
+        }
         result["properties"]["format"] = json!({"const":self});
         let local = json!({"type":"object","additionalProperties":false,"required":["kind","id","revision","title"],"properties":{"kind":{"enum":["file","note","conversation"]},"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"title":{"type":"string"}}});
         let web = json!({"type":"object","additionalProperties":false,"required":["kind","url","title"],"properties":{"kind":{"const":"web"},"url":{"type":"string"},"title":{"type":"string"}}});
@@ -97,6 +144,27 @@ impl Format {
             Length::Detailed => "Explain evidence and limitations thoroughly.",
         };
         let work = match self {
+            Self::Living => {
+                "Produce independently evidenced findings. kind is finding (baseline), new (addition relative to an explicitly supplied prior edition), contradiction (identify both positions), or review (decision to revisit); next names the consequence. Without a baseline never label a claim new. When supplied, compare with the previous edition, re-read current evidence, and cite current sources."
+            }
+            Self::Decision => {
+                "Compare actual options. Distinguish mandatory requirements in benefit/drawback and eligibility met, unmet or unknown; scores are integers 0..10 or null for missing evidence. For every option give one score and one specific reason per criterion in the same order. Initial weights 0..100 are proposals. Explain exclusions, assumptions and uncertainties. If there are no evidenced alternatives return empty criteria and options and explain the gap."
+            }
+            Self::Scenario => {
+                "Build a transparent numerical model grounded in the sources. Result = sum of terms; each term is coefficient times the product of its one-based parameter indices in factors (1..4 factors). State units and conversions; use negative coefficients for subtraction. Give each parameter its factual basis, assumed range min < max, baseline and sources. Use only relevant inputs. If no defensible quantitative model exists return empty parameters and terms and explain exactly what is missing."
+            }
+            Self::Gaps => {
+                "Prioritize consequential missing information. For each: kind question for a specific question the user can answer, or research for a scoped public research proposal; title names gap, evidence explains what decision it could change, next is the concrete question or privacy-safe public research topic. Cite the evidence giving rise to the gap."
+            }
+            Self::Explainer => {
+                "Create an interactive explanatory tree with one root. Each node explains a concept or causal relationship with a concrete example; label hypothetical examples as such. Provide one detail for each node: define its term, give a concrete example, and copy a short exact quotation (max 360 characters) from the actual tool text for the indicated one-based source. For image-only evidence use an empty quote. Use distinct meaningful titles and no assumed background knowledge."
+            }
+            Self::Debate | Self::DebateAudio => {
+                "Write a dialogue in the user's language between two synthetic perspectives, not quotations from real people. Alternate exactly two consistent speaker headings over at least two turns. First presents an evidenced position, second tests limitations or counterevidence. Each turn must cite its own sources; end with what is resolved and unresolved."
+            }
+            Self::ActionPlan => {
+                "Derive useful proposals from specific findings. kind task, milestone or reminder. In title give a short actionable name, evidence explains the finding that motivates it with source indices, next gives the deliverable, checkpoint or reminder text. Proposals only; never invent a deadline or claim a task has been created."
+            }
             Self::Comparison => {
                 "Compare the selected sources on shared, meaningful criteria, not one summary per source. Use a criterion column and separate columns for the compared alternatives or positions; use explicit source titles. Preserve units, dates and scopes. Include agreements, differences and contradictions, cite both sides, and mark missing or incomparable evidence instead of filling gaps. The summary explains the most consequential differences and their limits. A later conversation is not automatically more authoritative than an original document. With only one source, compare alternatives actually discussed within it; state if a genuine comparison is impossible."
             }
