@@ -252,7 +252,13 @@ impl Output {
         if raw.len() > 512 * 1024 {
             return Err(INVALID);
         }
-        let value: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        let mut value: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        if let Self::Scenario(v) = &mut value
+            && !v.content.parameters.is_empty()
+        {
+            // Computed scenarios present the formula and checked passages; prose explains missing inputs only.
+            v.content.explanation.clear();
+        }
         let (title, summary, citations) = value.header();
         if value.format() != format
             || !text(title, 160)
@@ -321,12 +327,7 @@ impl Output {
             }
             Self::Living(v) | Self::Gaps(v) | Self::ActionPlan(v) => v.content.valid(format, total),
             Self::Decision(v) => v.content.valid(total),
-            Self::Scenario(v) => {
-                if v.content.has_unbound_footnote() {
-                    return Err("Bitte im Rechenweg die maßgebliche Quelle mit Namen und kurzer Originalstelle angeben. Nummerierte Quellenverweise gehören ins Quellenfeld.");
-                }
-                v.content.valid(total)
-            }
+            Self::Scenario(v) => v.content.valid(total),
             Self::Explainer(v) => v.content.valid(total),
             Self::Mindmap(v) => valid_map(&v.content, total),
             Self::Flashcards(v) => {

@@ -8,13 +8,13 @@ type Alternative = {title:string;eligibility:string;benefit:string;drawback:stri
 type Parameter = {title:string;unit:string;base:number;min:number;max:number;assumption:string;sources:number[]};
 export type NotebookContent = {
   findings?:Finding[];criteria?:Criterion[];options?:Alternative[];
-  parameters?:Parameter[];terms?:{coefficient:number;factors:number[]}[];unit?:string;explanation?:string;
+  basis?:{source:number;quote:string}[];parameters?:Parameter[];terms?:{coefficient:number;factors:number[]}[];unit?:string;explanation?:string;
 };
 export type OutputActions = {
   editable:boolean; followup:(text:string)=>void; research:(topic:string)=>void;
   regenerate:()=>void; openTask:(id:string)=>void;
 };
-type Sources = (indices:number[])=>ReactNode;
+type Sources = (indices:number[],quote?:string)=>ReactNode;
 type Calculation = {value?:number;scores?:(number|null)[]};
 const labels:Record<string,string>={finding:'Erkenntnis',new:'Neu',contradiction:'Widerspruch',review:'Entscheidung prüfen',question:'Rückfrage',research:'Recherche',task:'Aufgabe',milestone:'Meilenstein',reminder:'Erinnerung'};
 const numeric=(value:number)=>value.toLocaleString(undefined,{maximumFractionDigits:4,maximumSignificantDigits:9});
@@ -111,7 +111,9 @@ export function Calculator({content,path,sources,initial,saved,editable}:{saved?
       </div>)}</fieldset><button disabled={key===baseKey} onClick={()=>setInputs(defaults)}>{tr('Ausgangswerte')}</button> {editable&&<button disabled={saving||!valid||key===baseKey||variant>=0||!result} onClick={()=>void keep()}>{tr(saving?'Wird gespeichert …':'Variante speichern')}</button>}{saveError&&<p role="alert">{saveError}</p>}
       <div aria-live="polite">{!valid?<p>{tr('Bitte einen Wert innerhalb des angegebenen Bereichs eingeben.')}</p>:reply?.key===key&&reply.error?<p role="alert">{reply.error}</p>:!result?<p>{tr('Wird berechnet …')}</p>:parameters?<p className="lpo-total">{tr('Ergebnis')} <strong>{numeric(result.value!)} {content.unit}</strong></p>:
       <p>{!scores?.some(s=>s!==null)?tr('Keine belastbare Rangfolge mit dieser Gewichtung.'):tr('Höchste Bewertung')+' · '+ranking.filter(r=>r.score===ranking[0].score).map(r=>r.option.title).join(' / ')}</p>}</div></>}
-    {parameters&&!!content.terms?.length&&<details><summary>{tr('Rechenweg')}</summary><p>{content.terms.map(t=>[numeric(t.coefficient),...t.factors.map(n=>parameters[n-1].title)].join(' × ')).join(' + ')} = {result?.value===undefined?'…':numeric(result.value)} {content.unit}</p></details>}
+    {parameters&&!!content.terms?.length&&<details><summary>{tr('Rechenweg')}</summary><p>{content.terms.map(t=>[numeric(t.coefficient),...t.factors.map(n=>parameters[n-1].title)].join(' × ')).join(' + ')} = {result?.value===undefined?'…':numeric(result.value)} {content.unit}</p>
+    {content.basis?.map((b,i)=><blockquote key={i}>{b.quote} {sources([b.source],b.quote||undefined)}</blockquote>)}
+    </details>}
     {ranking.map(({option,score})=><section className="lpo-finding" key={option.title}><h3>{option.title}</h3><p>{score!==null?numeric(score)+' / 10':tr(option.eligibility==='unmet'?'Pflichtanforderung verfehlt':option.eligibility==='unknown'?'Pflichtanforderung offen':'Bewertung offen')}</p><p>{option.benefit}</p><p>{option.drawback} {sources(option.sources)}</p><details><summary>{tr('Warum diese Bewertung?')}</summary><ul>{option.reasons.map((reason,i)=><li key={i}><strong>{criteria![i].title}</strong> · {option.scores[i]??tr('offen')} · {tr('Gewicht')} {inputs[i]}<p>{reason}</p></li>)}</ul></details></section>)}
   </section>;
 }

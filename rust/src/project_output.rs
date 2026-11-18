@@ -52,7 +52,7 @@ impl Format {
                 serde_json::json!({"criteria":[{"title":"...","weight":50}],"options":[{"title":"...","eligibility":"met","benefit":"...","drawback":"...","reasons":["..."],"scores":[5],"sources":[1]}]})
             }
             Self::Scenario => {
-                serde_json::json!({"parameters":[{"title":"...","unit":"...","base":2,"min":0,"max":10,"assumption":"...","sources":[1]}],"terms":[{"coefficient":1,"factors":[1]}],"unit":"...","explanation":"..."})
+                serde_json::json!({"basis":[{"source":1,"quote":"..."}],"parameters":[{"title":"...","unit":"...","base":2,"min":0,"max":10,"assumption":"...","sources":[1]}],"terms":[{"coefficient":1,"factors":[1]}],"unit":"...","explanation":"..."})
             }
             Self::Summary | Self::Research | Self::Report => {
                 serde_json::json!({"sections":[section]})
@@ -101,7 +101,7 @@ impl Format {
                     json!({"type":"object","additionalProperties":false,"required":values.keys().collect::<Vec<_>>(),"properties":values.iter().map(|(k,v)|(k.clone(),schema(v,k))).collect::<serde_json::Map<_,_>>()})
                 }
                 Value::Array(values) => {
-                    json!({"type":"array","minItems":usize::from(!matches!(key,"criteria"|"terms"|"parameters"|"factors")),"items":schema(&values[0],key)})
+                    json!({"type":"array","minItems":usize::from(!matches!(key,"criteria"|"terms"|"parameters"|"factors"|"basis")),"items":schema(&values[0],key)})
                 }
                 Value::Number(_) => json!({"type":"integer","minimum":if key=="correct"{0}else{1}}),
                 _ => json!({"type":"string"}),
@@ -162,7 +162,7 @@ impl Format {
                 "Compare actual options. Distinguish mandatory requirements in benefit/drawback and eligibility met, unmet or unknown; scores are integers 0..10 or null for missing evidence. For every option give one score and one specific reason per criterion in the same order. Initial weights 0..100 are proposals. Explain exclusions, assumptions and uncertainties. If there are no evidenced alternatives return empty criteria and options and explain the gap."
             }
             Self::Scenario => {
-                "Build a transparent numerical model grounded in the sources. Result = sum of terms; each term is coefficient times the product of its one-based parameter indices in factors (0..4 factors; an empty list represents a fixed additive amount). State units and conversions; use negative coefficients for subtraction. For each material amount or rate name its actual source in the explanation and give a short exact passage if it has text. Distinguish later amendments from the sources they update. Keep the explanation about the calculation; do not insert numbered footnotes in prose. Give each parameter its factual basis, assumed range min < max, baseline and sources. Use only relevant inputs. If no defensible quantitative model exists return empty parameters and terms and explain exactly what is missing."
+                "Build a transparent numerical model grounded in the sources. Result = sum of terms; each term is coefficient times the product of its one-based parameter indices in factors (0..4 factors; an empty list represents a fixed additive amount). State units and conversions; use negative coefficients for subtraction. For a calculated scenario put short verbatim passages for the amounts, rates and assumptions in basis, each tied to its one-based citation index. Include applicable later amendments and keep only relevant facts. Use an empty quote only for purely visual evidence. The formula, source passages and summary explain the result; leave explanation empty. For an unquantifiable scenario use explanation to describe the missing inputs. Give each parameter its factual basis, assumed range min < max, baseline and sources. Use only relevant inputs. If no defensible quantitative model exists return empty parameters and terms and explain exactly what is missing."
             }
             Self::Gaps => {
                 "Prioritize consequential missing information. For each: kind question for a specific question the user can answer, or research for a scoped public research proposal; title names gap, evidence explains what decision it could change, next is the concrete question or privacy-safe public research topic. Cite the evidence giving rise to the gap."

@@ -220,6 +220,9 @@ pub(crate) fn markdown(out: &Output) -> String {
         }
         Output::Scenario(v) => {
             text.push_str(&v.content.explanation);
+            for b in &v.content.basis {
+                text.push_str(&format!("\n> {} [{}]\n", b.quote, b.source));
+            }
             for p in &v.content.parameters {
                 text.push_str(&format!(
                     "\n- {}: {} {} ({}–{}). {} {}\n",
@@ -239,6 +242,23 @@ pub(crate) fn markdown(out: &Output) -> String {
                 .map(|p| p.base)
                 .collect::<Vec<_>>();
             if let Some(result) = v.content.calculate(&base) {
+                let formula = v
+                    .content
+                    .terms
+                    .iter()
+                    .map(|term| {
+                        std::iter::once(term.coefficient.to_string())
+                            .chain(
+                                term.factors
+                                    .iter()
+                                    .map(|i| v.content.parameters[*i - 1].title.clone()),
+                            )
+                            .collect::<Vec<_>>()
+                            .join(" × ")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                text.push_str(&format!("\n{}\n", formula));
                 text.push_str(&format!(
                     "\nErgebnis: {} {}\n",
                     result["value"], v.content.unit

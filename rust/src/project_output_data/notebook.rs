@@ -170,27 +170,36 @@ pub(crate) struct Term {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ScenarioEvidence {
+    pub source: usize,
+    pub quote: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Scenario {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub basis: Vec<ScenarioEvidence>,
     pub parameters: Vec<Parameter>,
     pub terms: Vec<Term>,
     pub unit: String,
     pub explanation: String,
 }
 impl Scenario {
-    pub fn has_unbound_footnote(&self) -> bool {
-        self.explanation.split('[').skip(1).any(|part| {
-            part.split_once(']')
-                .is_some_and(|(label, _)| label.trim().parse::<usize>().is_ok())
-        })
-    }
     pub fn valid(&self, total: usize) -> bool {
-        if !text(&self.explanation, 2400) || !text(&self.unit, 40) {
+        if !text(&self.unit, 40)
+            || self.basis.len() > 24
+            || self.basis.iter().any(|b| {
+                !(1..=total).contains(&b.source) || (!b.quote.is_empty() && !text(&b.quote, 360))
+            })
+        {
             return false;
         }
         if self.parameters.is_empty() {
-            return self.terms.is_empty();
+            return self.terms.is_empty() && text(&self.explanation, 2400);
         }
-        count(self.parameters.len(), 12)
+        !self.basis.is_empty()
+            && self.explanation.is_empty()
+            && count(self.parameters.len(), 12)
             && count(self.terms.len(), 24)
             && unique(self.parameters.iter().map(|p| p.title.as_str()))
             && self.parameters.iter().all(|p| {
@@ -245,7 +254,7 @@ mod tests {
             serde_json::from_value(json!({"parameters":[
                 {"title":"Personen","unit":"Personen","base":30,"min":1,"max":100,"assumption":"Projektbrief","sources":[1]},
                 {"title":"Grundpreis","unit":"CHF","base":base,"min":0,"max":2000,"assumption":"Offerte","sources":[1]}],
-                "terms":[{"coefficient":rate,"factors":[1]},{"coefficient":1,"factors":[2]}],"unit":"CHF","explanation":"Grundpreis plus Preis pro Person."})).unwrap()
+                "terms":[{"coefficient":rate,"factors":[1]},{"coefficient":1,"factors":[2]}],"unit":"CHF","explanation":"","basis":[{"source":1,"quote":"Preis pro Person"}]})).unwrap()
         }
         let a = venue(950., 15.);
         let b = venue(500., 25.);

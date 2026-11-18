@@ -22,7 +22,7 @@ def output(fmt,note):
       'gaps':{'findings':[{**finding,'kind':'question'},{**finding,'kind':'research'}]},
       'action_plan':{'findings':[{**finding,'kind':kind} for kind in ('task','milestone','reminder')]},
       'decision':{'criteria':[{'title':'Cost','weight':80},{'title':'Time','weight':20}],'options':[option,{**option,'title':'B','scores':[2,8]},{**option,'title':'C','scores':[None,10]}]},
-      'scenario':{'parameters':[{'title':'Hours','unit':'h','base':37,'min':1,'max':100,'assumption':'Source estimate','sources':[1]}],'unit':'min','terms':[{'coefficient':60,'factors':[1]}],'explanation':'Hours to minutes.'},
+      'scenario':{'parameters':[{'title':'Hours','unit':'h','base':37,'min':1,'max':100,'assumption':'Source estimate','sources':[1]}],'unit':'min','terms':[{'coefficient':60,'factors':[1]}],'explanation':'','basis':[{'source':1,'quote':'Measured value 37.'}]},
       'explainer':{'diagram':{'nodes':nodes},'details':[{'node':n['id'],'term':'Measured input','example':'Repeat the reading','source':1,'quote':'Measured value 37.'} for n in nodes]},'debate':dialogue,'debate_audio':dialogue,
       'summary':{'sections':[section]},'report':{'sections':[section]},'research':{'sections':[section]},
       'table':{'columns':['Value'],'rows':[{'cells':['37'],'sources':[1]}]},
@@ -47,7 +47,9 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     result=output(fmt,note)
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(result)}])
+    raw=json.loads(json.dumps(result))
+    if fmt=='scenario':raw['content']['explanation']='An unsupported claim about the source.'
+    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(raw)}])
     monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
@@ -223,13 +225,13 @@ def test_debate_audio_uses_verified_dialogue(rust_server,media,monkeypatch):
     with wave.open(io.BytesIO(wav.content)) as stream: assert stream.getnframes()>0
 
 
-@pytest.mark.parametrize('fmt,repair,error',[('explainer',True,'quote'),('explainer',False,'quote'),('scenario',True,'formula'),('scenario',True,'footnote')])
+@pytest.mark.parametrize('fmt,repair,error',[('explainer',True,'quote'),('explainer',False,'quote'),('scenario',True,'formula'),('scenario',True,'quote'),('scenario',False,'quote')])
 def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt,repair,error):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,_,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     good=output(fmt,note);bad=json.loads(json.dumps(good))
     if fmt=='explainer':bad['content']['details'][0]['quote']='This sentence is absent.'
-    elif error=='footnote':bad['content']['explanation']='A claim attributed to a hand-numbered source [2].'
+    elif error=='quote':bad['content']['basis'][0]['quote']='Unsupported extra claim.'
     else:bad['content']['terms'][0]['factors']=[2]
     calls=[]
     def respond(run,context,*args):
