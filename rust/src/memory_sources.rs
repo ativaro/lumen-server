@@ -224,7 +224,7 @@ pub(crate) async fn listing(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     let task_uri: Uri = format!("/api/tasks/{id}").parse().map_err(|_| invalid())?;
-    crate::task_access::reader(&mut tx, db.origin(), &task_uri).await?;
+    crate::task_access::reader(&db, &mut tx, &task_uri).await?;
     crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::List).await?;
     let source: SqlJson<Value> =
         sqlx::query_scalar("SELECT context_sources FROM tasks WHERE id=$1")

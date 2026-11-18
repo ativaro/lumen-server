@@ -211,7 +211,7 @@ pub(crate) async fn history(
 ) -> Result<Json<Value>, ApiError> {
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
-    crate::task_access::reader(&mut tx, db.origin(), &uri).await?;
+    crate::task_access::reader(&db, &mut tx, &uri).await?;
     crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'generation',generation,'source',source,'target',target,'checkpoint',checkpoint,'artifact_id',artifact_id,'created',created) FROM handoffs WHERE task_id=$1 ORDER BY generation").bind(id).fetch_all(tx.connection()).await?;
     let result = rows

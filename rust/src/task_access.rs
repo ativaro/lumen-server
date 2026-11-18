@@ -1,6 +1,6 @@
 //! App-specific task readers; the visible app never grants another app's results.
 use crate::{
-    access::{Device, RequestTransaction},
+    access::{Database, Device, RequestTransaction},
     api::ApiError,
     task_read,
 };
@@ -13,10 +13,11 @@ fn denied() -> ApiError {
 }
 
 pub(crate) async fn reader(
+    db: &Database,
     tx: &mut RequestTransaction,
-    origin: &str,
     uri: &Uri,
 ) -> Result<(), ApiError> {
+    let origin = db.origin();
     let Device::Desktop { id, ref app } = tx.session.device else {
         return task_read::check_reader_area(tx, origin, "tasks").await;
     };
@@ -43,7 +44,34 @@ pub(crate) async fn reader(
     {
         return Err(denied());
     }
-    app_reader(tx, id, &app, origin).await
+    app_reader(tx, id, &app, origin).await?;
+    match segments[2].parse() {
+        Ok(task) if app == "code" => tool_sources(db, tx, task).await,
+        _ => Ok(()),
+    }
+}
+
+/// The Code app reads a saved tool's task only while the tool's recorded sources still hold,
+/// as the former owner checked on every Code app read: a manual edit (409) or a withdrawn
+/// source (403) closes it. Its own approved revisions stay readable.
+pub(crate) async fn tool_sources(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<(), ApiError> {
+    let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    if !tool {
+        return Ok(());
+    }
+    let row: Json<Value> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    crate::proposal_sources::validate(db, tx, &row.0).await
 }
 
 pub(crate) async fn app_reader(

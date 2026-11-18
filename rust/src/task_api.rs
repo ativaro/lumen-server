@@ -25,7 +25,7 @@ pub(crate) async fn begin(
     } else {
         db.begin(headers, &Method::GET, Scope::Profile).await?
     };
-    crate::task_access::reader(&mut tx, db.origin(), uri).await?;
+    crate::task_access::reader(db, &mut tx, uri).await?;
     Ok(tx)
 }
 
