@@ -387,7 +387,9 @@ def test_pdf_disconnect_releases_global_slot_and_spool(ready, request):
     rust = request.getfixturevalue('rust_server')
     with rust.stream('GET', f'/api/files/{identity}/content', headers=auth(ready['owner'])) as response:
         assert response.status_code == 200
-        assert next(response.iter_bytes(4096))
+        # Keep the iterator: a discarded one closes the response, which is a disconnect.
+        chunks = response.iter_bytes(4096)
+        assert next(chunks)
         with connection() as db:
             held = [db.execute('SELECT pg_try_advisory_xact_lock(%s) ok', (key,)).fetchone()['ok'] for key in (86249067, 86249068)]
             assert sorted(held) == [False, True]
