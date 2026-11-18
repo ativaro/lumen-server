@@ -211,6 +211,9 @@ def engine_sdk(monkeypatch, tmp_path):
     return sdk
 
 
+from database import migrate as NATIVE_MIGRATE  # noqa: E402  (isolated_database)
+
+
 @pytest.fixture
 def isolated_database(monkeypatch):
     """Disposable database for clock/global scheduler tests; no existing test state touched."""
@@ -226,7 +229,8 @@ def isolated_database(monkeypatch):
     # concurrent migrations flood PostgreSQL's shared invalidation queue and force catalog cache
     # resets in every other database, which PostgreSQL 18.3 does not always survive (see
     # test_runtime_data_owner_contract).
-    template = os.environ.get("LUMEN_TEST_TEMPLATE")
+    # A scenario that replaces database.migrate (an older schema) still starts from an empty database.
+    template = os.environ.get("LUMEN_TEST_TEMPLATE") if migrate is NATIVE_MIGRATE else None
     with psycopg.connect(original, autocommit=True) as db:
         if template:
             db.execute(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(name), sql.Identifier(template)))
