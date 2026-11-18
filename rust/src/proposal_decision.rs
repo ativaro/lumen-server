@@ -164,7 +164,14 @@ pub(crate) async fn authorize(
         && task_row["idempotency_key"]
             .as_str()
             .is_some_and(|k| k.starts_with("block:"));
-    if writing && bound && !tool && !block {
+    // A pure Code app job (plan, tool example) is bound for every session, not only for the
+    // Code app cookie: its owner's browser cannot give it writes either.
+    let plan: bool = sqlx::query_scalar("SELECT lumen_lock_code_plan_task($1)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+    if writing && (bound || plan) && !tool && !block {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.",
