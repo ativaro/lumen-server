@@ -43,7 +43,9 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY requirements-dev.txt requirements-test.lock /tmp/requirements/
-RUN pip install --no-cache-dir -r /tmp/requirements/requirements-dev.txt && rm -r /tmp/requirements
+# Test fixtures start their helper programs with #!/usr/bin/python3.
+RUN pip install --no-cache-dir -r /tmp/requirements/requirements-dev.txt && rm -r /tmp/requirements \
+ && ln -s /usr/local/bin/python3 /usr/bin/python3
 # The job runs as root (the runner copies the checkout in as root); the gate runs as the unprivileged
 # user lumen, which owns CARGO_HOME for the registry downloads.
 RUN useradd -m -u 1000 lumen && chown -R lumen: /usr/local/cargo
