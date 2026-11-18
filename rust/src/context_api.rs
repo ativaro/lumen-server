@@ -16,10 +16,14 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// `listing`: the source list, which the Inbox rule editor also reads (decision of 18.11.2026)
+/// under the same Code workflow grant as the Code app; previews and capability checks stay
+/// with the Code and Audio apps.
 async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
+    listing: bool,
 ) -> Result<RequestTransaction, ApiError> {
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     match &tx.session.device {
@@ -34,6 +38,15 @@ async fn begin(
         Device::Desktop { id, app } if matches!(app.as_str(), "code" | "audio") => {
             let (id, app) = (*id, app.clone());
             crate::task_access::app_reader(&mut tx, id, &app, db.origin()).await?
+        }
+        Device::Desktop { id, app } if listing && app == "inbox" => {
+            let id = *id;
+            crate::task_access::app_reader(&mut tx, id, "inbox", db.origin()).await?;
+            sqlx::query("SELECT lumen_lock_code_workflow_device($1,NULL)")
+                .bind(id)
+                .execute(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
         }
         _ => return Err(crate::access::Error::Scope.into()),
     }
@@ -195,7 +208,7 @@ pub(crate) async fn read(
     request: Request,
 ) -> Result<Response, ApiError> {
     let (headers, source, preview, offset) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    let mut tx = begin(&db, &headers, &Method::POST, false).await?;
     let initial = row(&mut tx, &source, db.origin()).await?;
     if !preview {
         let value = metadata(&source, &initial)?;
@@ -239,7 +252,7 @@ pub(crate) async fn read(
                 &db, location, &initial, &reading, offset, None, resume,
             )
             .await;
-            tx = begin(&db, &headers, &Method::POST).await?;
+            tx = begin(&db, &headers, &Method::POST, false).await?;
             result
         } else {
             Ok(
@@ -339,7 +352,7 @@ pub(crate) async fn list(
     {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let mut tx = begin(&db, &headers, &Method::GET, true).await?;
     let (notes, drive, photos, artifacts) = areas(&mut tx).await?;
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s) FROM (SELECT id,title,'note'::text AS kind,revision,updated,''::text AS name,''::text AS mime,0::bigint AS size FROM documents WHERE $1 AND kind='note' AND ai_allowed AND NOT deleted UNION ALL SELECT id,name,'file',version,updated,name,mime,size FROM files WHERE current AND NOT trashed AND ((purpose='user' AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN $3 ELSE $2 END) OR (purpose='task_result' AND $4)) UNION ALL SELECT id,title,'conversation',context_revision,updated,'','',0 FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed) s WHERE ($5::text IS NULL OR kind=$5) AND strpos(lower(title),lower($6))>0 ORDER BY updated DESC,id,kind LIMIT 101 OFFSET $7")
         .bind(notes).bind(drive).bind(photos).bind(artifacts).bind(kind).bind(query).bind(after as i64).fetch_all(tx.connection()).await?;
@@ -369,7 +382,7 @@ pub(crate) async fn folder(
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v > 0)
         .ok_or_else(invalid)?;
-    let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let mut tx = begin(&db, &headers, &Method::GET, false).await?;
     let folder:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'revision',revision,'photo',lumen_photo_contains(data_owner,id)) FROM file_folders WHERE id=$1 AND NOT trashed FOR SHARE").bind(id).fetch_optional(tx.connection()).await?.ok_or_else(missing)?;
     if folder.0["revision"] != revision {
         return Err(stale());
