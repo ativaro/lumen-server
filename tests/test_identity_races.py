@@ -12,7 +12,8 @@ from test_auth import account
 
 def test_only_one_first_admin_in_fresh_database(monkeypatch):
     original = os.environ["LUMEN_DATABASE_URL"]
-    database = "setup_test_" + uuid4().hex
+    # The disposable-database name the native owner accepts (see tests/test_rust_access.py).
+    database = "lumen_case_" + uuid4().hex
     with psycopg.connect(original, autocommit=True) as db:
         db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
     try:

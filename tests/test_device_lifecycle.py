@@ -133,7 +133,9 @@ def test_backup_delete_uses_existing_gc_and_never_deletes_account_or_other_devic
         marker = Path(json.loads(os.environ["LUMEN_STORAGE_ROOTS"])["vault-fixture"]["path"]) / ".lumen-storage"
         marker.rename(marker.with_suffix(".off"))
     with monkeypatch.context() as patch:
-        patch.setattr(Objects, "delete", lambda *_: (_ for _ in ()).throw(HTTPException(503, "offline")))
+        if kind != "filesystem":
+            # The native collector reaches only the allowed S3 origins: none of them is offline storage.
+            patch.setenv("LUMEN_STORAGE_S3_ORIGINS", "http://192.0.2.1:9")
         collect_deleted()
         assert client.get(path + "/disconnection").json()["backup"]["state"] == "deleting"
     if kind == "filesystem":
