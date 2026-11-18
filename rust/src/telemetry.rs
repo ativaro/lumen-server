@@ -78,6 +78,12 @@ pub(crate) fn database_failure(error: &sqlx::Error) {
     eprintln!("database error: {error}");
 }
 
+/// A new pool connection's setup runs inside the request that happens to open it; its statements
+/// are the pool's, not the request path's, and stay out of the request's round-trip count.
+pub(crate) async fn uncounted<F: std::future::Future>(future: F) -> F::Output {
+    SQL_COUNT.scope(Cell::new(0), future).await
+}
+
 /// Writes continue after HTTP disconnect; their pool timing belongs to the originating request.
 pub(crate) async fn owned_request<T, F>(future: F) -> Result<T, crate::api::ApiError>
 where

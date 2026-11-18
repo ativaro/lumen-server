@@ -625,7 +625,7 @@ impl Database {
         let pool = PgPoolOptions::new()
             .max_connections(limit)
             .acquire_timeout(Duration::from_secs(2))
-            .after_connect(|connection, _| Box::pin(async move {
+            .after_connect(|connection, _| Box::pin(crate::telemetry::uncounted(async move {
                 reset(connection).await?;
                 let safe: bool = sqlx::query_scalar("SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relowner=r.oid AND n.nspname='public') FROM pg_roles r WHERE rolname='lumen_app'")
                     .fetch_one(connection).await?;
@@ -633,7 +633,7 @@ impl Database {
                     return Err(sqlx::Error::Protocol("lumen_app must be a non-owner RLS role".into()));
                 }
                 Ok(())
-            }))
+            })))
             .after_release(|connection, _| Box::pin(async move {
                 // Reset and its proof in one round trip; a connection that still carries a user
                 // or role is closed instead of reused.
