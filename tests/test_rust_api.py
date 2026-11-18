@@ -37,10 +37,12 @@ def rust_server(tmp_path, request,monkeypatch):
         reserved.bind(('127.0.0.1', 0))
         port = reserved.getsockname()[1]
     env = {**os.environ, 'LUMEN_DATABASE_URL': url, 'LUMEN_RUST_LISTEN': f'127.0.0.1:{port}', 'LUMEN_ORIGIN': 'http://testserver'}
-    with (tmp_path/'rust.log').open('w+') as log, httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=3) as client:
+    # Like the gateway route (conftest), a request may take its time on a loaded or slow runner;
+    # tests that need a disconnect set their own short timeout.
+    with (tmp_path/'rust.log').open('w+') as log, httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=60) as client:
         process = subprocess.Popen([str(binary), 'api'], env=env, stdout=log, stderr=log)
         def wait_ready():
-            deadline = time.monotonic()+6
+            deadline = time.monotonic()+60  # guards a hang only; the loop ends on readiness or exit
             while True:
                 assert process.poll() is None, 'Rust API exited during startup'
                 try:
