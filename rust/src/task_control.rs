@@ -284,18 +284,16 @@ pub(crate) async fn bound(
     if tool {
         return Ok(true);
     }
-    let lineage = !task["rerun_of"].is_null()
-        || task["idempotency_key"]
-            .as_str()
-            .is_some_and(|key| key.starts_with("block:") || key.starts_with("cr:"));
-    code_run(db, tx, task).await?;
+    // A saved Code routine run or a Code block run (also through its retries) owns the task.
+    // A plain retry stays a conversation turn and keeps the generic receipt checks.
+    let code = code_run(db, tx, task).await?;
     let project: bool = sqlx::query_scalar("SELECT lumen_lock_project_chat_task($1,$2)")
         .bind(id)
         .bind(origin)
         .fetch_one(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    Ok(lineage || project)
+    Ok(code || project)
 }
 
 pub(crate) async fn manual(tx: &mut RequestTransaction, task: &Value) -> Result<bool, ApiError> {
@@ -375,13 +373,14 @@ pub(crate) async fn manual(tx: &mut RequestTransaction, task: &Value) -> Result<
     Ok(false)
 }
 
+/// `true` when a saved Code routine run or a Code block run owns the task.
 pub(crate) async fn code_run(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     if manual(tx, task).await? {
-        return Ok(());
+        return Ok(true);
     }
     crate::code_workflow::control_task(db, tx, task).await
 }

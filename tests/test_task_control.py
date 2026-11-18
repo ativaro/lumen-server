@@ -234,3 +234,31 @@ def test_project_rerun_checks_current_dependencies_and_retains_project_history(m
     assert seen[0]["project_run"]
     runs = owner.get(f"/api/projects/{space}/items/{work['id']}/runs").json()
     assert len(runs) == 2
+
+
+@pytest.mark.parametrize('change', ['edit', 'withdraw'])
+def test_plain_chat_rerun_rechecks_earlier_turn_sources(monkeypatch, change):
+    """A plain retry is a conversation turn: the earlier turns' source receipts are checked as for a new turn."""
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # This case deliberately mocks worker.respond.
+    owner, user = account()
+    note = owner.post('/api/documents', json={'title': 'Quelle', 'body': 'Erste Fassung', 'ai_allowed': True}).json()
+    first = owner.post('/api/tasks', json={
+        'prompt': 'Lies die Quelle', 'idempotency_key': str(uuid4()),
+        'attachments': [{'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'}],
+    }).json()
+    monkeypatch.setattr('native_worker.respond', lambda *args: '{"action":"answer","text":"Gelesen"}')
+    execute(first['id'])
+    assert owner.get('/api/tasks/' + first['id']).json()['state'] == 'completed'
+    child = owner.post('/api/tasks', json={
+        'prompt': 'Weiter', 'parent_id': first['id'], 'idempotency_key': str(uuid4())}).json()
+    child = owner.post('/api/tasks/' + child['id'] + '/cancel').json()
+    update = {'body': 'Geänderte Fassung'} if change == 'edit' else {'ai_allowed': False}
+    owner.patch('/api/documents/' + note['id'], json={**note, **update}).raise_for_status()
+    fresh = restart(owner, child)
+    assert fresh.status_code == 200, fresh.text
+    called = []
+    monkeypatch.setattr('native_worker.respond', lambda *args: called.append(args) or '{"action":"answer","text":"Neu"}')
+    execute(fresh.json()['id'])
+    finished = owner.get('/api/tasks/' + fresh.json()['id']).json()
+    assert not called and finished['state'] == 'failed', (finished['state'], finished.get('error'), len(called))
+    assert 'Frühere Quelle geändert' in finished['error'], finished['error']

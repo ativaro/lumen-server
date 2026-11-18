@@ -685,7 +685,7 @@ pub(crate) async fn task(
     tx: &mut RequestTransaction,
     task: &Value,
 ) -> Result<(), ApiError> {
-    task_scope(db, tx, task, true, None).await
+    task_scope(db, tx, task, true, None).await.map(drop)
 }
 
 pub(crate) async fn local_tool(
@@ -694,30 +694,32 @@ pub(crate) async fn local_tool(
     task: &Value,
     name: &str,
 ) -> Result<(), ApiError> {
-    task_scope(db, tx, task, true, Some(name)).await
+    task_scope(db, tx, task, true, Some(name)).await.map(drop)
 }
 
+/// `true` when a Code block run owns the task (also through the retries of one).
 pub(crate) async fn control_task(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     task_scope(db, tx, task, false, None).await
 }
 
+/// `true` when a Code block run in the task's retry lineage owns it and still holds.
 async fn task_scope(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
     for_tool: bool,
     tool_name: Option<&str>,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     if task["rerun_of"].is_null()
         && !task["idempotency_key"]
             .as_str()
             .is_some_and(|k| k.starts_with("block:"))
     {
-        return Ok(());
+        return Ok(false);
     }
     let id = identity(&task["id"])?;
     let direct = task["idempotency_key"].as_str().and_then(run_id);
@@ -743,7 +745,7 @@ async fn task_scope(
         return Err(changed());
     }
     let Some(run) = bound.pop() else {
-        return Ok(());
+        return Ok(false);
     };
     if run["value"]["device_id"].as_str() != task["tool_device_id"].as_str() {
         return Err(changed());
@@ -812,5 +814,6 @@ async fn task_scope(
             .await
             .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     }
-    sources(db, tx, &item, &run, principal).await
+    sources(db, tx, &item, &run, principal).await?;
+    Ok(true)
 }
