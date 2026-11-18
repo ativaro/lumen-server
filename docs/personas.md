@@ -26,9 +26,11 @@ haben Vorrang vor dem Stil; „Eigeninitiative“ erteilt keine neuen Befugnisse
   `tasks.persona_choice` speichert nur die Vorlagen-ID, keine persönlichen Namen.
 - `GET/PUT /api/persona`: validiertes Profil und zentraler Vorlagen-/Feldkatalog.
   Kein freier Systemprompt und keine Bearbeitung fremder Konten.
-- Vorlagen-IDs, Merkmale und Promptvertrag entsprechen
-  `lumen-distribution/files/lumen_persona.py` (Desktop-Referenz vom 12. Oktober 2026).
-  Der Server lädt das Profil des Auftragsautors unmittelbar vor der Modellanfrage.
+- Katalog (Vorlagen-IDs, Merkmale, Felder, Kate-Text), Profilauflösung, Gesprächsvorlage und
+  Promptvertrag stehen einmal in Rust im Crate `lumen-persona`, den Desktop und Server teilen
+  (Desktop `native/persona`, hier die geprüfte Kopie `rust/shared/persona`). `rust/src/persona.rs`
+  behält Speicherung, Rechte und Routen. Der Server lädt das Profil des Auftragsautors unmittelbar
+  vor der Modellanfrage.
 - `.venv/bin/pytest -q tests/test_personas.py tests/test_engine_contract.py` prüft
   Kontentrennung, CSRF, Validierung, Konflikte, Gesprächsauswahl, alte Anfrage-Hashes
   und alle sechs Vorlagen durch den echten Worker mit kontrollierten Modellantworten.

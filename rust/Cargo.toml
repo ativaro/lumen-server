@@ -71,6 +71,8 @@ zeroize = "=1.9.1"
 lumen-sentence-encoder = { path = "shared/sentence-encoder" }
 # engine: the control of OpenCode shared with the desktop (client, reaping, reply loop, frames).
 lumen-engine = { path = "shared/engine" }
+# persona: catalogue, profile resolution, conversation preset and style text shared with the desktop.
+lumen-persona = { path = "shared/persona" }
 tar = { version = "=0.4.46", default-features = false }
 # photo-raster: the working raster of a photo. Only the still formats of the Photos registry; HEIC/AVIF
 # and camera RAW arrive as PNG/TIFF from ImageMagick and LibRaw's dcraw_emu.

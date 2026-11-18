@@ -478,8 +478,7 @@ pub(crate) async fn turn(
             "Bitte zuerst einen KI-Anbieter in den Einstellungen einrichten.",
         ));
     }
-    let persona =
-        crate::persona::instruction(&crate::persona::value(&mut proof).await?["profile"])?;
+    let persona = crate::persona::instruction(&crate::persona::value(&mut proof).await?["profile"]);
     proof.commit().await?;
     if provider::text(&cfg, "model").is_empty() || provider::anonymous(&cfg) {
         return Err(FAILED);

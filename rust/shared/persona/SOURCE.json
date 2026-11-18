@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "source": {
+    "repository": "lumen-desktop",
+    "path": "native/persona",
+    "revision": "93bde4ef548a990cb9371f8ab50a2858d4f43c50"
+  },
+  "files": {
+    "Cargo.toml": "0179ebac658c5c6915c60e28853998986e7f0309668bf579fc582104ff6bacc4",
+    "README.md": "69dc3aaf0fd8ed4d72a459a0d24d410a2d0d7a6b6c332d8f9db3d1e276749bb5",
+    "src/catalog.json": "3a0e3c74c3ea6aabe552893b4cc47509e0ba2abdff0b30772e20883d10014b3b",
+    "src/lib.rs": "00d2634addeec50fdb0b677bbce54195f4f28ba487d8f4015a30fcc415ee2404",
+    "src/printable.rs": "8910bed2dbce2b5e3d4c45776f4a5f7fce4718b3b67199e353bf9cc1a4a82112"
+  }
+}

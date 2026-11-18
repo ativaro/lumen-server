@@ -5,8 +5,8 @@ The crates live under `native/` in the Desktop repository and land unchanged in 
 - `document-core` is built here as the same program `lumen-document`, with its own copied `Cargo.lock`;
   the notices of its locked dependencies land in `licenses/document-core` (the Desktop repository freezes
   those dependencies in `vendor/`).
-- `sentence-encoder` and `engine` are libraries of `lumen-backend`: only their sources are copied, their
-  dependencies are bound by `rust/Cargo.lock` and listed in `licenses/rust`.
+- `sentence-encoder`, `engine` and `persona` are libraries of `lumen-backend`: only their sources are copied,
+  their dependencies are bound by `rust/Cargo.lock` and listed in `licenses/rust`.
 
 usage: update_shared_crates.py [<desktop checkout> <crate>]; without arguments every pinned copy is checked."""
 import argparse
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED, NOTICES = ROOT / 'rust/shared', ROOT / 'licenses/document-core'
 # Crates that are programs of their own keep their lock and get a notice folder.
 PROGRAMS = {'document-core'}
-LIBRARIES = {'sentence-encoder', 'engine'}
+LIBRARIES = {'sentence-encoder', 'engine', 'persona'}
 
 
 def digest(data):
