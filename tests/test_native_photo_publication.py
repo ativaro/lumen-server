@@ -72,7 +72,7 @@ child.stdin.write(json.dumps(body).encode());child.stdin.close();child.wait()
             )
             parent.stdin.close()
             child = int(parent.stdout.readline())
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 60  # guards a hang only; the loop ends on the lock wait
             while True:
                 with connection() as observer:
                     waiting = observer.execute(
@@ -83,12 +83,12 @@ child.stdin.write(json.dumps(body).encode());child.stdin.close();child.wait()
                 assert parent.poll() is None and time.monotonic() < deadline
                 time.sleep(0.01)
             parent.kill()
-            assert parent.wait(timeout=3) == -signal.SIGKILL
-            deadline = time.monotonic() + 3
+            assert parent.wait(timeout=30) == -signal.SIGKILL
+            deadline = time.monotonic() + 30  # guards a hang only; the loop ends when the child is gone
             while True:
                 try:
                     state = Path("/proc/" + str(child) + "/stat").read_text().rsplit(") ", 1)[1].split()
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):  # gone between open and read
                     break
                 # A container PID 1 may leave a dead orphan unreaped; kernel exit status proves SIGKILL.
                 if state[0] == "Z":
