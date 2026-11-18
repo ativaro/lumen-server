@@ -16,14 +16,14 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// `listing`: the source list, which the Inbox rule editor also reads (decision of 18.11.2026)
-/// under the same Code workflow grant as the Code app; previews and capability checks stay
-/// with the Code and Audio apps.
+/// `picker`: the source list and the metadata-only capability check, which the Inbox rule
+/// editor's source picker also uses (decision of 18.11.2026) under the same Code workflow grant
+/// as the Code app; previews and folder listings stay with the Code and Audio apps.
 async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-    listing: bool,
+    picker: bool,
 ) -> Result<RequestTransaction, ApiError> {
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     match &tx.session.device {
@@ -39,7 +39,7 @@ async fn begin(
             let (id, app) = (*id, app.clone());
             crate::task_access::app_reader(&mut tx, id, &app, db.origin()).await?
         }
-        Device::Desktop { id, app } if listing && app == "inbox" => {
+        Device::Desktop { id, app } if picker && app == "inbox" => {
             let id = *id;
             crate::task_access::app_reader(&mut tx, id, "inbox", db.origin()).await?;
             sqlx::query("SELECT lumen_lock_code_workflow_device($1,NULL)")
@@ -208,7 +208,7 @@ pub(crate) async fn read(
     request: Request,
 ) -> Result<Response, ApiError> {
     let (headers, source, preview, offset) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST, false).await?;
+    let mut tx = begin(&db, &headers, &Method::POST, !preview).await?;
     let initial = row(&mut tx, &source, db.origin()).await?;
     if !preview {
         let value = metadata(&source, &initial)?;

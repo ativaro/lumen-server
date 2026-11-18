@@ -139,28 +139,39 @@ def test_rule_mobile_and_desktop_keep_original_code_grants(imap_server,monkeypat
 
 
 
-def test_inbox_rule_editor_lists_context_sources_like_the_code_app_and_nothing_more(monkeypatch,tmp_path):
-    """Decision of 18.11.2026: the Inbox app reads the source list under the Code workflow grant, read-only."""
+def test_inbox_rule_editor_source_picker_works_like_the_code_app_and_nothing_more(monkeypatch,tmp_path):
+    """Decision of 18.11.2026: the Inbox rule editor picks sources read-only, under the Code workflow grant.
+
+    The picker lists sources and checks the chosen one (metadata only); it never reads content."""
     from fastapi.testclient import TestClient
     from gateway_app import app
     from test_desktop_inbox import connect
     from test_desktop_app_scopes import app_client
     from test_desktop_code_tool_runs import note
-    owner,user,_=setup(monkeypatch,tmp_path)
-    source=note(owner)
-    _,limited=connect(owner,user,['inbox','tasks','memory'])
+    from test_desktop_code_sources import configure_files, upload, ref
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    configure_files(owner,user,monkeypatch,tmp_path)
+    refs=[ref(note(owner)),ref(upload(owner,'Lumen Regelquelle.txt',b'LUMEN-RULE-SOURCE'),'file')]
+    areas=['inbox','tasks','memory','drive','artifacts']
+    _,limited=connect(owner,user,areas)
     assert limited.get('/api/context/sources').status_code==403
-    device,inbox=connect(owner,user,['inbox','code','tasks','memory'])
+    assert limited.post('/api/context/capability',json=refs[0]).status_code==403
+    device,inbox=connect(owner,user,areas+['code'])
+    code=app_client(TestClient(app,headers={'Authorization':'Bearer '+device['token']}),user,device,'code')
     listed=inbox.get('/api/context/sources')
     assert listed.status_code==200,listed.text
-    assert source['id'] in {item['id'] for item in listed.json()['items']}
-    code=app_client(TestClient(app,headers={'Authorization':'Bearer '+device['token']}),user,device,'code')
+    assert {r['id'] for r in refs}<={item['id'] for item in listed.json()['items']}
     assert code.get('/api/context/sources').json()==listed.json()
-    ref=dict(id=source['id'],kind='note',revision=source['revision'],mode='reference')
-    assert code.post('/api/context/preview',json=ref).status_code==200
-    for path in ('/api/context/preview','/api/context/capability'):
-        assert inbox.post(path,json=ref).status_code==403
+    for chosen in refs:
+        checked=inbox.post('/api/context/capability',json=chosen)
+        assert checked.status_code==200 and checked.json()['supported'],checked.text
+        assert code.post('/api/context/capability',json=chosen).json()==checked.json()
+        assert code.post('/api/context/preview',json=chosen).status_code==200
+        assert inbox.post('/api/context/preview',json=chosen).status_code==403
     assert inbox.get('/api/context/folders/'+str(uuid4())+'/sources?revision=1').status_code==403
+    body=dict(id=str(uuid4()),name='Regel mit Datei',plan=plan(source,node('read_file',refs[1]),node('notify')))
+    saved=inbox.post('/api/inbox/rules',json=body)
+    assert saved.status_code==200,saved.text
 
 
 def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(imap_server,monkeypatch,tmp_path):
