@@ -222,11 +222,14 @@ def _receipt_waiter(blocker,future):
     from time import monotonic
     from threading import Event
 
-    end=monotonic()+4
+    # pg_blocking_pids is live, the activity row a snapshot that can still show the statement
+    # before its wait: accept the waiter only once its row shows the wait. The deadline only
+    # guards against a hang; the loop ends on the wait or on the request's answer.
+    end=monotonic()+60
     while monotonic()<end:
         with connection() as db:
             row=db.execute('SELECT pid,query,wait_event_type FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker,)).fetchone()
-        if row:return row
+        if row and row['wait_event_type']:return row
         if future.done():return None
         Event().wait(.01)
     raise AssertionError('Receipt/revoker neither completed nor reached an actual PostgreSQL wait')

@@ -52,7 +52,8 @@ def snapshot(identity):
 
 
 def wait_blocked(blocker, future):
-    deadline = monotonic() + 4
+    # Ends on the wait or on the request's answer; the deadline only guards against a hang.
+    deadline = monotonic() + 60
     while monotonic() < deadline:
         with connection() as db:
             if db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker,)).fetchone():
