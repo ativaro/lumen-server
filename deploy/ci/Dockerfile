@@ -1,0 +1,46 @@
+# CI image for the server gate scripts/test-server.sh (.forgejo/workflows/server-gate.yml). Built from the
+# repository root; the toolchains are the pinned ones of the release images.
+#   docker build -f deploy/ci/Dockerfile -t git.example.com/lumen/server-ci:<date> .
+#   docker push git.example.com/lumen/server-ci:<date>      # then pin the digest in .forgejo/workflows
+FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS rust
+RUN rustup component add rustfmt clippy
+
+FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS go
+FROM node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS node
+FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker
+FROM postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba AS postgres
+
+# Camera RAW: LibRaw's own programs, built as in deploy/Dockerfile.rust.
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS libraw-build
+RUN apt-get update && apt-get install -y --no-install-recommends g++ make pkg-config zlib1g-dev libjpeg62-turbo-dev && rm -rf /var/lib/apt/lists/*
+COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
+RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && \
+    tar -xzf /tmp/LibRaw-0.22.1.tar.gz -C /tmp && cd /tmp/LibRaw-0.22.1 && \
+    ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && \
+    make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
+
+FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
+# postgresql-client-18 (pg_dump/pg_restore of the backup tests) from PGDG, with the postgres image's key.
+COPY --from=postgres /usr/local/share/keyrings/postgres.gpg.asc /usr/local/share/keyrings/
+COPY --from=postgres /etc/apt/sources.list.d/pgdg.list /etc/apt/sources.list.d/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gcc libc6-dev ca-certificates git openssh-client openssh-server ffmpeg imagemagick libjxl-tools \
+      libavif-bin tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils libseccomp2 openssl \
+      postgresql-client-18 fonts-liberation2 fonts-dejavu-core fonts-noto-core \
+ && rm -rf /var/lib/apt/lists/* && mkdir /run/sshd
+COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=go /usr/local/go /usr/local/go
+# node: the gate's JavaScript contract tests and the runner's JavaScript actions.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+# The tests only render compose files (docker compose config); the job has no Docker daemon.
+COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY requirements-dev.txt requirements-test.lock /tmp/requirements/
+RUN pip install --no-cache-dir -r /tmp/requirements/requirements-dev.txt && rm -r /tmp/requirements
+# The job runs as root (the runner copies the checkout in as root); the gate runs as the unprivileged
+# user lumen, which owns CARGO_HOME for the registry downloads.
+RUN useradd -m -u 1000 lumen && chown -R lumen: /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo GOTOOLCHAIN=local \
+    PATH=/usr/local/cargo/bin:/usr/local/go/bin:$PATH
