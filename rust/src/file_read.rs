@@ -257,7 +257,7 @@ pub(crate) async fn file(
             ));
         }
         if bound {
-            let job: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'generation',generation,'actor_id',actor_id,'data_owner',data_owner,'state',state,'artifact_id',artifact_id,'has_result',result IS NOT NULL,'result',CASE WHEN octet_length(result)<=2097152 THEN result END) FROM tasks WHERE id=$1")
+            let job: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'generation',generation,'actor_id',actor_id,'data_owner',to_jsonb(data_owner),'state',state,'artifact_id',artifact_id,'has_result',result IS NOT NULL,'result',CASE WHEN octet_length(result)<=2097152 THEN result END) FROM tasks WHERE id=$1")
                 .bind(task).fetch_one(request.connection()).await?;
             let job = job.0;
             if job["kind"] == "compose_pdf" {

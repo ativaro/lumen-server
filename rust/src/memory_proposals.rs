@@ -195,7 +195,7 @@ pub(crate) async fn create(
                     "Verknüpfungsziel fehlt oder ist nicht freigegeben.",
                 ));
             }
-            let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',data_owner,'title',title,'revision',revision) FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted")
+            let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',to_jsonb(data_owner),'title',title,'revision',revision) FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted")
                 .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Verknüpfungsziel fehlt oder ist nicht freigegeben."))?;
             let owner = crate::photo_publish::owner(&row.0)?;
             crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;

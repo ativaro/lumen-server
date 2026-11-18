@@ -307,7 +307,7 @@ pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
 pub(crate) async fn read_current(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
     lock_preferences(&mut call.request).await?;
     let settings = crate::memory_preferences::load(&mut call.request).await?;
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',data_owner,'title',title,'body',body,'revision',revision,'memory_meta',memory_meta,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed) FROM documents WHERE id=$1 AND kind='memory' AND confirmed AND NOT deleted FOR SHARE")
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',to_jsonb(data_owner),'title',title,'body',body,'revision',revision,'memory_meta',memory_meta,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed) FROM documents WHERE id=$1 AND kind='memory' AND confirmed AND NOT deleted FOR SHARE")
         .bind(id).fetch_optional(call.request.connection()).await?;
     let row = row
         .map(|r| r.0)
