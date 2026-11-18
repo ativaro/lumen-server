@@ -152,9 +152,13 @@ pub(crate) async fn authorize(
             .await?
             .ok_or_else(missing)?;
     let task_row = task_row.0;
-    if writing {
-        crate::task_control::original(db, tx, task, &task_row, db.origin(), true).await?;
-    }
+    // The task control guard: an app, device or saved automation that owns the task binds it
+    // (Compose, Photos, Audio, Projects and Inbox chats, Code plans and routine or block runs).
+    let controlled = if writing {
+        crate::task_control::bound(db, tx, task, &task_row, db.origin(), true).await?
+    } else {
+        false
+    };
     let tool: bool = sqlx::query_scalar("SELECT lumen_lock_code_tool_task($1)")
         .bind(task)
         .fetch_one(tx.connection())
@@ -164,14 +168,9 @@ pub(crate) async fn authorize(
         && task_row["idempotency_key"]
             .as_str()
             .is_some_and(|k| k.starts_with("block:"));
-    // A pure Code app job (plan, tool example) is bound for every session, not only for the
-    // Code app cookie: its owner's browser cannot give it writes either.
-    let plan: bool = sqlx::query_scalar("SELECT lumen_lock_code_plan_task($1)")
-        .bind(task)
-        .fetch_one(tx.connection())
-        .await
-        .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    if writing && (bound || plan) && !tool && !block {
+    // Only a saved assistant tool or a block agent may author proposals; a bound pure job may
+    // not, whichever session asks.
+    if writing && (bound || controlled) && !tool && !block {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.",
