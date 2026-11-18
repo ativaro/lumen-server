@@ -82,7 +82,7 @@ impl Format {
         serde_json::json!({"format":self,"title":"...","summary":"...","citations":[{"kind":"note","id":"UUID of an actually read permitted source","revision":1,"title":"..."}],"content":content})
     }
 
-    pub(crate) fn schema(self) -> serde_json::Value {
+    pub(crate) fn schema(self, length: Length) -> serde_json::Value {
         use serde_json::{Value, json};
         fn schema(value: &Value, key: &str) -> Value {
             if value.is_number() {
@@ -125,6 +125,14 @@ impl Format {
             result["properties"]["content"]["properties"]["options"]["items"]["properties"]["eligibility"] =
                 json!({"enum":["met","unmet","unknown"]});
         }
+        if matches!(self, Self::Debate | Self::DebateAudio) && matches!(length, Length::Short) {
+            let sections = &mut result["properties"]["content"]["properties"]["sections"];
+            sections["minItems"] = json!(2);
+            sections["maxItems"] = json!(2);
+            let turn = &mut sections["items"]["properties"];
+            turn["heading"]["maxLength"] = json!(16);
+            turn["text"]["maxLength"] = json!(if self == Self::DebateAudio { 80 } else { 220 });
+        }
         result["properties"]["format"] = json!({"const":self});
         let local = json!({"type":"object","additionalProperties":false,"required":["kind","id","revision","title"],"properties":{"kind":{"enum":["file","note","conversation"]},"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"title":{"type":"string"}}});
         let web = json!({"type":"object","additionalProperties":false,"required":["kind","url","title"],"properties":{"kind":{"const":"web"},"url":{"type":"string"},"title":{"type":"string"}}});
@@ -158,6 +166,12 @@ impl Format {
             }
             Self::Explainer => {
                 "Create an interactive explanatory tree with one root. Each node explains a concept or causal relationship with a concrete example; label hypothetical examples as such. Provide one detail for each node: define its term, give a concrete example, and copy a short exact quotation (max 360 characters) from the actual tool text for the indicated one-based source. For image-only evidence use an empty quote. Use distinct meaningful titles and no assumed background knowledge."
+            }
+            Self::DebateAudio if matches!(length, Length::Short) => {
+                "Write exactly two short spoken turns in the user's language, one sentence per AI perspective. Give each a short role name (max 16 characters) and plain spoken text (max 80 characters). First state an evidenced finding, then the decisive counterpoint or uncertainty. Cite each turn. Use the summary for calculations, detail and limitations. Check the direction of any comparison against the sources."
+            }
+            Self::Debate if matches!(length, Length::Short) => {
+                "Write exactly two complementary turns in the user's language, with different role names (max 16 characters) and one compact evidenced argument each (max 220 characters). The second tests the first and identifies what remains open. Check the direction of any comparison. Label assumptions and omit unsubstantiated costs or consequences."
             }
             Self::Debate | Self::DebateAudio => {
                 "Write a dialogue in the user's language between two synthetic perspectives, not quotations from real people. Alternate exactly two consistent speaker headings over at least two turns. First presents an evidenced position, second tests limitations or counterevidence. Each turn must cite its own sources; end with what is resolved and unresolved."
@@ -198,12 +212,33 @@ mod tests {
     #[test]
     fn native_schema_rejects_model_added_quiz_title() {
         let mut value = Format::Quiz.shape();
-        let schema = Format::Quiz.schema();
+        let schema = Format::Quiz.schema(Length::Standard);
         assert!(jsonschema::is_valid(&schema, &value));
         value["content"]["quiz_title"] = serde_json::json!("Unrequested duplicate title");
         assert!(!jsonschema::is_valid(&schema, &value));
         let map = Format::Mindmap.shape();
-        assert!(jsonschema::is_valid(&Format::Mindmap.schema(), &map));
+        assert!(jsonschema::is_valid(
+            &Format::Mindmap.schema(Length::Standard),
+            &map
+        ));
+    }
+    #[test]
+    fn short_spoken_debate_requires_one_compact_turn_per_speaker() {
+        let schema = Format::DebateAudio.schema(Length::Short);
+        let mut value = Format::DebateAudio.shape();
+        let turns = value["content"]["sections"].as_array_mut().unwrap();
+        turns.push(turns[0].clone());
+        assert!(jsonschema::is_valid(&schema, &value));
+        value["content"]["sections"][0]["text"] = serde_json::json!("x".repeat(81));
+        assert!(!jsonschema::is_valid(&schema, &value));
+        assert!(jsonschema::is_valid(
+            &Format::DebateAudio.schema(Length::Standard),
+            &value
+        ));
+        let turns = value["content"]["sections"].as_array_mut().unwrap();
+        turns[0] = turns[1].clone();
+        turns.push(turns[1].clone());
+        assert!(!jsonschema::is_valid(&schema, &value));
     }
     #[test]
     fn closed_formats_request_structured_source_bound_results() {

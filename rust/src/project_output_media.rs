@@ -16,18 +16,18 @@ pub(crate) async fn render(
     match document {
         Output::DebateAudio(audio) | Output::Audio(audio) => {
             let mut speech = task.clone();
-            speech["prompt"] = Value::String(
-                audio
-                    .content
-                    .sections
-                    .iter()
-                    .map(|s| format!("{}. {}", s.heading, s.text))
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            );
+            let turns: Vec<String> = audio
+                .content
+                .sections
+                .iter()
+                .map(|s| format!("{}. {}", s.heading, s.text))
+                .collect();
+            speech["prompt"] = Value::String(turns.join("\n\n"));
+            let spoken_turns =
+                matches!(document, Output::DebateAudio(_)).then_some(turns.as_slice());
             speech["speech_language"] = Value::String(audio.content.language.clone());
             Ok(Artifact {
-                bytes: crate::taskexec_audio::render(db, &speech, guard).await?,
+                bytes: crate::taskexec_audio::render(db, &speech, guard, spoken_turns).await?,
                 kind: FileKind::Wav,
             })
         }
@@ -70,7 +70,7 @@ async fn video_export(
         let mut speech = task.clone();
         speech["prompt"] = Value::String(scene.narration.clone());
         speech["speech_language"] = Value::String(video.content.language.clone());
-        let wav = crate::taskexec_audio::render(db, &speech, guard).await?;
+        let wav = crate::taskexec_audio::render(db, &speech, guard, None).await?;
         let duration = crate::taskexec_audio::wav_duration(&wav)
             .ok_or_else(|| Failure::Shown("Die Szenenvertonung ist ungültig.".into()))?;
         tokio::fs::write(scratch.path().join("scene.wav"), wav)

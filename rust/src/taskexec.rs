@@ -493,7 +493,7 @@ impl Body {
                     .await
             }
             "speech" => {
-                let audio = crate::taskexec_audio::render(&self.db, &task, &**self).await?;
+                let audio = crate::taskexec_audio::render(&self.db, &task, &**self, None).await?;
                 if let Ok(mut kept) = self.audio.lock() {
                     *kept = Some(audio);
                 }
@@ -542,14 +542,17 @@ impl Body {
                         .await
                         .map_err(hidden)?;
                     tx.commit().await?;
-                    scope
-                        .and_then(|v| {
-                            serde_json::from_value::<crate::project_output::Format>(
-                                v["metadata"]["format"].clone(),
-                            )
-                            .ok()
+                    scope.and_then(|v| {
+                        serde_json::from_value::<crate::project_output::Format>(
+                            v["metadata"]["format"].clone(),
+                        )
+                        .ok()
+                        .map(|format| {
+                            let length = serde_json::from_value(v["metadata"]["length"].clone())
+                                .unwrap_or_default();
+                            format.schema(length)
                         })
-                        .map(|f| f.schema())
+                    })
                 } else {
                     None
                 };

@@ -532,6 +532,7 @@ pub(crate) async fn render(
     db: &Database,
     task: &Value,
     guard: &impl Guard,
+    spoken_turns: Option<&[String]>,
 ) -> Result<Vec<u8>, Failure> {
     const LIMIT: usize = 64 * 1024 * 1024;
     if !media_catalog::voice_ready() {
@@ -586,7 +587,11 @@ pub(crate) async fn render(
     let (threads, chunk_budget) = synthesis_budget(
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
     );
-    let parts = chunks(prompt);
+    // A speaker change starts a new synthesis input, even if both turns fit on one line.
+    let parts = match spoken_turns {
+        Some(turns) => turns.iter().flat_map(|turn| chunks(turn)).collect(),
+        None => chunks(prompt),
+    };
     let mut samples: Vec<u8> = vec![];
     for (index, part) in parts.iter().enumerate() {
         guard.check().await?;
