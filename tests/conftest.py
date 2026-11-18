@@ -4,12 +4,14 @@ import re  # code-content
 from pathlib import Path
 from dotenv import dotenv_values
 
-settings = dotenv_values(Path(__file__).parents[1] / ".runtime/dev.env")
-os.environ.setdefault(
-    "LUMEN_DATABASE_URL", f"postgresql://lumen:{settings['LUMEN_DB_PASSWORD']}@127.0.0.1:18672/lumen_test"
-)
-os.environ.setdefault("LUMEN_SETUP_TOKEN", settings["LUMEN_SETUP_TOKEN"])
-os.environ.setdefault("LUMEN_SECRET_KEY", settings["LUMEN_SECRET_KEY"])
+# scripts/test-server.sh sets all three; a bare pytest run reads them from the development checkout.
+if not all(os.environ.get(name) for name in ("LUMEN_DATABASE_URL", "LUMEN_SETUP_TOKEN", "LUMEN_SECRET_KEY")):
+    settings = dotenv_values(Path(__file__).parents[1] / ".runtime/dev.env")
+    os.environ.setdefault(
+        "LUMEN_DATABASE_URL", f"postgresql://lumen:{settings['LUMEN_DB_PASSWORD']}@127.0.0.1:18672/lumen_test"
+    )
+    os.environ.setdefault("LUMEN_SETUP_TOKEN", settings["LUMEN_SETUP_TOKEN"])
+    os.environ.setdefault("LUMEN_SECRET_KEY", settings["LUMEN_SECRET_KEY"])
 os.environ["LUMEN_ORIGIN"] = "http://testserver"
 os.environ["LUMEN_COOKIE_SECURE"] = "false"
 

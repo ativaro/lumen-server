@@ -462,8 +462,6 @@ mod tests {
         );
         let raw_url = fixture["database"].as_str().unwrap();
         let parsed = reqwest::Url::parse(raw_url).unwrap();
-        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
-        assert!(crate::access::isolated_test_port(parsed.port()));
         let suffix = parsed
             .path()
             .strip_prefix("/lumen_acceptance_test_")

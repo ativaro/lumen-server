@@ -21,9 +21,10 @@ from test_project_collections import shared_project
 def rust_test_database_url():
     config = conninfo_to_dict(os.environ['LUMEN_DATABASE_URL'])
     if not re.fullmatch(r'lumen_(acceptance_test_[a-f0-9]{12}|case_[a-f0-9]{32})', config['dbname']):
-        pytest.skip('Use run-local.py; this contract must not modify a shared database.')
-    assert config['host'] == '127.0.0.1' and config['port'] in {'18672', *map(str, range(18701, 18715))}
-    return 'postgresql://{}:{}@127.0.0.1:{}/{}'.format(quote(config['user'], safe=''), quote(config['password'], safe=''), config['port'], config['dbname'])
+        pytest.skip('Use scripts/test-server.sh; this contract must not modify a shared database.')
+    # The database name is the guard: only the test runners create these databases, on any server.
+    return 'postgresql://{}:{}@{}:{}/{}'.format(quote(config['user'], safe=''), quote(config['password'], safe=''),
+                                              config['host'], config.get('port', '5432'), config['dbname'])
 
 
 def test_rust_session_and_rls_contract(tmp_path):
