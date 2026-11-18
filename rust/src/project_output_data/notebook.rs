@@ -177,6 +177,12 @@ pub(crate) struct Scenario {
     pub explanation: String,
 }
 impl Scenario {
+    pub fn has_unbound_footnote(&self) -> bool {
+        self.explanation.split('[').skip(1).any(|part| {
+            part.split_once(']')
+                .is_some_and(|(label, _)| label.trim().parse::<usize>().is_ok())
+        })
+    }
     pub fn valid(&self, total: usize) -> bool {
         if !text(&self.explanation, 2400) || !text(&self.unit, 40) {
             return false;

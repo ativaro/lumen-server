@@ -321,7 +321,12 @@ impl Output {
             }
             Self::Living(v) | Self::Gaps(v) | Self::ActionPlan(v) => v.content.valid(format, total),
             Self::Decision(v) => v.content.valid(total),
-            Self::Scenario(v) => v.content.valid(total),
+            Self::Scenario(v) => {
+                if v.content.has_unbound_footnote() {
+                    return Err("Bitte im Rechenweg die maßgebliche Quelle mit Namen und kurzer Originalstelle angeben. Nummerierte Quellenverweise gehören ins Quellenfeld.");
+                }
+                v.content.valid(total)
+            }
             Self::Explainer(v) => v.content.valid(total),
             Self::Mindmap(v) => valid_map(&v.content, total),
             Self::Flashcards(v) => {

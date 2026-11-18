@@ -132,6 +132,9 @@ impl Format {
             let turn = &mut sections["items"]["properties"];
             turn["heading"]["maxLength"] = json!(16);
             turn["text"]["maxLength"] = json!(if self == Self::DebateAudio { 80 } else { 220 });
+            if self == Self::DebateAudio {
+                turn["text"]["pattern"] = json!("^[^0-9]*$");
+            }
         }
         result["properties"]["format"] = json!({"const":self});
         let local = json!({"type":"object","additionalProperties":false,"required":["kind","id","revision","title"],"properties":{"kind":{"enum":["file","note","conversation"]},"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"title":{"type":"string"}}});
@@ -159,7 +162,7 @@ impl Format {
                 "Compare actual options. Distinguish mandatory requirements in benefit/drawback and eligibility met, unmet or unknown; scores are integers 0..10 or null for missing evidence. For every option give one score and one specific reason per criterion in the same order. Initial weights 0..100 are proposals. Explain exclusions, assumptions and uncertainties. If there are no evidenced alternatives return empty criteria and options and explain the gap."
             }
             Self::Scenario => {
-                "Build a transparent numerical model grounded in the sources. Result = sum of terms; each term is coefficient times the product of its one-based parameter indices in factors (0..4 factors; an empty list represents a fixed additive amount). State units and conversions; use negative coefficients for subtraction. Give each parameter its factual basis, assumed range min < max, baseline and sources. Use only relevant inputs. If no defensible quantitative model exists return empty parameters and terms and explain exactly what is missing."
+                "Build a transparent numerical model grounded in the sources. Result = sum of terms; each term is coefficient times the product of its one-based parameter indices in factors (0..4 factors; an empty list represents a fixed additive amount). State units and conversions; use negative coefficients for subtraction. For each material amount or rate name its actual source in the explanation and give a short exact passage if it has text. Distinguish later amendments from the sources they update. Keep the explanation about the calculation; do not insert numbered footnotes in prose. Give each parameter its factual basis, assumed range min < max, baseline and sources. Use only relevant inputs. If no defensible quantitative model exists return empty parameters and terms and explain exactly what is missing."
             }
             Self::Gaps => {
                 "Prioritize consequential missing information. For each: kind question for a specific question the user can answer, or research for a scoped public research proposal; title names gap, evidence explains what decision it could change, next is the concrete question or privacy-safe public research topic. Cite the evidence giving rise to the gap."
@@ -168,7 +171,7 @@ impl Format {
                 "Create an interactive explanatory tree with one root. Each node explains a concept or causal relationship with a concrete example; label hypothetical examples as such. Provide one detail for each node: define its term, give a concrete example, and copy a short exact quotation (max 360 characters) from the actual tool text for the indicated one-based source. For image-only evidence use an empty quote. Use distinct meaningful titles and no assumed background knowledge."
             }
             Self::DebateAudio if matches!(length, Length::Short) => {
-                "Write exactly two short spoken turns in the user's language, one sentence per AI perspective. Give each a short role name (max 16 characters) and plain spoken text (max 80 characters). First state an evidenced finding, then the decisive counterpoint or uncertainty. Cite each turn. Use the summary for calculations, detail and limitations. Check the direction of any comparison against the sources."
+                "Write exactly two short spoken turns in the user's language, one sentence per AI perspective. Give each a short role name (max 16 characters) and plain spoken text (max 80 characters). Use natural spoken language: spell numbers, units and currencies as the listener should hear them. Convey one informative comparison or finding per turn and keep detailed figures in the written summary. First state an evidenced finding, then the decisive counterpoint or uncertainty. Cite each turn. Use the summary for calculations, detail and limitations. Check the direction of any comparison against the sources."
             }
             Self::Debate if matches!(length, Length::Short) => {
                 "Write exactly two complementary turns in the user's language, with different role names (max 16 characters) and one compact evidenced argument each (max 220 characters). The second tests the first and identifies what remains open. Check the direction of any comparison. Label assumptions and omit unsubstantiated costs or consequences."
@@ -228,6 +231,11 @@ mod tests {
         let mut value = Format::DebateAudio.shape();
         let turns = value["content"]["sections"].as_array_mut().unwrap();
         turns.push(turns[0].clone());
+        assert!(jsonschema::is_valid(&schema, &value));
+        value["content"]["sections"][0]["text"] = serde_json::json!("The offer costs 1400 CHF.");
+        assert!(!jsonschema::is_valid(&schema, &value));
+        value["content"]["sections"][0]["text"] =
+            serde_json::json!("Das Angebot kostet fünfzig Franken weniger.");
         assert!(jsonschema::is_valid(&schema, &value));
         value["content"]["sections"][0]["text"] = serde_json::json!("x".repeat(81));
         assert!(!jsonschema::is_valid(&schema, &value));

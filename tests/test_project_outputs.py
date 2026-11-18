@@ -223,12 +223,13 @@ def test_debate_audio_uses_verified_dialogue(rust_server,media,monkeypatch):
     with wave.open(io.BytesIO(wav.content)) as stream: assert stream.getnframes()>0
 
 
-@pytest.mark.parametrize('fmt,repair',[('explainer',True),('explainer',False),('scenario',True)])
-def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt,repair):
+@pytest.mark.parametrize('fmt,repair,error',[('explainer',True,'quote'),('explainer',False,'quote'),('scenario',True,'formula'),('scenario',True,'footnote')])
+def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt,repair,error):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,_,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     good=output(fmt,note);bad=json.loads(json.dumps(good))
     if fmt=='explainer':bad['content']['details'][0]['quote']='This sentence is absent.'
+    elif error=='footnote':bad['content']['explanation']='A claim attributed to a hand-numbered source [2].'
     else:bad['content']['terms'][0]['factors']=[2]
     calls=[]
     def respond(run,context,*args):
