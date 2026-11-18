@@ -35,5 +35,7 @@ Path("requirements-dev.txt").write_text(
     "# Test client, fixtures and oracles only; the images do not install these.\n"
     "-r requirements-test.lock\npytest==9.1.1\npytest-asyncio==1.4.0\nruff==0.16.10\npip-audit==2.10.1\n"
     "python-dotenv==1.2.4\npypdf==6.19.0\n"
+    # The S3 emulator of the storage and upload tests (tests/test_rust_content.py, test_rust_upload*.py).
+    "moto[server]==5.2.3\n"
 )
 print(f"{len(tests)} test packages pinned.")
