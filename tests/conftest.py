@@ -222,11 +222,20 @@ def isolated_database(monkeypatch):
 
     original = os.environ["LUMEN_DATABASE_URL"]
     name = "lumen_case_" + uuid4().hex
+    # The gate's migrated template: a copy instead of a migration run per test. Hundreds of
+    # concurrent migrations flood PostgreSQL's shared invalidation queue and force catalog cache
+    # resets in every other database, which PostgreSQL 18.3 does not always survive (see
+    # test_runtime_data_owner_contract).
+    template = os.environ.get("LUMEN_TEST_TEMPLATE")
     with psycopg.connect(original, autocommit=True) as db:
-        db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        if template:
+            db.execute(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(name), sql.Identifier(template)))
+        else:
+            db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     monkeypatch.setenv("LUMEN_DATABASE_URL", make_conninfo(original, dbname=name))
     try:
-        migrate()
+        if not template:
+            migrate()
         yield
     finally:
         monkeypatch.setenv("LUMEN_DATABASE_URL", original)

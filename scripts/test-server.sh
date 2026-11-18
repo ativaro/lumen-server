@@ -183,7 +183,8 @@ run_pytest() {
   local template
   template=$(database 65534) || return 1
   LUMEN_DATABASE_URL=$template "$LUMEN_RUST_TOOL_BINARY" migrate >"$LOGS/migrate.log" 2>&1 || { cat "$LOGS/migrate.log"; return 1; }
-  export TEMPLATE=${template##*/}
+  # Also the source of the tests' isolated databases (tests/conftest.py isolated_database).
+  export TEMPLATE=${template##*/} LUMEN_TEST_TEMPLATE=${template##*/}
   export -f sql database chunk
   rm -f "$LOGS"/chunk-*
   local jobs=${LUMEN_TEST_JOBS:-$(nproc)} index count
