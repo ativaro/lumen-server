@@ -1,3 +1,4 @@
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from uuid import uuid4
 
 from test_auth import account

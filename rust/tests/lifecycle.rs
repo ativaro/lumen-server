@@ -35,6 +35,11 @@ fn start(database: &str) -> (Running, String) {
             .env("LUMEN_RUST_LISTEN", &address)
             .env("LUMEN_DATABASE_URL", database)
             .env("LUMEN_ORIGIN", "http://localhost")
+            // The API refuses to start without its configuration key.
+            .env(
+                "LUMEN_SECRET_KEY",
+                "synthetic-lifecycle-secret-key-of-32-characters",
+            )
             .env("LUMEN_DATA", data.keep())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

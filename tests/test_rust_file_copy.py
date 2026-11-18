@@ -136,6 +136,7 @@ def test_copy_storage_integrity_capacity_and_processing_guards(ready,request,mon
     body = {'operation_id':str(uuid4()),'name':'Not published.pdf','revision':1}
     if fault=='no_scratch':
         monkeypatch.delenv('LUMEN_COMPOSE_SCRATCH')
+        owner.get('/api/me').raise_for_status()  # a routed request: the running native owner follows
     with connection() as db:
         if fault=='hash':
             db.execute('UPDATE files SET sha256=%s WHERE id=%s',('0'*64,file['id']))

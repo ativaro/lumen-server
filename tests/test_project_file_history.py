@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
-import tool_dispatch as tools
+from rust_tool_fixture import invoke_project_source
 import native_worker as task_execution
 from database import connection
 from test_auth import account
@@ -46,7 +46,7 @@ def test_new_selection_and_preview_cannot_opt_into_trusted_historical_scope(file
     task = raw(response.json()['task']['id'])
     for candidate in (first, upload(owner, user, b'Unlinked family', name='Other.txt')):
         with pytest.raises(HTTPException) as error:
-            tools.invoke(task, 'lumen_project_source_read', ref(candidate), uuid4())
+            invoke_project_source(task, ref(candidate), uuid4())
         assert error.value.status_code == 403
 
 

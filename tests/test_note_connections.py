@@ -1,9 +1,10 @@
-from uuid import UUID, uuid4
+from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from database import connection
 from tool_dispatch import invoke
 from test_auth import account
+from rust_tool_fixture import running
 
 
 def setup():
@@ -11,9 +12,8 @@ def setup():
     def note(title):
         r=owner.post('/api/documents',json=dict(title=title,body='Evidence 日本語',ai_allowed=True));r.raise_for_status();return r.json()
     a,b=note('Source'),note('Target')
-    task=owner.post('/api/tasks',json=dict(prompt='Find relations',idempotency_key=str(uuid4()))).json()
-    task={**task,'id':UUID(task['id']),'actor_id':user['id'],'data_owner':user['data_owner']}
-    return owner,user,a,b,task
+    # The native dispatcher serves a running task only.
+    return owner,user,a,b,running(owner,user)
 
 
 def preview(task,a,b):

@@ -117,7 +117,7 @@ def test_native_cancellation_during_task_body_write_never_publishes(task_tools):
                 deadline = time.monotonic() + 2
                 while True:
                     with connection() as db:
-                        waiting = db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objid=%s", (key,)).fetchone()
+                        waiting = db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted AND objid=%s", (key,)).fetchone()
                     if waiting:
                         break
                     assert time.monotonic() < deadline, "Writer did not reach isolated barrier"

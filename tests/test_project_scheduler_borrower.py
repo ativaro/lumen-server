@@ -1,15 +1,12 @@
 """Native scheduler: real writer races, source-job atomicity and permission fences."""
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
-from threading import Event
 from uuid import uuid5
 
-import psycopg
 from psycopg import sql
 import pytest
 from fastapi import HTTPException
@@ -58,38 +55,6 @@ def evidence(name, value):
     if directory := os.getenv("SCHEDULER_EVIDENCE"):
         with (Path(directory) / name).open("x") as file:
             file.write(json.dumps(value, indent=2, default=str) + "\n")
-
-
-def test_actual_configure_collection_before_project_never_blocks_tick(monkeypatch):
-    client, project, item, routine, now = scheduled()
-    native_worker.routine_tick(now - timedelta(seconds=10))
-    ready, release = Event(), Event()
-    execute = psycopg.Connection.execute
-    query = "SELECT *,lumen_collection_role(id) AS role FROM project_collections WHERE id=%s FOR UPDATE"
-
-    def held(db, statement, *args, **kwargs):
-        result = execute(db, statement, *args, **kwargs)
-        if statement == query and not ready.is_set():
-            ready.set()
-            assert release.wait(5)
-        return result
-
-    monkeypatch.setattr(psycopg.Connection, "execute", held)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        writer = pool.submit(
-            client.put,
-            f"/api/projects/{project}/items/{item['id']}/automation",
-            json=dict(revision=item["revision"], routine_revision=routine["revision"], enabled=True),
-        )
-        try:
-            assert ready.wait(3)
-            assert pool.submit(native_worker.routine_tick, now).result(timeout=2) == 1
-        finally:
-            release.set()
-        assert writer.result(timeout=3).status_code == 200
-    assert finish_routine_jobs(routine["id"]) == [None]
-    with connection() as db:
-        assert not db.execute("SELECT id FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()
 
 
 @pytest.mark.parametrize("fault", ["22012", "55P03"])

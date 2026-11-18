@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import pytest
 
 
 SOURCE = Path(__file__).resolve().parents[1]
 # A Python with Pillow builds the fixtures; the decoder under test is the native raster step.
-DECODER = os.environ.get("LUMEN_TEST_PILLOW_PYTHON", "/usr/bin/python")
+DECODER = os.environ.get("LUMEN_TEST_PILLOW_PYTHON", sys.executable)
 
 
 def registry(name):

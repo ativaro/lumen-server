@@ -31,6 +31,8 @@ import native_worker
 @pytest.fixture
 def env(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    # The local target's folder of a running server; collection skips a target it cannot open.
+    (tmp_path / 'files').mkdir(mode=0o700)
     client, user = account()
     _, other = account()
     with connection() as db:

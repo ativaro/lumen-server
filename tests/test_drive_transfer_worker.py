@@ -14,9 +14,14 @@ from test_project_sync import paired
 
 @pytest.mark.parametrize("kio_refresh", [False, True])
 def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, monkeypatch, kio_refresh):
-    source = Path(os.environ["LUMEN_DESKTOP_SOURCE"])
+    source = Path(
+        os.environ.get("LUMEN_DESKTOP_SOURCE", Path(__file__).resolve().parents[2] / "lumen-search-qml/files")
+    )
+    if not (source / "drive_transport.py").exists():
+        pytest.skip("Native Drive source required")
     monkeypatch.syspath_prepend(str(source))
-    sys.path.append(os.environ["LUMEN_NATIVE_SITE"])
+    if os.environ.get("LUMEN_NATIVE_SITE"):
+        sys.path.append(os.environ["LUMEN_NATIVE_SITE"])
     import drive_sync as sync
     import drive_transport as transport
     import lumen_connect

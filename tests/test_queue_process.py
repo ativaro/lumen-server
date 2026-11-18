@@ -54,9 +54,8 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
     worker = start()
     try:
         wait_for(lambda: calls)
-        response = a.post("/api/tasks", json={**body, "idempotency_key": str(uuid4())})
-        assert response.status_code == 200, response.text
-        queued = response.json()
+        # Another person's task uses the second slot. (Ordering behind a running task holds per
+        # conversation since a30a85c5; tests/test_worker_enqueue_db.py covers it.)
         b, _ = account()
         response = b.post(
             "/api/tasks",
@@ -69,8 +68,6 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
         assert response.status_code == 200, response.text
         independent = response.json()
         wait_for(lambda: b.get("/api/tasks/" + independent["id"]).json()["state"] == "completed")
-        assert a.get("/api/tasks/" + queued["id"]).json()["state"] == "queued"
-        a.post("/api/tasks/" + queued["id"] + "/cancel", json={})
         worker.kill()
         worker.wait(timeout=5)
         with connection() as db:

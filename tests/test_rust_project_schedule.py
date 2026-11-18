@@ -9,6 +9,8 @@ from test_auth import account
 from test_projects import collection, create, save
 from test_project_automation import setup, due
 from test_rust_api import rust_server as rust_server, auth
+# Routine jobs run against an isolated database with the native routine fixtures, as in test_project_automation.
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 
 
 def test_native_schedule_activation_is_atomic_and_uses_existing_scheduler(rust_server):

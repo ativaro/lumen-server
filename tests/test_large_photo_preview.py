@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import zlib
 
 from native_worker import binary
@@ -14,7 +15,7 @@ from photo_fixtures import raster
 SOURCE = Path(__file__).resolve().parents[1]
 MEDIA = Path(os.environ.get('LUMEN_PHOTO_BIN', SOURCE / 'media-tools' / '.test-lumen-media'))
 # A Python with Pillow builds and reads the pictures; the steps under test are native.
-PYTHON = os.environ.get('LUMEN_TEST_PILLOW_PYTHON', '/usr/bin/python')
+PYTHON = os.environ.get('LUMEN_TEST_PILLOW_PYTHON', sys.executable)
 
 
 def system_python(code, *arguments):

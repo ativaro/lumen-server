@@ -264,8 +264,9 @@ def test_project_try_busy_retains_its_existing_fifteen_second_policy(isolated_da
 def test_project_quota_http_failure_still_deactivates(isolated_database, monkeypatch):
     from test_project_scheduler_borrower import scheduled
 
-    _, _, _, original, now = scheduled()
+    client, _, _, original, now = scheduled()
     monkeypatch.setenv('LUMEN_USER_PENDING_TASKS', '0')
+    client.get('/api/me').raise_for_status()  # a routed request: the running native owner follows the quota
     tick(now)
     finish_routine_jobs(original['id'])
     with connection() as db:

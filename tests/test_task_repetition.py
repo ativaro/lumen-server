@@ -1,3 +1,4 @@
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 import pytest
 from test_auth import account
 from test_projects import collection, create, save

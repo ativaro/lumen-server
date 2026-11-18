@@ -1,3 +1,6 @@
+import json
+import os
+from pathlib import Path
 import io
 import base64
 import pytest
@@ -125,8 +128,9 @@ def test_backup_delete_uses_existing_gc_and_never_deletes_account_or_other_devic
     from fastapi import HTTPException
 
     # integ: the collector is native; an unverifiable destination (marker gone) keeps the deletion pending.
-    marker = tmp_path / "vault-storage" / ".lumen-storage"
     if kind == "filesystem":
+        # The vault_storage fixture's root on the source-object volume.
+        marker = Path(json.loads(os.environ["LUMEN_STORAGE_ROOTS"])["vault-fixture"]["path"]) / ".lumen-storage"
         marker.rename(marker.with_suffix(".off"))
     with monkeypatch.context() as patch:
         patch.setattr(Objects, "delete", lambda *_: (_ for _ in ()).throw(HTTPException(503, "offline")))

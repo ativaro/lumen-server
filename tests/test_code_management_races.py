@@ -50,7 +50,7 @@ def archive_then(first,second):
             one=pool.submit(first)
             def gated():
                 with connection() as probe:
-                    return probe.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=96249102 AND NOT granted").fetchone()
+                    return probe.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND objid=96249102 AND NOT granted").fetchone()
             pid=until(gated,'archive did not reach its gate')['pid']
             two=pool.submit(second)
             def queued():
@@ -65,7 +65,7 @@ def waiting(table,count):
     deadline=monotonic()+5
     while True:
         with connection() as db:
-            found=db.execute("SELECT count(*) n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE %s",('%'+table+'%FOR UPDATE%',)).fetchone()['n']
+            found=db.execute("SELECT count(*) n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE %s",('%'+table+'%FOR UPDATE%',)).fetchone()['n']
         if found>=count:return
         assert monotonic()<deadline,'no session waits on '+table
         sleep(.02)
@@ -116,7 +116,7 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
                 deadline=monotonic()+6
                 while True:
                     with connection() as probe:
-                        waiting=probe.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=96249101 AND NOT granted").fetchone()
+                        waiting=probe.execute("SELECT pid FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND objid=96249101 AND NOT granted").fetchone()
                     if waiting:
                         break
                     assert monotonic()<deadline,'Native clock did not reach the insert barrier'
@@ -196,7 +196,11 @@ def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkey
     with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
     rebound=client.put(base,json=payload(entry,definition={'routine_id':r2['id']}));assert rebound.status_code==200,rebound.text
     entry=rebound.json()
-    a,b=simultaneous(lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())}),lambda:client.put(base,json=payload(entry,definition={'routine_id':r1['id']})))
+    rerun=lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':request})  # noqa: E731
+    request=str(uuid4())
+    a,b=simultaneous(rerun,lambda:client.put(base,json=payload(entry,definition={'routine_id':r1['id']})))
+    if a.status_code==503 and 'erneut versuchen' in a.text:
+        a=rerun()  # The concurrent rebind held the read share; the documented answer is to retry.
     assert a.status_code==200,a.text
     assert b.status_code in (200,409),b.text
     assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'

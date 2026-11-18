@@ -22,7 +22,8 @@ def test_photo_material_is_scoped_versioned_and_never_model_context(monkeypatch,
     parent = create(owner, space, space, "Material")
     item = create(owner, space, parent["id"], "Analysis", "analysis")
     ref = dict(id=photo["id"], kind="photo", revision=photo["version"], mode="reference")
-    assert save(owner, space, parent, attachments=[{**ref, "id": hidden["id"]}]).status_code == 404
+    # Another account's photo is refused like a missing one (the native material lock answers 403).
+    assert save(owner, space, parent, attachments=[{**ref, "id": hidden["id"]}]).status_code in (403, 404)
     assert save(owner, space, parent, attachments=[{**ref, "revision": 999}]).status_code == 409
     assert save(owner, space, parent, attachments=[{**ref, "mode": "copy"}]).status_code == 422
     parent = save(owner, space, parent, attachments=[ref]).json()

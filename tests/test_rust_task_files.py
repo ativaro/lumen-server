@@ -37,6 +37,7 @@ def test_native_file_revoked_during_copy_is_not_attached(ready,monkeypatch,reque
         +f"while not Path({str(release)!r}).exists():time.sleep(.01)")
     monkeypatch.setenv("LUMEN_READER_SANDBOX",str(barrier))
     native=request.getfixturevalue("rust_server")
+    owner.get("/api/me").raise_for_status()  # a routed request: the running native owner follows the barrier
     ref={"id":str(file["id"]),"kind":"file","revision":file["version"],"mode":"copy"}
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending=pool.submit(native.post,"/api/tasks",headers=auth(owner),json=body(attachments=[ref]),timeout=20)

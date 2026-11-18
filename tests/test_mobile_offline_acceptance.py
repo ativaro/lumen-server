@@ -342,11 +342,15 @@ def test_mobile_project_origin_rechecks_grants_and_sources_before_worker(mobile_
         response = owner.patch('/api/documents/' + source['id'], json=dict(
             revision=source['revision'], title=source['title'], body=source['body'], ai_allowed=False))
         assert response.status_code == 200, response.text
-    # Current request still has Code, but the saved proof/source may no longer be used.
     response = mobile.post(url + '/advance', json=dict(revision=run['revision'], action='cancel'))
-    assert response.status_code in (403, 409), response.text
-    with connection() as db:
-        assert db.execute('SELECT state FROM tasks WHERE id=%s', (child,)).fetchone()['state'] == 'queued'
+    if loss == 'source':
+        # A withdrawn source never blocks stopping the run; the waiting child ends with it.
+        assert response.status_code == 200, response.text
+    else:
+        # Current request still has Code, but the saved grant proof may no longer be used.
+        assert response.status_code in (403, 409), response.text
+        with connection() as db:
+            assert db.execute('SELECT state FROM tasks WHERE id=%s', (child,)).fetchone()['state'] == 'queued'
     monkeypatch.setattr(task_execution, 'respond', lambda *args, **kwargs: pytest.fail('Revoked project action reached model'))
     task_execution.execute(UUID(child))
     with connection() as db:

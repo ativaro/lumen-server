@@ -1,5 +1,5 @@
 """Local synthetic images; real durable tasks/previews, stubbed offline inference."""
-from photo_fixtures import private_owner
+from photo_fixtures import analysis_runtime, private_owner
 from photo_fixtures import shared_library
 from uuid import uuid4
 
@@ -16,6 +16,13 @@ from test_photos import upload
 RESULT = {'faces': [], 'categories': [{'category': 'landscape', 'confidence': 0.8}]}
 
 
+@pytest.fixture(autouse=True)
+def private_database(isolated_database, monkeypatch, tmp_path):
+    """Counts and queues are per database; the stubbed analysis program reports RESULT."""
+    from test_rust_access import rust_test_database_url
+    monkeypatch.setenv("LUMEN_DATABASE_URL", rust_test_database_url())
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    analysis_runtime(monkeypatch, tmp_path, RESULT)
 
 
 def tasks(photo=None):

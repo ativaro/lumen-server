@@ -96,7 +96,9 @@ def test_two_workers_share_one_clock_and_never_run_a_task_twice(isolated_databas
             wait_for(lambda: all(state(identity) == "completed" for identity in identities), 40)
             assert sorted(model.calls) == sorted(identities)
             with connection() as db:
+                # pg_locks spans the server; workers of other test databases hold their own clock.
                 holders = db.execute("""SELECT count(*) AS n FROM pg_locks WHERE locktype='advisory' AND granted
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
                     AND objid=(hashtextextended('lumen-worker-clock',0) & 4294967295)::bigint::oid""").fetchone()["n"]
             assert holders == 1
         finally:

@@ -15,6 +15,16 @@ def mailbox(monkeypatch,tmp_path):
     return owner,user,cfg,row,source
 
 
+def serve(imap_server,cfg,row):
+    """The native runs read the sample `row` from this IMAP server, as in test_inbox_companions."""
+    from test_rust_mail_body import leaf
+    with connection() as db:
+        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s',(imap_server['host'],imap_server['port'],imap_server['tls'],cfg['imap_target']))
+    content=row['body'].encode()
+    header='From: {sender}\r\nTo: {to}\r\nSubject: {subject}\r\n\r\n'.format(**row).encode()
+    imap_server.update(validity=int(row['validity']),messages={row['uid']:header},bodystructure=leaf('text/plain',content),body_parts={'1':content})
+
+
 
 
 
@@ -75,8 +85,9 @@ def test_generated_mail_plan_cannot_bind_guessed_accounts():
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
-def test_rule_is_same_code_entry_and_can_only_be_activated_after_test(monkeypatch,tmp_path):
+def test_rule_is_same_code_entry_and_can_only_be_activated_after_test(imap_server,monkeypatch,tmp_path):
     owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    serve(imap_server,cfg,row)
     body=dict(id=str(uuid4()),name='Post prüfen',plan=plan(source,node('mail_action',json.dumps({'action':'important'}))))
     response=owner.post('/api/inbox/rules',json=body)
     assert response.status_code==200,response.text
@@ -105,9 +116,10 @@ def test_rule_is_same_code_entry_and_can_only_be_activated_after_test(monkeypatc
 
 
 
-def test_rule_mobile_and_desktop_keep_original_code_grants(monkeypatch,tmp_path):
+def test_rule_mobile_and_desktop_keep_original_code_grants(imap_server,monkeypatch,tmp_path):
     from test_desktop_inbox import connect
     owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    serve(imap_server,cfg,row)
     body=dict(id=str(uuid4()),name='Private rule',plan=plan(source,node('mail_action',{'action':'important'})))
     _,limited=connect(owner,user,['inbox'])
     assert limited.get('/api/inbox/rules').status_code==403
@@ -127,8 +139,9 @@ def test_rule_mobile_and_desktop_keep_original_code_grants(monkeypatch,tmp_path)
 
 
 
-def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(monkeypatch,tmp_path):
+def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(imap_server,monkeypatch,tmp_path):
     owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    serve(imap_server,cfg,row)
     item=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='Reply draft',plan=plan(source,node('mail_action',{'action':'reply'})))).json()
     url,run,_=start(owner,item)
     for _ in range(2):run=advance(owner,url,run)
@@ -138,6 +151,7 @@ def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(mon
         assert drafts and all(r['state']=='pending' for r in drafts)
     url,run,_=start(owner,item)
     row['body']='Changed externally after this run started'
+    serve(imap_server,cfg,row)
     run=advance(owner,url,run)
     assert run['state']=='failed'
     with connection(user['id']) as db:assert len(db.execute('SELECT id FROM mail_drafts').fetchall())==len(drafts)

@@ -55,8 +55,10 @@ def native_routines(isolated_database, drive_tools, monkeypatch, request):
 
 def finish_routine_jobs(routine_id=None):
     """Run stored source jobs through their registered callback in the isolated test database."""
-    from native_worker import capture_watch
+    from native_worker import apply_schema, capture_watch
     with connection() as db:
+        # The worker creates the queue on start; a test that never started one still finds an empty queue.
+        apply_schema(db)
         rows = db.execute("SELECT id,args FROM procrastinate_jobs WHERE task_name='lumen.watch.capture' AND status='todo' AND (%s::text IS NULL OR args->>'routine_id'=%s) ORDER BY id", (str(routine_id) if routine_id else None, str(routine_id) if routine_id else None)).fetchall()
     results = []
     for row in rows:

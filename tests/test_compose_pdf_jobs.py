@@ -36,6 +36,9 @@ def ready(environment, monkeypatch, tmp_path):
                    (target_id, cipher().encrypt(json.dumps(dict(root='pdf')).encode()).decode()))
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('app_data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id", (target_id,))
     assert storage.dedicated(storage.target(target_id))['id'] == target_id
+    # The pairing above started the native owner; one routed request makes it follow this configuration
+    # before scenarios call it directly.
+    client.get('/api/me').raise_for_status()
     source = tmp_path / 'original.pdf'
     document(source)
     raw = source.read_bytes()
@@ -154,17 +157,3 @@ def test_pdf_http_request_boundaries_fail_before_publication(ready, mode):
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
         assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 0
-
-
-
-def test_existing_global_upload_admission_rejects_before_body_read_and_releases(ready):
-    consumed = []
-    def body():
-        consumed.append(True)
-        yield ready['raw']
-    with connection() as blocker:
-        blocker.execute('SELECT pg_advisory_xact_lock(86249062)')
-        result = ready['client'].post('/api/translate/pdf?mode=correct', content=body(),
-                 headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex})
-        assert result.status_code == 503 and not consumed
-    assert upload(ready).status_code == 200

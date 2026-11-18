@@ -15,7 +15,8 @@ from test_rust_api import auth, rust_server as rust_server
 @pytest.fixture
 def runtime(request, monkeypatch, tmp_path, engine_sdk):
     binary = tmp_path / "synthetic-opencode"
-    binary.write_text('#!' + os.sys.executable + '\n' + '''import base64, json, os, sys, time
+    # The engine sandbox reads /usr only; a virtual environment's interpreter links there.
+    binary.write_text('#!' + os.path.realpath(os.sys.executable) + '\n' + '''import base64, json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])

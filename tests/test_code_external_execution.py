@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import struct
 import subprocess
 import time
@@ -62,7 +63,9 @@ def ssh_target(tmp_path, monkeypatch):
         f"Port {port}\nListenAddress 127.0.0.1\nHostKey {host}\nPidFile {tmp_path}/sshd.pid\nAuthorizedKeysFile {key}.pub\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nLogLevel ERROR\n"
     )
     log = (tmp_path / "sshd.log").open("w+")
-    daemon = subprocess.Popen(["/usr/bin/sshd", "-D", "-e", "-f", str(server_config)], stderr=log)
+    # Arch installs sshd in /usr/bin, Debian in /usr/sbin (often outside a user's PATH).
+    sshd = shutil.which("sshd", path=os.pathsep.join([os.environ.get("PATH", ""), "/usr/sbin"]))
+    daemon = subprocess.Popen([sshd, "-D", "-e", "-f", str(server_config)], stderr=log)
     known = tmp_path / "known_hosts"
     known.write_text(f"[127.0.0.1]:{port} " + host.with_suffix(".pub").read_text())
     (tmp_path / "ssh.conf").write_text(
@@ -87,7 +90,8 @@ def ssh_target(tmp_path, monkeypatch):
         log.close()
 
 
-def shell(repo, command, *, cancel=False):
+def shell(repo, command, *, cancel=None):
+    """Runs one job; `cancel` is a condition: once it holds, the job is asked to stop."""
     environment = {
         **os.environ,
         "LUMEN_CODE_DIRECTORY": str(repo.working),
@@ -102,7 +106,9 @@ def shell(repo, command, *, cancel=False):
         stderr=subprocess.STDOUT,
     )
     if cancel:
-        time.sleep(1)
+        deadline = time.monotonic() + 15
+        while not cancel() and time.monotonic() < deadline:
+            time.sleep(0.05)
         process.terminate()
     output = process.communicate(timeout=20)[0]
     return process.returncode, output
@@ -136,7 +142,9 @@ def test_real_ssh_command_failure_artifacts_and_follow_up(ssh_target):
 
 
 def test_real_ssh_cancellation_returns_partial_files_and_stops_job(ssh_target):
-    code, output = shell(ssh_target, "printf before > partial; sleep 60; printf BAD > partial", cancel=True)
+    remote = ssh_target.root.parents[1] / "remote"
+    started = lambda: any(remote.glob("lumen-project-*/working/partial"))  # noqa: E731
+    code, output = shell(ssh_target, "printf before > partial; sleep 60; printf BAD > partial", cancel=started)
     assert code == 130, output
     assert (ssh_target.working / "partial").read_text() == "before"
 

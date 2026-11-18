@@ -111,7 +111,7 @@ def test_project_tools_have_explicit_project_ids_and_safe_links(monkeypatch, tmp
     assert invoke(task, "lumen_project_read", {"project_id": created["id"]})["links"] == []
     names = {r["name"] for r in tools.catalogue(task)}
     assert "lumen_project_create_item" not in names
-    assert "workspace" not in tools.TOOLS["lumen_project_link"]["model"].model_fields
+    assert "workspace" not in tools.TOOLS["lumen_project_link"]["inputSchema"]["properties"]
 
 
 def test_distinct_project_roles_do_not_control_other_projects(monkeypatch, tmp_path):

@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
+from database import connection
+
 SOURCE = Path(__file__).resolve().parents[1]
 # A Python with Pillow builds the still fixture; the video step under test is the native codec.
-DECODER = os.environ.get("LUMEN_TEST_PILLOW_PYTHON", "/usr/bin/python")
+DECODER = os.environ.get("LUMEN_TEST_PILLOW_PYTHON", sys.executable)
 
 
 @pytest.mark.parametrize("container,encoder,mime", [
@@ -122,5 +125,8 @@ def test_video_catalog_playback_ranges_live_pair_and_revocation(monkeypatch, tmp
     assert response.content[4:8] == b'ftyp'
     assert stranger.get(route).status_code == 404
     assert client.get('/api/files/' + video['id'] + '/content').content == movie.read_bytes()
+    # A trashed video leaves the pair and its playback.
+    with connection() as db:
+        db.execute('UPDATE files SET trashed=true WHERE id=%s', (video['id'],))
     assert client.get('/api/photos/' + image['id']).json()['live_video_id'] is None
     assert client.get(route).status_code == 404

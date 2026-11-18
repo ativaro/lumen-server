@@ -28,6 +28,7 @@ def test_native_mobile_edits_and_ocr_use_only_photos_and_tasks(monkeypatch, tmp_
         assert response.status_code == 200, response.text
         source = response.json()
     route = f"/api/photos/{source['id']}"
+    started = {}
     for suffix, extra in (("variants", {"recipe": {"rotation": 1}}), ("text", {})):
         body = {"request_id": str(uuid4()), **extra}
         response = mobile.post(route + "/" + suffix, json=body)
@@ -39,7 +40,10 @@ def test_native_mobile_edits_and_ocr_use_only_photos_and_tasks(monkeypatch, tmp_
         read = mobile.get("/api/tasks/" + task["id"])
         assert read.status_code == 200, read.text
         assert read.json()["state"] == "completed", read.json()
-    edit_task = mobile.get(route + "/variants").json()[0]["task_id"]
+        started[suffix] = task["id"]
+    # The variant history is not part of the mobile Photos scope; the edit task is known from its start.
+    assert mobile.get(route + "/variants").status_code == 403
+    edit_task = started["variants"]
     for areas in (["tasks"], ["photos"]):
         grants(owner, device, areas)
         assert mobile.post(route + "/variants", json={"request_id": str(uuid4()), "recipe": {}}).status_code == 403

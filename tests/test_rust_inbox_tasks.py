@@ -143,7 +143,7 @@ def test_native_revocation_after_reservation_prevents_publication(native_tasks):
                 deadline = time.monotonic() + 2
                 while True:
                     with connection() as db:
-                        waiting = db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objid=%s", (key,)).fetchone()
+                        waiting = db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted AND objid=%s", (key,)).fetchone()
                     if waiting:
                         break
                     assert time.monotonic() < deadline, "Native writer did not reach the isolated storage barrier"

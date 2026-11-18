@@ -86,7 +86,7 @@ def test_rust_writes_read_by_python_with_retry_and_conflict(destination, queue_b
         row = db.execute("SELECT size,sha256,header FROM storage_objects WHERE target_id=%s AND key=%s", (location["id"], key)).fetchone()
         assert row["size"] == size and row["sha256"] == hashlib.sha256(data).hexdigest()
         assert (row["header"] is not None) == encrypted
-        assert db.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE application_name='lumen-rust-storage-writer'").fetchone()["n"] == 0
+        assert db.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE application_name='lumen-rust-storage-writer' AND datname=current_database()").fetchone()["n"] == 0
 
 
 @pytest.mark.parametrize("destination", ["local", "filesystem", "s3"], indirect=True)

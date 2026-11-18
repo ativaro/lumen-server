@@ -249,8 +249,7 @@ def test_native_edits_keep_revision_bytes_and_automation_origin(native, monkeypa
         assert changed["revision"] == file["revision"] + 1
         assert changed["sha256"] == file["sha256"]
         visible = client.get("/api/files/" + changed["id"]).json()
-        assert visible == {key: value for key, value in changed.items() if key != "family"}
-        assert changed["family"] == str(file["family"])
+        assert visible == changed and changed["family"] == str(file["family"])
         assert direct(native, task, proof)["status"] == 409
         file = changed
     with connection(user["id"]) as db:

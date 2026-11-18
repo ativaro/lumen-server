@@ -95,7 +95,8 @@ def test_selecting_later_version_keeps_family_identity(isolated_database, monkey
             SELECT %s,data_owner,author_id,kind,title,body,true FROM documents WHERE id=%s''',
             (first['family'],note['id']))
     root=client.get('/api/projects/'+project).json()['project']
-    rejected=configure(client,project,root,response.json(),current)
+    # The stored family identity now also names a note: selecting it is ambiguous.
+    rejected=configure(client,project,root,response.json(),first)
     assert rejected.status_code==409 and 'eindeutig' in rejected.json()['detail']
 
 
