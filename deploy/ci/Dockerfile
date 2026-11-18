@@ -20,14 +20,19 @@ RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp
     make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
 
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
-# postgresql-client-18 (pg_dump/pg_restore of the backup tests) from PGDG, with the postgres image's key.
+# PostgreSQL 18 from PGDG with the postgres image's key: the server the job starts for the gate (without
+# the package's default cluster) and pg_dump/pg_restore of the backup tests. en_US.UTF-8 is the locale
+# of the postgres image's databases.
 COPY --from=postgres /usr/local/share/keyrings/postgres.gpg.asc /usr/local/share/keyrings/
 COPY --from=postgres /etc/apt/sources.list.d/pgdg.list /etc/apt/sources.list.d/
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN mkdir -p /etc/postgresql-common/createcluster.d \
+ && echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.d/ci.conf \
+ && apt-get update && apt-get install -y --no-install-recommends \
       gcc libc6-dev ca-certificates git openssh-client openssh-server ffmpeg imagemagick libjxl-tools \
       libavif-bin tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils libseccomp2 openssl \
-      postgresql-client-18 fonts-liberation2 fonts-dejavu-core fonts-noto-core \
- && rm -rf /var/lib/apt/lists/* && mkdir /run/sshd
+      locales postgresql-18 fonts-liberation2 fonts-dejavu-core fonts-noto-core \
+ && rm -rf /var/lib/apt/lists/* && mkdir /run/sshd \
+ && localedef -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8
 COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
