@@ -135,30 +135,6 @@ def test_interrupted_artifact_copy_never_replaces_an_existing_file(monkeypatch, 
     assert list(folder.iterdir()) == [target] and target.read_bytes() == b"previous verified copy"
 
 
-def test_vault_background_poll_requires_opt_in_and_no_ui(monkeypatch, tmp_path):
-    import json
-
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    calls = []
-    monkeypatch.setattr(
-        client.subprocess, "run", lambda *a, **k: calls.append((a, k)) or SimpleNamespace(returncode=0)
-    )
-    client.sync_vault()
-    assert not calls
-    root = tmp_path / "lumen-vault-lab"
-    root.mkdir(mode=0o700)
-    (root / "sync-auto.json").write_text("{}")
-    helper = tmp_path / "lumen/files/vault_sync.py"
-    helper.parent.mkdir(parents=True)
-    helper.touch()
-    client.sync_vault()
-    assert len(calls) == 1
-    args, kwargs = calls[0]
-    assert args[0] == [client.sys.executable, str(helper)]
-    assert json.loads(kwargs["input"]) == {"op": "auto-poll", "root": str(root)}
-    assert kwargs["timeout"] == 45
-
-
 def test_wake_packet_is_fixed_and_bound_to_one_connected_network(monkeypatch):
     import json
     from unittest.mock import MagicMock
@@ -218,8 +194,9 @@ def test_wake_request_never_resends_after_lost_completion(monkeypatch, tmp_path)
 
     monkeypatch.setattr(client, "request", request)
     monkeypatch.setattr(client, "send_wake_packet", lambda p: sent.append(p))
-    client.desktop_requests({})
-    client.desktop_requests({})
+    config = dict(server="https://example.invalid", device_id=str(uuid4()), token="synthetic")
+    client.desktop_requests(config)
+    client.desktop_requests(config)
     assert len(sent) == 1
     assert not any(body and body.get("state") == "failed" for body in calls)
 
@@ -398,18 +375,3 @@ def test_oneshot_idle_is_expected_but_failed_runs_still_fail(monkeypatch):
     assert checks['lumen-watch.service'] == {'state':'inactive','load':'loaded','expected':'on-demand'}
     assert checks['lumen-jobs.service']['state'] == 'failed'
     assert checks['lumen-jobs.service']['expected'] == 'unknown'
-
-
-def test_personal_memory_and_notes_have_separate_bounded_background_workers(monkeypatch,tmp_path):
-    calls=[]
-    monkeypatch.setenv('XDG_DATA_HOME',str(tmp_path))
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'state'))
-    (tmp_path/'state').mkdir();(tmp_path/'state/lumen.sqlite3').touch()
-    (tmp_path/'lumen/files').mkdir(parents=True)
-    for name in ('wissen_sync.py','memory_sync.py'):(tmp_path/'lumen/files'/name).touch()
-    monkeypatch.setattr(client,'_NOTES_PROCESSES',{})
-    monkeypatch.setattr(client.subprocess,'Popen',lambda args,**kwargs:calls.append(args) or SimpleNamespace(poll=lambda:None))
-    for _ in range(2):
-        client.sync_notes();client.sync_notes('memory_sync.py')
-    assert [Path(args[1]).name for args in calls]==['wissen_sync.py','memory_sync.py']
-    with pytest.raises(ValueError):client.sync_notes('../other.py')

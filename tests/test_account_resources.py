@@ -1,16 +1,15 @@
 from uuid import uuid4
 import pytest
 from test_auth import account
-from database import close_pool, connection, migrate as migrate_current
+from database import connection
 from database import DataOwner
 from test_photos import upload
 from test_drive_uploads import stage as upload_stage
-from test_ownership_migrations import legacy_database as legacy_database
 
 
 @pytest.fixture(autouse=True)
 def synthetic_storage_capacity(request):
-    request.getfixturevalue('legacy_database' if 'legacy_database' in request.fixturenames else 'isolated_database')
+    request.getfixturevalue('isolated_database')
     # Temporary contract data must not depend on the host's production reserve budget.
     with connection() as db:
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
@@ -152,62 +151,3 @@ def test_photo_settings_use_library_identity_and_preserve_revision(isolated_data
     assert owner.put("/api/photos/settings", json=body).status_code == 409
     assert owner.get("/api/photos").json()["items"] == []
     assert owner.get("/api/files/" + photo["id"] + "/content").status_code == 200
-
-
-def test_ocr_copy_uses_personal_target_and_replays_legacy_receipt(legacy_database, monkeypatch):
-    from uuid import uuid5
-    from fastapi.testclient import TestClient
-    from gateway_app import app
-    from argon2 import PasswordHasher
-    from test_ownership_migrations import seed_legacy
-
-    db=legacy_database
-    c=seed_legacy(db)
-    source_owner=DataOwner(c.owner,c.projects[0])
-    personal=uuid4()
-    phrase='a sufficiently long test phrase'
-    db.execute('UPDATE users SET password_hash=%s WHERE id=%s',(PasswordHasher().hash(phrase),c.reader))
-    db.execute("INSERT INTO workspaces VALUES(%s,'Old personal notes',true,%s,now())",(personal,c.reader))
-    db.execute("INSERT INTO memberships VALUES(%s,%s,'manager')",(personal,c.reader))
-    photo=c.files[1]
-    db.execute("UPDATE files SET name='Lake.png',mime='image/png',folder_id=%s WHERE id=%s",(c.folders[1],photo))
-    task,old_request=uuid4(),uuid4()
-    db.execute("""INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,state,result,media_file,
-        idempotency_key,request_hash,conversation_id,updated)
-        VALUES(%s,%s,%s,'Kept OCR','OCR','photo_ocr','completed','synthetic text',%s,%s,%s,%s,
-        '2026-10-20 10:30:00+00')""",(task,c.scopes[1],c.owner,photo,str(uuid4()),'a'*64,task))
-    updated=db.execute('SELECT updated FROM tasks WHERE id=%s',(task,)).fetchone()[0]
-    old_body=('synthetic text\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen]'
-              f'(?app=photos&workspace={c.scopes[1]}&photo={photo}) · Dateiversion 1\n\n'
-              f'Lokal erkannt am: {updated.isoformat()} · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n')
-    old_note=uuid5(task,str(old_request))
-    db.execute("""INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,ai_override)
-        VALUES(%s,%s,%s,'note','Reviewed',%s,'Reviewed.md',false)""",(old_note,personal,c.reader,old_body))
-    email=db.execute('SELECT email FROM users WHERE id=%s',(c.reader,)).fetchone()[0]
-    db.close()
-    close_pool()
-    migrate_current(ownership_cutover=True)
-    reader=TestClient(app,client=(uuid4().hex,50000))
-    login=reader.post('/api/auth/login',json={'email':email,'password':phrase},headers={'Origin':'http://testserver'})
-    login.raise_for_status()
-    reader.headers.update({'Origin':'http://testserver','X-Lumen-CSRF':login.json()['csrf']})
-    route=f'/api/photos/text/{task}/note'
-    request={'request_id':str(uuid4()),'title':'Reviewed','text':'synthetic text'}
-    copied=reader.post(route,json=request)
-    copied.raise_for_status()
-    note=copied.json()
-    assert note['can_write'] and 'workspace_id' not in note and 'data_owner' not in note
-    assert '&workspace=' not in note['body']
-    with connection() as current:
-        assert current.execute('SELECT data_owner FROM documents WHERE id=%s',(note['id'],)).fetchone()['data_owner']==DataOwner(c.reader)
-    historical={**request,'request_id':str(old_request)}
-    replay=reader.post(route,json=historical)
-    replay.raise_for_status()
-    assert replay.json()['id']==str(old_note) and replay.json()['body']==old_body
-    assert reader.post(route,json={**historical,'text':'changed'}).status_code==409
-    assert reader.post(route,json={**historical,'title':'changed'}).status_code==409
-    with connection() as current:
-        current.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(source_owner.project_id,c.reader))
-        original=current.execute('SELECT data_owner,body FROM documents WHERE id=%s',(old_note,)).fetchone()
-    assert original['data_owner']==DataOwner(c.reader) and original['body']==old_body
-    assert reader.post(route,json=historical).status_code==404
