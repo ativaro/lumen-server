@@ -139,7 +139,8 @@ def test_rule_mobile_and_desktop_keep_original_code_grants(imap_server,monkeypat
 
 
 
-def test_inbox_rule_editor_source_picker_works_like_the_code_app_and_nothing_more(monkeypatch,tmp_path):
+def test_inbox_rule_editor_source_picker_works_like_the_code_app_and_nothing_more(monkeypatch,tmp_path,isolated_database):
+    # isolated_database: the Drive storage target configured below is server-wide state.
     """Decision of 18.11.2026: the Inbox rule editor picks sources read-only, under the Code workflow grant.
 
     The picker lists sources and checks the chosen one (metadata only); it never reads content."""
