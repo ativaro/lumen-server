@@ -99,22 +99,21 @@ def test_audio_reader_task_wait_rechecks_exact_cookie_expiry(audio_reader):
         return False
 
     # The request must pass its session check while the cookie is valid and then wait on the task
-    # row while it expires. Under load reaching the wait can take longer than the cookie's window:
-    # such an attempt answers early without proving anything, so the window grows until it waits.
-    for window in (1, 2, 4, 8, 16):
+    # row while it expires; the row is released right after the expiry, well inside the server's
+    # 2 s lock timeout. Under load an attempt can reach the wait only after the expiry: it then
+    # answers early without proving anything and the next attempt starts with a fresh window.
+    for _ in range(30):
         with connection() as db:
-            assert db.execute("UPDATE sessions SET expires=clock_timestamp()+make_interval(secs=>%s) WHERE csrf=%s",
-                              (window, csrf)).rowcount == 1
+            assert db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s",
+                              (csrf,)).rowcount == 1
+        expiry = monotonic() + 1
         with ThreadPoolExecutor(max_workers=1) as pool:
             with connection() as blocker:
                 blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (identity,))
                 attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
                 waited = blocked(blocker.info.backend_pid, attempt)
-                while waited:
-                    with connection() as db:
-                        if db.execute('SELECT expires<=clock_timestamp() AS gone FROM sessions WHERE csrf=%s', (csrf,)).fetchone()['gone']:
-                            break
-                    Event().wait(0.01)
+                if waited:
+                    Event().wait(max(0, expiry - monotonic()) + 0.05)
             response = attempt.result(timeout=60)
         if waited:
             break
