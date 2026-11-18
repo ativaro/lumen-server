@@ -3,13 +3,13 @@ use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     file_upload::Owner,
-    memory_rank::Ranking,
 };
 use axum::{
     Json,
     extract::{Query, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use lumen_memory::Ranking;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -144,11 +144,11 @@ pub(crate) async fn query(
         after = rows.last().map(|r| r.0);
         let wants_model = !selection
             .query
-            .trim_matches(crate::note_unicode::whitespace)
+            .trim_matches(lumen_memory::unicode::whitespace)
             .is_empty();
         (ranking,metadata,model,budget)=tokio::task::spawn_blocking(move || {
             for (id,title,text,revision,updated,SqlJson(meta)) in rows {
-                ranking.push(id,i64::from(revision),&title,&text,updated,meta["correction"]==true);
+                ranking.push((id,i64::from(revision)),&title,&text,updated,meta["correction"]==true);
                 budget=budget.saturating_add(title.len()+text.len()+1000);
                 if budget<=16*1024*1024 && wants_model {
                     model.push(json!({"id":id,"title":title,"text":text,"revision":revision.to_string(),"boundary":actor.to_string(),"kind":if kind==Kind::Note{"note"}else{meta["kind"].as_str().unwrap_or("fact")},"allowed":true,"updated":updated}));
@@ -171,9 +171,9 @@ pub(crate) async fn query(
     let limit = selection.limit;
     let (ranking, selected) = tokio::task::spawn_blocking(move || {
         let selected = ranking
-            .ordered(&scores)
+            .ordered((!scores.is_empty()).then_some(&scores), &[], true)
             .into_iter()
-            .filter(|i| category_matches(&metadata[&ranking.rows[*i].id], category.as_deref()))
+            .filter(|i| category_matches(&metadata[&ranking.rows[*i].key.0], category.as_deref()))
             .skip(offset)
             .take(limit)
             .collect::<Vec<_>>();
@@ -181,7 +181,7 @@ pub(crate) async fn query(
     })
     .await
     .map_err(|_| failure())?;
-    let ids: Vec<_> = selected.iter().map(|i| ranking.rows[*i].id).collect();
+    let ids: Vec<_> = selected.iter().map(|i| ranking.rows[*i].key.0).collect();
     let snippets: Vec<_> = ids
         .iter()
         .filter(|id| excerpts.keys().any(|(key, _)| key == *id))
@@ -218,33 +218,18 @@ pub(crate) async fn query(
     let mut rows: HashMap<_, _> = rows.into_iter().map(|(id, v, b)| (id, (v.0, b))).collect();
     let query = selection.query.to_owned();
     let result = tokio::task::spawn_blocking(move || {
-        use caseless::Caseless;
         let mut result = Vec::new();
         for index in selected {
             let entry = &ranking.rows[index];
-            if let Some((row, body)) = rows.remove(&entry.id) {
-                if row["revision"] != entry.revision {
+            if let Some((row, body)) = rows.remove(&entry.key.0) {
+                if row["revision"] != entry.key.1 {
                     continue;
                 }
                 let mut row = crate::file_read::public(row);
-                if let Some(snippet) = excerpts
-                    .get(&(entry.id, entry.revision))
-                    .filter(|v| !v.is_empty())
-                {
+                if let Some(snippet) = excerpts.get(&entry.key).filter(|v| !v.is_empty()) {
                     let contains = body
                         .as_ref()
-                        .map(|body| {
-                            body.chars()
-                                .default_case_fold()
-                                .collect::<String>()
-                                .contains(
-                                    &query
-                                        .trim_matches(crate::note_unicode::whitespace)
-                                        .chars()
-                                        .default_case_fold()
-                                        .collect::<String>(),
-                                )
-                        })
+                        .map(|body| lumen_memory::mentions(body, &query))
                         .unwrap_or(entry.literal_body);
                     if !contains {
                         row["excerpt"] = json!(snippet);
@@ -384,7 +369,7 @@ pub(crate) async fn search(
         .await?;
     let browse = args
         .q
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .is_empty();
     let mut result = if browse {
         let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE kind='memory' AND NOT deleted AND ($1::text IS NULL OR coalesce(memory_meta->>'kind','fact')=$1 OR ($1='profile' AND coalesce(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND coalesce(memory_meta->>'scope','global')='global') OR ($1='correction' AND memory_meta->>'correction'='true')) ORDER BY updated DESC,id LIMIT 100 OFFSET $2")

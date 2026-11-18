@@ -1014,7 +1014,7 @@ pub(crate) async fn start_turn(
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
                     && (1..=160).contains(&name.chars().count())
-                    && !name.chars().any(crate::note_unicode::whitespace)
+                    && !name.chars().any(lumen_memory::unicode::whitespace)
             })
     };
     if body.entry_revision < 1

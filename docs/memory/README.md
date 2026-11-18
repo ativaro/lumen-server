@@ -25,8 +25,9 @@ The server baseline reproduces its ILIKE substring retrieval; the desktop baseli
 calls the existing notebook search. Separate boundary tests cover denied entries.
 
 The comparison script and the server's Python search contract were removed with the
-Python backend (R26); the server's ranking now lives in `rust/src/memory_cache.rs`,
-Desktop keeps its own `files/memory_core.py`. Current text-only results do not meet the semantic
+Python backend (R26); the ranking now lives in the crate shared with the desktop
+(`rust/shared/memory`, R11), which replaces the desktop's `files/memory_core.py` once its service
+uses it. Current text-only results do not meet the semantic
 quality target. In particular cross-language retrieval needs the embedding step.
 No active runtime or storage migration is performed by the evaluation script.
 

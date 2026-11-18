@@ -433,7 +433,7 @@ async fn read_with(net: &impl Net, arguments: Value) -> Result<Value, ApiError> 
         text.retain(
             |c| !matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'),
         );
-        let text = text.trim_matches(crate::note_unicode::whitespace);
+        let text = text.trim_matches(lumen_memory::unicode::whitespace);
         let total = text.chars().count();
         let limited = total > MAX_TEXT;
         let total = total.min(MAX_TEXT);
@@ -513,7 +513,7 @@ fn search_text(payload: &[u8], media: &str) -> Option<String> {
             .filter_map(|part| part["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let text = text.trim_matches(crate::note_unicode::whitespace);
+        let text = text.trim_matches(lumen_memory::unicode::whitespace);
         if !text.is_empty() {
             return Some(text.chars().take(10000).collect());
         }
@@ -626,7 +626,7 @@ async fn places_with(net: &impl Net, arguments: Value) -> Result<Value, ApiError
     {
         return Err(crate::api::invalid());
     }
-    let name = args.query.trim_matches(crate::note_unicode::whitespace);
+    let name = args.query.trim_matches(lumen_memory::unicode::whitespace);
     if name.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,

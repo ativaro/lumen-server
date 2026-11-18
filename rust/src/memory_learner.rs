@@ -123,7 +123,7 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
     if !matches!(task["kind"].as_str(), Some("assistant" | "memory_learning"))
         || !task["routine_id"].is_null()
         || prompt
-            .trim_matches(crate::note_unicode::whitespace)
+            .trim_matches(lumen_memory::unicode::whitespace)
             .is_empty()
         || prompt.chars().count() > 6000
     {
@@ -374,7 +374,7 @@ async fn store(
             continue;
         }
         let digests = ["title", "text", "evidence"]
-            .map(|key| crate::memory_lifecycle::fingerprint(item[key].as_str().unwrap_or("")));
+            .map(|key| lumen_memory::fingerprint(item[key].as_str().unwrap_or("")));
         let forgotten: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM memory_forgotten WHERE digest=ANY($1))",
         )

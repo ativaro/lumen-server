@@ -37,7 +37,7 @@ pub(crate) fn text<'a>(cfg: &'a Value, key: &str) -> &'a str {
     cfg[key].as_str().unwrap_or("")
 }
 fn trim(value: &str) -> &str {
-    value.trim_matches(crate::note_unicode::whitespace)
+    value.trim_matches(lumen_memory::unicode::whitespace)
 }
 
 pub(crate) fn anonymous(cfg: &Value) -> bool {

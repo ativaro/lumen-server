@@ -46,7 +46,7 @@ pub(crate) async fn submit(
     let body: Event = serde_json::from_value(value).map_err(|_| invalid())?;
     if body
         .text
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .is_empty()
         || body.text.chars().count() > 6000
         || body.text.contains('\0')

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "source": {
+    "repository": "lumen-desktop",
+    "path": "native/memory",
+    "revision": "71f58103ed36e7e10ea131fd3c614f5ba08341bd"
+  },
+  "files": {
+    "Cargo.toml": "d81b3a8e0d579969c9439435c1eb4e2825f93847313b7f621c710df8355da683",
+    "README.md": "7534722da42a6e44ed297e6201f52a9ac8372b4426ea5c46a1345219ca9bfe5c",
+    "src/lib.rs": "e37a68416202ea075f09159ecd72e4c0ec85b64a27be4f03e1f8878930fd4460",
+    "src/unicode.rs": "e140574f5d98663a0473b70109dad4a3a69b07f7cc84ecb31979a51e40a06499",
+    "src/unicode_data.rs": "c2e4d29f6486f30c5bcb996b9cc93647390581dc094a2a457912b89e747a2eaf"
+  }
+}

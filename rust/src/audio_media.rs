@@ -551,7 +551,7 @@ pub(crate) async fn upload(
             "Bitte eine unterstützte Audiodatei auswählen.",
         ));
     }
-    let name = name.trim_matches(crate::note_unicode::whitespace);
+    let name = name.trim_matches(lumen_memory::unicode::whitespace);
     if name.is_empty()
         || matches!(name, "." | "..")
         || name.chars().any(|c| c < ' ' || c == '/' || c == '\\')

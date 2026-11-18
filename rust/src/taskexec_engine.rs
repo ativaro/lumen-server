@@ -753,7 +753,7 @@ fn answer(message: &Value, structured: bool) -> Result<String, Failure> {
         .collect::<Vec<_>>()
         .join("\n");
     if text
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .is_empty()
     {
         return Err(Failure::Shown(
@@ -1047,7 +1047,7 @@ pub(crate) async fn describe(
             .await
             .map_err(|_| INCOMPLETE)?;
         return Ok((
-            text.trim_matches(crate::note_unicode::whitespace)
+            text.trim_matches(lumen_memory::unicode::whitespace)
                 .to_owned(),
             model.to_owned(),
         ));
@@ -1084,7 +1084,7 @@ pub(crate) async fn describe(
     })?;
     let info = &message["info"];
     let text = answer(&message, false).map_err(|_| INCOMPLETE)?;
-    let text = text.trim_matches(crate::note_unicode::whitespace);
+    let text = text.trim_matches(lumen_memory::unicode::whitespace);
     if info["time"]["completed"].is_null()
         || info["finish"] != "stop"
         || text.chars().count() > 12000

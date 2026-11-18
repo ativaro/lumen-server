@@ -1,7 +1,8 @@
-//! Match the current Unicode 16 Notes identities independently of Rust's Unicode version.
+//! The Unicode 16 identities of Notes and the memory search, independent of Rust's Unicode version:
+//! what Python 3 (Unicode 16.0.0) calls alphanumeric, digit and wide, and its folding.
 use caseless::Caseless;
 use unicode_normalization::UnicodeNormalization;
-#[path = "note_unicode_data.rs"]
+#[path = "unicode_data.rs"]
 mod data;
 
 fn contains(table: &[(u32, u32)], ch: char) -> bool {
@@ -10,23 +11,28 @@ fn contains(table: &[(u32, u32)], ch: char) -> bool {
         .get(table.partition_point(|(_, end)| *end < n))
         .is_some_and(|(start, _)| *start <= n)
 }
-pub(crate) fn word(ch: char) -> bool {
+/// Python's `str.isalnum()` or `_` (the `\w` of its regular expressions).
+pub fn word(ch: char) -> bool {
     contains(data::WORD, ch)
 }
-pub(crate) fn digit(ch: char) -> bool {
+/// Python's `str.isdigit()`.
+pub fn digit(ch: char) -> bool {
     contains(data::DIGIT, ch)
 }
-pub(crate) fn whitespace(ch: char) -> bool {
+/// Python's `str.isspace()`: Unicode white space and the separators U+001C..U+001F.
+pub fn whitespace(ch: char) -> bool {
     ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
 }
-pub(crate) fn tag_fold(value: &str) -> String {
+/// The identity of a Notes tag: NFC, then case folded.
+pub fn tag_fold(value: &str) -> String {
     value.nfc().default_case_fold().collect()
 }
-
-pub(crate) fn wide(ch: char) -> bool {
+/// East Asian width wide or fullwidth.
+pub fn wide(ch: char) -> bool {
     contains(data::WIDE, ch)
 }
-pub(crate) fn search_fold(value: &str) -> String {
+/// The form searches compare: NFKC, then case folded.
+pub fn search_fold(value: &str) -> String {
     value.nfkc().default_case_fold().collect()
 }
 
@@ -46,6 +52,7 @@ mod tests {
             for text in [
                 caseless::default_case_fold_str(&value),
                 value.nfc().collect::<String>(),
+                search_fold(&value),
             ] {
                 digest.update(u16::try_from(text.len()).unwrap().to_le_bytes());
                 digest.update(text.as_bytes());

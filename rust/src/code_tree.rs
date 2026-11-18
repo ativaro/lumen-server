@@ -301,7 +301,7 @@ pub(crate) fn enter(run: &mut Value, node: &Value, previous: &Value) -> Result<V
     use serde_json::json;
     let items = lines(previous["text"].as_str().unwrap_or(""))
         .into_iter()
-        .filter(|v| !v.trim_matches(crate::note_unicode::whitespace).is_empty())
+        .filter(|v| !v.trim_matches(lumen_memory::unicode::whitespace).is_empty())
         .collect::<Vec<_>>();
     if items.len() > 20 || items.iter().any(|v| v.chars().count() > 8000) {
         return Err(invalid());

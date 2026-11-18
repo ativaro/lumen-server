@@ -20,9 +20,9 @@ use crate::{
     api::{ApiError, invalid},
     engine_process::Engine,
     engine_session::Setup,
-    note_unicode::whitespace,
     provider, storage_admin,
 };
+use lumen_memory::unicode::whitespace;
 
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const FAILED: ApiError = ApiError(

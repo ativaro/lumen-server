@@ -2,13 +2,13 @@
 use crate::{
     access::{Database, Scope},
     api::{ApiError, invalid},
-    note_unicode as unicode,
 };
 use axum::{
     Json,
     extract::{Request, State},
     http::{Method, StatusCode},
 };
+use lumen_memory::unicode;
 use saphyr_parser::{Event, Parser, ScalarStyle};
 use serde::Deserialize;
 use serde_json::{Value, json};

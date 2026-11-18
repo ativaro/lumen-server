@@ -138,7 +138,7 @@ pub(crate) async fn edit(
     let body: Edit = serde_json::from_value(value).map_err(|_| invalid())?;
     let title = body
         .title
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .to_owned();
     if body.revision < 1
         || body.title.chars().count() > 100

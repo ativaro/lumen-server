@@ -142,7 +142,7 @@ pub(crate) async fn changed(
 }
 
 pub(crate) fn title(raw: &str) -> Result<String, ApiError> {
-    let value = raw.trim_matches(crate::note_unicode::whitespace);
+    let value = raw.trim_matches(lumen_memory::unicode::whitespace);
     if value.is_empty() || raw.chars().count() > 160 || raw.contains('\0') {
         return Err(invalid());
     }
@@ -161,7 +161,10 @@ pub(crate) fn item_revision(value: &Value) -> Result<i64, ApiError> {
                 .filter(|v| v.fract() == 0.0 && *v >= 0.0 && *v < (i64::MAX as f64))
                 .map(|v| v as i64)
         }),
-        Value::String(v) => v.trim_matches(crate::note_unicode::whitespace).parse().ok(),
+        Value::String(v) => v
+            .trim_matches(lumen_memory::unicode::whitespace)
+            .parse()
+            .ok(),
         _ => None,
     }
     .filter(|v| *v >= 0)
@@ -276,7 +279,7 @@ pub(crate) fn offset(value: Option<&String>) -> Result<i64, ApiError> {
 }
 
 pub(crate) fn integer(value: &str) -> Result<i64, ApiError> {
-    let value = value.trim_matches(crate::note_unicode::whitespace);
+    let value = value.trim_matches(lumen_memory::unicode::whitespace);
     let integer = if let Some((integer, fraction)) = value.split_once('.') {
         if fraction.is_empty() || !fraction.bytes().all(|v| v == b'0') {
             return Err(invalid());

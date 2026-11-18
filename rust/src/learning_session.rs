@@ -95,15 +95,15 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
             || !valid_text(&item.source_answer, 200)
             || item
                 .title
-                .trim_matches(crate::note_unicode::whitespace)
+                .trim_matches(lumen_memory::unicode::whitespace)
                 .is_empty()
             || item
                 .text
-                .trim_matches(crate::note_unicode::whitespace)
+                .trim_matches(lumen_memory::unicode::whitespace)
                 .is_empty()
             || item
                 .evidence
-                .trim_matches(crate::note_unicode::whitespace)
+                .trim_matches(lumen_memory::unicode::whitespace)
                 .is_empty()
             || !state.context.user_message.contains(&item.evidence)
         {
@@ -141,7 +141,7 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
 fn opened(context: Context, solutions: bool) -> Result<State, &'static str> {
     if context
         .user_message
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .is_empty()
         || !valid_text(&context.user_message, 6000)
         || context.existing.len() > 40

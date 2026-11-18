@@ -132,7 +132,7 @@ pub(crate) async fn notes(
     }
     let rows = if query
         .q
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .is_empty()
     {
         vec![]

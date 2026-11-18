@@ -135,7 +135,7 @@ pub(crate) async fn web_link(
     }
     body.title = body
         .title
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .to_owned();
     if body.title.is_empty() {
         return Err(invalid());

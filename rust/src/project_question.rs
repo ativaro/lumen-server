@@ -78,7 +78,9 @@ pub(crate) async fn ask(
     {
         return Err(invalid());
     }
-    let question = body.question.trim_matches(crate::note_unicode::whitespace);
+    let question = body
+        .question
+        .trim_matches(lumen_memory::unicode::whitespace);
     if question.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,

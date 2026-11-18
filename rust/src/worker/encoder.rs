@@ -4,12 +4,13 @@
 //! Callers prepare the authorized snapshot (`memory_model`); this side only fills vectors for
 //! unchanged rows and scores rows whose revision and digest still match. No database access.
 use crate::memory_encoder::{DIMENSIONS, Encoder};
+use lumen_memory::{Entry, eligible};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, PermissionsExt},
@@ -92,88 +93,26 @@ async fn infer<T: Send + 'static>(
         .map_err(failed)?
 }
 
-/// One authorized record as `memory_core.Entry`; unknown fields reject the request.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct Entry {
-    id: String,
-    title: String,
-    text: String,
-    revision: String,
-    boundary: String,
-    #[serde(default = "fact")]
-    kind: String,
-    #[serde(default)]
-    project: String,
-    #[serde(default = "active")]
-    status: String,
-    #[serde(default)]
-    allowed: bool,
-    #[serde(default)]
-    updated: f64,
-    #[serde(default)]
-    correction: bool,
-    #[serde(default)]
-    supersedes: String,
+/// The cache identity of an entry's vectors.
+fn digest(entry: &Entry) -> String {
+    hex(Sha256::digest(
+        format!(
+            "{}\0{}\0{}\0{}\n{}",
+            crate::memory_model::MODEL_VERSION,
+            entry.boundary,
+            entry.project,
+            entry.title,
+            entry.text
+        )
+        .as_bytes(),
+    ))
 }
-fn fact() -> String {
-    "fact".into()
-}
-fn active() -> String {
-    "active".into()
-}
-
-impl Entry {
-    fn valid(&self) -> bool {
-        !self.id.is_empty()
-            && !self.revision.is_empty()
-            && !self.boundary.is_empty()
-            && self.text.chars().count() <= 20000
-            && self.title.chars().count() <= 500
-            && ["fact", "preference", "decision", "solution", "note"].contains(&self.kind.as_str())
-            && ["active", "proposed", "replaced", "forgotten", "conflict"]
-                .contains(&self.status.as_str())
-    }
-    fn digest(&self) -> String {
-        hex(Sha256::digest(
-            format!(
-                "{}\0{}\0{}\0{}\n{}",
-                crate::memory_model::MODEL_VERSION,
-                self.boundary,
-                self.project,
-                self.title,
-                self.text
-            )
-            .as_bytes(),
-        ))
-    }
-    fn body(&self) -> String {
-        format!("{}\n{}", self.title, self.text)
-    }
+fn body(entry: &Entry) -> String {
+    format!("{}\n{}", entry.title, entry.text)
 }
 
 fn hex(bytes: impl AsRef<[u8]>) -> String {
     bytes.as_ref().iter().map(|v| format!("{v:02x}")).collect()
-}
-
-/// Current visible records of one boundary/project, as `memory_core.eligible`.
-fn eligible(entries: Vec<Entry>, boundary: &str, project: &str) -> Vec<Entry> {
-    let permitted: Vec<_> = entries
-        .into_iter()
-        .filter(|e| {
-            e.boundary == boundary && e.allowed && (e.project.is_empty() || e.project == project)
-        })
-        .collect();
-    let replaced: HashSet<_> = permitted
-        .iter()
-        .filter(|e| e.status == "active" && !e.supersedes.is_empty())
-        .map(|e| e.supersedes.clone())
-        .collect();
-    permitted
-        .into_iter()
-        .filter(|e| e.status == "active" && !replaced.contains(&e.id))
-        .collect()
 }
 
 fn cache_path(data: &Path, boundary: &str, project: &str) -> Result<PathBuf, String> {
@@ -226,7 +165,7 @@ async fn advance(
 ) -> Result<usize, String> {
     let mut remaining = chunks;
     for entry in entries {
-        let expected = (entry.revision.clone(), entry.digest());
+        let expected = (entry.revision.clone(), digest(entry));
         let row: Option<(String, String, i64)> =
             sqlx::query_as("SELECT revision,digest,complete FROM records WHERE id=?")
                 .bind(&entry.id)
@@ -244,7 +183,7 @@ async fn advance(
             .fetch_one(&mut *db)
             .await
             .map_err(failed)?;
-        let body = entry.body();
+        let body = body(entry);
         let (tokens, offsets) = infer(model, move |m| m.windows(&body, start as usize)).await?;
         let tokens = Arc::new(tokens);
         let mut changed = false;
@@ -314,7 +253,7 @@ async fn scores(
     let (mut scores, mut positions) = (HashMap::new(), HashMap::new());
     for entry in entries {
         let rows = sqlx::query("SELECT v.vector,v.position FROM vectors v JOIN records r ON r.id=v.id WHERE r.id=? AND r.revision=? AND r.digest=? AND r.complete=1 ORDER BY v.position")
-            .bind(&entry.id).bind(&entry.revision).bind(entry.digest())
+            .bind(&entry.id).bind(&entry.revision).bind(digest(entry))
             .fetch_all(&mut *db).await.map_err(failed)?;
         for row in rows {
             let blob: Vec<u8> = row.try_get(0).map_err(failed)?;
@@ -423,7 +362,7 @@ impl Service {
         let mut excerpts = Vec::new();
         for (key, score) in ranked.into_iter().take(12) {
             if *score >= 0.35 {
-                let (body, position) = (by_key[key].body(), positions[key] as usize);
+                let (body, position) = (body(by_key[key]), positions[key] as usize);
                 let excerpt = infer(&self.model, move |m| m.excerpt(&body, position)).await?;
                 excerpts.push(json!([key.0, key.1, excerpt]));
             }
@@ -711,7 +650,7 @@ mod tests {
             sqlx::query("INSERT INTO records(id,revision,digest) VALUES (?,?,?)")
                 .bind(&entry.id)
                 .bind(&entry.revision)
-                .bind(entry.digest())
+                .bind(digest(&entry))
                 .execute(&mut db)
                 .await
                 .unwrap();
@@ -835,32 +774,6 @@ mod tests {
                 .await
                 .is_ok()
         );
-    }
-
-    #[test]
-    fn eligibility_matches_the_memory_contract() {
-        let entry = |id: &str, extra: Value| {
-            let mut value = json!({"id":id,"title":"T","text":"B","revision":"1","boundary":"a","allowed":true});
-            value
-                .as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            Entry::deserialize(&value).unwrap()
-        };
-        let rows = vec![
-            entry("visible", json!({})),
-            entry("other", json!({"boundary":"b"})),
-            entry("hidden", json!({"allowed":false})),
-            entry("project", json!({"project":"memory"})),
-            entry("old", json!({})),
-            entry("new", json!({"supersedes":"old"})),
-            entry("proposed", json!({"status":"proposed"})),
-        ];
-        let ids: Vec<_> = eligible(rows, "a", "note")
-            .into_iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, ["visible", "new"]);
     }
 
     #[test]

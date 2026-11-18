@@ -110,7 +110,7 @@ pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
                     source["body"]
                         .as_str()
                         .unwrap_or("")
-                        .trim_end_matches(crate::note_unicode::whitespace),
+                        .trim_end_matches(lumen_memory::unicode::whitespace),
                     links.join("\n")
                 ),
                 reason: args.reason,

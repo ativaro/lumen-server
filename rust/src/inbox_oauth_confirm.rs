@@ -77,7 +77,7 @@ pub(crate) async fn confirm(
     let body: Confirm = serde_json::from_value(value).map_err(|_| invalid())?;
     let title = body
         .title
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .to_owned();
     if !body.store_credentials
         || title.is_empty()

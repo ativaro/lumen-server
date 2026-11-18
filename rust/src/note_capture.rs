@@ -67,7 +67,7 @@ struct TemplateDraft {
 
 fn render(text: &str, title: &str, now: DateTime) -> Result<Value, ApiError> {
     let title = title
-        .split(crate::note_unicode::whitespace)
+        .split(lumen_memory::unicode::whitespace)
         .filter(|v| !v.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
@@ -84,18 +84,18 @@ fn render(text: &str, title: &str, now: DateTime) -> Result<Value, ApiError> {
     while let Some(start) = text[offset..].find("{{").map(|v| offset + v) {
         rendered.push_str(&text[offset..start]);
         let rest = &text[start + 2..];
-        let trimmed = rest.trim_start_matches(crate::note_unicode::whitespace);
+        let trimmed = rest.trim_start_matches(lumen_memory::unicode::whitespace);
         let key = ["title", "date", "time"].into_iter().find(|key| {
             trimmed.starts_with(key)
                 && trimmed[key.len()..]
-                    .trim_start_matches(crate::note_unicode::whitespace)
+                    .trim_start_matches(lumen_memory::unicode::whitespace)
                     .starts_with("}}")
         });
         if let Some(key) = key {
             let after = &trimmed[key.len()..];
             let closing = after.len()
                 - after
-                    .trim_start_matches(crate::note_unicode::whitespace)
+                    .trim_start_matches(lumen_memory::unicode::whitespace)
                     .len();
             offset = start + 2 + (rest.len() - trimmed.len()) + key.len() + closing + 2;
             rendered.push_str(match key {

@@ -117,7 +117,7 @@ pub(crate) async fn create(
             body.body.as_str(),
             metadata["evidence"].as_str().unwrap_or(""),
         ]
-        .map(crate::memory_lifecycle::fingerprint);
+        .map(lumen_memory::fingerprint);
         let forgotten: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM memory_forgotten WHERE digest=ANY($1))",
         )

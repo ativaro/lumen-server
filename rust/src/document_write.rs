@@ -93,9 +93,9 @@ impl Write {
             None | Some(Value::Null) => Value::Null,
             Some(Value::String(s)) => {
                 if !s.is_empty()
-                    && (s.trim_matches(crate::note_unicode::whitespace) != s
+                    && (s.trim_matches(lumen_memory::unicode::whitespace) != s
                         || s.split('/')
-                            .any(|p| p.trim_matches(crate::note_unicode::whitespace) != p)
+                            .any(|p| p.trim_matches(lumen_memory::unicode::whitespace) != p)
                         || !crate::notes::valid_path(&format!("{s}/note.md")))
                 {
                     return Err(invalid());
@@ -123,7 +123,7 @@ impl Write {
                         .map(|v| v as i64)
                 }),
                 Value::String(v) => v
-                    .trim_matches(crate::note_unicode::whitespace)
+                    .trim_matches(lumen_memory::unicode::whitespace)
                     .parse::<i64>()
                     .ok(),
                 _ => None,

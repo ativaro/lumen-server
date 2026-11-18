@@ -79,7 +79,7 @@ pub(crate) async fn edit(
     }
     body.email = body
         .email
-        .trim_matches(crate::note_unicode::whitespace)
+        .trim_matches(lumen_memory::unicode::whitespace)
         .to_lowercase();
     crate::telemetry::owned_request(async move {
         let _slot=slot;

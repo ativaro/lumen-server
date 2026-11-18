@@ -373,7 +373,7 @@ pub(crate) async fn apply(
             saved["body"].as_str().unwrap_or(""),
             saved["memory_meta"]["evidence"].as_str().unwrap_or(""),
         ]
-        .map(crate::memory_lifecycle::fingerprint);
+        .map(lumen_memory::fingerprint);
         let forgotten:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_forgotten WHERE data_owner=$1::text::lumen_data_owner AND digest=ANY($2))").bind(target.sql()).bind(digests.as_slice()).fetch_one(tx.connection()).await?;
         if forgotten {
             return Err(ApiError(

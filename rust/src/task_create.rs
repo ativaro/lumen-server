@@ -116,7 +116,7 @@ impl Intent {
                                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
                             && !m.is_empty()
                             && m.chars().count() <= 160
-                            && !m.chars().any(crate::note_unicode::whitespace)
+                            && !m.chars().any(lumen_memory::unicode::whitespace)
                     })
             })
         {

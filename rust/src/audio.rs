@@ -88,7 +88,7 @@ fn key(value: &str) -> Result<(), ApiError> {
         .ok_or_else(invalid)
 }
 fn strip(value: &str) -> &str {
-    value.trim_matches(crate::note_unicode::whitespace)
+    value.trim_matches(lumen_memory::unicode::whitespace)
 }
 
 /// The stored task intent of one Audio Studio producer; shared by the HTTP routes and the

@@ -2172,6 +2172,7 @@ dependencies = [
  "lumen-code-agent",
  "lumen-engine",
  "lumen-isolate",
+ "lumen-memory",
  "lumen-persona",
  "lumen-sentence-encoder",
  "mail-parser",
@@ -2243,6 +2244,16 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "lumen-memory"
+version = "0.1.0"
+dependencies = [
+ "caseless",
+ "serde",
+ "sha2 0.10.9",
+ "unicode-normalization",
 ]
 
 [[package]]

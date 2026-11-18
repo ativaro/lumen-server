@@ -356,7 +356,9 @@ only names the bundle's files and checks them), and so is the control of OpenCod
 checks and the compaction plugin; profiles, sandbox and session policy stay in
 `src/engine_process.rs`, `src/engine_session.rs` and `src/engine_response.rs`), and so is the
 persona (`shared/persona`: catalogue, profile resolution, conversation preset and style text; storage,
-access and routes stay in `src/persona.rs`). It runs behind `lumen-backend isolate` without
+access and routes stay in `src/persona.rs`), and so is the memory search (`shared/memory`: the Unicode 16
+terms and folding Notes also use, the ranking of memories and notes and the forgetting fingerprint;
+authorization, meaning scores and excerpts stay in `src/memory_retrieval.rs`). It runs behind `lumen-backend isolate` without
 network or credentials and reports located text blocks as JSON lines; offset,
 budget and bookmark stay in `src/document_read.rs`. `LUMEN_DOCUMENT_BIN` names the
 program (default `/usr/local/bin/lumen-document`). No Python takes part in reading.
