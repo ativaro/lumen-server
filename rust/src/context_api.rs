@@ -271,7 +271,13 @@ pub(crate) async fn read(
                 return Ok(response);
             }
         };
-        let result = crate::document_source::result(&initial, result, reading.format, offset)?;
+        let mut result = crate::document_source::result(&initial, result, reading.format, offset)?;
+        if !reading.supported {
+            // Like the project source preview: only the verified file metadata was read.
+            result["metadata"] = json!({"name":initial["name"],"mime":initial["mime"],"size":initial["size"],"version":initial["version"],"sha256":initial["sha256"]});
+            result["content_status"] = json!("metadata_only");
+            result["evidence"]["metadata_only"] = json!(true);
+        }
         value
             .as_object_mut()
             .unwrap()
