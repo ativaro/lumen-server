@@ -84,12 +84,17 @@
 .panorama .routine-flow { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
 .panorama .routine-flow-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
 .panorama .routine-flow-main h1 { font-size: 26px; line-height: 34px; margin: 4px 0 8px; }
-.panorama .routine-flow-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.panorama .routine-flow-steps button { flex-direction: column; align-items: flex-start; gap: 2px; min-height: 60px; padding: 10px 14px; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; }
-.panorama .routine-flow-steps button[aria-current] { background: var(--soft); border-color: var(--accent); }
-.panorama .routine-flow-steps small { color: var(--muted); font-size: 12px; }
 .panorama .routine-flow-step { display: flex; flex-direction: column; gap: 16px; }
 .panorama .routine-flow-step h2 { font-size: 18px; line-height: 26px; margin: 0; }
+.panorama .routine-flow-step h2:not(:first-child) { margin-top: 12px; }
+.panorama .routine-flow-note { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.panorama .routine-cards button { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; min-height: 92px; padding: 16px; text-align: left; white-space: normal; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-cards small, .panorama .routine-cards span { color: var(--muted); font-weight: 400; }
+.panorama .routine-cards small { font-size: 12px; }
+.panorama .routine-cards strong { font-size: 16px; }
+.panorama .routine-flow-fields > .routine-chips { grid-column: 1 / -1; }
+.panorama .routine-chips { align-items: center; }
 .panorama .routine-flow-step > label:not(.routine-flow-choice) { display: flex; flex-direction: column; gap: 6px; }
 .panorama .routine-flow-step fieldset { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; }
 .panorama .routine-flow-step legend { padding: 0 0 8px; color: var(--muted); }
@@ -97,7 +102,6 @@
 .panorama .routine-flow-choice input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
 .panorama .routine-flow-choice > span { display: flex; flex-direction: column; min-width: 0; }
 .panorama .routine-flow-choice small, .panorama .routine-flow-check small { color: var(--muted); font-size: 12px; }
-.panorama .routine-flow-templates > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .panorama .routine-flow-secrets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
 .panorama .routine-flow-secrets .secret-once { margin-top: 0; min-width: 0; }
 .panorama .routine-flow-secrets code { overflow-wrap: anywhere; }

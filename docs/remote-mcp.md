@@ -101,8 +101,10 @@ mit `{outcome}`.
 
 In der Web-App gibt es für Routinen eine Übersicht mit den Ansichten Zeitpläne, Ereignisse
 und Pausiert (`web/src/routines.tsx`), einen einzigen Ablauf zum Anlegen und Bearbeiten
-(`routine-editor.tsx`: Aufgabe, Start, Dienste und Zeiten mit der vorhandenen
-Hintergrundfreigabe und derselben Einwilligung, Abschluss mit Adresse und Schlüssel) und
+(`routine-editor.tsx`: Vorlage wählen, dann eine Seite mit Start, Anweisung, Diensten mit der
+vorhandenen Hintergrundfreigabe und derselben Einwilligung und Ruhezeit, jeweils per Klick;
+nach dem Speichern Adresse und Schlüssel; Vorlagen sind vorausgefüllte Anweisungen für
+„Lumen fragen“, keine eigene Serverlogik) und
 je Routine eine Seite mit Ereignissen, Läufen und Verbindung (`routine-detail.tsx`).
 
 Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückkopplung über
