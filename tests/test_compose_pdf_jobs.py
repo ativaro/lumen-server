@@ -32,22 +32,30 @@ def ready(environment, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_COMPOSE_SCRATCH', str(scratch))
     target_id = uuid4().hex
     with connection() as db:
+        row = db.execute("SELECT target_id FROM storage_classes WHERE name='app_data'").fetchone()
+        previous = (row['target_id'] if isinstance(row, dict) else row[0]) if row else None
         db.execute("INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at,reserve_bytes,reserve_percent) VALUES(%s,'PDF fixture','filesystem',%s,now(),0,0)",
                    (target_id, cipher().encrypt(json.dumps(dict(root='pdf')).encode()).decode()))
         db.execute("INSERT INTO storage_classes(name,target_id) VALUES('app_data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id", (target_id,))
-    assert storage.dedicated(storage.target(target_id))['id'] == target_id
-    # The pairing above started the native owner; one routed request makes it follow this configuration
-    # before scenarios call it directly.
-    client.get('/api/me').raise_for_status()
-    source = tmp_path / 'original.pdf'
-    document(source)
-    raw = source.read_bytes()
-    yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
-               scratch=scratch, native=native, owner=owner)
-    assert source.read_bytes() == raw
-    assert list(scratch.iterdir()) == []
-    if local.exists():
-        shutil.rmtree(local)
+    try:
+        assert storage.dedicated(storage.target(target_id))['id'] == target_id
+        # The pairing above started the native owner; one routed request makes it follow this configuration
+        # before scenarios call it directly.
+        client.get('/api/me').raise_for_status()
+        source = tmp_path / 'original.pdf'
+        document(source)
+        raw = source.read_bytes()
+        yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
+                   scratch=scratch, native=native, owner=owner)
+        assert source.read_bytes() == raw
+        assert list(scratch.iterdir()) == []
+    finally:
+        # Later tests in the same process share the database: give app_data back its previous target.
+        with connection() as db:
+            if previous: db.execute("UPDATE storage_classes SET target_id=%s WHERE name='app_data'", (previous,))
+            else: db.execute("DELETE FROM storage_classes WHERE name='app_data'")
+        if local.exists():
+            shutil.rmtree(local)
 
 
 def create(ready, key=None):
