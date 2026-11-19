@@ -531,6 +531,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::routine_events::renew).delete(crate::routine_events::revoke),
         )
         .route(
+            "/api/routines/{id}/events",
+            get(crate::routine_events::history).head(not_allowed),
+        )
+        .route(
             "/api/routines/{id}/event-test",
             axum::routing::post(crate::routine_events::test),
         )

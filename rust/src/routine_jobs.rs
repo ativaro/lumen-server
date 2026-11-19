@@ -548,7 +548,7 @@ async fn publish(
 
 /// What an authenticated external event did to its routine.
 pub(crate) enum External {
-    Started,
+    Started(Uuid),
     Duplicate,
     /// Paused, edited to another start, withdrawn or in the bin: nothing an event may learn.
     Closed,
@@ -630,7 +630,7 @@ pub(crate) async fn external(
         .execute(tx.connection())
         .await?;
     Ok(match publish(tx, &row, &key, &origin, input).await? {
-        Some(_) => External::Started,
+        Some(task) => External::Started(task),
         None => External::Duplicate,
     })
 }

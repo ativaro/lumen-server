@@ -81,45 +81,87 @@
 .panorama .photos .panel { background: var(--surface); }
 .panorama .lf-shell { background: var(--surface); border-color: var(--line); border-radius: var(--radius); }
 .panorama .lf-toolbar, .panorama .lf-sidebar, .panorama .lf-preview { background: transparent; }
-.panorama .routine-editor { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(580px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; overflow: auto; padding: 26px; color: var(--text); background: var(--surface); border: 0; border-left: 1px solid var(--line); }
-.panorama .routine-editor::backdrop { background: #0007; }
-.panorama .routine-editor .form-panel { margin: 0; padding: 16px 0; border: 0; }
-.panorama .routine-editor-close { display: flex; justify-content: flex-end; }
-.panorama .routine-editor pre { max-width: 100%; overflow-x: auto; }
-.panorama .routine-editor .secret-once code { overflow-wrap: anywhere; }
-.panorama .routine-event-setup { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
-.panorama .routine-event-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
-.panorama .routine-event-main h1 { font-size: 26px; line-height: 34px; margin: 4px 0 8px; }
-.panorama .routine-event-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.panorama .routine-event-steps button { flex-direction: column; align-items: flex-start; gap: 2px; min-height: 60px; padding: 10px 14px; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; }
-.panorama .routine-event-steps button[aria-current] { background: var(--soft); border-color: var(--accent); }
-.panorama .routine-event-steps small { color: var(--muted); font-size: 12px; }
-.panorama .routine-event-step { display: flex; flex-direction: column; gap: 16px; }
-.panorama .routine-event-step h2 { font-size: 18px; line-height: 26px; margin: 0; }
-.panorama .routine-event-step > label:not(.routine-event-choice) { display: flex; flex-direction: column; gap: 6px; }
-.panorama .routine-event-step fieldset { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; }
-.panorama .routine-event-step legend { padding: 0 0 8px; color: var(--muted); }
-.panorama .routine-event-choice { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 44px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
-.panorama .routine-event-choice input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
-.panorama .routine-event-choice > span { display: flex; flex-direction: column; min-width: 0; }
-.panorama .routine-event-choice small, .panorama .routine-event-check small { color: var(--muted); font-size: 12px; }
-.panorama .routine-event-templates > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.panorama .routine-event-secrets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-.panorama .routine-event-secrets .secret-once { margin-top: 0; min-width: 0; }
-.panorama .routine-event-secrets code { overflow-wrap: anywhere; }
-.panorama .routine-event-snippet > div, .panorama .routine-event-check > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
-.panorama .routine-event-snippet pre { max-width: 100%; margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
-.panorama .routine-event-check { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); }
-.panorama .routine-event-check span { display: flex; flex-direction: column; }
-.panorama .routine-event-check p { display: flex; align-items: center; gap: 8px; margin: 0; }
-.panorama .routine-event-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
-.panorama .routine-event-summary { flex: 1 1 280px; max-width: 380px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
-.panorama .routine-event-summary dl { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; }
-.panorama .routine-event-summary dt { margin-top: 12px; color: var(--muted); font-size: 12px; }
-.panorama .routine-event-summary dd { display: flex; flex-direction: column; margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 640px) { .panorama .routine-event-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.panorama .routine-list .list-row { flex-wrap: wrap; gap: 14px; }
-.panorama .routine-list .list-row > span { flex: 1 1 220px; }
+.panorama .routine-flow { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+.panorama .routine-flow-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+.panorama .routine-flow-main h1 { font-size: 26px; line-height: 34px; margin: 4px 0 8px; }
+.panorama .routine-flow-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.panorama .routine-flow-steps button { flex-direction: column; align-items: flex-start; gap: 2px; min-height: 60px; padding: 10px 14px; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; }
+.panorama .routine-flow-steps button[aria-current] { background: var(--soft); border-color: var(--accent); }
+.panorama .routine-flow-steps small { color: var(--muted); font-size: 12px; }
+.panorama .routine-flow-step { display: flex; flex-direction: column; gap: 16px; }
+.panorama .routine-flow-step h2 { font-size: 18px; line-height: 26px; margin: 0; }
+.panorama .routine-flow-step > label:not(.routine-flow-choice) { display: flex; flex-direction: column; gap: 6px; }
+.panorama .routine-flow-step fieldset { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; }
+.panorama .routine-flow-step legend { padding: 0 0 8px; color: var(--muted); }
+.panorama .routine-flow-choice { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 44px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-flow-choice input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+.panorama .routine-flow-choice > span { display: flex; flex-direction: column; min-width: 0; }
+.panorama .routine-flow-choice small, .panorama .routine-flow-check small { color: var(--muted); font-size: 12px; }
+.panorama .routine-flow-templates > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.panorama .routine-flow-secrets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.panorama .routine-flow-secrets .secret-once { margin-top: 0; min-width: 0; }
+.panorama .routine-flow-secrets code { overflow-wrap: anywhere; }
+.panorama .routine-flow-snippet > div, .panorama .routine-flow-check > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.panorama .routine-flow-snippet pre { max-width: 100%; margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-flow-check { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-flow-check span { display: flex; flex-direction: column; }
+.panorama .routine-flow-check p { display: flex; align-items: center; gap: 8px; margin: 0; }
+.panorama .routine-flow-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+.panorama .routine-flow-summary { flex: 1 1 280px; max-width: 380px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-flow-summary dl { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; }
+.panorama .routine-flow-summary dt { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.panorama .routine-flow-summary dd { display: flex; flex-direction: column; margin: 0; overflow-wrap: anywhere; }
+.panorama .routine-flow-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+.panorama .routine-flow-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.panorama .routine-flow-fields label, .panorama .routine-flow-step > label:not(.routine-flow-choice) { display: flex; flex-direction: column; gap: 6px; }
+.panorama .routine-flow-fields details { grid-column: 1 / -1; }
+.panorama .routine-flow-save { display: flex; flex-wrap: wrap; gap: 8px; }
+.panorama .routine-layout { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.panorama .routine-views { flex: 1 1 200px; max-width: 260px; display: flex; flex-direction: column; gap: 4px; }
+.panorama .routine-views .eyebrow { padding: 0 12px 8px; }
+.panorama .routine-views button { justify-content: space-between; min-height: 44px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; text-align: left; }
+.panorama .routine-views button[aria-current] { background: var(--soft); border-color: var(--line); font-weight: 600; }
+.panorama .routine-views small, .panorama .routine-table small { color: var(--muted); font-size: 12px; }
+.panorama .routine-main { flex: 999 1 560px; min-width: 0; }
+.panorama .routine-table { overflow-x: auto; margin-top: 16px; }
+.panorama .routine-table table { width: 100%; min-width: 760px; border-collapse: collapse; }
+.panorama .routine-table th, .panorama .routine-table td { padding: 14px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; font-weight: 400; }
+.panorama .routine-table thead th { padding-block: 8px; color: var(--muted); font-size: 12px; }
+.panorama .routine-table tbody th { font-weight: 600; }
+.panorama .routine-table td small, .panorama .routine-table th small { display: block; }
+.panorama .routine-row-actions, .panorama .routine-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.panorama .routine-status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 1px solid var(--muted); border-radius: 50%; }
+.panorama .routine-status[data-on=true]::before { background: var(--accent); border-color: var(--accent); }
+.panorama .routine-detail { display: flex; flex-direction: column; gap: 24px; }
+.panorama .routine-detail > header, .panorama .routine-detail-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px; }
+.panorama .routine-detail h1 { font-size: 26px; line-height: 34px; margin: 8px 0; }
+.panorama .routine-detail h2:not(.eyebrow) { font-size: 18px; line-height: 26px; margin: 0; }
+.panorama .routine-detail-body { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+.panorama .routine-detail-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 32px; }
+.panorama .routine-detail-main > section { display: flex; flex-direction: column; gap: 12px; }
+.panorama .routine-detail aside { flex: 1 1 300px; max-width: 400px; display: flex; flex-direction: column; gap: 16px; }
+.panorama .routine-detail aside > section { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-detail aside .secret-once { margin-top: 0; padding: 12px 16px; }
+.panorama .routine-detail aside code { overflow-wrap: anywhere; }
+.panorama .routine-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.panorama .routine-chips button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; }
+.panorama .routine-chips button[aria-pressed=true] { background: var(--soft); border-color: var(--accent); font-weight: 600; }
+.panorama .routine-events { border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-events article { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.panorama .routine-events article:last-child { border-bottom: 0; }
+.panorama .routine-events article > div { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.panorama .routine-events time { flex: 0 0 150px; color: var(--muted); }
+.panorama .routine-events article span { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.panorama .routine-events code, .panorama .routine-events small { color: var(--muted); font-size: 12px; }
+.panorama .routine-events pre { max-width: 100%; margin: 0; padding: 12px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.panorama .routine-events > p { margin: 0; padding: 20px 16px; }
+.panorama .routine-finding { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-confirm { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.panorama .routine-confirm > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.panorama .routine-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.panorama .routine-counts dd { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; }
+.panorama .routine-counts dt { color: var(--muted); font-size: 12px; }
+@media (max-width: 640px) { .panorama .routine-flow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } .panorama .routine-views { max-width: none; } }
 @media (max-width: 1200px) {
   .panorama .main { grid-template-columns: 172px minmax(0, 1fr); }
   .panorama .content { padding: 22px; }
@@ -147,7 +189,6 @@
   .panorama .knowledge-navigation { grid-column: 1; }
   .panorama .knowledge-notes { border: 0; }
   .panorama .statusbar { padding: 8px 14px; }
-  .panorama .routine-editor { padding: 18px; }
   .panorama .nav-tools { gap: 6px; }
 }
 @media (prefers-reduced-motion: reduce) { .panorama * { scroll-behavior: auto !important; } }

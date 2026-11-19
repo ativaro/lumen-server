@@ -85,18 +85,25 @@ oder bei ausgeschöpftem KI-Budget. Abgelehnte Ereignisse werden nicht gespeiche
 nicht nachgeholt. Der Lauf selbst ist ein gewöhnlicher Routinenauftrag in der
 Kontowarteschlange (`rust/src/routine_events.rs`, `routine_jobs::external`).
 
-Für die Einrichtung merkt sich Lumen je Routine nur das **letzte** authentifizierte Ereignis:
-Zeitpunkt, Ereignisname und Wirkung (`routine_event_inputs.last_*`, Migration
-`202_routine_event_last.sql`, additiv). Die Routinenliste liefert es als
-`event_last:{at,event,outcome}` mit `outcome` aus `started`, `duplicate`, `closed`
-(pausiert oder anderer Auslöser), `busy`, `quiet`, `burst`, `budget`, `invalid`,
-`too_large`. Der Absender erfährt davon nichts; die Ereignisdaten selbst und Versuche mit
-falschem Schlüssel werden nicht gespeichert. `POST /api/routines/{id}/event-test` mit
+Für den Besitzer hält Lumen jedes authentifizierte Ereignis mit Zeitpunkt, Namen, Daten und
+Wirkung fest (`routine_events`, Migration `203_routine_events.sql`, additiv): sieben Tage,
+höchstens 200 je Routine, ältere werden beim nächsten Ereignis entfernt. Wirkung ist eines
+von `started`, `duplicate`, `closed` (pausiert oder anderer Auslöser), `busy`, `quiet`,
+`burst`, `budget`, `invalid`, `too_large`; bei unlesbaren Meldungen werden keine Daten
+gespeichert. Versuche mit falschem Schlüssel werden nicht festgehalten, und der Absender
+erfährt von alledem nichts. `GET /api/routines/{id}/events` liefert dem Besitzer die
+neuesten 100 mit dem Zustand des gestarteten Laufs; die Routinenliste nennt das letzte als
+`event_last:{at,event,outcome}` (`routine_event_inputs.last_*`, Migration 202) und den
+letzten Lauf als `last_run:{state,created}`. `POST /api/routines/{id}/event-test` mit
 `{revision}` startet für den angemeldeten Besitzer einen echten Lauf mit dem Ereignis
 `testereignis` über denselben Startweg (gleiche Pausen und dasselbe Budget) und antwortet
-mit `{outcome}`. In der Web-App führt **Auf ein Ereignis reagieren** in vier Schritten
-durch Aufgabe, Hintergrundfreigabe (vorhandene Freigabe-API mit derselben Einwilligung),
-Ruhezeit und Verbindung (`web/src/routine-event-setup.tsx`).
+mit `{outcome}`.
+
+In der Web-App gibt es für Routinen eine Übersicht mit den Ansichten Zeitpläne, Ereignisse
+und Pausiert (`web/src/routines.tsx`), einen einzigen Ablauf zum Anlegen und Bearbeiten
+(`routine-editor.tsx`: Aufgabe, Start, Dienste und Zeiten mit der vorhandenen
+Hintergrundfreigabe und derselben Einwilligung, Abschluss mit Adresse und Schlüssel) und
+je Routine eine Seite mit Ereignissen, Läufen und Verbindung (`routine-detail.tsx`).
 
 Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückkopplung über
 den Dienst (Lumen schaltet, der Dienst meldet das als neues Ereignis) wird deshalb nicht

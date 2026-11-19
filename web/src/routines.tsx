@@ -1,0 +1,128 @@
+import { useEffect, useState } from "react";
+import { Clock, Plus } from "lucide-react";
+import { api, states } from "./api";
+import { clockLabel } from "./code-clock-editor";
+import { tr } from "./i18n";
+import { Empty, PageTitle } from "./ui";
+import { RoutineDetail } from "./routine-detail";
+import { RoutineEditor } from "./routine-editor";
+
+export type Action = (fn: () => Promise<unknown>) => Promise<void>;
+export type Routine = {
+  id: string; name: string; kind: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
+  timezone: string; quiet_start: number; quiet_end: number; source_ids: string[]; service_refs: { id: string }[];
+  enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean;
+  code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
+  event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
+};
+
+/** What an event did, in the words of the status lines. */
+export const eventOutcomes: Record<string, string> = {
+  started: "Lauf gestartet",
+  duplicate: "Bereits bekannt, kein zweiter Lauf",
+  closed: "Abgelehnt: Routine ist pausiert",
+  busy: "Abgelehnt: Routine lief noch",
+  quiet: "Abgelehnt: Ruhezeit",
+  burst: "Abgelehnt: zu viele Starts in kurzer Zeit",
+  budget: "Abgelehnt: KI-Budget ausgeschöpft",
+  invalid: "Abgelehnt: Meldung nicht lesbar",
+  too_large: "Abgelehnt: Meldung zu groß",
+};
+
+export const isEvent = (routine: Routine) => routine.trigger === "external" && !routine.code_plan?.clock;
+
+export function startLabel(routine: Routine): [string, string] {
+  if (routine.code_plan?.clock) return [tr("Zeitplan"), clockLabel(routine.code_plan as never)];
+  if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
+  if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];
+  if (routine.trigger === "file.created") return [tr("Änderung"), tr("Bei einer neuen Datei")];
+  if (routine.trigger !== "schedule") return [tr("Regelmäßig"), tr("Alle ") + routine.interval_minutes + tr(" Minuten")];
+  const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
+  const days: Record<string, string> = { "*": "Täglich", "1-5": "Montag bis Freitag", "1": "Montags", "0": "Sonntags" };
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && days[weekday])
+    return [tr("Zeitplan"), tr(days[weekday]) + ", " + hour.padStart(2, "0") + ":" + minute.padStart(2, "0")];
+  return [tr("Zeitplan"), routine.cron];
+}
+
+const views = [["all", "Alle Routinen"], ["clock", "Zeitpläne"], ["event", "Ereignisse"], ["paused", "Pausiert"]] as const;
+type View = typeof views[number][0];
+const inView = (routine: Routine, view: View) =>
+  view === "all" || (view === "paused" ? !routine.enabled : view === "event" ? isEvent(routine) : !isEvent(routine));
+
+export function Routines({ canCreate, action, initialKind, openCode, onDirty }: {
+  canCreate: boolean; action: Action; initialKind?: string; openCode?: (id: string) => void; onDirty: (dirty: boolean) => void;
+}) {
+  const [rows, setRows] = useState<Routine[]>([]);
+  const [view, setView] = useState<View>("all");
+  const [page, setPage] = useState<{ kind: "list" } | { kind: "edit"; id?: string } | { kind: "detail"; id: string }>(
+    initialKind ? { kind: "edit" } : { kind: "list" });
+  const load = async () => setRows(await api<Routine[]>("/routines"));
+  useEffect(() => { void action(load); }, []);
+  useEffect(() => () => onDirty(false), [onDirty]);
+
+  if (page.kind === "edit")
+    return <RoutineEditor action={action} routine={rows.find(row => row.id === page.id)} initialKind={initialKind} onDirty={onDirty}
+      onClose={id => { onDirty(false); void action(load); setPage(id ? { kind: "detail", id } : { kind: "list" }); }} />;
+  const shown = rows.find(row => page.kind === "detail" && row.id === page.id);
+  if (shown)
+    return <RoutineDetail routine={shown} action={action} reload={load} openCode={openCode}
+      onBack={() => setPage({ kind: "list" })} onEdit={() => setPage({ kind: "edit", id: shown.id })} />;
+
+  const visible = rows.filter(row => inView(row, view));
+  return (
+    <div className="routine-layout">
+      <nav className="routine-views" aria-label={tr("Routinen")}>
+        <p className="eyebrow">{tr("ROUTINEN")}</p>
+        {views.map(([id, label]) => (
+          <button key={id} type="button" aria-current={view === id ? "true" : undefined} onClick={() => setView(id)}>
+            <span>{tr(label)}</span><small>{rows.filter(row => inView(row, id)).length}</small>
+          </button>
+        ))}
+      </nav>
+      <div className="routine-main">
+        <PageTitle eyebrow={tr("CODE & AUTOMATION · ROUTINEN")} title={tr("Routinen")}>
+          <button className="primary" disabled={!canCreate} onClick={() => setPage({ kind: "edit" })}><Plus size={17} />{tr("Neue Routine")}</button>
+        </PageTitle>
+        <p className="muted">{tr("Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.")}</p>
+        {rows.length === 0
+          ? <section className="panel"><Empty icon={Clock} title={tr("Dein Rhythmus. Deine Regeln.")} text={tr("Lege deine erste Routine an. Du entscheidest, wann sie startet und was sie darf.")} /></section>
+          : (
+            <div className="routine-table">
+              <table>
+                <thead><tr><th>{tr("Routine")}</th><th>{tr("Start")}</th><th>{tr("Zuletzt")}</th><th>{tr("Status")}</th><th>{tr("Aktion")}</th></tr></thead>
+                <tbody>
+                  {visible.map(r => {
+                    const [start, detail] = startLabel(r);
+                    const waiting = isEvent(r) && !r.event_key;
+                    const event = isEvent(r) ? r.event_last : null;
+                    return (
+                      <tr key={r.id}>
+                        <th scope="row">{r.name}{r.project_error && <small role="status">{tr(r.project_error)}</small>}</th>
+                        <td>{start}<small>{detail}</small></td>
+                        <td>
+                          {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
+                          <small>{event ? new Date(event.at).toLocaleString() : r.last_run ? new Date(r.last_run.created).toLocaleString()
+                            : ""}{!isEvent(r) && r.enabled && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : ""}</small>
+                        </td>
+                        <td><span className="routine-status" data-on={r.enabled && !waiting}>{tr(waiting ? "Nicht verbunden" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
+                        <td>
+                          <div className="routine-row-actions">
+                            <button type="button" onClick={() => setPage({ kind: "detail", id: r.id })}>{tr("Öffnen")}</button>
+                            <button type="button" className="secondary" disabled={!r.can_write} onClick={() => action(async () => {
+                              await api("/routines/" + r.id, { enabled: !r.enabled, revision: r.revision }, "PATCH");
+                              await load();
+                            })}>{tr(r.enabled ? "Pausieren" : "Aktivieren")}</button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {visible.length === 0 && <p role="status" className="muted">{tr("In dieser Ansicht gibt es gerade keine Routine.")}</p>}
+            </div>
+          )}
+      </div>
+    </div>
+  );
+}

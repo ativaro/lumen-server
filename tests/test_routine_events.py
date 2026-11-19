@@ -219,3 +219,27 @@ def test_last_event_is_shown_to_the_owner_and_a_test_run_uses_the_same_start(iso
     with connection() as db:
         jobs = db.execute("SELECT prompt FROM tasks WHERE routine_id=%s ORDER BY created", (routine["id"],)).fetchall()
     assert len(jobs) == 2 and jobs[1]["prompt"].endswith('{"data":{"quelle":"Lumen"},"event":"testereignis"}')
+    # The owner's history: every authenticated event with what it did, newest first; nobody else's.
+    history = a.get("/api/routines/" + routine["id"] + "/events")
+    assert history.status_code == 200
+    rows = history.json()
+    assert [(row["event"], row["outcome"]) for row in rows] == [
+        ("testereignis", "busy"), ("testereignis", "started"), ("door", "busy"), ("door", "duplicate"), ("door", "started"),
+        ("", "invalid"), ("testereignis", "closed"), ("door", "closed")]
+    assert rows[1]["data"] == {"quelle": "Lumen"} and rows[1]["task_state"] == "queued" and rows[5]["data"] is None
+    assert rows[4]["task_state"] == "completed" and rows[0]["task_state"] is None and "x" * 43 not in history.text
+    assert b.get("/api/routines/" + routine["id"] + "/events").status_code == 404
+    assert remote.get("/api/routines/" + routine["id"] + "/events", headers=headers).status_code == 401
+    assert listed()["last_run"]["state"] == "queued"
+    # Seven days and two hundred events a routine are kept.
+    with connection() as db:
+        db.execute("UPDATE routine_events SET at=now()-interval '8 days' WHERE routine_id=%s AND outcome='closed'", (routine["id"],))
+    _finish(routine)
+    assert remote.post(path, json={"id": "3", "event": "door"}, headers=headers).status_code == 202
+    assert len(a.get("/api/routines/" + routine["id"] + "/events").json()) == 7
+    with connection() as db:
+        db.execute("INSERT INTO routine_events(routine_id,event,outcome) SELECT %s,'bulk','busy' FROM generate_series(1,250)", (routine["id"],))
+    assert remote.post(path, json={"id": "3", "event": "door"}, headers=headers).status_code == 202
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM routine_events WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 200
+    assert len(a.get("/api/routines/" + routine["id"] + "/events").json()) == 100
