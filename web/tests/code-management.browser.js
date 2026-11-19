@@ -31,8 +31,16 @@ async page=>{
  await page.getByRole('button',{name:'Zur Sammlung',exact:true}).click();
  const row=title=>page.getByRole('listitem').filter({hasText:title});
  const trash=title=>row(title).getByRole('button',{name:'In den Papierkorb: '+title,exact:true});
+ async function category(kind){
+  await page.getByRole('navigation',{name:'Sammlungsbereiche'}).getByRole('button',{name:({tool:'Werkzeuge',automation:'Automationen',code:'Code-Projekte',app:'Code-Projekte'})[kind],exact:true}).click();
+  if(kind==='app'){
+   const options=page.locator('.lc-archive-filter');
+   if(!await options.evaluate(el=>el.open))await options.locator('summary').click();
+   await options.getByLabel('Veröffentlichte Anwendungen').check();
+  }
+ }
  for(const item of Object.values(fixtures)){
-  await trash(item.title).click();dialog=page.getByRole('dialog',{name:'In den Papierkorb',exact:true});
+  await category(item.kind);await trash(item.title).click();dialog=page.getByRole('dialog',{name:'In den Papierkorb',exact:true});
   if(item.kind==='app'){
    await dialog.waitFor();await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
    assert(!(await api('/code-library/'+item.id,undefined,'GET')).value.archived,'cancel does not mutate');
@@ -42,13 +50,13 @@ async page=>{
   await dialog.getByRole('button',{name:'In den Papierkorb',exact:true}).click();await dialog.waitFor({state:'detached'});
   assert((await api('/code-library/'+item.id,undefined,'GET')).value.archived,'archive '+item.kind);
  }
- await page.getByRole('button',{name:'Papierkorb',exact:true}).click();
+ const filters=page.locator('.lc-archive-filter');if(!await filters.evaluate(el=>el.open))await filters.locator('summary').click();await filters.getByLabel('Archivierte Einträge anzeigen').check();
  for(const item of Object.values(fixtures)){
   await row(item.title).getByRole('button',{name:'Wiederherstellen: '+item.title,exact:true}).click();
   dialog=page.getByRole('dialog',{name:'Wiederherstellen',exact:true});await dialog.getByRole('button',{name:'Wiederherstellen',exact:true}).click();await dialog.waitFor({state:'detached'});
   assert(!(await api('/code-library/'+item.id,undefined,'GET')).value.archived,'restore '+item.kind);
  }
- await page.getByRole('button',{name:'Alle Einträge',exact:true}).click();
+ await category('tool');
  const task=await api('/code-library/'+fixtures.tool.id+'/runs',{idempotency_key:crypto.randomUUID()});assert(task.status===200,'private queued fixture');
  await trash(fixtures.tool.title).click();dialog=page.getByRole('dialog',{name:'In den Papierkorb',exact:true});await dialog.getByRole('button',{name:'In den Papierkorb',exact:true}).click();
  await dialog.getByRole('alert').filter({hasText:'zuerst beenden'}).waitFor();assert(!(await api('/code-library/'+fixtures.tool.id,undefined,'GET')).value.archived,'running refusal');
@@ -60,7 +68,7 @@ async page=>{
  await dialog.getByRole('button',{name:'In den Papierkorb',exact:true}).click();await dialog.getByRole('alert').filter({hasText:'inzwischen geändert'}).waitFor();assert(!(await api('/code-library/'+fresh.id,undefined,'GET')).value.archived,'stale confirmation cannot archive');await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
  await page.setViewportSize({width:1280,height:900});
  for(const unmount of [false,true]){
-  await page.goto(origin+'/?app=code');await row(fixtures.app.title).getByRole('button',{name:'Beschreibung anzeigen: '+fixtures.app.title,exact:true}).click();await page.locator('.lc-selection[open]').waitFor();
+  await page.goto(origin+'/?app=code');await category('app');await row(fixtures.app.title).getByRole('button',{name:'Beschreibung anzeigen: '+fixtures.app.title,exact:true}).click();await page.locator('.lc-selection[open]').waitFor();
   let ready,release;const started=new Promise(r=>ready=r),gate=new Promise(r=>release=r);
   const routePattern='**/api/code-library/'+fixtures.app.id;
   await page.route(routePattern,async route=>{if(route.request().method()!=='GET')return route.continue();const response=await route.fetch();ready();await gate;await route.fulfill({response});});
@@ -75,7 +83,7 @@ async page=>{
  }
  for(const language of ['de','en'])for(const theme of ['graphite','glass','atelier','midnight']){
   await page.evaluate(({language,theme})=>{localStorage.setItem('lumen-language',language);localStorage.setItem('lumen-appearance',theme);},{language,theme});
-  await page.goto(origin+'/?app=code');await page.getByRole('heading',{name:language==='de'?'Meine Sammlung':'My collection',exact:true}).waitFor();
+  await page.goto(origin+'/?app=code');await page.getByRole('heading',{name:language==='de'?'Automationen':'Automations',exact:true}).waitFor();
   for(const width of [360,1280]){
    await page.setViewportSize({width,height:900});await page.evaluate(()=>document.fonts.ready);
    const fonts=await page.evaluate(()=>({loaded:document.fonts.check('14px "DM Sans"'),family:getComputedStyle(document.body).fontFamily,resources:performance.getEntriesByType('resource').filter(r=>/\.woff/.test(r.name)).map(r=>({status:r.responseStatus,size:r.encodedBodySize}))}));
@@ -83,7 +91,7 @@ async page=>{
    assert(fonts.loaded&&fonts.family.includes('DM Sans')&&fonts.resources.length>0&&fonts.resources.every(r=>r.status===200&&r.size>0),'real bundled DM Sans');
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'collection horizontal overflow '+width+' '+language+' '+theme);
    const title=language==='de'?'In den Papierkorb':'Move to trash';
-   await row(fixtures.app.title).getByRole('button',{name:title+': '+fixtures.app.title,exact:true}).click();dialog=page.getByRole('dialog',{name:title,exact:true});await dialog.waitFor();
+   await row(fixtures.automation.title).getByRole('button',{name:title+': '+fixtures.automation.title,exact:true}).click();dialog=page.getByRole('dialog',{name:title,exact:true});await dialog.waitFor();
    const controls=await dialog.getByRole('button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom};}));
    assert(controls.length===2&&controls.every(r=>r.left>=0&&r.right<=width+1&&r.top>=0&&r.bottom<=900),'dialog buttons fit');
    await page.evaluate(()=>window.scrollTo(0,0));

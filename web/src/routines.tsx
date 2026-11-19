@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Clock, Plus } from "lucide-react";
+import type { Entry } from "./code-library";
 import { api, states } from "./api";
 import { clockLabel } from "./code-clock-editor";
 import { tr } from "./i18n";
@@ -53,6 +54,21 @@ export function Routines({ canCreate, action, initialKind, openCode, onDirty }: 
   canCreate: boolean; action: Action; initialKind?: string; openCode?: (id: string) => void; onDirty: (dirty: boolean) => void;
 }) {
   const [rows, setRows] = useState<Routine[]>([]);
+  const [codeRows, setCodeRows] = useState<Entry[]>([]);
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const loadingCode = useRef(false);
+  async function loadCode(offset: number) {
+    if (loadingCode.current) return;
+    loadingCode.current = true;
+    try {
+      const result = await api<{items: Entry[]; next: number | null}>("/code-library?kind=automation&editor=routine&archived=false&offset=" + offset);
+      setCodeRows(previous => offset ? [...previous, ...result.items] : result.items);
+      setNextPage(result.next);
+    } finally {
+      loadingCode.current = false;
+    }
+  }
+  useEffect(() => { if (openCode) void action(() => loadCode(0)); }, []);
   const [view, setView] = useState<View>("all");
   const [page, setPage] = useState<{ kind: "list" } | { kind: "edit"; id?: string } | { kind: "detail"; id: string }>(
     initialKind ? { kind: "edit" } : { kind: "list" });
@@ -68,6 +84,10 @@ export function Routines({ canCreate, action, initialKind, openCode, onDirty }: 
     return <RoutineDetail routine={shown} action={action} reload={load} openCode={openCode}
       onBack={() => setPage({ kind: "list" })} onEdit={() => setPage({ kind: "edit", id: shown.id })} />;
 
+  const linked = new Set(rows.map(row => row.code_entry_id));
+  const additional = codeRows.filter(row => !linked.has(row.id));
+  const additionalIn = (filter: View) => additional.filter(row => filter === "all" || (filter === "paused" && !row.block_trigger_enabled));
+  const visibleCode = additionalIn(view);
   const visible = rows.filter(row => inView(row, view));
   return (
     <div className="routine-layout">
@@ -75,7 +95,7 @@ export function Routines({ canCreate, action, initialKind, openCode, onDirty }: 
         <p className="eyebrow">{tr("ROUTINEN")}</p>
         {views.map(([id, label]) => (
           <button key={id} type="button" aria-current={view === id ? "true" : undefined} onClick={() => setView(id)}>
-            <span>{tr(label)}</span><small>{rows.filter(row => inView(row, id)).length}</small>
+            <span>{tr(label)}</span><small>{rows.filter(row => inView(row, id)).length + additionalIn(id).length}</small>
           </button>
         ))}
       </nav>
@@ -84,7 +104,7 @@ export function Routines({ canCreate, action, initialKind, openCode, onDirty }: 
           <button className="primary" disabled={!canCreate} onClick={() => setPage({ kind: "edit" })}><Plus size={17} />{tr("Neue Routine")}</button>
         </PageTitle>
         <p className="muted">{tr("Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.")}</p>
-        {rows.length === 0
+        {rows.length === 0 && additional.length === 0
           ? <section className="panel"><Empty icon={Clock} title={tr("Dein Rhythmus. Deine Regeln.")} text={tr("Lege deine erste Routine an. Du entscheidest, wann sie startet und was sie darf.")} /></section>
           : (
             <div className="routine-table">
@@ -117,11 +137,19 @@ export function Routines({ canCreate, action, initialKind, openCode, onDirty }: 
                       </tr>
                     );
                   })}
+                  {visibleCode.map(row => (
+                    <tr key={row.id}>
+                      <th scope="row">{row.title}</th><td>{tr("Lumen Code")}</td><td>–</td>
+                      <td><span className="routine-status" data-on={!!row.block_trigger_enabled}>{tr(row.block_trigger_enabled ? "Aktiv" : "Pausiert")}</span></td>
+                      <td><button type="button" onClick={() => openCode?.(row.id)}>{tr("Öffnen")}</button></td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
-              {visible.length === 0 && <p role="status" className="muted">{tr("In dieser Ansicht gibt es gerade keine Routine.")}</p>}
+              {visible.length === 0 && visibleCode.length === 0 && <p role="status" className="muted">{tr("In dieser Ansicht gibt es gerade keine Routine.")}</p>}
             </div>
           )}
+        {nextPage !== null && <button type="button" onClick={() => void action(() => loadCode(nextPage))}>{tr("Weitere laden")}</button>}
       </div>
     </div>
   );

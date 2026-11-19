@@ -852,6 +852,7 @@ pub(crate) async fn edit(
             "archived",
             "adopt",
             "event_settings_version",
+            "paused_trigger_revision",
         ],
     )?;
     let revision = positive(raw.get("revision"))?;
@@ -896,6 +897,24 @@ pub(crate) async fn edit(
         ))?;
     if old["revision"].as_i64() != Some(revision) {
         return Err(conflict("Eintrag inzwischen geändert. Bitte neu laden."));
+    }
+    if let Some(expected) = raw.get("paused_trigger_revision") {
+        // The entry lock also serializes starting a run and toggling its trigger.
+        let expected = positive(Some(expected))?;
+        let editable: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM code_block_triggers WHERE entry_id=$1 AND entry_revision=$2 AND revision=$3 AND NOT enabled)
+             AND NOT EXISTS(SELECT 1 FROM code_block_runs WHERE entry_id=$1 AND state IN ('running','waiting_approval'))",
+        )
+        .bind(id)
+        .bind(revision as i32)
+        .bind(i32::try_from(expected).map_err(|_| invalid())?)
+        .fetch_one(tx.connection())
+        .await?;
+        if !editable {
+            return Err(conflict(
+                "Der Ablaufstatus hat sich geändert. Bitte neu laden.",
+            ));
+        }
     }
     if old["kind"] != body.kind.as_str() {
         return Err(rejected("Die Eintragsart bleibt erhalten."));
