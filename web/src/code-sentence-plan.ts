@@ -28,7 +28,7 @@ export function sourceWithKind(value:Record<string,any>,kind:string):Record<stri
  return next;
 }
 export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string,any>|null):Record<string,any>{
- const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project','message','calendar'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
+ const next=trigger?.kind==='folder'||trigger?.kind==='note'?{kind:'file',ref:null}:trigger?.kind==='service'?{kind:'text',text:''}:trigger&&['file','project','message','calendar'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
  if(value.blocks)next.blocks=structuredClone(value.blocks);
  if(trigger)next.trigger=structuredClone(trigger);else delete next.trigger;
  return next;
@@ -72,9 +72,15 @@ function source(v:any){
   }else if(t.kind==='calendar'){
    if(v.kind!=='calendar'||Object.keys(t).some(k=>!['kind','calendar_id','account_id','calendar','timezone','event','minutes','sample'].includes(k))||t.calendar_id&&!uuid(t.calendar_id)||t.account_id&&!uuid(t.account_id)||t.calendar_id&&(t.account_id||t.calendar)||!['upcoming','created','changed'].includes(t.event||'upcoming')||!Number.isInteger(t.minutes??30)||(t.minutes??30)<0||(t.minutes??30)>10080||t.sample&&(!exact(t.sample,['uid','start'])||typeof t.sample.uid!=='string'||typeof t.sample.start!=='string'))throw Error('Eine gültige Kalenderquelle auswählen.');
    if(t.timezone){try{new Intl.DateTimeFormat('en',{timeZone:t.timezone});}catch{throw Error('Ungültige Zeitzone.');}}
+  }else if(t.kind==='note'){
+   if(v.kind!=='file'||v.ref&&v.ref.kind!=='note'||Object.keys(t).some(k=>!['kind','event','project_id'].includes(k))||!['changed','created'].includes(t.event??'changed')||t.project_id!=null&&!uuid(t.project_id))throw Error('Eine gültige Notiz auswählen.');
+  }else if(t.kind==='service'){
+   if(v.kind!=='text'||Object.keys(t).some(k=>!['kind','event','service_id','revision','sample_id'].includes(k))||!uuid(t.service_id)||!uuid(t.sample_id)||!Number.isInteger(t.revision)||t.revision<1||typeof t.event!=='string'||t.event.length>2000||/[\x00-\x1f]/.test(t.event))throw Error('Ein gültiges Dienstereignis auswählen.');
   }else if(t.kind==='folder'){
-   if(!exact(t,['kind','folder_id','revision'])||v.kind!=='file'||typeof t.folder_id!=='string'||!Number.isInteger(t.revision)||t.revision<0||(t.folder_id?!uuid(t.folder_id)||t.revision<1:t.revision!==0)||v.ref&&v.ref.kind!=='file')throw Error('Einen Drive-Ordner mit seiner Fassung auswählen.');
-  }else if(!['file','project'].includes(t.kind)||!exact(t,['kind'])||v.kind!==t.kind||t.kind==='file'&&v.ref&&v.ref.kind!=='file')throw Error('Auslöser und Eingabequelle passen nicht zusammen.');
+   if(Object.keys(t).some(k=>!['kind','folder_id','revision','event','recursive'].includes(k))||!['any','created','changed'].includes(t.event??'any')||t.recursive!==undefined&&typeof t.recursive!=='boolean'||v.kind!=='file'||typeof t.folder_id!=='string'||!Number.isInteger(t.revision)||t.revision<0||(t.folder_id?!uuid(t.folder_id)||t.revision<1:t.revision!==0)||v.ref&&v.ref.kind!=='file')throw Error('Einen Drive-Ordner mit seiner Fassung auswählen.');
+  }else if(t.kind==='project'){
+   if(v.kind!=='project'||Object.keys(t).some(k=>!['kind','event'].includes(k))||!['any','task_status','task_created','material'].includes(t.event??'any'))throw Error('Eine gültige Projektänderung auswählen.');
+  }else if(t.kind!=='file'||!exact(t,['kind'])||v.kind!==t.kind||t.kind==='file'&&v.ref&&v.ref.kind!=='file')throw Error('Auslöser und Eingabequelle passen nicht zusammen.');
  }
 }
 const jsonBytes=(v:unknown)=>new TextEncoder().encode(JSON.stringify(v)).length;

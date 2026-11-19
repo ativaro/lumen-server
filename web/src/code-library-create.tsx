@@ -13,7 +13,7 @@ const choices:Record<CreationKind,string>={tool:"Werkzeug",routine:"Zeitpläne &
 type Draft={title:string;prompt:string;project_id:string;idea:string;description:string;blocks:SentencePlan;modified?:boolean};
 const routine=()=>{const plan=newRoutine();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title),config:n.kind==="ai"?tr(n.config):n.config}))};};
 const blank=():Draft=>({title:"",prompt:"",project_id:"",idea:"",description:"",blocks:newSentence()});
-export function NewCreation({projects,close,create,busy,onDirty,initialKind}:{initialKind?:CreationKind;projects:Project[];close:()=>void;create:(body:object)=>void;busy:boolean;onDirty:(dirty:boolean)=>void}){
+export function NewCreation({projects,close,create,busy,onDirty,initialKind,openAutomation}:{openAutomation?:(goal?:string)=>void;initialKind?:CreationKind;projects:Project[];close:()=>void;create:(body:object)=>void;busy:boolean;onDirty:(dirty:boolean)=>void}){
   const embedded=isDesktopPresentation();
   const [automatic,setAutomatic]=useState(false),[touched,setTouched]=useState(false),[goal,setGoal]=useState(""),[goalFirst,setGoalFirst]=useState(false),[showProposal,setShowProposal]=useState(false);
   const [kind,setKind]=useState<CreationKind>(initialKind||"automation"),[review,setReview]=useState(false),[error,setError]=useState("");
@@ -26,7 +26,7 @@ export function NewCreation({projects,close,create,busy,onDirty,initialKind}:{in
   function change(value:Partial<Draft>){setTouched(true);setDrafts(old=>({...old,[kind]:{...old[kind],...value,modified:true}}));setError("");}
   function leave(){if(!dirty||confirm(tr("Erstellung schließen und den ungespeicherten Entwurf verwerfen?")))close();}
   function select(value:CreationKind){setGoalFirst(false);setShowProposal(false);setKind(value);setReview(false);setError("");setDrafts(old=>old[value].prompt?old:{...old,[value]:{...old[value],prompt:goal}});}
-  function recommended(p:Recommendation){if((drafts[p.kind].title||drafts[p.kind].prompt||(p.kind==='routine'||p.kind==='automation')&&drafts[p.kind].modified)&&!confirm(tr("Den bisherigen Auftrag durch diesen Vorschlag ersetzen?")))return;setDrafts(old=>({...old,[p.kind]:{...old[p.kind],title:p.title,prompt:p.kind==='automation'?goal:p.prompt+'\n\n'+tr('Daran prüfen wir das Ergebnis')+':\n'+p.checks.map(c=>'• '+c).join('\n'),...(p.kind==='routine'?{blocks:{...old.routine.blocks,nodes:old.routine.blocks.nodes.map(n=>n.kind==='ai'?{...n,config:p.prompt}:n)}}:{})}}));select(p.kind);setShowProposal(p.kind==='automation');setAutomatic(p.kind==='automation');}
+  function recommended(p:Recommendation){if((drafts[p.kind].title||drafts[p.kind].prompt||(p.kind==='routine'||p.kind==='automation')&&drafts[p.kind].modified)&&!confirm(tr("Den bisherigen Auftrag durch diesen Vorschlag ersetzen?")))return;if(p.kind==="automation"&&openAutomation){openAutomation(goal);return;}setDrafts(old=>({...old,[p.kind]:{...old[p.kind],title:p.title,prompt:p.kind==='automation'?goal:p.prompt+'\n\n'+tr('Daran prüfen wir das Ergebnis')+':\n'+p.checks.map(c=>'• '+c).join('\n'),...(p.kind==='routine'?{blocks:{...old.routine.blocks,nodes:old.routine.blocks.nodes.map(n=>n.kind==='ai'?{...n,config:p.prompt}:n)}}:{})}}));select(p.kind);setShowProposal(p.kind==='automation');setAutomatic(p.kind==='automation');}
   function save(){
     const definition=isFlow
       ? {flow:JSON.stringify(draft.blocks),...(kind==="routine"?{editor:"routine"}:{})}
@@ -46,6 +46,7 @@ export function NewCreation({projects,close,create,busy,onDirty,initialKind}:{in
     <header className="lc-create-header">
       <label>{tr("Erstellungsart")}<select aria-label={tr("Erstellungsart")} disabled={busy} value={goalFirst?"goal":kind} onChange={e=>{
         if(e.target.value==="goal"){setGoalFirst(true);setReview(false);setError("");}
+        else if(e.target.value==="automation"&&openAutomation){if(!dirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")))openAutomation();}
         else select(e.target.value as CreationKind);
       }}>{(Object.keys(choices) as CreationKind[]).map(key=><option key={key} value={key}>{tr(choices[key])}</option>)}
         <option value="goal">{tr("Art von Lumen vorschlagen lassen")}</option>

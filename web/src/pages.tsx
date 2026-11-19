@@ -8,6 +8,7 @@ import {
   Clock,
   Trash2,
 } from "lucide-react";
+import type {Entry} from "./code-library";
 import { api, states } from "./api";
 import { Empty, PageTitle } from "./ui";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
@@ -87,8 +88,22 @@ export function Routines({
     };
   };
   const [rows, setRows] = useState<any[]>([]);
-  const load = async () =>
-    setRows(await api("/routines"));
+  const [codeRoutines,setCodeRoutines]=useState<Entry[]>([]);
+  const [nextCode,setNextCode]=useState<number|null>(null);
+  const morePending=useRef(false);
+  async function loadCode(offset:number){
+    if(morePending.current)return;
+    morePending.current=true;
+    try{
+      const page=await api<{items:Entry[];next:number|null}>("/code-library?kind=automation&editor=routine&archived=false&offset="+offset);
+      setCodeRoutines(previous=>offset?[...previous,...page.items]:page.items);
+      setNextCode(page.next);
+    }finally{morePending.current=false;}
+  }
+  const load = async () => setRows(await api("/routines"));
+  useEffect(()=>{if(openCode)void action(()=>loadCode(0));},[]);
+  const additional=codeRoutines.filter(entry=>!rows.some(r=>r.code_entry_id===entry.id));
+
   useEffect(() => {
     action(async () => {
       await load();
@@ -423,7 +438,7 @@ export function Routines({
               </button>
             </div>
           ))
-        ) : (
+        ) : !additional.length&&!nextCode&& (
           <Empty
             icon={Clock}
             title={tr("Dein Rhythmus. Deine Regeln.")}
@@ -432,6 +447,8 @@ export function Routines({
             )}
           />
         )}
+        {additional.map(entry=><div className="list-row" key={entry.id}><Clock/><span><strong>{entry.title}</strong><small>{tr(entry.block_trigger_enabled?'Aktiv':'Pausiert')}</small></span><button onClick={()=>openCode?.(entry.id)}>{tr('Öffnen')}</button></div>)}
+        {nextCode!==null&&<button onClick={()=>void action(()=>loadCode(nextCode))}>{tr('Weitere laden')}</button>}
       </section>
       {history && (
         <section className="panel">

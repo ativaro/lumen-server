@@ -1,0 +1,107 @@
+// Run against the built web UI. Only the server responses are simulated.
+async (page, origin) => {
+  const check=(value,message)=>{if(!value)throw new Error(message);};
+  const id='10000000-0000-4000-8000-000000000001';
+  let entry,trigger,acknowledgeCreate,creates=0,updates=0,activation=0,conflict=false;
+  const errors=[],queries=[],writes=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/api/**',async route=>{
+    const req=route.request(),url=new URL(req.url()),path=url.pathname.slice(4),method=req.method(),body=req.postDataJSON();
+    const reply=value=>route.fulfill({json:value});
+    if(method!=='GET')writes.push([method,path]);
+    if(path==='/me')return reply({user:{id:'demo',name:'Demo',csrf:'fixture',admin:false},can_create:true});
+    if(path==='/code-library/capabilities')return reply({triggers:{manual:{},clock:{}},kinds:{notify:{title:'Mich informieren',group:'Handeln',description:'Mitteilung anzeigen'},ai:{title:'KI befragen',group:'Verarbeiten',description:'Text verarbeiten'}},legacy_version2:{kinds:[]}});
+    if(path==='/code-library'&&method==='GET'){
+      const kind=url.searchParams.get('kind');queries.push(kind);
+      return reply({items:entry&&kind==='automation'?[entry]:[],next:null});
+    }
+    if(path==='/code-library'&&method==='POST'){
+      check(!!url.searchParams.get('operation_id'),'idempotent create');
+      creates++;await new Promise(resolve=>{acknowledgeCreate=resolve;});
+      entry={...body,id,favorite:false,archived:false,revision:1,last_task:null};
+      trigger={entry_id:id,entry_revision:1,enabled:false,revision:1,test_run_id:null};
+      return reply(entry);
+    }
+    if(path==='/code-library/'+id&&method==='GET')return reply(entry);
+    if(path==='/code-library/'+id&&method==='PUT'){
+      if(conflict)return route.fulfill({status:409,json:{detail:'Eintrag inzwischen geändert. Bitte neu laden.'}});
+      check(body.revision===entry.revision&&body.paused_trigger_revision===trigger.revision,'revision bound write');
+      updates++;entry={...entry,...body,revision:entry.revision+1};
+      trigger={...trigger,entry_revision:entry.revision,revision:trigger.revision+1,enabled:false,test_run_id:null};
+      return reply(entry);
+    }
+    if(path.endsWith('/block-trigger')&&method==='PATCH'){
+      check(body.revision===entry.revision&&body.trigger_revision===trigger.revision,'revision bound activation');
+      check(!body.enabled||!!trigger.test_run_id,'activation without test');
+      activation++;trigger={...trigger,revision:trigger.revision+1,enabled:body.enabled};return reply(trigger);
+    }
+    if(path.endsWith('/block-trigger'))return reply(trigger);
+    if(path.endsWith('/block-preview'))return reply({labels:['Start','Mitteilung'],writes:false});
+    if(path.endsWith('/block-runs'))return reply([]);
+    if(path==='/project-collections')return reply({items:[],next_offset:null});
+    if(path.includes('stream'))return route.fulfill({contentType:'text/event-stream',body:': ready\n\n'});
+    if(path.includes('notifications'))return reply({items:[],unread:0});
+    return reply([]);
+  });
+  const button=(text,root=page)=>root.getByRole('button',{name:text,exact:true});
+  const nav=page.getByRole('navigation',{name:'Sammlungsbereiche'});
+  await page.goto(origin+'/?app=code');
+  await button('Automation erstellen').click();
+  const editor=page.locator('.lc-living-editor');
+  await editor.waitFor();
+  check((await nav.getByRole('button').allTextContents()).join('|')==='Werkzeuge|Automationen|Code-Projekte|Projekt im Blick |Eigene Dienste ','side navigation');
+  await button('Routinen').waitFor();
+  check(creates===0,'opening editor must not create an empty entry');
+  await editor.locator('.ls-example select').selectOption('miss');
+  await editor.getByText('Dieser Ablauf würde nicht starten.').waitFor();
+  await editor.locator('.ls-example select').selectOption('match');
+  await button('Zweck ergänzen',editor).click();
+  const why=editor.getByRole('textbox',{name:'Warum soll Lumen das tun?'});
+  await why.fill('ich rechtzeitig reagieren kann');
+  await page.waitForTimeout(700);
+  check(!!acknowledgeCreate,'first save was sent');
+  await why.fill('mein Team informiert ist');
+  acknowledgeCreate();
+  await editor.getByText('Pausiert · Gespeichert',{exact:true}).waitFor();
+  check(creates===1&&updates===1&&entry.description==='mein Team informiert ist','edits during save survived');
+  await button('mir Bescheid geben',editor).click();
+  const dialog=page.locator('.ls-dialog[open]');
+  const search=dialog.getByRole('searchbox');await search.fill('Zusammenfassen');
+  await dialog.getByRole('button',{name:/Zusammenfassen/i}).first().click();
+  await button('Übernehmen',dialog).click();
+  await editor.getByText('Pausiert · Gespeichert',{exact:true}).waitFor();
+  check(JSON.parse(entry.definition.flow).nodes[1].kind==='ai','catalog action persisted');
+  await button('Testlauf',editor).click();
+  await page.getByRole('dialog',{name:'Testlauf prüfen'}).waitFor();
+  check(!writes.some(([,path])=>path.endsWith('/block-runs')||path.endsWith('/block-trigger')),'example and preview had no effects');
+  await button('Zurück',page.getByRole('dialog',{name:'Testlauf prüfen'})).click();
+  await button('Zum Satz').click();
+  await Promise.all([page.waitForRequest(req=>new URL(req.url()).searchParams.get('kind')==='tool'),button('Werkzeuge',nav).click()]);
+  await page.getByRole('heading',{name:'Werkzeuge',exact:true}).waitFor();await page.getByRole('heading',{name:'Hier beginnt deine Sammlung'}).waitFor();
+  await button('Automationen',nav).click();await page.locator('[data-select-entry]').first().click();
+  await editor.getByText('Pausiert · Gespeichert',{exact:true}).waitFor();
+  check(await button('mein Team informiert ist',editor).isVisible(),'persisted purpose reopened');
+  await editor.locator('.lc-create-context summary').click();
+  const name=editor.getByRole('textbox',{name:'Name',exact:true});
+  conflict=true;await name.fill('Eigene Änderung');
+  await editor.getByRole('alert').waitFor();
+  check(await name.inputValue()==='Eigene Änderung'&&entry.title!=='Eigene Änderung','conflict preserved input');
+  conflict=false;await button('Erneut versuchen',editor).click();await editor.getByText('Pausiert · Gespeichert',{exact:true}).waitFor();
+  check(entry.title==='Eigene Änderung','explicit retry');
+  for(const width of [1080,768,390,320]){
+    await page.setViewportSize({width,height:940});
+    check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'page overflow at '+width);
+    if(width<700)check(await page.getByRole('combobox',{name:'Sammlungsbereiche'}).isVisible(),'mobile navigation');
+  }
+  // Reopen a previously tested, timed workflow and explicitly activate it.
+  await page.setViewportSize({width:1080,height:940});await button('Automationen',nav).click();
+  const plan=JSON.parse(entry.definition.flow);
+  plan.nodes[0].config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'daily',time:'09:00',date:'2026-11-19',days:[0],month_day:1,minutes:60}}});
+  entry.definition.flow=JSON.stringify(plan);trigger.test_run_id='tested';
+  await page.locator('[data-select-entry]').first().click();
+  await button('Aktivieren',editor).click();await button('Pausieren',editor).waitFor();
+  check(!await button('mein Team informiert ist',editor).isEnabled(),'active flow read only');
+  await button('Pausieren',editor).click();await button('Aktivieren',editor).waitFor();
+  check(activation===2&&queries.includes('tool')&&errors.length===0,'navigation and explicit activation: '+JSON.stringify({activation,queries,errors}));
+  return {creates,updates,activation,errors};
+}

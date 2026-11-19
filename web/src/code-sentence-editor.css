@@ -7,3 +7,18 @@
 
 .ls-build-tools{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}.ls-build-tools button{min-height:40px}.ls-catalog>section+section{margin-top:24px}.ls-catalog h3{font-size:14px;font-weight:500;margin:0 0 8px}.ls-catalog-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ls-dialog .ls-catalog-choice{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;text-align:left;padding:12px 16px;background:var(--soft);border:1px solid var(--line);border-radius:calc(var(--radius)*.6)}.ls-catalog-choice strong{font-size:14px;font-weight:500}.ls-catalog-choice span{font-size:12px;line-height:1.6;color:var(--muted)}.ls-catalog-choice:hover{border-color:var(--accent)}
 @media(max-width:600px){.ls-catalog-grid{grid-template-columns:1fr}.ls-build-tools button{flex:1 1 auto}}
+.ls-living { min-width:0; }
+.ls-living [hidden] { display:none; }
+.ls-instruction,.ls-example p:first-of-type { color:var(--muted); }
+.ls-prose { padding:18px 0 22px;border-block:1px solid var(--line);font-size:clamp(20px,2.2vw,28px);line-height:1.85;overflow-wrap:anywhere; }
+.ls-prose .ls-word { display:inline;min-height:0;padding:0;background:transparent;border:0;border-radius:2px;font:inherit;line-height:inherit;text-align:start;color:var(--accent);text-decoration:underline dotted;text-underline-offset:6px;text-decoration-thickness:1px;overflow-wrap:anywhere; }
+.ls-prose .ls-word:hover { text-decoration-style:solid; }
+.ls-extend { margin:10px 0;padding:8px 4px;color:var(--accent); }
+.ls-example { padding:14px 0;border-block:1px solid var(--line); }
+.ls-example header { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap; }
+.ls-example h3,.ls-example p { margin:6px 0; }
+.ls-example h3 { font-size:15px; }.ls-example label { display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px; }
+.ls-example select { width:auto;max-width:100%; }
+.ls-purpose,.ls-more { padding:12px 0; }.ls-purpose input { width:100%; }
+.ls-living .ls-example header>label { display:flex;flex-direction:row;align-items:center; }
+:root:not([data-theme]) .ls-prose .ls-word,:root[data-theme=graphite] .ls-prose .ls-word { color:var(--icon-ring); }

@@ -42,14 +42,14 @@ async page => {
   const code = main.getByRole('navigation', { name: 'Code & Automation', exact: true });
   assert(await code.getByRole('button', { name: 'Routinen', exact: true }).getAttribute('aria-current') === 'page', 'Routinen section not selected');
   await code.getByRole('button', { name: 'Sammlung', exact: true }).click();
-  await main.getByRole('heading', { name: 'Meine Sammlung', exact: true }).waitFor();
+  await main.getByRole('heading', { name: 'Automationen', exact: true }).waitFor();
   assert(new URL(page.url()).searchParams.get('app') === 'code', 'Sammlung route changed');
-  assert(await main.getByRole('navigation', { name: 'Sammlungsbereiche', exact: true }).getByRole('button', { name: 'Zeitpläne & Routinen', exact: true }).isVisible(), 'Existing schedule collection removed');
+  assert(await main.getByRole('navigation', { name: 'Sammlungsbereiche', exact: true }).getByRole('button', { name: 'Zeitpläne & Routinen', exact: true }).count()===0, 'Duplicate routine navigation');
   await code.getByRole('button', { name: 'Routinen', exact: true }).focus();
   await page.keyboard.press('Enter');
   await main.getByRole('heading', { name: 'Routinen', exact: true }).waitFor();
   await page.goBack();
-  await main.getByRole('heading', { name: 'Meine Sammlung', exact: true }).waitFor();
+  await main.getByRole('heading', { name: 'Automationen', exact: true }).waitFor();
   await page.goForward();
   await main.getByRole('heading', { name: 'Routinen', exact: true }).waitFor();
   assert(await main.getByRole('button', { name: 'Neue Routine', exact: true }).isVisible(), 'Routine creation became unreachable');
@@ -82,7 +82,7 @@ async page => {
   }
   await page.locator('.server-nav .panorama-menu').click();
   await overflow.getByRole('button', { name: 'Code & Automation', exact: true }).click();
-  await main.getByRole('heading', { name: 'Meine Sammlung', exact: true }).waitFor();
+  await main.getByRole('heading', { name: 'Automationen', exact: true }).waitFor();
 
   const adaptive = [];
   for (const width of [320, 390, 1024, 1440, 1920, 2560]) {
@@ -103,11 +103,11 @@ async page => {
   desktop = true;
   const beforeDesktop = requests.length;
   await page.goto(origin + '/?app=code&presentation=desktop');
-  await main.getByRole('heading', { name: 'Meine Sammlung', exact: true }).waitFor();
+  await main.getByRole('heading', { name: 'Automationen', exact: true }).waitFor();
   assert(await page.getByRole('navigation', { name: 'Hauptnavigation', exact: true }).count() === 0, 'Embedded app gained a global app bar');
   assert(await main.getByRole('navigation', { name: 'Code & Automation', exact: true }).count() === 0, 'Embedded Code gained unauthorized standalone Routines');
-  await main.getByRole('navigation', { name: 'Sammlungsbereiche', exact: true }).getByRole('button', { name: 'Zeitpläne & Routinen', exact: true }).click();
-  await main.getByRole('heading', { name: 'Zeitpläne & Routinen', exact: true }).waitFor();
+  await main.getByRole('navigation', { name: 'Sammlungsbereiche', exact: true }).getByRole('button', { name: 'Werkzeuge', exact: true }).click();
+  await main.getByRole('heading', { name: 'Werkzeuge', exact: true }).waitFor();
   assert(!requests.slice(beforeDesktop).includes('/api/routines'), 'Embedded Code called a route outside its authorized app capability');
   assert(writes.length === 0, 'Navigation unexpectedly wrote data: ' + writes.join(', '));
   assert(errors.length === 0, errors.join('\n'));

@@ -38,7 +38,7 @@ export function FolderSource({value,change,onPending}:{value:Record<string,any>;
  },[key,retry]);
  function chooseFolder(id:string){
   stop();setReady('');setError('');pending.current(false);const row=folders.find(f=>f.id===id);
-  changed.current({kind:'file',ref:null,trigger:{kind:'folder',folder_id:row?.id||'',revision:row?.revision||0}});
+  changed.current({...current.current,kind:'file',ref:null,trigger:{...current.current.trigger,kind:'folder',folder_id:row?.id||'',revision:row?.revision||0}});
  }
  async function chooseFile(id:string){
   stop();const token=generation.current,c=new AbortController();selected.current=c;setReady('');setError('');setChecking(true);changed.current({...current.current,ref:null});

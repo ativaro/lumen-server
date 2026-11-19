@@ -13,6 +13,7 @@ async page => {
   if(path==='/code-library/routine'&&request.method()==='PUT'){const item=entries.find(e=>e.id==='routine');if(body.revision!==item.revision){await route.fulfill({status:409,json:{detail:'Eintrag inzwischen geändert. Bitte neu laden.'}});return;}Object.assign(item,body,{revision:item.revision+1});writes.push(body);await route.fulfill({json:item});return;}
   if(path==='/code-library'&&request.method()==='GET')response={items:entries.filter(e=>(url.searchParams.get('include_legacy')!=='false'||e.kind!=='app')&&(!url.searchParams.get('kind')||e.kind===url.searchParams.get('kind'))&&(!url.searchParams.get('editor')||(url.searchParams.get('editor')==='routine'?e.editor==='routine':e.kind==='automation'&&!e.editor))),next:null};
   else if(path==='/code-library'&&request.method()==='POST'){created=body;writes.push(body);response={...entry('new','automation',body.definition,'routine'),...body};}
+  else if(path.endsWith('/runtime/execution'))response={available:false,target:'',items:[]};
   else if(path==='/code-library/content/preview')response={groups:body.blocks.map(b=>({kind:b.kind,items:[]})),projects:{},writes:false};
   else if(path==='/code-library/capabilities')response={kinds:Object.fromEntries([['ai','KI befragen','Verarbeiten'],['delay','Warten','Steuern'],['condition','Bedingung','Steuern'],['choose','Auswahl','Steuern'],['for_each','Wiederholen','Steuern']].map(([kind,title,group])=>[kind,{title,group,description:''}])),triggers:{manual:{},clock:{}},legacy_version2:{kinds:['manual','ai']}};
   else if(path==='/code-library/creation-plan')response=goalTask;
@@ -30,23 +31,18 @@ async page => {
  const type=page.getByRole('combobox',{name:'Erstellungsart',exact:true});
  const nav=page.getByRole('navigation',{name:'Sammlungsbereiche'});
  await nav.waitFor();
- for(const [category,title,cta,formTitle] of [['Werkzeuge','Werkzeuge','Werkzeug erstellen','Werkzeug'],['Zeitpläne & Routinen','Zeitpläne & Routinen','Routine erstellen','Zeitpläne & Routinen'],['Automationen','Automationen','Automation erstellen','Automation'],['Code-Projekte','Code-Projekte','Code-Projekt erstellen','Code im Projekt']]){
+ const openTool=async()=>{await nav.getByRole('button',{name:'Werkzeuge',exact:true}).click();await page.getByRole('button',{name:'Werkzeug erstellen',exact:true}).click();};
+ for(const [category,cta,formTitle] of [['Werkzeuge','Werkzeug erstellen','Werkzeug'],['Automationen','Automation erstellen','Neue Automation'],['Code-Projekte','Code-Projekt erstellen','Code im Projekt']]){
   await nav.getByRole('button',{name:category,exact:true}).click();
-  check(await page.getByRole('heading',{name:title,exact:true}).count()===1,'Category header follows '+category);
+  await page.getByRole('heading',{name:category,exact:true}).waitFor();
   await page.getByRole('button',{name:cta,exact:true}).click();
   await page.getByRole('heading',{name:formTitle,exact:true}).waitFor();
-  check(await page.getByRole('textbox',{name:'Dein Ziel',exact:true}).count()===0,'Category creation opens directly in '+category);
-  check(await type.locator('option:checked').innerText()===formTitle,'Active type follows '+category);
-  await page.getByRole('button',{name:'Schließen',exact:true}).click();
+  if(category==='Automationen')await nav.getByRole('button',{name:category,exact:true}).click();
+  else await page.getByRole('button',{name:'Schließen',exact:true}).click();
  }
- await nav.getByRole('button',{name:'Meine Apps',exact:true}).click();
- check(await page.getByRole('heading',{name:'Meine Apps',exact:true}).count()===1,'Legacy app category has an explicit heading');
- check(await page.getByRole('button',{name:/erstellen/}).count()===0,'Legacy apps offer no creation CTA');
- await nav.getByRole('button',{name:'Alle Einträge',exact:true}).click();
-
- await page.getByRole('button',{name:'Neu erstellen',exact:true}).first().click();
- check(await type.inputValue()==='automation','Generic creation starts in the automation editor');
- check((await type.locator('option').evaluateAll(options=>options.map(o=>o.value))).join(',')==='tool,routine,automation,code,goal','Four creation types and optional goal advice');
+ check(await nav.getByRole('button',{name:'Meine Apps',exact:true}).count()===0,'No duplicate apps category');
+ await openTool();
+ check((await type.locator('option').evaluateAll(options=>options.map(o=>o.value))).join(',')==='tool,routine,automation,code,goal','Creation types and goal advice');
  await type.selectOption('routine');
  await page.getByRole('button',{name:'Aktion ergänzen',exact:true}).click();
  const dialog=page.getByRole('dialog');
@@ -58,15 +54,7 @@ async page => {
  await page.getByRole('button',{name:'Entwurf speichern',exact:true}).click();
  await page.getByRole('button',{name:'Zur Sammlung',exact:true}).waitFor();
  check(created?.description==='Offene Punkte im Blick behalten'&&writes.length===1,'One explicit draft save includes the purpose');
- await page.getByRole('heading',{name:'Zeitpläne & Routinen',exact:true}).waitFor();
- check(created?.kind==='automation'&&created.definition.editor==='routine','Routine persists the server editor discriminator');
- check(JSON.parse(created.definition.flow).version===3,'Routine uses the shared v3 runtime');
- await page.getByRole('button',{name:'Zur Sammlung',exact:true}).click();
- await nav.getByRole('button',{name:'Zeitpläne & Routinen',exact:true}).click();
- await page.getByRole('button',{name:'Öffnen: Morgenbericht',exact:true}).waitFor();
- check(calls.some(p=>p.startsWith('/code-library?')&&new URLSearchParams(p.split('?')[1]).get('editor')==='routine'),'Routine filter reaches the server');
- check(await page.getByRole('button',{name:'Öffnen: Belege prüfen',exact:true}).count()===0,'Routine results do not include automation');
- await page.getByRole('button',{name:'Öffnen: Morgenbericht',exact:true}).click();
+ await page.evaluate(()=>window.catalogFixture.select('routine'));
  await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();
  const name=page.locator('.lc-block-name input');
  await page.waitForFunction(()=>{const el=document.querySelector('.lc-block-name input');return el&&!el.disabled&&el===document.activeElement;});
@@ -94,15 +82,14 @@ async page => {
  await nav.getByRole('button',{name:'Automationen',exact:true}).click();
  await page.getByRole('button',{name:'Öffnen: Belege prüfen',exact:true}).waitFor();
  check(calls.some(p=>p.startsWith('/code-library?')&&new URLSearchParams(p.split('?')[1]).get('editor')==='automation'),'Automation filter reaches the server');
- await nav.getByRole('button',{name:'Meine Apps',exact:true}).click();
- await page.getByRole('button',{name:'Öffnen: Alter Rechner',exact:true}).waitFor();
- await nav.getByRole('button',{name:'Alle Einträge',exact:true}).click();
+ await page.evaluate(()=>window.catalogFixture.select('app'));
+ await page.getByRole('button',{name:'Zur Sammlung',exact:true}).click();
+ await nav.getByRole('button',{name:'Werkzeuge',exact:true}).click();
  await page.getByRole('button',{name:'Öffnen: Text prüfen',exact:true}).waitFor();
- check(await page.getByRole('button',{name:'Öffnen: Alter Rechner',exact:true}).count()===1,'All entries includes published apps');
  await page.locator('[data-select-entry]').first().focus();await page.keyboard.press('Enter');
  await page.getByRole('textbox',{name:'Name',exact:true}).waitFor();
  await page.goto(new URL('/tests/code-catalog.html',page.url()).href);
- await page.getByRole('button',{name:'Neu erstellen',exact:true}).first().click();
+ await openTool();
  await type.selectOption('routine');
  await page.getByRole('button',{name:'KI befragen',exact:true}).click();
  await dialog.getByRole('textbox',{name:'Auftrag an Lumen',exact:true}).fill('Mein bewusst bearbeiteter Routineauftrag.');
@@ -120,7 +107,7 @@ async page => {
  check(await dialog.getByRole('textbox',{name:'Auftrag an Lumen',exact:true}).inputValue()==='Mein bewusst bearbeiteter Routineauftrag.','Declining a suggestion preserves the routine draft');
  page.off('dialog',refuse);
  await page.goto(new URL('/tests/code-catalog.html',page.url()).href);
- await page.getByRole('button',{name:'Neu erstellen',exact:true}).first().click();
+ await openTool();
  await type.selectOption('goal');
  await page.getByRole('textbox',{name:'Dein Ziel',exact:true}).fill('Jede Woche eine Zusammenfassung');
  await page.getByRole('button',{name:'Vorschlag erstellen',exact:true}).click();

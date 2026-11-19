@@ -115,3 +115,26 @@
 
 .lc-page dialog.lc-task-review{max-width:960px;overflow-wrap:anywhere}.lc-task-review>section,.lc-task-review>details{margin-block:20px}.lc-task-review .proposal-text{white-space:pre-wrap}.lc-task-events{padding-left:24px}.lc-task-events li{display:flex;flex-wrap:wrap;gap:8px 20px;padding-block:8px}.lc-task-events time{color:var(--muted)}
 .lc-task-review>.section-title{position:sticky;top:0;z-index:2;background:var(--surface);padding-block:8px}.lc-task-review .proposals .section-title{align-items:flex-start;flex-wrap:wrap}.lc-task-review .proposals .section-title h3{display:flex;align-items:center;gap:8px;flex:1 1 220px;min-width:0;overflow-wrap:normal}.lc-task-review .proposals .section-title h3 svg{flex:none}
+.lc-main { min-width:0; }
+.lc-rail-label { padding:6px 12px 12px;color:var(--muted);font-size:12px; }
+.lc-categories { border-inline-end:1px solid var(--line);padding-inline-end:16px;min-height:55vh; }
+.lc-categories button { justify-content:flex-start;gap:10px; }
+.lc-categories button:nth-last-child(-n+2) { color:var(--muted); }
+@media(min-width:701px) and (max-width:900px) {
+  .lc-layout { display:grid;grid-template-columns:164px minmax(0,1fr);gap:18px; }
+  .lc-categories { display:flex; }
+  .lc-category-select { display:none; }
+}
+.lc-living-editor { max-width:1060px;min-width:0; }
+.lc-living-head { display:flex;align-items:center;justify-content:space-between;gap:18px; }
+.lc-living-head small { text-transform:uppercase;letter-spacing:.13em;color:var(--muted);font-size:10px; }
+.lc-living-head h1 { margin:5px 0;font-size:clamp(22px,2.3vw,30px);font-weight:500;overflow-wrap:anywhere; }
+.lc-living-head p { margin:0;color:var(--muted);font-size:12px; }
+.lc-living-editor>.lc-create-context { margin:0;border:0; }
+.lc-living-editor>.lc-create-context label { display:grid;gap:6px;margin:12px 0;max-width:36rem; }
+.lc-living-editor .ls-builder { padding:0; }
+.lc-living-editor>footer { margin:16px 0; }
+@media(max-width:500px){.lc-living-head{align-items:start;flex-wrap:wrap;}}
+.lc-archive-filter { margin-top:16px; }
+.lc-archive-filter summary { width:fit-content;color:var(--muted);cursor:pointer; }
+.lc-archive-filter label { display:flex;align-items:center;gap:8px;padding:8px 0; }
