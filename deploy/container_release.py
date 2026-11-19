@@ -14,8 +14,8 @@ import tempfile
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
-DB = "postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba"
-REST = "restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5"
+DB = "postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402"
+REST = "git.example.com/lumen/rest-server:0.14.0-20261119@sha256:992bb9aeee4e05205b7a1bfbdb841520c7638c6848bbf4c47f387eec3b3e8020"
 
 
 def validate(images, revision):

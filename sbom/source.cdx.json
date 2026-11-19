@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:56afaae8-edfc-4e61-8d66-bdf86696230f",
+  "serialNumber": "urn:uuid:c0df3dac-5864-402a-9f96-0cf95f7ea4bb",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-17T17:54:17.394Z",
+    "timestamp": "2026-11-19T08:45:23.630Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -15,7 +15,7 @@
       {
         "vendor": "npm",
         "name": "cli",
-        "version": "11.16.0"
+        "version": "11.19.1"
       }
     ],
     "component": {
@@ -5079,29 +5079,12 @@
     },
     {
       "type": "container",
-      "bom-ref": "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
-      "name": "postgres:18.3-bookworm",
+      "bom-ref": "container:postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402",
+      "name": "postgres:18.7-bookworm",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba"
-        }
-      ],
-      "properties": [
-        {
-          "name": "lumen:scope",
-          "value": "base image; OS package inventory generated at release"
-        }
-      ]
-    },
-    {
-      "type": "container",
-      "bom-ref": "container:restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
-      "name": "restic/rest-server:0.14.0",
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5"
+          "content": "1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402"
         }
       ],
       "properties": [
@@ -5238,6 +5221,40 @@
         {
           "alg": "SHA-256",
           "content": "fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "base image; OS package inventory generated at release"
+        }
+      ]
+    },
+    {
+      "type": "container",
+      "bom-ref": "container:golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
+      "name": "golang:1.27-alpine",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "base image; OS package inventory generated at release"
+        }
+      ]
+    },
+    {
+      "type": "container",
+      "bom-ref": "container:alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
+      "name": "alpine:3.24",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
         }
       ],
       "properties": [
@@ -13807,8 +13824,7 @@
       "ref": "lumen-server-source",
       "dependsOn": [
         "lumen-server-web@0.1.0",
-        "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
-        "container:restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
+        "container:postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402",
         "container:rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd",
         "container:node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496",
         "container:python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b",
@@ -13817,6 +13833,8 @@
         "container:caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
         "container:rust:1.99.1-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383",
         "container:golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18",
+        "container:golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
+        "container:alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
         "pkg:generic/opencode@1.18.34",
         "pkg:generic/whisper.cpp@1.9.4",
         "pkg:generic/whisper-small-q5_1@5359861c739e955e79d9a303bcbc70fb988958b1",

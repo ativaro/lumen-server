@@ -27,7 +27,7 @@
 #   LUMEN_DLIB_SOURCE        the unpacked dlib source: adds rust/photo-ai to Clippy and cargo test
 set -uo pipefail
 
-POSTGRES_IMAGE=postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
+POSTGRES_IMAGE=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
 CADDY_IMAGE=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 STAGES=(audit fmt clippy build cargo pytest)
 

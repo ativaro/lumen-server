@@ -113,10 +113,11 @@ impl Pack {
             let Ok(entry) = archive.by_index_raw(index) else {
                 return Err(damaged());
             };
+            let Ok(name) = entry.name().map(String::from) else {
+                return Err(damaged());
+            };
             total += entry.size();
-            refused |= entry.size() > 64 * 1024 * 1024
-                || entry.encrypted()
-                || !names.insert(entry.name().to_string());
+            refused |= entry.size() > 64 * 1024 * 1024 || entry.encrypted() || !names.insert(name);
         }
         if refused || total > 256 * 1024 * 1024 {
             return Err("Diese Office-Datei enthält zu viele, doppelte, verschlüsselte oder zu große Inhalte.".into());
@@ -138,10 +139,10 @@ impl Pack {
             .unwrap_or_else(|| key.to_string())
     }
 
-    /// The entry names in the order of the archive's directory.
+    /// The entry names in the order of the archive's directory (all of them decoded when it was opened).
     pub(crate) fn ordered(&self) -> Vec<String> {
         let archive = self.archive.borrow();
-        archive.file_names().map(str::to_string).collect()
+        archive.file_names().flatten().map(String::from).collect()
     }
 
     /// The bytes of an entry.

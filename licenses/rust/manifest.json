@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "9e46b3cca28d922de53133b87603629d6c10eca4db5e25f50282c814dfff4a63",
+  "cargo_lock_sha256": "67cefdb02f43b6cea2885801ecf08204f40500a94018aafd93b039d95f0e6bc7",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -144,24 +144,6 @@
           "upstream_path": "LICENSE-MIT",
           "file": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e.txt",
           "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
-        }
-      ]
-    },
-    {
-      "name": "arbitrary",
-      "version": "1.5.0",
-      "license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/rust-fuzz/arbitrary/",
-      "notices": [
-        {
-          "upstream_path": "LICENSE-APACHE",
-          "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "upstream_path": "LICENSE-MIT",
-          "file": "15656cc11a8331f28c0986b8ab97220d3e76f98e60ed388b5ffad37dfac4710c.txt",
-          "sha256": "15656cc11a8331f28c0986b8ab97220d3e76f98e60ed388b5ffad37dfac4710c"
         }
       ]
     },
@@ -798,6 +780,24 @@
           "upstream_path": "LICENSE-MIT",
           "file": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397.txt",
           "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ]
+    },
+    {
+      "name": "cfg_aliases",
+      "version": "0.2.2",
+      "license": "MIT",
+      "repository": "https://github.com/katharostech/cfg_aliases",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812.txt",
+          "sha256": "31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812"
+        },
+        {
+          "upstream_path": "NOTICES.md",
+          "file": "1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee.txt",
+          "sha256": "1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee"
         }
       ]
     },
@@ -1468,24 +1468,6 @@
           "upstream_path": "LICENSE-MIT",
           "file": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa.txt",
           "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
-        }
-      ]
-    },
-    {
-      "name": "derive_arbitrary",
-      "version": "1.5.0",
-      "license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/rust-fuzz/arbitrary",
-      "notices": [
-        {
-          "upstream_path": "LICENSE-APACHE",
-          "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "upstream_path": "LICENSE-MIT",
-          "file": "15656cc11a8331f28c0986b8ab97220d3e76f98e60ed388b5ffad37dfac4710c.txt",
-          "sha256": "15656cc11a8331f28c0986b8ab97220d3e76f98e60ed388b5ffad37dfac4710c"
         }
       ]
     },
@@ -4074,6 +4056,19 @@
           "upstream_path": "LICENSE-MIT",
           "file": "f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4.txt",
           "sha256": "f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4"
+        }
+      ]
+    },
+    {
+      "name": "nix",
+      "version": "0.31.4",
+      "license": "MIT",
+      "repository": "https://github.com/nix-rust/nix",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70.txt",
+          "sha256": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
         }
       ]
     },
@@ -6772,6 +6767,24 @@
       ]
     },
     {
+      "name": "typed-path",
+      "version": "0.13.0",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/chipsenkbeil/typed-path",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a.txt",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "typenum",
       "version": "1.20.1",
       "license": "MIT OR Apache-2.0",
@@ -7938,14 +7951,14 @@
     },
     {
       "name": "zip",
-      "version": "2.6.1",
+      "version": "9.2.3",
       "license": "MIT",
-      "repository": "https://github.com/zip-rs/zip2.git",
+      "repository": "https://github.com/zip-rs/zip2",
       "notices": [
         {
           "upstream_path": "LICENSE",
-          "file": "04dc52136d82400b11df5f474949863a70a5d05d2278dec45b99c479494450a6.txt",
-          "sha256": "04dc52136d82400b11df5f474949863a70a5d05d2278dec45b99c479494450a6"
+          "file": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79.txt",
+          "sha256": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
         }
       ]
     },

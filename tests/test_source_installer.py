@@ -87,7 +87,7 @@ class SourceInstallerTests(unittest.TestCase):
     def test_self_build_starts_without_private_registry_and_retains_keys(self):
         first = self.run_installer("install", "--build")
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 4)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 5)
         self.assertTrue(all(':building-' in c[c.index('-t')+1]
                             for c in self.calls() if c[0]=='build'))
         self.assertFalse(any("git.example.com" in " ".join(c) for c in self.calls()))
@@ -96,13 +96,14 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertIn(b'LUMEN_COOKIE_SECURE="false"', settings)
         images = (self.data / "images.env").read_text()
         self.assertIn("LUMEN_API_IMAGE=lumen-server-api:build-" + "1" * 64, images)
-        self.assertEqual(len([c for c in self.calls() if c[0] == "tag"]), 3)
+        self.assertIn("LUMEN_REST_IMAGE=lumen-rest-server:build-" + "4" * 64, images)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "tag"]), 4)
         (self.data / "app" / "keep").write_text("private content")
         second = self.run_installer("start")
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual((self.data / ".env").read_bytes(), settings)
         self.assertEqual((self.data / "app" / "keep").read_text(), "private content")
-        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 4)
+        self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 5)
 
     def test_failed_build_does_not_create_installation_keys(self):
         (self.root / "fail-build").touch()
