@@ -552,7 +552,8 @@ pub(crate) enum External {
     Duplicate,
     /// Paused, edited to another start, withdrawn or in the bin: nothing an event may learn.
     Closed,
-    Deferred(&'static str),
+    /// A short code for the owner's status view and the text answered to the sender.
+    Deferred(&'static str, &'static str),
 }
 
 pub(crate) const EVENT_BUSY: &str =
@@ -579,7 +580,7 @@ pub(crate) async fn external(
         .bind(actor).bind(id.to_string()).fetch_all(tx.connection()).await;
     let entries = match entries {
         Ok(entries) => entries,
-        Err(error) if busy(&error) => return Ok(External::Deferred(EVENT_BUSY)),
+        Err(error) if busy(&error) => return Ok(External::Deferred("busy", EVENT_BUSY)),
         Err(error) => return Err(error.into()),
     };
     let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.trigger='external' AND r.user_id=$2 AND r.project_item_id IS NULL AND NOT r.watch_project AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE")
@@ -604,7 +605,7 @@ pub(crate) async fn external(
         return Ok(External::Duplicate);
     }
     if crate::routine_clock::quiet(&row, now)?.is_some() {
-        return Ok(External::Deferred(EVENT_QUIET));
+        return Ok(External::Deferred("quiet", EVENT_QUIET));
     }
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
@@ -613,15 +614,15 @@ pub(crate) async fn external(
     .fetch_one(tx.connection())
     .await?;
     if active {
-        return Ok(External::Deferred(EVENT_BUSY));
+        return Ok(External::Deferred("busy", EVENT_BUSY));
     }
     if policy::burst(tx, &row, now).await? {
-        return Ok(External::Deferred(policy::BURST));
+        return Ok(External::Deferred("burst", policy::BURST));
     }
     // An outside event carries no Lumen chain; the burst pause and the budget bound a loop through the house.
     let origin = policy::origin(&[], actor, id).map_err(|_| invalid())?;
     if row["kind"] == "assistant" && !policy::admitted(tx, &row, now).await? {
-        return Ok(External::Deferred(EVENT_BUDGET));
+        return Ok(External::Deferred("budget", EVENT_BUDGET));
     }
     sqlx::query("UPDATE routines SET project_error='' WHERE id=$1 AND project_error=$2")
         .bind(id)

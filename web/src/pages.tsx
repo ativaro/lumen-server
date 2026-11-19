@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api, states } from "./api";
 import { Empty, PageTitle } from "./ui";
+import { RoutineEventSetup, eventOutcomes } from "./routine-event-setup";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export { Documents } from "./knowledge";
 export { Files } from "./files";
@@ -34,6 +35,7 @@ export function Routines({
   const [dirty, setDirty] = useState(false);
   const editor = useRef<HTMLDialogElement>(null);
   const keySheet = useRef<HTMLDialogElement>(null);
+  const [eventSetup, setEventSetup] = useState(false);
   const [eventKey, setEventKey] = useState<{ routine: any; url?: string; token?: string } | null>(null);
   useEffect(() => {
     const dialog = keySheet.current;
@@ -110,9 +112,12 @@ export function Routines({
     setEditing(null);
     setHistory(null);
   }, []);
+  if (eventSetup)
+    return <RoutineEventSetup action={action} onClose={() => { setEventSetup(false); void action(load); }} />;
   return (
     <>
       <PageTitle eyebrow={tr("WIEDERKEHRENDE ARBEIT")} title={tr("Routinen")}>
+        <button disabled={!canCreate} onClick={() => setEventSetup(true)}><KeyRound size={17}/>{tr("Auf ein Ereignis reagieren")}</button>
         <button className="primary" disabled={!canCreate} onClick={() => { setEditing(null); setPreview([]); setEditorOpen(true); }}><Plus size={17}/>{tr("Neue Routine")}</button>
       </PageTitle>
       <p className="muted">{tr("Routinen lassen Lumen für dich mitdenken. Änderungsauslöser reagieren auf neue Notizen oder Dateien. Ein Heartbeat prüft regelmäßig, ob neue relevante Funde oder Fristen Aufmerksamkeit brauchen. Unveränderte Funde bleiben still; neue Hinweise erscheinen in Lumen Notification.")}</p>
@@ -415,7 +420,7 @@ export function Routines({
                 <small>
                   Server ·{" "}
                   {r.enabled
-                    ? (r.trigger === "external" && !r.code_plan?.clock ? tr(r.event_key ? "Wartet auf ein Ereignis" : "Wartet auf ein Ereignis · noch kein Schlüssel") : r.next_run ? tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : tr("Kein weiterer automatischer Start"))
+                    ? (r.trigger === "external" && !r.code_plan?.clock ? tr(r.event_key ? "Wartet auf ein Ereignis" : "Wartet auf ein Ereignis · noch kein Schlüssel") + (r.event_last ? " · " + tr("Letztes Ereignis:") + " " + tr(eventOutcomes[r.event_last.outcome] || r.event_last.outcome) + ", " + new Date(r.event_last.at).toLocaleString() : "") : r.next_run ? tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : tr("Kein weiterer automatischer Start"))
                     : tr("Kein geplanter Lauf")}
                 </small>
               </span>

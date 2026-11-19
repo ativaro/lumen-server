@@ -85,6 +85,19 @@ oder bei ausgeschöpftem KI-Budget. Abgelehnte Ereignisse werden nicht gespeiche
 nicht nachgeholt. Der Lauf selbst ist ein gewöhnlicher Routinenauftrag in der
 Kontowarteschlange (`rust/src/routine_events.rs`, `routine_jobs::external`).
 
+Für die Einrichtung merkt sich Lumen je Routine nur das **letzte** authentifizierte Ereignis:
+Zeitpunkt, Ereignisname und Wirkung (`routine_event_inputs.last_*`, Migration
+`202_routine_event_last.sql`, additiv). Die Routinenliste liefert es als
+`event_last:{at,event,outcome}` mit `outcome` aus `started`, `duplicate`, `closed`
+(pausiert oder anderer Auslöser), `busy`, `quiet`, `burst`, `budget`, `invalid`,
+`too_large`. Der Absender erfährt davon nichts; die Ereignisdaten selbst und Versuche mit
+falschem Schlüssel werden nicht gespeichert. `POST /api/routines/{id}/event-test` mit
+`{revision}` startet für den angemeldeten Besitzer einen echten Lauf mit dem Ereignis
+`testereignis` über denselben Startweg (gleiche Pausen und dasselbe Budget) und antwortet
+mit `{outcome}`. In der Web-App führt **Auf ein Ereignis reagieren** in vier Schritten
+durch Aufgabe, Hintergrundfreigabe (vorhandene Freigabe-API mit derselben Einwilligung),
+Ruhezeit und Verbindung (`web/src/routine-event-setup.tsx`).
+
 Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückkopplung über
 den Dienst (Lumen schaltet, der Dienst meldet das als neues Ereignis) wird deshalb nicht
 als Schleife erkannt, sondern nur durch Burst-Pause und KI-Budget begrenzt; der Dienst

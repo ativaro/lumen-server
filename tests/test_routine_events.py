@@ -176,3 +176,46 @@ def test_external_events_share_the_burst_pause_quiet_hours_and_the_saved_start(i
     assert a.post("/api/routines/" + routine["id"] + "/event-key", json={"revision": current["revision"] + 1}).status_code == 409
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 6
+
+
+def test_last_event_is_shown_to_the_owner_and_a_test_run_uses_the_same_start(isolated_database, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    a, _ = account()
+    b, _ = account()
+    routine, path, token = _external(a)
+    remote = TestClient(app)
+    headers = {"Authorization": "Bearer " + token}
+    listed = lambda: a.get("/api/routines").json()[0]
+    assert listed()["event_last"] is None
+    # Paused: the sender learns nothing, the owner sees that an event arrived.
+    assert remote.post(path, json={"event": "door"}, headers=headers).status_code == 401
+    last = listed()["event_last"]
+    assert (last["event"], last["outcome"]) == ("door", "closed") and last["at"]
+    assert remote.post(path, json={"event": "x"}, headers={"Authorization": "Bearer " + "x" * 43}).status_code == 401
+    assert listed()["event_last"]["event"] == "door"
+    assert a.post("/api/routines/" + routine["id"] + "/event-test", json={"revision": 1}).json() == {"outcome": "closed"}
+    assert a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1}).status_code == 200
+    assert remote.post(path, json=["door"], headers=headers).status_code == 422
+    assert listed()["event_last"]["outcome"] == "invalid"
+    assert remote.post(path, json={"id": "1", "event": "door"}, headers=headers).status_code == 202
+    assert listed()["event_last"]["outcome"] == "started"
+    assert remote.post(path, json={"id": "1", "event": "door"}, headers=headers).status_code == 202
+    assert listed()["event_last"]["outcome"] == "duplicate"
+    assert remote.post(path, json={"id": "2", "event": "door"}, headers=headers).status_code == 429
+    assert listed()["event_last"]["outcome"] == "busy"
+    _finish(routine)
+    # The owner's test run: session only, own routine only, one ordinary run with the test event as data.
+    current = listed()
+    assert b.post("/api/routines/" + routine["id"] + "/event-test", json={"revision": current["revision"]}).status_code == 404
+    assert remote.post("/api/routines/" + routine["id"] + "/event-test", json={"revision": current["revision"]}, headers=headers).status_code in (401, 403)
+    assert a.post("/api/routines/" + routine["id"] + "/event-test", json={"revision": current["revision"] + 1}).status_code == 409
+    assert a.post("/api/routines/" + routine["id"] + "/event-test", json={"revision": current["revision"]}).json() == {"outcome": "started"}
+    last = listed()["event_last"]
+    assert (last["event"], last["outcome"]) == ("testereignis", "started")
+    assert a.post("/api/routines/" + routine["id"] + "/event-test", json={"revision": current["revision"]}).json() == {"outcome": "busy"}
+    with connection() as db:
+        jobs = db.execute("SELECT prompt FROM tasks WHERE routine_id=%s ORDER BY created", (routine["id"],)).fetchall()
+    assert len(jobs) == 2 and jobs[1]["prompt"].endswith('{"data":{"quelle":"Lumen"},"event":"testereignis"}')

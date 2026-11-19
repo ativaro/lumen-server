@@ -87,6 +87,37 @@
 .panorama .routine-editor-close { display: flex; justify-content: flex-end; }
 .panorama .routine-editor pre { max-width: 100%; overflow-x: auto; }
 .panorama .routine-editor .secret-once code { overflow-wrap: anywhere; }
+.panorama .routine-event-setup { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+.panorama .routine-event-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+.panorama .routine-event-main h1 { font-size: 26px; line-height: 34px; margin: 4px 0 8px; }
+.panorama .routine-event-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.panorama .routine-event-steps button { flex-direction: column; align-items: flex-start; gap: 2px; min-height: 60px; padding: 10px 14px; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; }
+.panorama .routine-event-steps button[aria-current] { background: var(--soft); border-color: var(--accent); }
+.panorama .routine-event-steps small { color: var(--muted); font-size: 12px; }
+.panorama .routine-event-step { display: flex; flex-direction: column; gap: 16px; }
+.panorama .routine-event-step h2 { font-size: 18px; line-height: 26px; margin: 0; }
+.panorama .routine-event-step > label:not(.routine-event-choice) { display: flex; flex-direction: column; gap: 6px; }
+.panorama .routine-event-step fieldset { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; }
+.panorama .routine-event-step legend { padding: 0 0 8px; color: var(--muted); }
+.panorama .routine-event-choice { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 44px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-event-choice input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+.panorama .routine-event-choice > span { display: flex; flex-direction: column; min-width: 0; }
+.panorama .routine-event-choice small, .panorama .routine-event-check small { color: var(--muted); font-size: 12px; }
+.panorama .routine-event-templates > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.panorama .routine-event-secrets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.panorama .routine-event-secrets .secret-once { margin-top: 0; min-width: 0; }
+.panorama .routine-event-secrets code { overflow-wrap: anywhere; }
+.panorama .routine-event-snippet > div, .panorama .routine-event-check > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.panorama .routine-event-snippet pre { max-width: 100%; margin: 8px 0 0; padding: 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-event-check { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-event-check span { display: flex; flex-direction: column; }
+.panorama .routine-event-check p { display: flex; align-items: center; gap: 8px; margin: 0; }
+.panorama .routine-event-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+.panorama .routine-event-summary { flex: 1 1 280px; max-width: 380px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-event-summary dl { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; }
+.panorama .routine-event-summary dt { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.panorama .routine-event-summary dd { display: flex; flex-direction: column; margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .panorama .routine-event-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .panorama .routine-list .list-row { flex-wrap: wrap; gap: 14px; }
 .panorama .routine-list .list-row > span { flex: 1 1 220px; }
 @media (max-width: 1200px) {
