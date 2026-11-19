@@ -121,17 +121,16 @@ async page => {
     await dialog().getByRole('textbox',{name:'Titel der neuen Notiz',exact:true}).waitFor();
     check(!writes.length,'Choosing an action does not save or execute');
   });
-  await run('explicit tool copy preserves its instruction and saves without activation',async()=>{
+  await run('selected tool revision is saved without activation',async()=>{
     await create();await page.getByRole('button',{name:'Aktion ergänzen',exact:true}).click();
     await dialog().getByRole('searchbox',{name:'Aktion oder Werkzeug suchen',exact:true}).fill('Listenwerkzeug');
     await dialog().getByRole('button',{name:/^QA Listenwerkzeug/}).click();
-    check(await dialog().getByRole('textbox',{name:'Auftrag',exact:true}).inputValue()===toolPrompt,'Copied instruction is exact');
-    check(!writes.length,'Copying a tool is not execution or persistence');await confirm();
-    await page.getByRole('button',{name:'Weiter zur Prüfung',exact:true}).click();
-    await page.getByRole('button',{name:'Entwurf anlegen',exact:true}).click();
+    await dialog().getByText(/Diese gespeicherte Fassung wird ausgeführt/).waitFor();
+    check(!writes.length,'Selecting a tool does not run or save it');await confirm();
+    await page.getByRole('button',{name:'Entwurf speichern',exact:true}).click();
     await page.getByRole('heading',{name:'Lumen Automation',exact:true}).waitFor();
-    const plan=JSON.parse(created.definition.flow), copied=plan.nodes.find(n=>n.kind==='ai');
-    check(copied.config===toolPrompt&&copied.title.includes('Version 4'),'Stored copy retains instruction and provenance label');
+    const plan=JSON.parse(created.definition.flow), selected=plan.nodes.find(n=>n.kind==='tool');
+    check(JSON.parse(selected.config).id===id(4)&&JSON.parse(selected.config).revision===4,'Saved reference identifies the selected tool revision');
     check(entries[id(4)].definition.prompt===toolPrompt&&trigger(created).enabled===false,'Original tool unchanged; draft stays paused');
     check(writes.filter(w=>w.method==='POST').length===1,'Exactly one draft creation');
   });
