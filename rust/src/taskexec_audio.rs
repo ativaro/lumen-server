@@ -588,12 +588,33 @@ pub(crate) async fn render(
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
     );
     // A speaker change starts a new synthesis input, even if both turns fit on one line.
-    let parts = match spoken_turns {
-        Some(turns) => turns.iter().flat_map(|turn| chunks(turn)).collect(),
-        None => chunks(prompt),
-    };
+    let mut parts = Vec::new();
+    if let Some(turns) = spoken_turns {
+        // Synthetic reference speech, generated with eSpeak NG en+m3 and en+f3.
+        let voices: [&[u8]; 2] = [
+            include_bytes!("podcast/host-a.wav"),
+            include_bytes!("podcast/host-b.wav"),
+        ];
+        let paths = [
+            directory.0.join("host-a.wav"),
+            directory.0.join("host-b.wav"),
+        ];
+        for (path, voice) in paths.iter().zip(voices) {
+            tokio::fs::write(path, voice).await.map_err(other)?;
+        }
+        for (index, turn) in turns.iter().enumerate() {
+            let voice = text(&paths[index % 2])?.to_owned();
+            parts.extend(
+                chunks(turn)
+                    .into_iter()
+                    .map(|part| (part, Some(voice.clone()))),
+            );
+        }
+    } else {
+        parts.extend(chunks(prompt).into_iter().map(|part| (part, None)));
+    }
     let mut samples: Vec<u8> = vec![];
-    for (index, part) in parts.iter().enumerate() {
+    for (index, (part, voice)) in parts.iter().enumerate() {
         guard.check().await?;
         guard
             .progress(&format!("Vertonung · {}/{}", index + 1, parts.len()))
@@ -608,13 +629,39 @@ pub(crate) async fn render(
         };
         let (root, program) = (text(&directory.0)?, text(binary.as_ref())?);
         let (weights, projector) = (text(weights)?, text(projector)?);
+        let mut argv = serde_json::json!([
+            program,
+            "-m",
+            weights,
+            "-mm",
+            projector,
+            "-f",
+            text(&directory.0.join("text.txt"))?,
+            "--tts-lang",
+            language,
+            "-t",
+            threads.to_string(),
+            "-c",
+            "2048",
+            "-n",
+            "256",
+            "-ngl",
+            "0",
+            "--no-mmproj-offload",
+            "--seed",
+            "123",
+            "-o",
+            text(&directory.0.join("audio.wav"))?
+        ]);
+        if let Some(path) = voice {
+            argv.as_array_mut().expect("argument array").extend([
+                serde_json::json!("--tts-speaker-file"),
+                serde_json::json!(path),
+            ]);
+        }
         engine(
             serde_json::json!({
-                "root": root,
-                "binary": program,
-                "argv": [program, "-m", weights, "-mm", projector, "-f", text(&directory.0.join("text.txt"))?,
-                         "--tts-lang", language, "-t", threads.to_string(), "-c", "2048", "-n", "256", "-ngl", "0",
-                         "--no-mmproj-offload", "--seed", "123", "-o", text(&directory.0.join("audio.wav"))?],
+                "root": root, "binary": program, "argv": argv,
                 "env": {"HOME": root, "LANG": "C.UTF-8", "OMP_NUM_THREADS": threads.to_string()},
                 "parent": std::process::id(),
                 "chdir": true,
@@ -624,9 +671,8 @@ pub(crate) async fn render(
             log.into(),
             guard,
             || {
-                (chunk.elapsed() > chunk_budget
-                    || started.elapsed() > Duration::from_secs(1800))
-                .then_some("Die Vertonung hat das Zeitlimit erreicht.")
+                (chunk.elapsed() > chunk_budget || started.elapsed() > Duration::from_secs(1800))
+                    .then_some("Die Vertonung hat das Zeitlimit erreicht.")
             },
             "Die lokale Vertonung ist fehlgeschlagen. Prüfe den Serverspeicher.",
         )

@@ -23,8 +23,8 @@ def output(fmt,note):
       'action_plan':{'findings':[{**finding,'kind':kind} for kind in ('task','milestone','reminder')]},
       'decision':{'criteria':[{'title':'Cost','weight':80},{'title':'Time','weight':20}],'options':[option,{**option,'title':'B','scores':[2,8]},{**option,'title':'C','scores':[None,10]}]},
       'scenario':{'parameters':[{'title':'Hours','unit':'h','base':37,'min':1,'max':100,'assumption':'Source estimate','sources':[1]}],'unit':'min','terms':[{'coefficient':60,'factors':[1]}],'explanation':'','basis':[{'source':1,'quote':'Measured value 37.'}]},
-      'explainer':{'diagram':{'nodes':nodes},'details':[{'node':n['id'],'term':'Measured input','example':'Repeat the reading','source':1,'quote':'Measured value 37.'} for n in nodes]},'debate':dialogue,'debate_audio':dialogue,
-      'summary':{'sections':[section]},'report':{'sections':[section]},'research':{'sections':[section]},
+      'explainer':{'diagram':{'nodes':nodes},'details':[{'node':n['id'],'term':'Measured input','example':'Repeat the reading','source':1,'quote':'Measured value 37.'} for n in nodes]},'debate':dialogue,'debate_audio':dialogue,'podcast':{**dialogue,'sections':dialogue['sections']*2},
+      'summary':{'sections':[section]},'report':{'sections':[section],'facts':[{'label':'Recorded measurement','source':1,'quote':'Measured value 37.'}]},'research':{'sections':[section]},
       'table':{'columns':['Value'],'rows':[{'cells':['37'],'sources':[1]}]},
       'comparison':{'columns':['Value'],'rows':[{'cells':['37'],'sources':[1]}]},
       'mindmap':{'nodes':nodes},
@@ -36,8 +36,8 @@ def output(fmt,note):
     return {'format':fmt,'title':'Source-grounded result','summary':'Measured value 37.','citations':[{'kind':'note','id':note['id'],'revision':note['revision'],'title':'Project decision'}],'content':content}
 
 
-def start(rust_server,owner,project,note,fmt):
-    r=rust_server.post('/api/project-collections/'+project['id']+'/questions',headers=auth(owner),json={'request_id':str(uuid4()),'revision':project['revision'],'question':'Explain the source.','project_chat':True,'purpose':'research' if fmt=='research' else 'analysis','format':fmt,'sources':[{'kind':'note','id':note['id'],'revision':note['revision']}]})
+def start(rust_server,owner,project,note,fmt,*,length="standard",question="Explain the source.",sources=None):
+    r=rust_server.post('/api/project-collections/'+project['id']+'/questions',headers=auth(owner),json={'request_id':str(uuid4()),'revision':project['revision'],'question':question,'length':length,'project_chat':True,'purpose':'research' if fmt=='research' else 'analysis','format':fmt,'sources':sources or [{'kind':'note','id':note['id'],'revision':note['revision']}]})
     assert r.status_code==200,r.text
     return r.json()['task']
 
@@ -234,12 +234,32 @@ def test_real_local_media(rust_server,monkeypatch,fmt,extension):
         (target.parent/'video-ffprobe.json').write_text(json.dumps(probe,indent=2))
 
 
-def test_debate_audio_uses_verified_dialogue(rust_server,media,monkeypatch):
+@pytest.mark.parametrize('fmt',['debate_audio','podcast'])
+def test_spoken_dialogue_uses_verified_turns(rust_server,media,monkeypatch,fmt):
     import wave,io
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    from native_worker import script, VOICE_WAV
+    # Verify the actual native synthesizer arguments and the turn-to-voice mapping.
+    engine = script(media/"two-voices", """
+previous=''
+voice=''
+for argument do
+    if [ "$previous" = '--tts-speaker-file' ]; then voice=$argument; fi
+    previous=$argument
+done
+test -s "$voice" || exit 1
+IFS= read -r spoken < text.txt || true
+case "$spoken" in
+    *Measured*) test "${voice##*/}" = 'host-a.wav' || exit 1 ;;
+    *range*) test "${voice##*/}" = 'host-b.wav' || exit 1 ;;
+    *) exit 1 ;;
+esac
+echo 'generated 12 frames' >&2
+printf '""" + VOICE_WAV + """' > audio.wav""")
+    monkeypatch.setenv("LUMEN_TTS_BIN",engine)
     owner,_,project,note=setup()
-    task=start(rust_server,owner,project,note,'debate_audio')
-    document=output('debate_audio',note)
+    task=start(rust_server,owner,project,note,fmt)
+    document=output(fmt,note)
     steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(document)}])
     monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
     execute(UUID(task['id']))
@@ -252,13 +272,14 @@ def test_debate_audio_uses_verified_dialogue(rust_server,media,monkeypatch):
     with wave.open(io.BytesIO(wav.content)) as stream: assert stream.getnframes()>0
 
 
-@pytest.mark.parametrize('fmt,repair,error',[('explainer',True,'quote'),('explainer',False,'quote'),('scenario',True,'formula'),('scenario',True,'quote'),('scenario',False,'quote')])
+@pytest.mark.parametrize('fmt,repair,error',[('explainer',True,'quote'),('explainer',False,'quote'),('scenario',True,'formula'),('scenario',True,'quote'),('scenario',False,'quote'),('report',True,'quote'),('report',False,'quote')])
 def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt,repair,error):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,_,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     good=output(fmt,note);bad=json.loads(json.dumps(good))
     if fmt=='explainer':bad['content']['details'][0]['quote']='This sentence is absent.'
-    elif error=='quote':bad['content']['basis'][0]['quote']='Unsupported extra claim.'
+    elif fmt=='report':bad['content']['facts'][0]['quote']='An invented measurement.'
+    elif error=='quote':bad['content']['basis'][0]['quote']='Unsupported extra claim: 37.'
     else:bad['content']['terms'][0]['factors']=[2]
     calls=[]
     def respond(run,context,*args):
@@ -322,18 +343,43 @@ def test_bound_desktop_can_read_export_and_loses_it_with_source_grant(rust_serve
     assert rust_server.get(path+'/content',headers=auth(app)).status_code==403
 
 
-def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch):
+@pytest.mark.parametrize("completion", [{"action":"answer","text":"ready"}, {"action":"answer","body":"malformed","text":"ignored"}],ids=["ready","invalid-envelope"])
+def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch,completion):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'research')
     document=output('research',note);document['citations']=[{'kind':'web','url':'https://example.com/','title':'Example Domain'}]
     document['content']['sections'][0]['text']='The opened page identifies itself as Example Domain.'
-    steps=iter([{'action':'tool','tool':'lumen_web_read','arguments':{'url':'https://example.com/'}},{'action':'answer','text':json.dumps(document)}])
+    steps=iter([{'action':'tool','tool':'lumen_web_search','arguments':{'query':'IANA example domains public documentation'}},{'action':'tool','tool':'lumen_web_read','arguments':{'url':'https://example.com/'}},completion,document])
     monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
     execute(UUID(task['id']))
     task=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert task['state']=='completed',task
     path=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
     opened=rust_server.get(path,headers=auth(owner));assert opened.status_code==200,opened.text
     assert opened.json()['document']['citations']==document['citations']
+
+
+@pytest.mark.parametrize("search,reading,accepted", [(True,"A recorded finding.",True),(False,"A recorded finding.",False),(True," ",False)])
+def test_research_checks_discovery_and_readable_page_receipts(rust_server,monkeypatch,search,reading,accepted):
+    from psycopg.types.json import Jsonb
+    owner,_,project,note=setup()
+    task=start(rust_server,owner,project,note,'research')
+    document=output('research',note)
+    url="https://example.org/archive"
+    document["citations"]=[{"kind":"web","url":url,"title":"Public archive"}]
+    calls=[("lumen_web_read",{"url":url,"text":reading})]
+    if search:
+        calls.append(("lumen_web_search",{"query":"public archive","text":"Public archive catalogue"}))
+    with connection() as db:
+        for name,result in calls:
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result)
+                SELECT %s,id,data_owner,actor_id,%s,'{}','completed',%s FROM tasks WHERE id=%s""",
+                (uuid4(),name,Jsonb(result),task["id"]))
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    monkeypatch.setattr('native_worker.respond',lambda run,*a:json.dumps({'action':'answer','text':'ready'} if run.get('_service_schema') else document))
+    execute(UUID(task['id']))
+    result=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
+    assert result["state"]==("completed" if accepted else "failed"),result.get("error")
+    assert bool(result.get("artifact_id"))==accepted
 
 
 def test_valid_shape_without_actual_source_read_is_not_published(rust_server,monkeypatch):

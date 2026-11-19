@@ -89,12 +89,23 @@ pub(crate) fn markdown(out: &Output) -> String {
         ));
     };
     match out {
-        Output::Summary(v) | Output::Research(v) | Output::Report(v) => {
+        Output::Summary(v) | Output::Research(v) => {
             for s in &v.content.sections {
                 section(s);
             }
         }
-        Output::Debate(v) | Output::DebateAudio(v) | Output::Audio(v) => {
+        Output::Report(v) => {
+            for s in &v.content.sections {
+                section(s);
+            }
+            for fact in &v.content.facts {
+                text.push_str(&format!(
+                    "\n- **{}** {} [{}]\n",
+                    fact.label, fact.quote, fact.source
+                ));
+            }
+        }
+        Output::Debate(v) | Output::DebateAudio(v) | Output::Audio(v) | Output::Podcast(v) => {
             for s in &v.content.sections {
                 section(s);
             }
@@ -759,7 +770,7 @@ pub(crate) fn artifact(out: &Output) -> Result<Artifact, &'static str> {
                 .map_err(|_| "Ergebnis konnte nicht gespeichert werden.")?,
             FileKind::Json,
         ),
-        Output::Audio(_) | Output::Video(_) => {
+        Output::Audio(_) | Output::Podcast(_) | Output::DebateAudio(_) | Output::Video(_) => {
             return Err("Dieses Ergebnis muss vor dem Speichern vertont werden.");
         }
         _ => (markdown(out).into_bytes(), FileKind::Markdown),

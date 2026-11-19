@@ -57,6 +57,20 @@ pub(crate) struct Document {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Report {
+    pub sections: Vec<Section>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<ReportFact>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReportFact {
+    pub label: String,
+    pub source: usize,
+    pub quote: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Table {
     pub columns: Vec<String>,
     pub rows: Vec<TableRow>,
@@ -144,13 +158,14 @@ pub(crate) enum Output {
     Comparison(Payload<Table>),
     Research(Payload<Document>),
     Mindmap(Payload<Mindmap>),
-    Report(Payload<Document>),
+    Report(Payload<Report>),
     Table(Payload<Table>),
     Flashcards(Payload<Flashcards>),
     Quiz(Payload<Quiz>),
     Slides(Payload<Slides>),
     Infographic(Payload<Infographic>),
     Audio(Payload<Audio>),
+    Podcast(Payload<Audio>),
     Video(Payload<Video>),
     Living(Payload<Findings>),
     Decision(Payload<Decision>),
@@ -209,6 +224,7 @@ impl Output {
             Self::Slides(_) => Format::Slides,
             Self::Infographic(_) => Format::Infographic,
             Self::Audio(_) => Format::Audio,
+            Self::Podcast(_) => Format::Podcast,
             Self::Video(_) => Format::Video,
             Self::Living(_) => Format::Living,
             Self::Decision(_) => Format::Decision,
@@ -227,14 +243,15 @@ impl Output {
             };
         }
         match self {
-            Self::Summary(v) | Self::Research(v) | Self::Report(v) => header!(v),
+            Self::Summary(v) | Self::Research(v) => header!(v),
+            Self::Report(v) => header!(v),
             Self::Comparison(v) | Self::Table(v) => header!(v),
             Self::Mindmap(v) => header!(v),
             Self::Flashcards(v) => header!(v),
             Self::Quiz(v) => header!(v),
             Self::Slides(v) => header!(v),
             Self::Infographic(v) => header!(v),
-            Self::Audio(v) => header!(v),
+            Self::Audio(v) | Self::Podcast(v) => header!(v),
             Self::Video(v) => header!(v),
             Self::Living(v) | Self::Gaps(v) | Self::ActionPlan(v) => header!(v),
             Self::Decision(v) => header!(v),
@@ -312,8 +329,23 @@ impl Output {
         }
         let total = citations.len();
         let valid = match &value {
-            Self::Summary(v) | Self::Research(v) | Self::Report(v) => {
+            Self::Summary(v) => sections(&v.content.sections, 24, total),
+            Self::Research(v) => {
                 sections(&v.content.sections, 24, total)
+                    && v.content
+                        .sections
+                        .iter()
+                        .flat_map(|s| &s.sources)
+                        .any(|i| matches!(citations[i - 1], Citation::Web { .. }))
+            }
+            Self::Report(v) => {
+                sections(&v.content.sections, 24, total)
+                    && count(v.content.facts.len(), 60)
+                    && v.content.facts.iter().all(|f| {
+                        text(&f.label, 240)
+                            && (1..=total).contains(&f.source)
+                            && (f.quote.is_empty() || text(&f.quote, 360))
+                    })
             }
             Self::Comparison(v) | Self::Table(v) => {
                 count(v.content.columns.len(), 10)
@@ -350,11 +382,12 @@ impl Output {
             }
             Self::Slides(v) => slides(&v.content.slides, 24, total),
             Self::Infographic(v) => sections(&v.content.blocks, 12, total),
-            Self::Debate(v) | Self::DebateAudio(v) | Self::Audio(v) => {
+            Self::Debate(v) | Self::DebateAudio(v) | Self::Audio(v) | Self::Podcast(v) => {
                 let parts = &v.content.sections;
                 let dialogue = format == Format::Audio
                     || (parts.len() >= 2
-                        && parts[0].heading != parts[1].heading
+                        && parts[0].heading.trim().to_lowercase()
+                            != parts[1].heading.trim().to_lowercase()
                         && parts
                             .iter()
                             .enumerate()
@@ -476,6 +509,39 @@ mod tests {
         assert!(!accepted(Format::Quiz, &extra, &scope));
         assert!(!accepted(Format::Flashcards, &value, &scope));
     }
+    #[test]
+    fn research_requires_a_used_external_finding() {
+        let (mut doc, scope) = fixture(
+            "research",
+            json!({"sections":[{"heading":"Migration","text":"A field observation.","sources":[1]}]}),
+        );
+        assert!(!accepted(Format::Research, &doc, &scope));
+        let url = "https://example.org/field-notes";
+        doc["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"web","url":url,"title":"Field notes"}));
+        let web = HashSet::from([url.to_owned()]);
+        assert!(Output::parse(Format::Research, &doc.to_string(), &scope, &web).is_err());
+        doc["content"]["sections"][0]["sources"] = json!([1, 2]);
+        assert!(Output::parse(Format::Research, &doc.to_string(), &scope, &web).is_ok());
+    }
+
+    #[test]
+    fn new_reports_need_evidence_but_existing_reports_remain_readable() {
+        let (mut doc, scope) = fixture(
+            "report",
+            json!({"sections":[{"heading":"Archive","text":"The author is unknown.","sources":[1]}]}),
+        );
+        assert!(serde_json::from_value::<Output>(doc.clone()).is_ok());
+        assert!(!accepted(Format::Report, &doc, &scope));
+        doc["content"]["facts"] =
+            json!([{"label":"Authorship","quote":"The author is unknown.","source":1}]);
+        assert!(accepted(Format::Report, &doc, &scope));
+        doc["content"]["facts"][0]["source"] = json!(0);
+        assert!(!accepted(Format::Report, &doc, &scope));
+    }
+
     #[test]
     fn cited_links_must_be_observed_and_sources_cannot_be_counted_twice() {
         let (mut value, scope) = fixture(

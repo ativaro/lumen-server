@@ -184,9 +184,58 @@ pub(crate) struct Scenario {
     pub unit: String,
     pub explanation: String,
 }
+/// Match numeric baselines in their original scale. Locale-dependent separators may
+/// denote decimals or groups of three; unsupported notation stays in the prose.
+fn quotes_value(quote: &str, value: f64) -> bool {
+    fn grouped(value: &str, grouping: char) -> Option<String> {
+        let mut parts = value.split(grouping);
+        let first = parts.next()?;
+        if first.is_empty() || first.len() > 3 {
+            return None;
+        }
+        let mut joined = first.to_owned();
+        for part in parts {
+            if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            joined.push_str(part);
+        }
+        Some(joined)
+    }
+    let quote = quote.replace(['’', '\''], "").replace('−', "-");
+    quote
+        .split(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ',' | '-' | '+'))
+        .any(|part| {
+            let token = part.trim_end_matches(['.', ',']);
+            let unsigned = token.trim_start_matches(['-', '+']);
+            if unsigned.is_empty() {
+                return false;
+            }
+            let abs = if token.starts_with('-') {
+                -value
+            } else {
+                value
+            };
+            if unsigned.parse::<f64>() == Ok(abs)
+                || unsigned.replace(',', ".").parse::<f64>() == Ok(abs)
+            {
+                return true;
+            }
+            [('.', ','), (',', '.')]
+                .into_iter()
+                .any(|(decimal, separator)| {
+                    let (whole, fraction) = unsigned.split_once(decimal).unwrap_or((unsigned, ""));
+                    whole.contains(separator)
+                        && grouped(whole, separator).is_some_and(|digits| {
+                            format!("{digits}.{fraction}").parse::<f64>() == Ok(abs)
+                        })
+                })
+        })
+}
+
 impl Scenario {
     pub fn valid(&self, total: usize) -> bool {
-        if !text(&self.unit, 40)
+        if (!self.unit.is_empty() && !text(&self.unit, 40))
             || self.basis.len() > 24
             || self.basis.iter().any(|b| {
                 !(1..=total).contains(&b.source) || (!b.quote.is_empty() && !text(&b.quote, 360))
@@ -197,7 +246,8 @@ impl Scenario {
         if self.parameters.is_empty() {
             return self.terms.is_empty() && text(&self.explanation, 2400);
         }
-        !self.basis.is_empty()
+        !self.unit.is_empty()
+            && !self.basis.is_empty()
             && self.explanation.is_empty()
             && count(self.parameters.len(), 12)
             && count(self.terms.len(), 24)
@@ -207,6 +257,10 @@ impl Scenario {
                     && text(&p.unit, 40)
                     && text(&p.assumption, 1200)
                     && refs(&p.sources, total)
+                    && self.basis.iter().any(|b| {
+                        p.sources.contains(&b.source)
+                            && (b.quote.is_empty() || quotes_value(&b.quote, p.base))
+                    })
                     && p.min >= -1e12
                     && p.max <= 1e12
                     && p.min < p.max
@@ -249,12 +303,34 @@ impl Scenario {
 mod tests {
     use super::*;
     #[test]
+    fn a_quantity_needs_an_evidenced_baseline_on_its_own_scale() {
+        assert!(!quotes_value("Es gibt keine Zeitmessung.", 20.0));
+        assert!(!quotes_value(
+            "In dieser Szene arbeiten 120 Personen.",
+            20.0
+        ));
+        assert!(quotes_value("Messung: −2,75 Grad.", -2.75));
+        assert!(quotes_value("1’250 Meter", 1250.0));
+        assert!(quotes_value("1,250.5 metres", 1250.5));
+    }
+
+    #[test]
+    fn a_qualitative_scenario_does_not_require_a_unit() {
+        let s: Scenario = serde_json::from_value(serde_json::json!({
+            "basis":[],"parameters":[],"terms":[],"unit":"",
+            "explanation":"The rehearsal notes contain no measurements of the scene length."
+        }))
+        .unwrap();
+        assert!(s.valid(1));
+    }
+
+    #[test]
     fn scenario_preserves_units_and_break_even_after_revision() {
         fn venue(base: f64, rate: f64) -> Scenario {
             serde_json::from_value(json!({"parameters":[
                 {"title":"Personen","unit":"Personen","base":30,"min":1,"max":100,"assumption":"Projektbrief","sources":[1]},
                 {"title":"Grundpreis","unit":"CHF","base":base,"min":0,"max":2000,"assumption":"Offerte","sources":[1]}],
-                "terms":[{"coefficient":rate,"factors":[1]},{"coefficient":1,"factors":[2]}],"unit":"CHF","explanation":"","basis":[{"source":1,"quote":"Preis pro Person"}]})).unwrap()
+                "terms":[{"coefficient":rate,"factors":[1]},{"coefficient":1,"factors":[2]}],"unit":"CHF","explanation":"","basis":[{"source":1,"quote":format!("30 Personen, Grundpreis {base}, Preis pro Person {rate}.")}]})).unwrap()
         }
         let a = venue(950., 15.);
         let b = venue(500., 25.);

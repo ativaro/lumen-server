@@ -14,17 +14,23 @@ pub(crate) async fn render(
     guard: &impl Guard,
 ) -> Result<Artifact, Failure> {
     match document {
-        Output::DebateAudio(audio) | Output::Audio(audio) => {
+        Output::DebateAudio(audio) | Output::Podcast(audio) | Output::Audio(audio) => {
             let mut speech = task.clone();
             let turns: Vec<String> = audio
                 .content
                 .sections
                 .iter()
-                .map(|s| format!("{}. {}", s.heading, s.text))
+                .map(|s| {
+                    if matches!(document, Output::Audio(_)) {
+                        format!("{}. {}", s.heading, s.text)
+                    } else {
+                        s.text.clone()
+                    }
+                })
                 .collect();
             speech["prompt"] = Value::String(turns.join("\n\n"));
-            let spoken_turns =
-                matches!(document, Output::DebateAudio(_)).then_some(turns.as_slice());
+            let spoken_turns = matches!(document, Output::DebateAudio(_) | Output::Podcast(_))
+                .then_some(turns.as_slice());
             speech["speech_language"] = Value::String(audio.content.language.clone());
             Ok(Artifact {
                 bytes: crate::taskexec_audio::render(db, &speech, guard, spoken_turns).await?,

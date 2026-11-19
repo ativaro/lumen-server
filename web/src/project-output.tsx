@@ -13,7 +13,7 @@ type Slide=Sources&{title:string;bullets:string[];narration:string};
 type Node=Sources&{id:string;parent:string|null;title:string;text:string};
 type Question=Sources&{question:string;options:string[]};
 type Detail={node:string;term:string;example:string;source:number;quote:string};
-type Content=NotebookContent&{language?:string;diagram?:{nodes:Node[]};details?:Detail[];sections?:Section[];blocks?:Section[];nodes?:Node[];slides?:Slide[];scenes?:Slide[];cards?:(Sources&{question:string;answer:string})[];questions?:Question[];columns?:string[];rows?:(Sources&{cells:string[]})[]};
+type Content=NotebookContent&{facts?:{label:string;source:number;quote:string}[];language?:string;diagram?:{nodes:Node[]};details?:Detail[];sections?:Section[];blocks?:Section[];nodes?:Node[];slides?:Slide[];scenes?:Slide[];cards?:(Sources&{question:string;answer:string})[];questions?:Question[];columns?:string[];rows?:(Sources&{cells:string[]})[]};
 type Document={format:string;title:string;summary:string;citations:Citation[];content:Content};
 type Layout={width:number;height:number;nodes:(Sources&{id:string;parent:string|null;x:number;y:number;width:number;height:number;lines:string[];hidden:number})[]};
 type Result={settings?:number[][];editions?:string[];adopted?:(string|null)[];previous_output?:string;calculation?:{value?:number;scores?:(number|null)[]};document:Document;layout:Layout|null;artifact_id:string;content_url:string};
@@ -41,12 +41,13 @@ export function ProjectOutput({project,turn,previewSource,actions}:{actions?:Out
   {d.format==='quiz'&&<Quiz key={turn} path={path} questions={d.content.questions!} {...props}/>}
   {d.format==='slides'&&<Slides key={turn} slides={d.content.slides!} {...props}/>}
   {d.format==='infographic'&&<img className="lpo-infographic" src={result.content_url+'?preview=true'} alt={d.title} onError={()=>setError(tr('Die Grafik konnte nicht geladen werden.'))}/>}
-  {(['audio','debate_audio','video'].includes(d.format))&&<div className="lpo-media">
+  {(['audio','podcast','debate_audio','video'].includes(d.format))&&<div className="lpo-media">
    {d.format!=='video'?<audio controls preload="metadata" src={result.content_url+'?preview=true'} onError={()=>setError(tr('Audio konnte nicht geladen werden. Bitte erneut laden.'))}/>:<video controls playsInline preload="metadata" src={result.content_url+'?preview=true'} onError={()=>setError(tr('Video konnte nicht geladen werden. Bitte erneut laden.'))}/>}
    <details><summary>{tr('Transkript und Quellen')}</summary>{d.content.sections?.map((s,i)=><section key={i}><h3>{s.heading}</h3><p>{s.text}</p>{sources(s.sources)}</section>)}{d.content.scenes?.map((s,i)=><section key={i}><h3>{s.title}</h3><p>{s.narration}</p>{sources(s.sources)}</section>)}</details>
   </div>}
+  {!!d.content.facts?.length&&<section><h3>{tr('Befunde aus den Quellen')}</h3><div className="lpo-table" tabIndex={0} aria-label={tr('Befunde aus den Quellen')}><table><thead><tr><th>{tr('Befund')}</th><th>{tr('Belegstelle')}</th><th>{tr('Quelle')}</th></tr></thead><tbody>{d.content.facts.map((f,i)=><tr key={i}><th scope="row">{f.label}</th><td>{f.quote||tr('Bildbeleg')}</td><td>{sources([f.source],f.quote||undefined)}</td></tr>)}</tbody></table></div></section>}
   {(d.content.columns&&d.content.rows)&&<div className="lpo-table" tabIndex={0} aria-label={tr('Ergebnistabelle')}><table><thead><tr>{d.content.columns.map((c,i)=><th key={i}>{c}</th>)}<th>{tr('Quellen')}</th></tr></thead><tbody>{d.content.rows.map((r,i)=><tr key={i}>{r.cells.map((c,j)=><td key={j}>{c}</td>)}<td>{sources(r.sources)}</td></tr>)}</tbody></table></div>}
-  {!['audio','debate_audio','video'].includes(d.format)&&d.content.sections?.map((s,i)=><section key={i}><h3>{s.heading}</h3><Answer text={s.text}/>{sources(s.sources)}</section>)}
+  {!['audio','podcast','debate_audio','video'].includes(d.format)&&d.content.sections?.map((s,i)=><section key={i}><h3>{s.heading}</h3><Answer text={s.text}/>{sources(s.sources)}</section>)}
   {d.format==='infographic'&&<details><summary>{tr('Textansicht')}</summary>{d.content.blocks?.map((s,i)=><section key={i}><h3>{s.heading}</h3><p>{s.text}</p>{sources(s.sources)}</section>)}</details>}
   <details className="lpo-source-list"><summary>{d.citations.length} {tr('Quellen')}</summary><ol>{d.citations.map((c,i)=><li key={i}>{sources([i+1])} {c.title}{c.kind!=='web'&&<small> · {tr('Version')} {c.revision}</small>}</li>)}</ol></details>
  </article>;

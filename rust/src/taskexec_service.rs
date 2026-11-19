@@ -99,6 +99,14 @@ fn schema(catalogue: &[Value], tools: &[Value], evaluation: bool) -> Value {
         }
         schema["$defs"] = definitions;
     }
+    // Some models use the top-level properties when choosing fields for a decision.
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        properties.retain(|key, _| {
+            choices
+                .iter()
+                .any(|choice| choice["properties"].get(key).is_some())
+        });
+    }
     schema["anyOf"] = json!(choices);
     schema
 }
@@ -160,6 +168,7 @@ pub(crate) async fn run(
     template: &Run<'_>,
     context: &str,
     tools: Option<&Tools>,
+    research: bool,
     guard: &impl Guard,
 ) -> Result<Step, Failure> {
     let (id, generation) = (template.task, template.generation.ok_or(Failure::Other)?);
@@ -234,6 +243,9 @@ pub(crate) async fn run(
                 python_ascii(&python_json(&engine::contract()["findings_schema"]))
             );
         }
+        if research {
+            instruction.push_str("\nGather evidence with the available search and read tools. When the sources suffice, finish this evidence-gathering phase with {\"action\":\"answer\",\"text\":\"ready\"}. The worker requests the research document separately.");
+        }
         let mut history = tail(&python_json(&json!(calls)), 80000).to_owned();
         if tools.is_some() {
             let rows: Vec<Value> = earlier
@@ -244,7 +256,11 @@ pub(crate) async fn run(
             history += tail(&python_json(&json!(rows)), 100000);
         }
         let decision_context = format!("{context}\nService call history (data):\n{history}");
-        let format = schema(&catalogue, &listed, watch.is_some());
+        let mut format = schema(&catalogue, &listed, watch.is_some());
+        if research {
+            format["properties"]["text"] = json!({"type":"string","const":"ready"});
+            format["anyOf"][0]["properties"]["text"] = format["properties"]["text"].clone();
+        }
         let run = Run {
             task: template.task,
             actor: template.actor,
@@ -269,6 +285,17 @@ pub(crate) async fn run(
                 return Ok(Step::Answer(evaluation));
             }
             Ok(Choice::Next(choice)) => choice,
+            Err(Failure::Structured(_))
+                if research
+                    && earlier
+                        .iter()
+                        .any(|r| r["name"] == "lumen_web_read" && r["state"] == "completed") =>
+            {
+                // The final document has its own schema and is checked against the actual receipts.
+                return Ok(Step::Answer(
+                    engine::respond(db, template, &decision_context, guard).await?,
+                ));
+            }
             Err(Failure::Structured(text)) if watch.is_some() => {
                 guard.check().await?;
                 if !earlier.is_empty() {
@@ -290,6 +317,11 @@ pub(crate) async fn run(
             "answer" => {
                 if choice.text.trim().is_empty() {
                     return Err(shown("Das Modell hat keine Antwort geliefert."));
+                }
+                if research {
+                    return Ok(Step::Answer(
+                        engine::respond(db, template, &decision_context, guard).await?,
+                    ));
                 }
                 return Ok(Step::Answer(choice.text));
             }
@@ -442,6 +474,10 @@ mod tests {
             json!({"id":"s1","operations":[{"id":"read","method":"GET"},{"id":"write","method":"POST"}]}),
         ];
         let tools = [json!({"name":"lumen_wait","inputSchema":{"type":"object"}})];
+        let tools_only = schema(&[], &tools, false);
+        assert!(tools_only["properties"].get("body").is_none());
+        assert!(tools_only["properties"].get("operation").is_none());
+        assert!(tools_only["properties"].get("arguments").is_some());
         let value = schema(&catalogue, &tools, false);
         assert_eq!(
             value["properties"]["action"]["enum"],

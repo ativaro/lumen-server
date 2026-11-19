@@ -127,7 +127,7 @@ def test_output_worker_uses_real_source_tools_and_keeps_internal_format_out_of_c
     task=started.json()['task']
     steps=iter([{'action':'tool','tool':'lumen_project_read','arguments':{'project_id':project['id']}},
         {'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},
-        {'action':'answer','text':json.dumps({'format':'report','title':'Report','summary':'Measured value 37.','citations':[{'kind':'note','id':note['id'],'revision':note['revision'],'title':'Project decision'}],'content':{'sections':[{'heading':'Evidence','text':'Measured value 37.','sources':[1]}]}})}])
+        {'action':'answer','text':json.dumps({'format':'report','title':'Report','summary':'Measured value 37.','citations':[{'kind':'note','id':note['id'],'revision':note['revision'],'title':'Project decision'}],'content':{'facts':[{'label':'Recorded value','quote':'Measured value 37.','source':1}],'sections':[{'heading':'Evidence','text':'Measured value 37.','sources':[1]}]}})}])
     observed=[]
     def respond(task,context,*args):
         observed.append(context)
