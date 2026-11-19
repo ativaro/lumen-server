@@ -174,6 +174,9 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
             .map_err(|_| invalid())?;
         return Ok(Some(review.map_or(periodic, |v| v.max(now).min(periodic))));
     }
+    if row["trigger"] == "external" {
+        return Ok(None);
+    }
     if row["trigger"] == "schedule" {
         let pattern = cron(row["cron"].as_str().ok_or_else(invalid)?)?;
         return Ok(Some(

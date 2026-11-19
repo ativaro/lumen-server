@@ -85,6 +85,8 @@
 .panorama .routine-editor::backdrop { background: #0007; }
 .panorama .routine-editor .form-panel { margin: 0; padding: 16px 0; border: 0; }
 .panorama .routine-editor-close { display: flex; justify-content: flex-end; }
+.panorama .routine-editor pre { max-width: 100%; overflow-x: auto; }
+.panorama .routine-editor .secret-once code { overflow-wrap: anywhere; }
 .panorama .routine-list .list-row { flex-wrap: wrap; gap: 14px; }
 .panorama .routine-list .list-row > span { flex: 1 1 220px; }
 @media (max-width: 1200px) {

@@ -53,6 +53,57 @@ erhalten. Ein angenommener Code-/Routine-Auftrag ist weiterhin dauerhaft und wir
 durch Browser-Schließen oder Browser-Logout nicht allein abgebrochen. Ein Logout
 der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
 
+## Externes Ereignis als Start einer KI-Routine
+
+Eine eigene Routine kann den Auslöser **Externes Ereignis** haben (`trigger:"external"`).
+Damit startet ein Dienst außerhalb von Lumen, etwa eine Home-Assistant-Automation, einen
+Lauf. Zusammen mit einer Hintergrundfreigabe kann die Routine anschließend über die
+verbundenen Dienstwerkzeuge handeln. Es gibt auch hier keinen Home-Assistant-Sonderweg.
+
+`POST /api/routines/{id}/event-key` mit `{revision}` erzeugt für die gespeicherte Routine
+einen Schlüssel und gibt einmalig `{url,token,authorization:"Bearer"}` zurück. Gespeichert
+wird nur der SHA-256 des Schlüssels (`routine_event_inputs`, Migration
+`201_routine_event_inputs.sql`, rein additiv). Erneutes Erzeugen ersetzt den bisherigen
+Schlüssel; `DELETE` auf demselben Pfad entzieht ihn. Die Routinenliste meldet nur
+`event_key:true|false`.
+
+Der Dienst sendet `POST {url}` mit `Authorization: Bearer <Schlüssel>` und einem
+JSON-Objekt von höchstens 4.096 Bytes: `{"id":"…","event":"…","data":…}`. Alle Felder
+sind optional; andere Felder werden abgelehnt. `event` und `id` haben höchstens 160
+Zeichen. Eine wiederholte `id` startet keinen zweiten Lauf (Antwort `duplicate:true`).
+Die Route kennt weder Cookie noch Sitzung. `event` und `data` stehen als JSON unter der
+gespeicherten Anweisung und sind dort ausdrücklich als Daten gekennzeichnet, nicht als
+Anweisung oder Berechtigung. Quellen, Dienstfreigaben und Hintergrundfreigaben bleiben
+die der Routine.
+
+Antworten: `202 {"accepted":true,"duplicate":false}` für einen neuen Lauf. Ein falscher
+oder entzogener Schlüssel, eine unbekannte, pausierte oder auf einen anderen Auslöser
+umgestellte Routine und ein inaktives Konto erhalten dieselbe Antwort `401`; es startet
+nichts. `429` mit Grund, wenn die Routine noch läuft, in ihrer Ruhezeit, nach sechs
+automatischen Starts in fünf Minuten (dieselbe Burst-Pause wie bei Änderungsauslösern)
+oder bei ausgeschöpftem KI-Budget. Abgelehnte Ereignisse werden nicht gespeichert und
+nicht nachgeholt. Der Lauf selbst ist ein gewöhnlicher Routinenauftrag in der
+Kontowarteschlange (`rust/src/routine_events.rs`, `routine_jobs::external`).
+
+Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückkopplung über
+den Dienst (Lumen schaltet, der Dienst meldet das als neues Ereignis) wird deshalb nicht
+als Schleife erkannt, sondern nur durch Burst-Pause und KI-Budget begrenzt; der Dienst
+sollte eigene Aktionen von Lumen nicht zurückmelden. Häufige Ereignisse filtert der
+Dienst vor dem Senden. Die Standard-Ruhezeit einer Routine (22–7 Uhr) gilt auch hier.
+
+Beispiel Home Assistant (`configuration.yaml`, Schlüssel am besten über `secrets.yaml`):
+
+```yaml
+rest_command:
+  lumen_ereignis:
+    url: "https://LUMEN/api/routine-events/ROUTINE-ID"
+    method: POST
+    headers:
+      authorization: !secret lumen_ereignis_bearer   # Inhalt: Bearer <Schlüssel>
+    content_type: "application/json"
+    payload: '{"event":"haustuer_offen","data":{"zustand":"{{ states(''binary_sensor.haustuer'') }}"}}'
+```
+
 Lernläufe erhalten keine privaten Dienstverbindungen. `rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
 `rust/src/engine_process.rs` übergibt sie an den normalen OpenCode-MCP-Client. Seine
 Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben

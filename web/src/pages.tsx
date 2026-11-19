@@ -7,6 +7,8 @@ import {
   Folder,
   Clock,
   Trash2,
+  Copy,
+  KeyRound,
 } from "lucide-react";
 import { api, states } from "./api";
 import { Empty, PageTitle } from "./ui";
@@ -31,6 +33,13 @@ export function Routines({
   const [editorOpen, setEditorOpen] = useState(Boolean(initialKind));
   const [dirty, setDirty] = useState(false);
   const editor = useRef<HTMLDialogElement>(null);
+  const keySheet = useRef<HTMLDialogElement>(null);
+  const [eventKey, setEventKey] = useState<{ routine: any; url?: string; token?: string } | null>(null);
+  useEffect(() => {
+    const dialog = keySheet.current;
+    if (eventKey && dialog && !dialog.open) dialog.showModal();
+    else if (!eventKey) dialog?.close();
+  }, [eventKey]);
   function closeEditor() {
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     editor.current?.querySelector("form")?.reset();
@@ -51,6 +60,7 @@ export function Routines({
     if(routine.code_plan?.clock)return clockLabel(routine.code_plan);
     if (routine.trigger === "document.changed") return tr("Bei einer geänderten Notiz");
     if (routine.trigger === "file.created") return tr("Bei einer neuen Datei");
+    if (routine.trigger === "external") return tr("Bei einem externen Ereignis");
     if (routine.trigger !== "schedule") return tr("Alle ") + routine.interval_minutes + tr(" Minuten");
     const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
     const days: Record<string, string> = { "*": "Täglich", "1-5": "Montag bis Freitag", "1": "Montags", "0": "Sonntags" };
@@ -167,6 +177,7 @@ export function Routines({
               <option value="schedule">{tr("Zeitplan")}</option>
               <option value="document.changed">{tr("Notiz geändert")}</option>
               <option value="file.created">{tr("Datei hochgeladen")}</option>
+              <option value="external">{tr("Externes Ereignis")}</option>
             </select>
           </label>
           <label>
@@ -348,6 +359,47 @@ export function Routines({
         </form>
       </section>
       </dialog>
+      <dialog ref={keySheet} className="routine-editor" aria-labelledby="routine-event-key-title"
+        onCancel={event => { event.preventDefault(); setEventKey(null); }}>
+        <div className="routine-editor-close"><button aria-label={tr("Schließen")} onClick={() => setEventKey(null)}><X size={20}/></button></div>
+        {eventKey && (
+          <section className="panel form-panel">
+            <h2 id="routine-event-key-title">{tr("Externes Ereignis")} · {eventKey.routine.name}</h2>
+            <p>{tr("Ein Dienst außerhalb von Lumen, zum Beispiel Home Assistant, startet diese Routine mit einer kleinen Meldung. Die Meldung ist für Lumen nur Information. Was zu tun ist, steht allein in der Anweisung der Routine.")}</p>
+            {eventKey.token ? (
+              <>
+                <div className="secret-once"><strong>{tr("Adresse")}</strong><code>{eventKey.url}</code><button className="secondary" onClick={() => action(() => navigator.clipboard.writeText(eventKey.url!))}><Copy size={16}/>{tr("Kopieren")}</button></div>
+                <div className="secret-once"><strong>{tr("Schlüssel")}</strong><code>{eventKey.token}</code><button className="secondary" onClick={() => action(() => navigator.clipboard.writeText(eventKey.token!))}><Copy size={16}/>{tr("Kopieren")}</button></div>
+                <p role="status">{tr("Der Schlüssel wird nur jetzt angezeigt. Lumen speichert nur einen Prüfwert. Trage ihn nur in dem Dienst ein, der diese Routine starten soll.")}</p>
+                <details>
+                  <summary>{tr("Beispiel für Home Assistant")}</summary>
+                  <pre>{`rest_command:\n  lumen_ereignis:\n    url: "${eventKey.url}"\n    method: POST\n    headers:\n      authorization: "Bearer ${tr("DEIN-SCHLÜSSEL")}"\n    content_type: "application/json"\n    payload: '{"event":"haustuer_offen","data":{"zustand":"{{ states(''binary_sensor.haustuer'') }}"}}'`}</pre>
+                </details>
+              </>
+            ) : (
+              <p role="status">{tr(eventKey.routine.event_key ? "Ein Schlüssel ist eingerichtet. Er lässt sich nicht erneut anzeigen; bei Bedarf einen neuen erzeugen." : "Noch kein Schlüssel eingerichtet. Ohne Schlüssel startet kein Ereignis diese Routine.")}</p>
+            )}
+            <p className="muted">{tr("Lumen nimmt eine Meldung nur an, wenn die Routine aktiv ist. In der Ruhezeit, während eines laufenden Durchlaufs, nach sechs Starts in fünf Minuten und bei ausgeschöpftem KI-Budget wird sie abgelehnt und nicht nachgeholt. Eine Meldung darf höchstens 4.096 Bytes groß sein.")}</p>
+            <div className="form-grid">
+              <button className="primary" disabled={!eventKey.routine.can_write} onClick={() => action(async () => {
+                const r = eventKey.routine;
+                if (r.event_key && !confirm(tr("Neuen Schlüssel erzeugen? Der bisherige gilt dann nicht mehr."))) return;
+                const made = await api("/routines/" + r.id + "/event-key", { revision: r.revision }, "POST");
+                setEventKey({ routine: { ...r, event_key: true }, url: made.url, token: made.token });
+                await load();
+              })}><KeyRound size={17}/>{tr(eventKey.routine.event_key ? "Schlüssel erneuern" : "Schlüssel erzeugen")}</button>
+              {eventKey.routine.event_key && (
+                <button disabled={!eventKey.routine.can_write} onClick={() => action(async () => {
+                  if (!confirm(tr("Schlüssel entziehen? Ereignisse starten diese Routine dann nicht mehr."))) return;
+                  await api("/routines/" + eventKey.routine.id + "/event-key", undefined, "DELETE");
+                  setEventKey({ routine: { ...eventKey.routine, event_key: false } });
+                  await load();
+                })}>{tr("Schlüssel entziehen")}</button>
+              )}
+            </div>
+          </section>
+        )}
+      </dialog>
       <section className="panel routine-list">
         {rows.length ? (
           rows.map((r) => (
@@ -363,7 +415,7 @@ export function Routines({
                 <small>
                   Server ·{" "}
                   {r.enabled
-                    ? (r.next_run ? tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : tr("Kein weiterer automatischer Start"))
+                    ? (r.trigger === "external" && !r.code_plan?.clock ? tr(r.event_key ? "Wartet auf ein Ereignis" : "Wartet auf ein Ereignis · noch kein Schlüssel") : r.next_run ? tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : tr("Kein weiterer automatischer Start"))
                     : tr("Kein geplanter Lauf")}
                 </small>
               </span>
@@ -378,6 +430,12 @@ export function Routines({
               >
                 {tr("Bearbeiten")}
               </button>
+              {r.trigger === "external" && (
+                <button disabled={!r.can_write} onClick={() => setEventKey({ routine: r })}>
+                  <KeyRound size={17} />
+                  {tr("Ereignisadresse")}
+                </button>
+              )}
               <button
                 onClick={() =>
                   action(async () =>

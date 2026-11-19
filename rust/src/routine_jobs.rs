@@ -476,6 +476,10 @@ async fn ordinary(
 ) -> Result<bool, ApiError> {
     let id = policy::id(row, "id")?;
     let trigger = row["trigger"].as_str().ok_or_else(invalid)?;
+    if trigger == "external" {
+        // Only an authenticated event starts this routine; a policy pause merely woke the clock.
+        return Ok(false);
+    }
     let scheduled = matches!(trigger, "interval" | "schedule");
     let latest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE kind=$1")
         .bind(trigger)
@@ -514,11 +518,23 @@ async fn ordinary(
         latest.to_string()
     };
     let key = format!("{id}:{occurrence}");
+    Ok(publish(tx, row, &key, &origin, "").await?.is_some())
+}
+
+/// One automatic run of a stored routine in the account's ordinary queue; `None` for a known key.
+async fn publish(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    key: &str,
+    origin: &[String],
+    input: &str,
+) -> Result<Option<Uuid>, ApiError> {
+    let id = policy::id(row, "id")?;
     let task = Uuid::new_v4();
-    let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,coalesce(nullif(r.prompt,''),r.name),r.kind,$2,$2,r.id,r.revision,r.source_ids,$1,r.service_refs FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
-        .bind(task).bind(key).bind(id).fetch_optional(tx.connection()).await?;
+    let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,coalesce(nullif(r.prompt,''),r.name)||$4,r.kind,$2,$2,r.id,r.revision,r.source_ids,$1,r.service_refs FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
+        .bind(task).bind(key).bind(id).bind(input).fetch_optional(tx.connection()).await?;
     if inserted.is_some() {
-        policy::bind(tx, task, &origin).await?;
+        policy::bind(tx, task, origin).await?;
         if row["code_plan"].as_object().is_some_and(|v| !v.is_empty()) {
             sqlx::query("UPDATE code_library SET last_task=$1,last_used=now() WHERE owner_id=$2 AND kind='automation' AND NOT archived AND definition->>'routine_id'=$3").bind(task).bind(tx.session.id).bind(id.to_string()).execute(tx.connection()).await?;
         }
@@ -527,7 +543,95 @@ async fn ordinary(
             .execute(tx.connection())
             .await?;
     }
-    Ok(inserted.is_some())
+    Ok(inserted)
+}
+
+/// What an authenticated external event did to its routine.
+pub(crate) enum External {
+    Started,
+    Duplicate,
+    /// Paused, edited to another start, withdrawn or in the bin: nothing an event may learn.
+    Closed,
+    Deferred(&'static str),
+}
+
+pub(crate) const EVENT_BUSY: &str =
+    "Diese Routine läuft noch. Das Ereignis wurde nicht übernommen.";
+pub(crate) const EVENT_QUIET: &str =
+    "Ruhezeit dieser Routine. Das Ereignis wurde nicht übernommen.";
+pub(crate) const EVENT_BUDGET: &str =
+    "Das KI-Budget für automatische Läufe ist ausgeschöpft. Das Ereignis wurde nicht übernommen.";
+
+/// The external event start: the same locks, pauses and budget as a clock or change start, without
+/// a queue of its own. `input` is the event as data below the routine's stored prompt.
+// an event that meets a running routine, its quiet hours or a pause is refused, not queued;
+// add a pending table if events must survive that.
+pub(crate) async fn external(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    key: &str,
+    input: &str,
+    now: Timestamp,
+) -> Result<External, ApiError> {
+    let actor = tx.session.id;
+    // Library editors take their row before the routine, as on the clock.
+    let entries=sqlx::query_scalar::<_,bool>("SELECT archived FROM code_library WHERE owner_id=$1 AND definition->>'routine_id'=$2 ORDER BY id FOR UPDATE NOWAIT")
+        .bind(actor).bind(id.to_string()).fetch_all(tx.connection()).await;
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) if busy(&error) => return Ok(External::Deferred(EVENT_BUSY)),
+        Err(error) => return Err(error.into()),
+    };
+    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.trigger='external' AND r.user_id=$2 AND r.project_item_id IS NULL AND NOT r.watch_project AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE")
+        .bind(id).bind(actor).fetch_optional(tx.connection()).await?;
+    let Some(row) = row.map(|v| v.0) else {
+        return Ok(External::Closed);
+    };
+    if entries.iter().any(|archived| *archived)
+        || row["code_plan"].as_object().is_some_and(|v| !v.is_empty())
+    {
+        return Ok(External::Closed);
+    }
+    let key = format!("{id}:x:{key}");
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE actor_id=$1 AND idempotency_key=$2)",
+    )
+    .bind(actor)
+    .bind(&key)
+    .fetch_one(tx.connection())
+    .await?;
+    if known {
+        return Ok(External::Duplicate);
+    }
+    if crate::routine_clock::quiet(&row, now)?.is_some() {
+        return Ok(External::Deferred(EVENT_QUIET));
+    }
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
+    )
+    .bind(id)
+    .fetch_one(tx.connection())
+    .await?;
+    if active {
+        return Ok(External::Deferred(EVENT_BUSY));
+    }
+    if policy::burst(tx, &row, now).await? {
+        return Ok(External::Deferred(policy::BURST));
+    }
+    // An outside event carries no Lumen chain; the burst pause and the budget bound a loop through the house.
+    let origin = policy::origin(&[], actor, id).map_err(|_| invalid())?;
+    if row["kind"] == "assistant" && !policy::admitted(tx, &row, now).await? {
+        return Ok(External::Deferred(EVENT_BUDGET));
+    }
+    sqlx::query("UPDATE routines SET project_error='' WHERE id=$1 AND project_error=$2")
+        .bind(id)
+        .bind(policy::BURST)
+        .execute(tx.connection())
+        .await?;
+    Ok(match publish(tx, &row, &key, &origin, input).await? {
+        Some(_) => External::Started,
+        None => External::Duplicate,
+    })
 }
 
 async fn project_defer(db: &Database, seed: &Value, at: Timestamp) -> Result<(), ApiError> {
