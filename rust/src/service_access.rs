@@ -305,7 +305,9 @@ pub(crate) async fn save(
     }
     service_config::prepare(&mut tx).await?;
     let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false WHERE service_access.user_id=lumen_uid() AND service_access.revision=$6-1 RETURNING to_jsonb(service_access)")
-        .bind(body.id).bind(storage).bind(&body.title).bind(&body.origin).bind(service_config::encrypt(&value)?).bind(body.revision+1).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+        .bind(body.id).bind(storage).bind(&body.title).bind(&body.origin).bind(service_config::encrypt(&value)?).bind(body.revision+1).fetch_optional(tx.connection()).await
+        .map_err(|error| crate::task_read::policy(error, "Keine Berechtigung für diesen Dienstzugang."))?
+        .ok_or_else(changed)?;
     tx.commit().await?;
     grant(&row.0)?;
     Ok(Json(metadata(&row.0, &value)?))
