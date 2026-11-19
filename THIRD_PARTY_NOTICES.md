@@ -11,7 +11,7 @@ Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own l
 
 Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in the Lumen EULA applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.
 
-Docker services: PostgreSQL 18.3 (PostgreSQL License), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); OpenCode 1.18.34 (MIT). Upstream components are downloaded during the local build, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
+Docker services: PostgreSQL 18.7 (PostgreSQL License), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 1.18.34 (MIT). Upstream components are downloaded during the local build, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
 
 whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/speech_model.py`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
@@ -470,7 +470,7 @@ binary bytes; pinned inputs and a measured artifact digest are recorded.
 ## Rust backend
 
 The separately built Rust foundation uses Axum 0.8.9 (MIT), Tokio 1.54.1 (MIT),
-SQLx 0.9.0, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
+SQLx 0.9.1, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
 (BSD-3-Clause). Serde 1.0.229 and Serde JSON 1.0.154 (MIT OR Apache-2.0)
 serialize API responses. UUID v5 uses sha1_smol 1.0.1 (MIT OR Apache-2.0)
 to preserve existing result identifiers; content integrity uses SHA-256.
@@ -491,7 +491,7 @@ standard-library notices are copied from the pinned Rust 1.99.1 build image.
 The Lumen EULA does not replace any of these third-party licenses.
 
 Notes cache revocation enables SQLx's minimal `sqlite-bundled` feature, using
-the already pinned libsqlite3-sys 0.37.0 and SQLite 3.51.3. SQLite's source is in
+libsqlite3-sys 0.39.1 and SQLite 3.54.1. SQLite's source is in
 the public domain (the original notice is in the bundled sqlite3.h/sqlite3.c);
 the Rust binding retains its MIT license. Dynamic extension-loading features
 are not enabled. Existing cache databases and their journaling remain in place.
@@ -551,4 +551,4 @@ the Rust manifest. stop-token 0.7.0 omits a separate license file upstream;
 its original license declaration, source archive and selected Apache-2.0
 license text are supplied without changing the upstream terms.
 
-Project output presentation files use zip 2.6.1 (MIT), already used by the shared document core. The backend lock also includes its arbitrary/derive_arbitrary dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.
+Project output presentation files use zip 9.2.3 (MIT), as does the shared document core. The backend lock also includes its typed-path (MIT OR Apache-2.0), nix and cfg_aliases (MIT) dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.

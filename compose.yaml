@@ -43,7 +43,7 @@ x-app: &app
   cpus: 2
 services:
   db:
-    image: postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
+    image: postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
     restart: unless-stopped
     logging: *logs
     environment:
@@ -133,7 +133,7 @@ services:
     mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
     command: [/usr/local/bin/lumen-backend, worker]
   rest:
-    image: restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
+    build: {context: deploy/rest-server}
     restart: unless-stopped
     logging: *logs
     environment:

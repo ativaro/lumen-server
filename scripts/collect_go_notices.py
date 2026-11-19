@@ -27,7 +27,8 @@ def collect(module, destination):
         direct = "https://raw.githubusercontent.com/golang/go/" + version + "/LICENSE"
     elif name == "github.com/tianon/gosu" and version == "v1.19.0":
         direct = "https://raw.githubusercontent.com/tianon/gosu/1.19/LICENSE"
-    elif name == "github.com/restic/rest-server" and version == "v0.14.0+dirty":
+    # Lumen's own rest-server build (deploy/rest-server) carries no VCS stamp: (devel), source v0.14.0.
+    elif name == "github.com/restic/rest-server" and version in ("v0.14.0+dirty", "(devel)"):
         direct = "https://raw.githubusercontent.com/restic/rest-server/v0.14.0/LICENSE"
     if direct:
         try:
@@ -42,7 +43,7 @@ def collect(module, destination):
                 **result,
                 "source": direct,
                 "notices": [dict(file=path.name, sha256=checksum)],
-                "status": "dirty-build-reference-only" if "+dirty" in version else "texts-collected",
+                "status": "dirty-build-reference-only" if "+dirty" in version or version == "(devel)" else "texts-collected",
             }
         except Exception:
             return {**result, "source": direct, "status": "download-unavailable"}

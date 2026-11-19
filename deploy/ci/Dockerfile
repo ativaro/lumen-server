@@ -3,12 +3,14 @@
 #   docker build -f deploy/ci/Dockerfile -t git.example.com/lumen/server-ci:<date> .
 #   docker push git.example.com/lumen/server-ci:<date>      # then pin the digest in .forgejo/workflows
 FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS rust
-RUN rustup component add rustfmt clippy
+# cargo-audit: the RustSec check of the lock files (the advisory database is fetched at run time).
+RUN rustup component add rustfmt clippy \
+ && cargo install --locked --version 0.23.0 cargo-audit && rm -rf /usr/local/cargo/registry
 
 FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS go
 FROM node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS node
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker
-FROM postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba AS postgres
+FROM postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402 AS postgres
 
 # Camera RAW: LibRaw's own programs, built as in deploy/Dockerfile.rust.
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS libraw-build
@@ -39,15 +41,16 @@ COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 COPY --from=go /usr/local/go /usr/local/go
-# node: the gate's JavaScript contract tests and the runner's JavaScript actions.
+# node: the gate's JavaScript contract tests and the runner's JavaScript actions; npm: npm audit.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 # The tests only render compose files (docker compose config); the job has no Docker daemon.
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY requirements-dev.txt requirements-test.lock /tmp/requirements/
 # Test fixtures start their helper programs with #!/usr/bin/python3.
 RUN pip install --no-cache-dir -r /tmp/requirements/requirements-dev.txt && rm -r /tmp/requirements \
- && ln -s /usr/local/bin/python3 /usr/bin/python3
+ && ln -s /usr/local/bin/python3 /usr/bin/python3 && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 # The job runs as root (the runner copies the checkout in as root); the gate runs as the unprivileged
 # user lumen, which owns CARGO_HOME for the registry downloads.
 RUN useradd -m -u 1000 lumen && chown -R lumen: /usr/local/cargo

@@ -1,7 +1,7 @@
 name: lumen-server-dev
 services:
   db:
-    image: postgres:18.3-bookworm
+    image: postgres:18.7-bookworm
     environment:
       POSTGRES_USER: lumen
       POSTGRES_DB: lumen

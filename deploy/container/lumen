@@ -86,7 +86,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 prepare_images() {
   build_tag=building-$$
-  temporary_images="lumen-install-check:$build_tag lumen-server-api:$build_tag lumen-server-web:$build_tag lumen-code-runtime:$build_tag"
+  temporary_images="lumen-install-check:$build_tag lumen-server-api:$build_tag lumen-server-web:$build_tag lumen-code-runtime:$build_tag lumen-rest-server:$build_tag"
   printf '%s\n' '1/4 · Docker, Prozessor und Kernel prüfen …'
   engine build --target preflight -f "$source_root/deploy/Dockerfile" -t "lumen-install-check:$build_tag" "$source_root" || fail 'Die Vorbereitung des Systemchecks ist fehlgeschlagen.'
   engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges "lumen-install-check:$build_tag" preflight || fail 'Die Systemvoraussetzungen sind nicht erfüllt.'
@@ -96,20 +96,19 @@ prepare_images() {
   engine build -f "$source_root/deploy/Dockerfile" -t "lumen-server-api:$build_tag" "$source_root" || fail 'API-Image konnte nicht gebaut werden.'
   engine build -f "$source_root/deploy/Dockerfile.web" -t "lumen-server-web:$build_tag" "$source_root" || fail 'Web-Image konnte nicht gebaut werden.'
   engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail 'Code-Image konnte nicht gebaut werden.'
-  db=postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
-  rest=restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
+  engine build -t "lumen-rest-server:$build_tag" "$source_root/deploy/rest-server" || fail 'Backup-Image konnte nicht gebaut werden.'
+  db=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
   engine image inspect "$db" >/dev/null 2>&1 || engine pull "$db"
-  engine image inspect "$rest" >/dev/null 2>&1 || engine pull "$rest"
   temporary=$(mktemp)
   {
-   for role in API WEB CODE_RUNTIME; do
-    case "$role" in API) repository=lumen-server-api;; WEB) repository=lumen-server-web;; CODE_RUNTIME) repository=lumen-code-runtime;; esac
+   for role in API WEB CODE_RUNTIME REST; do
+    case "$role" in API) repository=lumen-server-api;; WEB) repository=lumen-server-web;; CODE_RUNTIME) repository=lumen-code-runtime;; REST) repository=lumen-rest-server;; esac
     identity=$(engine image inspect --format '{{.Id}}' "$repository:$build_tag")
     image="$repository:build-${identity#sha256:}"
     engine tag "$identity" "$image"
     printf 'LUMEN_%s_IMAGE=%s\n' "$role" "$image"
    done
-   printf 'LUMEN_DB_IMAGE=%s\nLUMEN_REST_IMAGE=%s\n' "$db" "$rest"
+   printf 'LUMEN_DB_IMAGE=%s\n' "$db"
   } > "$temporary"
   image_env=$temporary
   for image in $temporary_images; do engine image rm "$image" >/dev/null 2>&1 || true; done
@@ -117,7 +116,7 @@ prepare_images() {
 }
 read_images() {
 [ -f "$image_env" ] && [ ! -L "$image_env" ] || fail 'Installationsimages fehlen. Im Quellrepository ./lumen install --build verwenden.'
-if grep -Eqv '^LUMEN_(API|WEB|CODE_RUNTIME|DB|REST)_IMAGE=(lumen-(server-api|server-web|code-runtime):build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' "$image_env"; then
+if grep -Eqv '^LUMEN_(API|WEB|CODE_RUNTIME|DB|REST)_IMAGE=(lumen-(server-api|server-web|code-runtime|rest-server):build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' "$image_env"; then
  fail 'Ungültige Image-Konfiguration; Datei wurde nicht ausgeführt.'
 fi
 for role in API WEB CODE_RUNTIME DB REST; do

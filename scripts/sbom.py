@@ -18,7 +18,7 @@ def main():
     packages = bom["components"]
     dependencies = bom.setdefault("dependencies", [])
     backend = []
-    for filename in ("compose.yaml", "deploy/container/compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web", "deploy/Dockerfile.code-runtime", "deploy/Dockerfile.updater"):
+    for filename in ("compose.yaml", "deploy/container/compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web", "deploy/Dockerfile.code-runtime", "deploy/Dockerfile.updater", "deploy/rest-server/Dockerfile"):
         for image in re.findall(r"[\w./:-]+@sha256:[a-f0-9]{64}", (ROOT / filename).read_text()):
             ref = "container:" + image
             if any(p["bom-ref"] == ref for p in packages):

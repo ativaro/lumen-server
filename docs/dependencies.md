@@ -109,4 +109,6 @@ Punkte werden nicht als erledigt oder pauschal lizenzkonform markiert.
 Quellen: [OpenCode-Buildskript](https://github.com/anomalyco/opencode/blob/aec0b9a6d8898f68f923aaf08b7306d931fd9d76/packages/opencode/script/build.ts),
 [Go-Lizenz](https://github.com/golang/go/blob/go1.26.0/LICENSE),
 [Gosu 1.19](https://github.com/tianon/gosu/blob/1.19/LICENSE),
-[Rest-Server 0.14.0](https://github.com/restic/rest-server/blob/v0.14.0/LICENSE).
+[Rest-Server 0.14.0](https://github.com/restic/rest-server/blob/v0.14.0/LICENSE)
+(eigener Build aus `deploy/rest-server/Dockerfile`: Upstream-Commit ad130de0, einzige
+Quelländerung golang.org/x/crypto v0.55.0 statt v0.38.0; das Hauptmodul meldet `(devel)`).

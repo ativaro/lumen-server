@@ -3,18 +3,18 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/document-core",
-    "revision": "45e03ef54d70abb472e81974b3c9a621dcf3747c"
+    "revision": "0b66340a0d2c73c313779c5fef2bb9b4336c0496"
   },
   "files": {
-    "Cargo.lock": "3bc7e82aff55dc8bfa570fc36f929296cdbc5392c5c46d8b4ff68cb803ff4e13",
-    "Cargo.toml": "1a651c19ff09d554a59e0eabe02b37017aba390f2a3aae4a445569d01fb21d0c",
+    "Cargo.lock": "fb1659b8d13c8009b34c1b5c056ccbdcdc172785befeb55781be8b4def87bd4f",
+    "Cargo.toml": "de0d1fc17458a654a5dca946cd6333d24f244178f73e55c4163b6b3a30068f84",
     "README.md": "362b7dfc2ab9cfe1956713881719e4a62ad161e7f4906131e2d13560294e140b",
     "src/blocks.rs": "285d5cbaa477e33ddfd596636a07e0903dafd0b681d0d3c3548051bca0075177",
     "src/calculator.rs": "314fada77ce3face0f1e2dc2b7459c9721d7927a3356ea7198f23a72d4beb52c",
     "src/json.rs": "cfd2127c0540f4d67d4d2b170bfcb4cb34b0ee154b9a1daa2e8e3d5898e278a4",
     "src/lib.rs": "26cd9d25b7726e2b4332a4f514bfb837bbdb4971349d3ce8c4b776c0e274d1ff",
     "src/main.rs": "f971ba9d80fe9a96a299b5d049aa1b0009f2939ce1801ab6b9045209af2bf5bc",
-    "src/office.rs": "582589b20242bb10e64b207e384edf12dbd51daa9e620d8438a73eabfe829d0f",
+    "src/office.rs": "61ad3a3f24274693a88dda9c96a32ff8b0031b819640ba39b040fdba5cedbc63",
     "src/pdf.rs": "004b90d112f55176331f1013abaccbde1b881141bb0733c4ca7373f803a8bcdb",
     "src/render.rs": "8c6682b453acfa193067398030e82ef1690fbbd7c758c0cc6387e5b58d8f891c",
     "src/search.rs": "696691c3f10f567c79eb9ffe6bc529d1202120c48148df89ec577216a348ae2d",

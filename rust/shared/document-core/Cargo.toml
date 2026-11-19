@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 roxmltree = "0.20"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.2.3", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "glyph-names"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
