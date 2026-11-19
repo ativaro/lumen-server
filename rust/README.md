@@ -37,7 +37,7 @@ The Docker build pins Rust 1.99.1 and Debian by image digest. It starts from a
 clean base and does not inherit the Python API image. Rust dependency notice
 texts and their lock hash are in `../licenses/rust/manifest.json`; the build adds
 standard-library notices from the pinned compiler. The R04 library now uses SQLx
-0.9.0 (PostgreSQL/Tokio/rustls only), SHA-256, constant-time CSRF comparison and
+0.9.1 (PostgreSQL/Tokio/rustls only), SHA-256, constant-time CSRF comparison and
 UUIDs. Optional MySQL/SQLite/macros appear in Cargo's lock/metadata inventory but
 are not compiled. Object Store and Reqwest now implement S3 reads, using the same
 ring provider as SQLx. No AWS-LC/OpenSSL implementation is added alongside it.

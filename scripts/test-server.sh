@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The Lumen Server test gate: Rust formatting, Clippy and tests, then the host pytest suite in parallel chunks.
 #
-#   scripts/test-server.sh                 every stage: fmt clippy build cargo pytest
-#   scripts/test-server.sh STAGE...        only these stages (pytest implies build)
+#   scripts/test-server.sh                 the stages fmt clippy build cargo pytest
+#   scripts/test-server.sh STAGE...        only these stages (pytest implies build); audit, the dependency audit,
+#                                          only when named: it needs cargo-audit, npm and the network (CI image)
 #   scripts/test-server.sh pytest -- ARGS  pytest ARGS (files, -k ...) in one process instead of the full suite
 #
 # Optional environment:
@@ -28,7 +29,7 @@ set -uo pipefail
 
 POSTGRES_IMAGE=postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
 CADDY_IMAGE=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-STAGES=(fmt clippy build cargo pytest)
+STAGES=(audit fmt clippy build cargo pytest)
 
 random_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
@@ -92,6 +93,20 @@ cleanup() {
 crates() {
   echo rust/Cargo.toml rust/shared/document-core/Cargo.toml rust/code-agent/Cargo.toml updater/Cargo.toml
   [ -z "${LUMEN_DLIB_SOURCE:-}" ] || echo rust/photo-ai/Cargo.toml
+}
+
+# RustSec advisories of every lock file (vulnerabilities fail; unmaintained or yanked crates are only warnings)
+# and npm advisories of high or critical severity in production dependencies. Both databases are fetched now.
+run_audit() {
+  local lock code=0
+  for lock in $(git ls-files '*Cargo.lock'); do
+    cargo audit --file "$lock" || code=1
+  done
+  for lock in $(git ls-files '*package-lock.json'); do
+    echo "npm audit ${lock%/*}"
+    (cd "${lock%/*}" && npm audit --omit=dev --audit-level=high) || code=1
+  done
+  return $code
 }
 
 run_fmt() {
@@ -230,12 +245,12 @@ main() {
   while [ $# -gt 0 ]; do
     case $1 in
       --) shift; pytest_args=("$@"); break ;;
-      fmt|clippy|build|cargo|pytest) stages+=("$1") ;;
+      audit|fmt|clippy|build|cargo|pytest) stages+=("$1") ;;
       *) echo "unknown stage: $1 (${STAGES[*]})" >&2; exit 2 ;;
     esac
     shift
   done
-  [ ${#stages[@]} -gt 0 ] || stages=("${STAGES[@]}")
+  [ ${#stages[@]} -gt 0 ] || stages=("${STAGES[@]:1}")
   [[ " ${stages[*]} " != *" pytest "* ]] || stages+=(build)
 
   export RUN TEST_ROOT OBJECTS_ROOT VOLUME_ROOT LOGS ADMIN_URL=

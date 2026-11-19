@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "3dd59c9e5d38e984c17895b25683ac59371d5415faf474672adc03b467367945",
+  "cargo_lock_sha256": "9e46b3cca28d922de53133b87603629d6c10eca4db5e25f50282c814dfff4a63",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -3577,8 +3577,21 @@
       ]
     },
     {
+      "name": "libredox",
+      "version": "0.1.25",
+      "license": "MIT",
+      "repository": "https://gitlab.redox-os.org/redox-os/libredox.git",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "8d073a6a80d1ef2d2fc2bc6c809aa221161bf1906c76d4aeef55fd2b999d9413.txt",
+          "sha256": "8d073a6a80d1ef2d2fc2bc6c809aa221161bf1906c76d4aeef55fd2b999d9413"
+        }
+      ]
+    },
+    {
       "name": "libsqlite3-sys",
-      "version": "0.37.0",
+      "version": "0.39.1",
       "license": "MIT",
       "repository": "https://github.com/rusqlite/rusqlite",
       "notices": [
@@ -3586,11 +3599,6 @@
           "upstream_path": "LICENSE",
           "file": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f.txt",
           "sha256": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
-        },
-        {
-          "upstream_path": "sqlcipher/LICENSE",
-          "file": "ea4fcb309f14a22065e1ea45362d494d320012249ed865fe9c7c0946db754131.txt",
-          "sha256": "ea4fcb309f14a22065e1ea45362d494d320012249ed865fe9c7c0946db754131"
         },
         {
           "upstream_path": "sqlite3/sqlite3.h (public-domain notice)",
@@ -4244,6 +4252,32 @@
           "upstream_path": "LICENSE-MIT",
           "file": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb.txt",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
+      "name": "objc2-core-foundation",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "notices": [
+        {
+          "upstream_url": "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+          "file": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54.txt",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        }
+      ]
+    },
+    {
+      "name": "objc2-system-configuration",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "notices": [
+        {
+          "upstream_url": "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+          "file": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54.txt",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
         }
       ]
     },
@@ -5994,7 +6028,7 @@
     },
     {
       "name": "sqlx",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
@@ -6012,109 +6046,109 @@
     },
     {
       "name": "sqlx-core",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
-          "file": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399.txt",
-          "sha256": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399"
+          "file": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99.txt",
+          "sha256": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99"
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a.txt",
-          "sha256": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a"
+          "file": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d.txt",
+          "sha256": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d"
         }
       ]
     },
     {
       "name": "sqlx-macros",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
-          "file": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399.txt",
-          "sha256": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399"
+          "file": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99.txt",
+          "sha256": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99"
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a.txt",
-          "sha256": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a"
+          "file": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d.txt",
+          "sha256": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d"
         }
       ]
     },
     {
       "name": "sqlx-macros-core",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
-          "file": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399.txt",
-          "sha256": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399"
+          "file": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99.txt",
+          "sha256": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99"
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a.txt",
-          "sha256": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a"
+          "file": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d.txt",
+          "sha256": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d"
         }
       ]
     },
     {
       "name": "sqlx-mysql",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
-          "file": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399.txt",
-          "sha256": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399"
+          "file": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99.txt",
+          "sha256": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99"
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a.txt",
-          "sha256": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a"
+          "file": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d.txt",
+          "sha256": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d"
         }
       ]
     },
     {
       "name": "sqlx-postgres",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
-          "file": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399.txt",
-          "sha256": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399"
+          "file": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99.txt",
+          "sha256": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99"
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a.txt",
-          "sha256": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a"
+          "file": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d.txt",
+          "sha256": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d"
         }
       ]
     },
     {
       "name": "sqlx-sqlite",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/launchbadge/sqlx",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
-          "file": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399.txt",
-          "sha256": "154397a08d0cb342110281129971868cd562542d0780b0d10722788cd11a1399"
+          "file": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99.txt",
+          "sha256": "c8f5453612253e8ea8bad241617fe74c4a6d5d592ba64ff881668c211b50ac99"
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a.txt",
-          "sha256": "72af89a828df52a9dcc42512ed64663b3b8d7961dd7a5586d44478eede82bc7a"
+          "file": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d.txt",
+          "sha256": "5abbdd842310c8f1650fcde3a5a51a3e09412b9e5a6eea87519e0db9e32b339d"
         }
       ]
     },

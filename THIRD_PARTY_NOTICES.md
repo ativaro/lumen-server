@@ -470,7 +470,7 @@ binary bytes; pinned inputs and a measured artifact digest are recorded.
 ## Rust backend
 
 The separately built Rust foundation uses Axum 0.8.9 (MIT), Tokio 1.54.1 (MIT),
-SQLx 0.9.0, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
+SQLx 0.9.1, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
 (BSD-3-Clause). Serde 1.0.229 and Serde JSON 1.0.154 (MIT OR Apache-2.0)
 serialize API responses. UUID v5 uses sha1_smol 1.0.1 (MIT OR Apache-2.0)
 to preserve existing result identifiers; content integrity uses SHA-256.
@@ -491,7 +491,7 @@ standard-library notices are copied from the pinned Rust 1.99.1 build image.
 The Lumen EULA does not replace any of these third-party licenses.
 
 Notes cache revocation enables SQLx's minimal `sqlite-bundled` feature, using
-the already pinned libsqlite3-sys 0.37.0 and SQLite 3.51.3. SQLite's source is in
+libsqlite3-sys 0.39.1 and SQLite 3.54.1. SQLite's source is in
 the public domain (the original notice is in the bundled sqlite3.h/sqlite3.c);
 the Rust binding retains its MIT license. Dynamic extension-loading features
 are not enabled. Existing cache databases and their journaling remain in place.
