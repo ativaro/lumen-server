@@ -527,6 +527,22 @@ pub fn router(database: Database) -> Router {
             get(crate::routines::findings).head(not_allowed),
         )
         .route(
+            "/api/routines/{id}/event-key",
+            axum::routing::post(crate::routine_events::renew).delete(crate::routine_events::revoke),
+        )
+        .route(
+            "/api/routines/{id}/events",
+            get(crate::routine_events::history).head(not_allowed),
+        )
+        .route(
+            "/api/routines/{id}/event-test",
+            axum::routing::post(crate::routine_events::test),
+        )
+        .route(
+            "/api/routine-events/{id}",
+            axum::routing::post(crate::routine_events::receive),
+        )
+        .route(
             "/api/services/origins",
             get(crate::service_origins::list)
                 .post(crate::service_origins::change)

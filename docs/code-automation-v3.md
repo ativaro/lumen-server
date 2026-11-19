@@ -58,6 +58,13 @@ automatische Erweiterung auf andere Dateien. Wiederholte Uhrzeiten eines
 Intervalls unterscheiden ihre UTC-Instants; Kalenderstarts behalten die vorhandene
 einmalige Wall-Time-Semantik und ihre ausdrücklich gewählte IANA-Zeitzone.
 
+Weitere Ereignisstarts der Bausteine (Ordner, Notes, Nachricht, Termin und der
+authentifizierte Dienst-Eingang) beschreibt [mobile-code-events.md](mobile-code-events.md).
+Ein Start durch ein **externes Ereignis**, nach dem Lumen über eine Remote-MCP-Verbindung
+handeln soll, gehört nicht zu den Bausteinen, sondern zu den KI-Routinen: Nur sie erhalten
+Hintergrundfreigaben. Vertrag: [remote-mcp.md](remote-mcp.md), Abschnitt „Externes
+Ereignis als Start einer KI-Routine“.
+
 Aktivieren verlangt einen erfolgreichen Test genau des gespeicherten Plans und
 der Entryrevision sowie aktuelle Quellen-/Aktionsrechte und geschlossene offene
 Läufe. Speichern pausiert Starts und laufende Schritte, invalidiert den Test und

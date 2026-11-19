@@ -710,6 +710,23 @@ impl Database {
         Ok((self.mcp_actor(owner).await?, hash))
     }
 
+    /// The key of a routine's event input starts that routine as its owner; it never gains a session.
+    pub(crate) async fn routine_event(
+        &self,
+        routine: Uuid,
+        token: &str,
+    ) -> Result<RequestTransaction, Error> {
+        let mut tx = self.transaction().await?;
+        let row = sqlx::query("SELECT r.user_id,i.token_hash FROM routine_event_inputs i JOIN routines r ON r.id=i.routine_id JOIN users u ON u.id=r.user_id WHERE i.routine_id=$1 AND u.active")
+            .bind(routine).fetch_optional(&mut *tx).await?.ok_or(Error::InvalidDeviceToken)?;
+        let hash: String = row.try_get("token_hash")?;
+        if !bool::from(hash.as_bytes().ct_eq(digest(token).as_bytes())) {
+            return Err(Error::InvalidDeviceToken);
+        }
+        tx.commit().await?;
+        self.mcp_actor(row.try_get("user_id")?).await
+    }
+
     /// Only the native MCP gate calls this after validating its short-lived signed observation ticket.
     pub(crate) async fn mcp_actor(&self, actor: Uuid) -> Result<RequestTransaction, Error> {
         let mut tx = self.transaction().await?;
@@ -897,7 +914,7 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     }
 }
 
-fn digest(token: &str) -> String {
+pub(crate) fn digest(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
