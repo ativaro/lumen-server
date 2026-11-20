@@ -802,13 +802,27 @@ pub(crate) async fn control_tool(
         crate::code_source::fields(
             &value,
             if call.name == "lumen_routine_prepare" {
-                &["name", "prompt", "cron", "timezone", "source_ids"]
+                &[
+                    "name",
+                    "prompt",
+                    "trigger",
+                    "cron",
+                    "timezone",
+                    "source_ids",
+                ]
             } else {
                 &["name", "prompt", "cron", "timezone"]
             },
         )?;
+        // A prepared routine may also wait for a change or for an event from outside; the preview is about a schedule.
+        let start = match value.get("trigger").map(|v| v.as_str()) {
+            None => "schedule",
+            Some(Some(v @ ("schedule" | "external" | "document.changed" | "file.created"))) => v,
+            Some(_) => return Err(invalid()),
+        }
+        .to_owned();
         value["kind"] = json!("assistant");
-        value["trigger"] = json!("schedule");
+        value["trigger"] = json!(start);
     }
     let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
         .await

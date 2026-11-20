@@ -31,6 +31,26 @@ def test_native_routine_tools_keep_preparation_paused_and_idempotent():
         assert db.execute("SELECT count(*) AS n FROM routines").fetchone()["n"] == 1
 
 
+def test_native_routine_prepare_can_wait_for_an_outside_event_or_a_change():
+    owner, user = account()
+    task = running(owner, user)
+    for start in ("external", "document.changed", "file.created"):
+        saved = invoke(task, "lumen_routine_prepare", {"name": "Waits for " + start, "prompt": "Say so.", "trigger": start})
+        assert saved["trigger"] == start and saved["kind"] == "assistant" and not saved["enabled"]
+    # An event routine prepared in a conversation has no key yet: the owner creates it on the routine's page.
+    listed = {row["trigger"]: row for row in owner.get("/api/routines").json()}
+    assert listed["external"]["event_key"] is False and not listed["external"]["enabled"]
+    for wrong in ("interval", "anything", 3):
+        with pytest.raises(HTTPException) as refused:
+            invoke(task, "lumen_routine_prepare", {"name": "Refused", "trigger": wrong})
+        assert refused.value.status_code in (400, 422)
+    with pytest.raises(HTTPException) as preview:
+        invoke(task, "lumen_routine_preview", {"name": "Preview", "trigger": "external"})
+    assert preview.value.status_code in (400, 422)
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM routines").fetchone()["n"] == 3
+
+
 def test_native_routine_mcp_uses_the_same_revision_controls():
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks"]}).json()
