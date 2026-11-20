@@ -288,7 +288,7 @@ fn yaml_tags(meta: &Metadata) -> DraftResult<Vec<String>> {
     Ok(values)
 }
 
-fn mask(text: &str) -> String {
+pub(crate) fn mask(text: &str) -> String {
     let mut chars = text.as_bytes().to_vec();
     if let Some(front) = front(text) {
         chars[..front.end].fill(b' ');

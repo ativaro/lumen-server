@@ -154,6 +154,7 @@ pub(crate) async fn list(
                     let values=crate::note_tags::tags(row["body"].as_str().unwrap_or(""));
                     if tagged && !crate::note_tags::matches_tags(&values,&selected) {continue;}
                     row["tags"]=json!(values);
+                    row["checklist"]=crate::note_checklist::summary(row["body"].as_str().unwrap_or(""));
                 }
                 if tagged && skipped<offset {skipped+=1; continue;}
                 result.push(row);
@@ -225,6 +226,8 @@ pub(crate) async fn read(
         } else {
             if row["kind"] == "note" {
                 row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
+                row["checklist"] =
+                    crate::note_checklist::summary(row["body"].as_str().unwrap_or(""));
             }
             Json(row).into_response()
         }

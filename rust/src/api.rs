@@ -1947,6 +1947,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::note_capture::daily),
         )
         .route(
+            "/api/notes/{identity}/checklist",
+            axum::routing::post(crate::document_write::check),
+        )
+        .route(
             "/api/note-drafts/tags",
             axum::routing::post(crate::note_tags::draft),
         )

@@ -246,6 +246,7 @@ pub(crate) async fn daily(
         let _slot = slot;
         row["can_write"] = json!(true);
         row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
+        row["checklist"] = crate::note_checklist::summary(row["body"].as_str().unwrap_or(""));
         crate::file_read::public(row)
     })
     .await

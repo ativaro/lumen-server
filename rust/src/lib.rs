@@ -178,6 +178,7 @@ mod mobile_events;
 mod native_context;
 mod note_assets;
 mod note_capture;
+mod note_checklist;
 mod note_collections;
 pub mod note_create;
 mod note_tags;

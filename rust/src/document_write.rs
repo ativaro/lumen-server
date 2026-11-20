@@ -282,6 +282,7 @@ async fn response(
         let mut row = crate::file_read::public(row);
         if row["kind"] == "note" {
             row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
+            row["checklist"] = crate::note_checklist::summary(row["body"].as_str().unwrap_or(""));
         }
         row
     })
@@ -393,9 +394,24 @@ pub(crate) async fn edit(
         tx.commit().await?;
         return response(&db, &headers, &Method::PATCH, area, row, slot).await;
     }
-    lock(&mut tx, &owner).await?;
-    let (current_owner, old) = row(&mut tx, id, true).await?;
-    if current_owner != owner {
+    let changed_override = value.get("ai_allowed").is_some() || value.get("ai_override").is_some();
+    let row = edit_in(&mut tx, id, &owner, &body, changed_override).await?;
+    finish(&mut tx, &body, Some(id), &row).await?;
+    tx.commit().await?;
+    response(&db, &headers, &Method::PATCH, area, row, slot).await
+}
+
+/// Writes `body` to document `id` at its expected revision inside the caller's transaction.
+async fn edit_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    owner: &Owner,
+    body: &Write,
+    changed_override: bool,
+) -> Result<Value, ApiError> {
+    lock(tx, owner).await?;
+    let (current_owner, old) = row(tx, id, true).await?;
+    if current_owner != *owner {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Inzwischen geändert. Bitte den aktuellen Stand laden.",
@@ -403,8 +419,8 @@ pub(crate) async fn edit(
     }
     let path = if old["kind"] == "note" {
         path(
-            &mut tx,
-            &owner,
+            tx,
+            owner,
             id,
             body.payload["collection"].as_str(),
             old["note_path"].as_str(),
@@ -439,13 +455,50 @@ pub(crate) async fn edit(
         meta["automatic"] = json!(false);
         meta["verification"] = json!("");
     }
-    let changed_override = value.get("ai_allowed").is_some() || value.get("ai_override").is_some();
     let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,confirmed=$3,note_path=$4,ai_override=CASE WHEN $5 THEN $6 ELSE ai_override END,memory_meta=CASE WHEN kind='memory' THEN memory_meta||$7 ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=$8 AND revision=$9 AND NOT deleted AND data_owner=$10::text::lumen_data_owner RETURNING to_jsonb(documents)||jsonb_build_object('can_write',true)")
         .bind(body.payload["title"].as_str()).bind(body.payload["body"].as_str()).bind(body.payload["confirmed"].as_bool()).bind(path).bind(changed_override).bind(override_value).bind(SqlJson(meta)).bind(id).bind(body.payload["revision"].as_i64()).bind(owner.sql()).fetch_optional(tx.connection()).await.map_err(policy)?.ok_or(ApiError(StatusCode::CONFLICT,"Inzwischen geändert. Bitte den aktuellen Stand laden."))?;
-    crate::notes::document_event(&mut tx, &owner, "document.changed", &row.0).await?;
-    finish(&mut tx, &body, Some(id), &row.0).await?;
+    crate::notes::document_event(tx, owner, "document.changed", &row.0).await?;
+    Ok(row.0)
+}
+
+/// Ticks or unticks one checklist item of a note at its expected revision.
+pub(crate) async fn check(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, slot) = crate::notes::document_input(&db, request).await?;
+    let (Some(revision), Some(line), Some(done)) = (
+        value["revision"].as_i64(),
+        value["line"].as_u64(),
+        value["done"].as_bool(),
+    ) else {
+        return Err(invalid());
+    };
+    let (id, area) = crate::documents::context(&db, &headers, &Method::POST, &identity).await?;
+    if area != "notes" {
+        return Err(invalid());
+    }
+    let mut tx = db.begin(&headers, &Method::POST, Scope::Area(area)).await?;
+    let (owner, old) = row(&mut tx, id, true).await?;
+    let changed = || {
+        ApiError(
+            StatusCode::CONFLICT,
+            "Inzwischen geändert. Bitte den aktuellen Stand laden.",
+        )
+    };
+    if old["revision"].as_i64() != Some(revision) {
+        return Err(changed());
+    }
+    let body = crate::note_checklist::set(old["body"].as_str().unwrap_or(""), line as usize, done)
+        .ok_or_else(changed)?;
+    let write = Write::parse(
+        json!({"title":old["title"],"body":body,"confirmed":old["confirmed"],"revision":revision}),
+        false,
+    )?;
+    let row = edit_in(&mut tx, id, &owner, &write, false).await?;
     tx.commit().await?;
-    response(&db, &headers, &Method::PATCH, area, row.0, slot).await
+    response(&db, &headers, &Method::POST, area, row, slot).await
 }
 pub(crate) async fn delete(
     State(db): State<Database>,
