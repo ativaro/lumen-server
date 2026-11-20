@@ -67,7 +67,9 @@ function preview(node: SyntaxNode): string {
   return node.children?.map(preview).join(node.type === "root" || node.type === "list" ? "\n" : "") ?? node.value ?? "";
 }
 export function noteSummary(source: string) {
-  return preview(parser.parse(splitNote(source).body.slice(0, 2000)) as SyntaxNode).replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_all, target, alias) => alias || target).replace(/\s+/g, " ").trim();
+  return preview(parser.parse(splitNote(source).body.slice(0, 2000)) as SyntaxNode).replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_all, target, alias) => alias || target)
+    // A box without text is no task item for the parser; the list shows progress instead of its marker.
+    .replace(/(^|\s)\[[ xX]\](?=\s|$)/g, "$1").replace(/\s+/g, " ").trim();
 }
 export class NoteRichDocument {
   header = "";

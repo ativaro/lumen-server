@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import type { Doc } from "./knowledge";
+import { Menu, menuBelow, type MenuTarget } from "./menu";
 
 type Template = {key: string; title: string; id: string | null; revision: number | null};
-export function NoteCapture({disabled, collection, created}: {disabled: boolean; collection: string; created: (doc: Doc) => void}) {
+export function NoteCapture({disabled, collection, created, failed}: {disabled: boolean; collection: string; created: (doc: Doc) => void; failed: (message: string) => void}) {
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [rows, setRows] = useState<Template[]>([]), [choice, setChoice] = useState("project"), [title, setTitle] = useState(""), [query, setQuery] = useState("");
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const templateTime = useRef(new Date());
   const attempt = useRef<{signature: string; id: string} | null>(null);
@@ -24,18 +27,20 @@ export function NoteCapture({disabled, collection, created}: {disabled: boolean;
     if (disabled || busy) return;
     setBusy(true); setError("");
     try { const doc = await fn(); created(doc); setOpen(false); }
-    catch (e) { setError((e as Error).message); }
+    catch (e) { if (open) setError((e as Error).message); else failed((e as Error).message); }
     finally { setBusy(false); }
   }
   return <>
-    <div className="inline-actions" data-lumen-notes-busy={busy || open}>
-      <button disabled={disabled || busy} onClick={() => run(() => {
+    <button className="primary" data-lumen-notes-busy={busy || open} disabled={disabled || busy} aria-haspopup="menu" aria-expanded={!!menu}
+      aria-label={tr("Weitere Arten: Tagesnotiz, Aus Vorlage")} title={tr("Weitere Arten: Tagesnotiz, Aus Vorlage")}
+      onClick={e => setMenu(menuBelow("new", e.currentTarget))}><ChevronDown size={14}/></button>
+    {menu && <Menu target={menu} label={tr("Weitere Arten: Tagesnotiz, Aus Vorlage")} close={() => setMenu(null)}>
+      <button role="menuitem" onClick={() => void run(() => {
         const now = new Date(), day = [now.getFullYear(), String(now.getMonth()+1).padStart(2,"0"), String(now.getDate()).padStart(2,"0")].join("-");
         return api<Doc>("/notes/daily", {day});
       })}>{tr("Tagesnotiz")}</button>
-      <button disabled={disabled || busy} onClick={() => { setError(""); templateTime.current = new Date(); attempt.current = null; setOpen(true); }}>{tr("Aus Vorlage")}</button>
-    </div>
-    {error && !open && <p role="alert">{error}</p>}
+      <button role="menuitem" onClick={() => { setError(""); templateTime.current = new Date(); attempt.current = null; setOpen(true); }}>{tr("Aus Vorlage …")}</button>
+    </Menu>}
     <dialog ref={dialog} onCancel={e => { if (busy) e.preventDefault(); else setOpen(false); }} aria-labelledby="note-template-title">
       <form onSubmit={e => { e.preventDefault(); void run(async () => {
         const selected = rows.find(row => row.key === choice);

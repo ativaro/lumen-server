@@ -2,12 +2,13 @@ import {liveRefresh} from "./live-refresh";
 import { NoteCapture } from "./note-capture";
 import { NoteConnections } from "./note-connections";
 import { NoteColumns } from "./note-columns";
+import { NoteDiscuss } from "./note-discuss";
 import { NoteEditor } from "./note-editor";
 import { noteSummary } from "./note-rich-document";
 import { NoteTagsEditor } from "./note-tags-editor";
 import { tr, locale } from "./i18n";
 import "./knowledge.css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Plus,
   BookOpen,
@@ -18,6 +19,13 @@ import {
   LockKeyhole,
   Unlock,
   Ellipsis,
+  Search,
+  ShieldCheck,
+  Check,
+  ListTodo,
+  MessageCircle,
+  Download,
+  Pencil,
 } from "lucide-react";
 import { api } from "./api";
 import { Empty, PageTitle } from "./ui";
@@ -25,14 +33,18 @@ import { MemorySearchStatus } from "./memory-search";
 import { KnowledgePermissions } from "./knowledge-permissions";
 import { MemoryPreferences } from "./memory-preferences";
 import { MemoryReview } from "./memory-review";
+import { Menu, menuBelow, type MenuTarget } from "./menu";
 const memoryCategories: Record<string, string> = {profile: "Über dich", correction: "Korrekturen", solution: "Lösungswege", preference: "Vorlieben", fact: "Fakten", decision: "Entscheidungen"};
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
+type Point = { line: number; text: string };
+type Collection = { name: string; count: number; can_write?: boolean };
 export type Doc = {
   id: string;
   can_write: boolean;
   title: string;
   body: string;
   tags?: string[];
+  checklist?: { done: number; total: number; open: Point[] };
   revision: number;
   confirmed: boolean;
   source_task?: string | null;
@@ -43,6 +55,11 @@ export type Doc = {
   ai_override: boolean | null;
   updated: string;
 };
+function day(value: string) {
+  const date = new Date(value);
+  return date.toDateString() === new Date().toDateString() ? tr("Heute")
+    : date.toLocaleDateString(locale(), { day: "2-digit", month: "2-digit" });
+}
 export function Documents({
   action,
   onDirty,
@@ -63,25 +80,32 @@ export function Documents({
     [dirty, setDirty] = useState(false),
     [q, setQ] = useState(""),
     [collection, setCollection] = useState<string | null>(null),
-    [collections, setCollections] = useState<{ name: string; count: number; can_write?: boolean }[]>(
-      [],
-    ),
-    [creatingCollection, setCreatingCollection] = useState(false),
-    [newCollection, setNewCollection] = useState(""),
+    [collections, setCollections] = useState<Collection[]>([]),
+    [newCollection, setNewCollection] = useState<string | null>(null),
     [refresh, setRefresh] = useState(0),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(false),
-    [more, setMore] = useState(false);
+    [more, setMore] = useState(false),
+    [view, setView] = useState<"notes" | "points">("notes"),
+    // Items ticked in the open-items view stay listed until the view is left.
+    [ticked, setTicked] = useState<Record<string, { revision: number; points: Point[] }>>({}),
+    [ticking, setTicking] = useState<{ id: string; line: number; done: boolean } | null>(null),
+    [menu, setMenu] = useState<MenuTarget | null>(null),
+    [discuss, setDiscuss] = useState(false);
   const summaries = useMemo(() => new Map(docs.map(item => [item.id, noteSummary(item.body)])), [docs]);
   const readOnly = doc?.can_write !== true;
   const canCreate = account?.can_create === true;
-  const collectionDoc = doc?.collection === collection ? doc : null;
-  const canEditCollection = collectionDoc?.can_write === true || collections.find(row => row.name === collection)?.can_write === true;
-  const collectionTarget = collectionDoc ? "?document_id=" + collectionDoc.id : "";
+  const collectionDoc = collection ? docs.find(item => item.collection === collection) ?? (doc?.collection === collection ? doc : null) : null;
+  const editable = (name: string) => collections.find(row => row.name === name)?.can_write === true
+    || docs.some(item => item.collection === name && item.can_write) || (doc?.collection === name && doc.can_write);
   const selectedNote = useRef(doc);
   selectedNote.current = doc;
   const editing = useRef(false);
   editing.current = dirty || busy;
+  // The last state the server confirmed for the open entry.
+  const saved = useRef(doc);
+  if (!dirty) saved.current = doc;
+  const list = useRef<HTMLDivElement>(null), shown = useRef(""), discussButton = useRef<HTMLButtonElement>(null);
 
   const query = new URLSearchParams({ kind, q });
   if (kind === "note" && collection !== null)
@@ -94,16 +118,13 @@ export function Documents({
   const load = async () => setRefresh((n) => n + 1);
   useEffect(() => {
     let active = true;
+    // The previous list stays in place until the new one has arrived.
     setLoading(true);
-    setDocs([]);
-    setMore(false);
     action(async () => {
       try {
         const [items, folders, profile] = await Promise.all([
           api<Doc[]>("/documents?" + query),
-          api<{ name: string; count: number; can_write?: boolean }[]>(
-            "/note-collections",
-          ),
+          api<Collection[]>("/note-collections"),
           api<{can_create: boolean}>("/me"),
         ]);
         if (active) {
@@ -112,6 +133,9 @@ export function Documents({
           setDoc((current) => current ?? items[0] ?? null);
           setCollections(folders);
           setMore(items.length === 100);
+          const selection = kind + "\n" + collection + "\n" + q;
+          if (shown.current !== selection) list.current?.scrollTo({ top: 0 });
+          shown.current = selection;
         }
       } finally {
         if (active) setLoading(false);
@@ -129,7 +153,7 @@ export function Documents({
       try {
         const [items, folders, profile] = await Promise.all([
           api<Doc[]>("/documents?" + query),
-          api<{name: string; count: number; can_write?: boolean}[]>("/note-collections"),
+          api<Collection[]>("/note-collections"),
           api<{can_create: boolean}>("/me"),
         ]);
         const selected = selectedNote.current;
@@ -163,12 +187,13 @@ export function Documents({
     setDirty(false);
     setCollection(null);
     setQ("");
-    setCreatingCollection(false);
+    setNewCollection(null);
     return () => {
       active = false;
     };
   }, [kind, initial]);
   function choose(next: Doc | null) {
+    if (next?.id === doc?.id) return;
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setDoc(next);
     setDirty(false);
@@ -188,26 +213,126 @@ export function Documents({
     window.addEventListener("beforeunload", prevent);
     return () => window.removeEventListener("beforeunload", prevent);
   }, [dirty]);
+  // Only the list follows the selection: the open entry and its draft stay as they are.
   function selectCollection(next: string | null) {
     if (next === collection && !q) return;
-    if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
-    setDoc(null);
-    setDirty(false);
     setCollection(next);
     setQ("");
+    setTicked({});
+  }
+  /** Reads the open entry again after something outside its editor changed it. */
+  async function reopen() {
+    const id = selectedNote.current?.id;
+    if (!id || editing.current) return;
+    try {
+      const next = await api<Doc>("/documents/" + id);
+      if (selectedNote.current?.id === id && !editing.current) setDoc(next);
+    } catch {
+      // The regular refresh reports an entry that is gone.
+    }
   }
   const save = () =>
     mutate(async () => {
       if (!doc) return;
-      const updated = await api("/documents/" + doc.id, {...doc, ai_allowed: undefined, memory_kind: kind === "memory" ? doc.memory_meta?.kind || "fact" : undefined}, "PATCH");
+      const updated = await api("/documents/" + doc.id, {...doc, ai_allowed: undefined, checklist: undefined, memory_kind: kind === "memory" ? doc.memory_meta?.kind || "fact" : undefined}, "PATCH");
       setDoc(updated);
       setDirty(false);
       await load();
     });
-  const savedNote = dirty && kind === "note" && doc ? docs.find(item => item.id === doc.id) : undefined;
-  const permissionPending = savedNote && doc && (savedNote.ai_override !== doc.ai_override || savedNote.collection !== doc.collection);
+  const create = () =>
+    mutate(async () => {
+      if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+      const created = await api("/documents", {
+        kind,
+        memory_kind: kind === "memory" && collection && ["fact","preference","decision","solution"].includes(collection) ? collection : undefined,
+        collection: kind === "note" ? collection || "" : undefined,
+        title: kind === "memory" ? tr("Neue Erinnerung") : tr("Neue Notiz"),
+      });
+      setDoc(created);
+      setDirty(false);
+      setQ("");
+      setView("notes");
+      await load();
+    });
+  /** The owner of a shared collection is named through one of its notes. */
+  async function collectionTarget(name: string) {
+    const known = docs.find(item => item.collection === name) ?? (doc?.collection === name ? doc : undefined);
+    const id = known?.id ?? (await api<Doc[]>("/documents?" + new URLSearchParams({ kind, q: "", collection: name })))[0]?.id;
+    return id ? "?document_id=" + id : "";
+  }
+  const renameCollection = (name: string) => {
+    const target = prompt(tr("Neuer Name oder Pfad der Sammlung"), name);
+    if (!target || target === name) return;
+    void mutate(async () => {
+      const renamed = await api("/note-collections" + await collectionTarget(name), { collection: name, target }, "PATCH");
+      if (collection === name) setCollection(renamed.name);
+      await reopen();
+      await load();
+    });
+  };
+  const removeCollection = (name: string) =>
+    mutate(async () => {
+      await api("/note-collections" + await collectionTarget(name), { collection: name }, "DELETE");
+      if (collection === name) setCollection(null);
+      await load();
+    });
+  const tick = (item: Doc, point: Point, done: boolean) => {
+    setTicking({ id: item.id, line: point.line, done });
+    void action(async () => {
+      try {
+        const updated = await api<Doc>("/notes/" + item.id + "/checklist", { revision: item.revision, line: point.line, done });
+        setDocs(rows => rows.map(row => row.id === updated.id ? updated : row));
+        if (selectedNote.current?.id === updated.id) setDoc(updated);
+        setTicked(old => {
+          const kept = (old[item.id]?.revision === item.revision ? old[item.id].points : []).filter(row => row.line !== point.line);
+          return { ...old, [item.id]: { revision: updated.revision, points: done ? [...kept, point] : kept } };
+        });
+      } catch (error) {
+        await load();
+        throw error;
+      } finally {
+        setTicking(null);
+      }
+    });
+  };
   const Columns = kind === "note" ? NoteColumns : "div";
-  const shared = doc && (kind === "note" ? doc.ai_allowed : doc.confirmed);
+  const shared = doc && doc.confirmed;
+  const named = collections.filter(row => row.name);
+  const total = collections.reduce((sum, row) => sum + row.count, 0);
+  const heading = collection === null ? tr(kind === "note" ? "Alle Notizen" : "Alle Erinnerungen")
+    : kind === "memory" ? tr(memoryCategories[collection] || "Alle Erinnerungen") : collection || tr("Ohne Sammlung");
+  const count = kind !== "note" ? undefined : collection === null ? total : collections.find(row => row.name === collection)?.count ?? 0;
+  const openPoints = docs.reduce((sum, item) => sum + (item.checklist?.open.length ?? 0), 0);
+  const groups = view === "points" ? docs.map(item => ({
+    item,
+    points: [
+      ...(item.checklist?.open ?? []).map(point => ({ ...point, done: false })),
+      ...(ticked[item.id]?.revision === item.revision ? ticked[item.id].points : []).map(point => ({ ...point, done: true })),
+    ].sort((a, b) => a.line - b.line),
+  })).filter(group => group.points.length) : [];
+  // Without an own rule the note follows its collection; a pending move makes that unknown until saved.
+  const access = !doc ? null : doc.ai_override ?? (saved.current && saved.current.ai_override == null && saved.current.collection === doc.collection ? saved.current.ai_allowed : null);
+  const accessText = tr(access === null ? "Regel der Sammlung" : access ? "Lumen darf lesen" : "Für Lumen gesperrt");
+  const collectionRow = (value: string | null, label: string, icon: ReactNode, amount?: number) => (
+    <div className={"knowledge-collection" + (collection === value ? " active" : "")} key={value ?? "\0"}>
+      <button
+        aria-current={collection === value ? "page" : undefined}
+        disabled={busy}
+        title={label}
+        onClick={() => selectCollection(value)}
+      >
+        {icon}
+        <span>{label}</span>
+        {amount !== undefined && <small>{amount}</small>}
+      </button>
+      {kind === "note" && value && editable(value) && (
+        <button className="knowledge-icon" disabled={busy} aria-haspopup="menu" aria-expanded={menu?.id === "collection:" + value}
+          aria-label={tr("Sammlung verwalten") + ": " + value} title={tr("Sammlung verwalten")}
+          onClick={e => setMenu(menuBelow("collection:" + value, e.currentTarget))}><Ellipsis size={16} /></button>
+      )}
+    </div>
+  );
+  const managed = menu?.id.startsWith("collection:") ? menu.id.slice(11) : null;
   return (
     <>
       <PageTitle
@@ -217,9 +342,6 @@ export function Documents({
       {kind === "memory" && <><MemoryPreferences /><details className="card"><summary>{tr("Suche und Leistung")}</summary><MemorySearchStatus /></details></>}
       {kind === "memory" && canCreate && <MemoryReview
         disabled={dirty || busy} changed={() => { setDoc(null); void load(); }} />}
-          {kind === "note" && collection && canEditCollection && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
-            documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty}
-            changed={() => { setDoc(null); load(); }} />}
       <Columns className="knowledge-layout" data-lumen-notes-busy={kind === "note" && busy}>
         <nav
           id={kind === "note" ? "notes-navigation-pane" : undefined}
@@ -231,151 +353,50 @@ export function Documents({
             <Folder size={16}/>{tr("Sammlungen")}
           </button>}
           <div id={kind === "note" ? "note-collections" : undefined} className="knowledge-collections">
-          <div className="knowledge-areas">
-            <span className="knowledge-caption">{kind === "memory" ? <Brain size={17} /> : <BookOpen size={17} />} {tr(kind === "memory" ? "Was Lumen über dich weiß" : "Meine Notizen")}</span>
-          </div>
-          <h2 className="knowledge-caption">
-            {kind === "note" ? tr("Sammlungen") : tr("Gedächtnis")}
-          </h2>
-          {kind === "note" && canCreate && (
-            <button
-              className="knowledge-new-collection"
-              aria-expanded={creatingCollection}
-              disabled={busy}
-              onClick={() => setCreatingCollection(!creatingCollection)}
-            >
-              <Plus size={16} />
-              {tr("Neue Sammlung")}
-            </button>
-          )}
-          {kind === "note" && creatingCollection && canCreate && (
+          {kind === "memory" && <p className="knowledge-caption"><Brain size={16} />{tr("Was Lumen über dich weiß")}</p>}
+          {newCollection === null ? (
+            <div className="knowledge-caption">
+              <h2>{kind === "note" ? tr("Sammlungen") : tr("Gedächtnis")}</h2>
+              {kind === "note" && canCreate && (
+                <button className="knowledge-icon" disabled={busy} aria-label={tr("Neue Sammlung")} title={tr("Neue Sammlung")}
+                  onClick={() => setNewCollection("")}><Plus size={16} /></button>
+              )}
+            </div>
+          ) : (
             <form
-              className="knowledge-collection-form"
+              className="knowledge-caption"
               onSubmit={(e) => {
                 e.preventDefault();
-                mutate(async () => {
-                  if (
-                    dirty &&
-                    !confirm(tr("Ungespeicherte Änderungen verwerfen?"))
-                  )
-                    return;
-                  const folder = await api(
-                    "/note-collections",
-                    { collection: newCollection.trim() },
-                  );
-                  setCollection(folder.name);
-                  setQ("");
-                  setDoc(null);
-                  setDirty(false);
-                  setCreatingCollection(false);
-                  setNewCollection("");
+                if (!newCollection.trim()) return;
+                void mutate(async () => {
+                  const folder = await api("/note-collections", { collection: newCollection.trim() });
+                  setNewCollection(null);
+                  selectCollection(folder.name);
                   await load();
                 });
               }}
             >
-              <label>
-                {tr("Name der Sammlung")}
-                <input
-                  autoFocus
-                  required
-                  maxLength={200}
-                  disabled={busy}
-                  value={newCollection}
-                  onChange={(e) => setNewCollection(e.target.value)}
-                />
-              </label>
-              <button
-                className="primary"
-                type="submit"
-                disabled={busy || !newCollection.trim()}
-              >
-                {tr("Anlegen")}
-              </button>
+              <input
+                autoFocus
+                required
+                maxLength={200}
+                disabled={busy}
+                aria-label={tr("Name der Sammlung")}
+                placeholder={tr("Name der Sammlung")}
+                title={tr("Eingabetaste legt die Sammlung an, Escape bricht ab.")}
+                value={newCollection}
+                onChange={(e) => setNewCollection(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape") setNewCollection(null); }}
+                onBlur={() => { if (!busy) setNewCollection(null); }}
+              />
             </form>
           )}
           <div className="knowledge-collection-list">
-            <button
-              className={collection === null ? "active" : ""}
-              aria-current={collection === null ? "page" : undefined}
-              disabled={busy}
-              onClick={() => selectCollection(null)}
-            >
-              <BookOpen size={16} />
-              <span>
-                {kind === "note" ? tr("Alle Notizen") : tr("Alle Erinnerungen")}
-              </span>
-            </button>
-            {kind === "memory" && Object.entries(memoryCategories).map(([key, title]) => (
-              <button key={key} className={collection === key ? "active" : ""}
-                aria-current={collection === key ? "page" : undefined} disabled={busy}
-                onClick={() => selectCollection(key)}><Brain size={16} /><span>{tr(title)}</span></button>
-            ))}
-            {kind === "note" && (
-              <>
-                <button
-                  className={collection === "" ? "active" : ""}
-                  aria-current={collection === "" ? "page" : undefined}
-                  disabled={busy}
-                  onClick={() => selectCollection("")}
-                >
-                  <Folder size={16} />
-                  <span>{tr("Ohne Sammlung")}</span>
-                </button>
-                {collections
-                  .filter((c) => c.name)
-                  .map((c) => (
-                    <button
-                      key={c.name}
-                      className={collection === c.name ? "active" : ""}
-                      aria-current={collection === c.name ? "page" : undefined}
-                      disabled={busy}
-                      onClick={() => selectCollection(c.name)}
-                      title={c.name}
-                    >
-                      <Folder size={16} />
-                      <span>{c.name}</span>
-                      <small>{c.count}</small>
-                    </button>
-                  ))}
-              </>
-            )}
+            {collectionRow(null, kind === "note" ? tr("Alle Notizen") : tr("Alle Erinnerungen"), <BookOpen size={16} />, kind === "note" ? total : undefined)}
+            {kind === "memory" && Object.entries(memoryCategories).map(([key, title]) => collectionRow(key, tr(title), <Brain size={16} />))}
+            {kind === "note" && collectionRow("", tr("Ohne Sammlung"), <Folder size={16} />, collections.find(row => !row.name)?.count ?? 0)}
+            {kind === "note" && named.map(row => collectionRow(row.name, row.name, <Folder size={16} />, row.count))}
           </div>
-          {kind === "note" && collection && canEditCollection && (
-            <button className="secondary" disabled={busy || dirty} onClick={() => {
-              const target = prompt(tr("Neuer Name oder Pfad der Sammlung"), collection);
-              if (!target || target === collection) return;
-              mutate(async () => {
-                const renamed = await api("/note-collections" + collectionTarget,
-                  { collection, target }, "PATCH");
-                setDoc(null);
-                setCollection(renamed.name);
-                await load();
-              });
-            }}>{tr("Sammlung umbenennen oder verschieben")}</button>
-          )}
-          {kind === "note" &&
-            collection &&
-            canEditCollection &&
-            collections.some((c) => c.name === collection && c.count === 0) && (
-              <button
-                className="knowledge-remove-collection"
-                disabled={busy}
-                onClick={() =>
-                  mutate(async () => {
-                    await api(
-                      "/note-collections" + collectionTarget,
-                      { collection },
-                      "DELETE",
-                    );
-                    setCollection(null);
-                    await load();
-                  })
-                }
-              >
-                <Trash2 size={15} />
-                {tr("Leere Sammlung entfernen")}
-              </button>
-            )}
           </div>
         </nav>
         <section
@@ -383,57 +404,50 @@ export function Documents({
           className="knowledge-notes"
           aria-label={kind === "note" ? tr("Notizliste") : tr("Erinnerungen")}
         >
-          <input
-            aria-label={tr(kind === "memory" ? "Erinnerungen finden" : "Notizen finden")}
-            placeholder={tr(kind === "memory" ? "Erinnerungen finden …" : "Text oder #tags suchen …")}
-            aria-describedby={kind === "note" ? "note-tag-search-hint" : undefined}
-            value={q}
-            disabled={busy}
-            maxLength={200}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          {kind === "note" && <small id="note-tag-search-hint" className="muted">{tr("Mehrere #tags müssen alle passen. Untertags werden mitgefunden.")}</small>}
-          <div className="knowledge-list-heading">
-            <h2>
-              {collection === null
-                ? tr("Zuletzt bearbeitet")
-                : kind === "memory" ? tr(memoryCategories[collection] || "Alle Erinnerungen") : collection || tr("Ohne Sammlung")}
-            </h2>
-            <button
-              aria-label={
-                kind === "note" ? tr("Neue Notiz") : tr("Neue Erinnerung")
-              }
-              disabled={!canCreate || busy}
-              onClick={() =>
-                mutate(async () => {
-                  if (
-                    dirty &&
-                    !confirm(tr("Ungespeicherte Änderungen verwerfen?"))
-                  )
-                    return;
-                  const created = await api("/documents", {
-                    kind,
-                    memory_kind: kind === "memory" && collection && ["fact","preference","decision","solution"].includes(collection) ? collection : undefined,
-                    collection: kind === "note" ? collection || "" : undefined,
-                    title:
-                      kind === "memory"
-                        ? tr("Neue Erinnerung")
-                        : tr("Neue Notiz"),
-                  });
-                  setDoc(created);
-                  setDirty(false);
-                  setQ("");
-                  await load();
-                })
-              }
-            >
-              <Plus size={16} />
-              {tr("Neu")}
-            </button>
+          <div className="knowledge-search">
+            <Search size={16} />
+            <input
+              aria-label={tr(kind === "memory" ? "Erinnerungen finden" : "Notizen finden")}
+              placeholder={tr(kind === "memory" ? "Erinnerungen finden …" : "Text oder #tags suchen …")}
+              aria-describedby={kind === "note" ? "note-tag-search-hint" : undefined}
+              value={q}
+              disabled={busy}
+              maxLength={200}
+              onChange={(e) => { setQ(e.target.value); setTicked({}); }}
+            />
+            {kind === "note" && <small id="note-tag-search-hint">{tr("Mehrere #tags müssen alle passen. Untertags werden mitgefunden.")}</small>}
           </div>
-          {kind === "note" && <NoteCapture disabled={!canCreate || busy || dirty} collection={collection ?? ""} created={next => { setDoc(next); setDirty(false); setCollection(next.collection ?? null); setQ(""); setRefresh(value => value+1); }}/>}
-          <div className="knowledge-note-list" aria-busy={loading}>
-            {loading && (
+          <div className="knowledge-list-heading">
+            <h2 title={heading}>{heading}</h2>
+            {count !== undefined && <span className="knowledge-count">{count}</span>}
+            {kind === "note" && collection && editable(collection) && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
+              documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty} action={action}
+              changed={() => { void reopen(); void load(); }} />}
+            <span className="knowledge-new">
+              <button
+                className="primary"
+                aria-label={kind === "note" ? tr("Neue Notiz") : tr("Neue Erinnerung")}
+                disabled={!canCreate || busy}
+                onClick={create}
+              >
+                <Plus size={16} />
+                {tr("Neu")}
+              </button>
+              {kind === "note" && <NoteCapture disabled={!canCreate || busy || dirty} collection={collection ?? ""}
+                failed={message => void action(() => Promise.reject(Error(message)))}
+                created={next => { setDoc(next); setDirty(false); setView("notes"); void load(); }}/>}
+            </span>
+          </div>
+          {kind === "note" && <div className="knowledge-views">
+            <div className="knowledge-segment" role="group" aria-label={tr("Ansicht der Liste")}>
+              <button aria-pressed={view === "notes"} onClick={() => { setView("notes"); setTicked({}); }}>{tr("Notizen")}</button>
+              <button aria-pressed={view === "points"} onClick={() => { setView("points"); setTicked({}); list.current?.scrollTo({ top: 0 }); }}>
+                {tr("Offene Punkte")} <b>{openPoints}</b></button>
+            </div>
+            <span className="knowledge-sort">{tr(view === "notes" ? "Neueste zuerst" : "Nach Notiz")}</span>
+          </div>}
+          <div ref={list} className="knowledge-note-list" aria-busy={loading}>
+            {loading && docs.length === 0 && (
               <p role="status" className="muted">
                 {tr(kind === "memory" ? "Erinnerungen werden geladen …" : "Notizen werden geladen …")}
               </p>
@@ -441,25 +455,43 @@ export function Documents({
             {!loading && docs.length === 0 && (
               <p className="muted">{tr(kind === "memory" ? "Keine Erinnerungen in dieser Auswahl." : "Keine Notizen in dieser Auswahl.")}</p>
             )}
-            {docs.map((d) => (
+            {view === "notes" && docs.map((d) => (
               <button
                 className={d.id === doc?.id ? "doc-row active" : "doc-row"}
                 key={d.id}
-                disabled={busy || loading}
+                disabled={busy}
                 aria-pressed={d.id === doc?.id}
                 onClick={() => choose(d)}
               >
-                <span>
-                  <strong>{d.title}</strong>
-                  <small className="knowledge-preview">{(summaries.get(d.id) ?? "").slice(0, kind === "note" ? 180 : 75) || tr("Noch ohne Inhalt")}</small>
-                  {kind === "note" && !!d.tags?.length && <small className="note-tags" aria-label={tr("Tags")}>{d.tags.map(tag => "#" + tag).join(" · ")}</small>}
-                  <small>
-                    {kind === "memory" ? (d.confirmed ? tr("Für Lumen freigegeben") : tr("Noch nicht für Lumen freigegeben")) :
-                      d.collection || tr("Eigene Notiz")}
-                  </small>
-                </span>
+                <span><strong>{d.title}</strong><time dateTime={d.updated}>{day(d.updated)}</time></span>
+                <span className="knowledge-preview">{summaries.get(d.id) || tr("Noch ohne Inhalt")}</span>
+                {kind === "memory"
+                  ? <span className="knowledge-meta">{d.confirmed ? <Unlock size={13} /> : <LockKeyhole size={13} />}{d.confirmed ? tr("Für Lumen freigegeben") : tr("Noch nicht für Lumen freigegeben")}</span>
+                  : <span className="knowledge-meta">
+                      <span><Folder size={13} />{d.collection || tr("Ohne Sammlung")}</span>
+                      {!!d.tags?.length && <span aria-label={tr("Tags")}>{d.tags.map(tag => "#" + tag).join(" ")}</span>}
+                      {!!d.checklist?.total && <span><ListTodo size={13} />{d.checklist.done} {tr("von")} {d.checklist.total} {tr("erledigt")}</span>}
+                    </span>}
               </button>
             ))}
+            {view === "points" && docs.length > 0 && groups.length === 0 && (
+              <p className="muted">{tr("Keine offenen Punkte in dieser Auswahl.")}</p>
+            )}
+            {groups.map(({ item, points }) => (
+              <div className="knowledge-points" role="group" aria-label={item.title} key={item.id}>
+                <button disabled={busy} onClick={() => choose(item)}><BookOpen size={14} />{item.title} · {item.collection || tr("Ohne Sammlung")}</button>
+                {points.map(point => (
+                  <label className={point.done ? "done" : undefined} key={point.line}>
+                    <input type="checkbox" checked={ticking?.id === item.id && ticking.line === point.line ? ticking.done : point.done}
+                      disabled={!item.can_write || busy || ticking?.id === item.id || (dirty && item.id === doc?.id)}
+                      title={dirty && item.id === doc?.id ? tr("Diese Notiz hat ungespeicherte Änderungen. Bitte zuerst speichern.") : undefined}
+                      onChange={e => tick(item, point, e.target.checked)} />
+                    <span>{point.text}</span>
+                  </label>
+                ))}
+              </div>
+            ))}
+            {groups.length > 0 && <p className="muted">{tr("Leere Kästchen aus Vorlagen zählen nicht.")}</p>}
             {more && (
               <button
                 disabled={loading || busy}
@@ -491,13 +523,13 @@ export function Documents({
           >
             <div className="knowledge-note-heading">
             <div className="knowledge-editor-heading">
-              <span className="knowledge-location">
-                {kind === "memory"
-                  ? tr(memoryCategories[doc.memory_meta?.kind || "fact"] || "Gedächtnis")
-                  : doc.collection || tr("Meine Notizen")}
-              </span>
+              {kind === "memory"
+                ? <span className="knowledge-location">{tr(memoryCategories[doc.memory_meta?.kind || "fact"] || "Gedächtnis")}</span>
+                : <button className="knowledge-location" disabled={readOnly || busy} aria-haspopup="menu" aria-expanded={menu?.id === "move"}
+                    aria-label={tr("Verschieben nach") + ": " + (doc.collection || tr("Ohne Sammlung"))} title={tr("Verschieben nach") + " …"}
+                    onClick={e => setMenu(menuBelow("move", e.currentTarget))}><Folder size={14} /><span>{doc.collection || tr("Ohne Sammlung")}</span></button>}
               {kind === "memory" && <button
-                className="knowledge-share"
+                className="knowledge-chip"
                 aria-pressed={!!shared}
                 disabled={readOnly || busy}
                 aria-label={tr("Für Lumen und meine verbundenen Geräte freigeben")}
@@ -507,100 +539,23 @@ export function Documents({
                   setDirty(true);
                 }}
               >
-                {shared ? <Unlock size={15} /> : <LockKeyhole size={15} />}
+                {shared ? <Unlock size={14} /> : <LockKeyhole size={14} />}
                 {shared
                   ? tr("Für Lumen freigegeben")
                   : tr("Für Lumen gesperrt")}
               </button>}
-              {kind === "note" && <label className="note-ai-permission">
-                <span>{tr("KI-Zugriff auf diese Notiz")}</span>
-                <select aria-label={tr("KI-Zugriff auf diese Notiz")} disabled={readOnly || busy} value={doc.ai_override == null ? "inherit" : String(doc.ai_override)}
-                  aria-describedby="note-ai-status" onChange={e => {
-                    setDoc({...doc, ai_override: e.target.value === "inherit" ? null : e.target.value === "true"}); setDirty(true);
-                  }}>
-                  <option value="inherit">{tr("Regel der Sammlung übernehmen")}</option>
-                  <option value="true">{tr("Lesen für diese Notiz erlauben")}</option>
-                  <option value="false">{tr("Lesen für diese Notiz sperren")}</option>
-                </select>
-              </label>}
-              <details
-                className="knowledge-more"
-                name={kind === "note" ? "note-header-actions" : undefined}
-                key={"actions:" + doc.id}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.currentTarget.open = false;
-                    e.currentTarget.querySelector("summary")?.focus();
-                  }
-                }}
-                onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget))
-                    e.currentTarget.open = false;
-                }}
-              >
-                <summary>
-                  <Ellipsis size={18} />
-                  {tr("Mehr")}
-                </summary>
-                <div className="knowledge-actions">
-                  {dirty ? <p className="muted">{tr("Für den Export zuerst deine Änderungen speichern.")}</p> : <a className="secondary" href={"/api/documents/" + doc.id + "/export"}>{tr("Als Markdown exportieren")}</a>}
-                  {kind === "note" && (
-                    <label>
-                      {tr("Verschieben nach")}
-                      <select
-                        aria-label={tr("Sammlung")}
-                        value={doc.collection}
-                        disabled={readOnly || busy}
-                        onChange={(e) => {
-                          setDoc({ ...doc, collection: e.target.value });
-                          setDirty(true);
-                        }}
-                      >
-                        <option value="">{tr("Ohne Sammlung")}</option>
-                        {collections
-                          .filter((c) => c.name)
-                          .map((c) => (
-                            <option key={c.name} value={c.name}>
-                              {c.name}
-                            </option>
-                          ))}
-                      </select>
-                    </label>
-                  )}
-                  <p className="muted">
-                    {tr(
-                      "Gilt für Aufträge und Routinen auf diesem Server. Gewählte Inhalte können an deinen KI-Anbieter gesendet werden. Bereits angehängte Kopien bleiben erhalten.",
-                    )}
-                  </p>
-                  <button
-                    disabled={readOnly || busy}
-                    onClick={() =>
-                      mutate(async () => {
-                        if (!confirm(tr("Diese Notiz löschen?"))) return;
-                        await api(
-                          "/documents/" + doc.id + "?revision=" + doc.revision,
-                          undefined,
-                          "DELETE",
-                        );
-                        setDoc(null);
-                        setDirty(false);
-                        await load();
-                      })
-                    }
-                  >
-                    <Trash2 size={16} />
-                    {kind === "note"
-                      ? tr("Notiz entfernen …")
-                      : tr("Erinnerung entfernen …")}
-                  </button>
-                </div>
-              </details>
+              {kind === "note" && <button className="knowledge-chip" disabled={readOnly || busy} aria-haspopup="menu" aria-expanded={menu?.id === "access"}
+                aria-label={tr("KI-Zugriff auf diese Notiz") + ": " + accessText}
+                onClick={e => setMenu(menuBelow("access", e.currentTarget))}>
+                {access === false ? <LockKeyhole size={14} /> : <ShieldCheck size={14} />}{accessText}
+              </button>}
+              {kind === "note" && <button ref={discussButton} className="secondary" aria-expanded={discuss} aria-label={tr("Mit Lumen besprechen")}
+                title={tr("Mit Lumen besprechen")} onClick={() => setDiscuss(open => !open)}>
+                <MessageCircle size={16} /><span>{tr("Mit Lumen besprechen")}</span>
+              </button>}
+              <button className="knowledge-icon" aria-haspopup="menu" aria-expanded={menu?.id === "more"} aria-label={tr("Mehr")} title={tr("Mehr")}
+                onClick={e => setMenu(menuBelow("more", e.currentTarget))}><Ellipsis size={18} /></button>
             </div>
-            {kind === "note" && <small id="note-ai-status" className="note-ai-status">
-              {tr(doc.ai_allowed ? "Gespeichert: Lumen darf diese Notiz als Kontext an das KI-Modell geben." :
-                "Gespeichert: Der Inhalt dieser Notiz ist für den KI-Kontext gesperrt.")}
-              {permissionPending && " " + tr("Neue Auswahl mit „Speichern“ übernehmen.")}
-            </small>}
             <input
               aria-label={tr("Notiztitel")}
               className="title-input"
@@ -614,13 +569,7 @@ export function Documents({
             />
             {kind === "note" && <NoteTagsEditor compact key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => { setDoc({...doc, body}); setDirty(true); }}/>}
             </div>
-            {kind === "memory" && <p className="knowledge-timestamp muted">
-              {tr("Geändert: ")}
-              <time dateTime={doc.updated}>
-                {new Date(doc.updated).toLocaleString(locale())}
-              </time>
-            </p>}
-            {!dirty && <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>}
+            <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>
             <NoteEditor key={"editor:" + doc.id}
               value={doc.body}
               readOnly={readOnly || busy}
@@ -643,18 +592,18 @@ export function Documents({
                   : tr("Herkunft: von dir eingetragen")}
               </p>
             )}
-            <div className="inline-actions knowledge-save">
-              <span className="muted" role="status">
-                {dirty
-                  ? tr("Ungespeicherte Änderungen")
-                  : tr("Gespeichert · Version ") + doc.revision}
-              </span>
-            {kind === "note" && <p className="knowledge-timestamp muted">
-              {tr("Geändert: ")}
-              <time dateTime={doc.updated}>
-                {new Date(doc.updated).toLocaleString(locale())}
-              </time>
-            </p>}
+            <div className="knowledge-save">
+              <p className="muted">
+                <span role="status">
+                  {dirty
+                    ? tr("Ungespeicherte Änderungen")
+                    : tr("Gespeichert · Version ") + doc.revision}
+                </span>
+                {" · "}{tr("Geändert: ")}
+                <time dateTime={doc.updated}>
+                  {new Date(doc.updated).toLocaleString(locale())}
+                </time>
+              </p>
               <button
                 className="primary"
                 disabled={readOnly || busy || !dirty || !doc.title.trim()}
@@ -664,6 +613,10 @@ export function Documents({
                 {tr("Speichern")}
               </button>
             </div>
+            {kind === "note" && discuss && <NoteDiscuss key={doc.id} doc={doc} dirty={dirty} readOnly={readOnly} canCreate={canCreate} saving={busy}
+              save={save} allow={() => { setDoc({ ...doc, ai_override: true }); setDirty(true); }}
+              changed={() => { void reopen(); void load(); }}
+              close={() => { setDiscuss(false); discussButton.current?.focus(); }} />}
           </section>
         ) : (
           <Empty
@@ -683,6 +636,59 @@ export function Documents({
           />
         )}
       </Columns>
+      {menu && managed !== null && (
+        <Menu target={menu} label={tr("Sammlung verwalten")} close={() => setMenu(null)}>
+          <button role="menuitem" disabled={busy || dirty} onClick={() => renameCollection(managed)}><Pencil size={16} />{tr("Umbenennen oder verschieben …")}</button>
+          <button role="menuitem" disabled={busy || collections.some(row => row.name === managed && row.count > 0)}
+            onClick={() => void removeCollection(managed)}><Trash2 size={16} />{tr("Leere Sammlung entfernen")}</button>
+          {dirty && <p>{tr("Umbenennen geht erst nach dem Speichern der offenen Notiz.")}</p>}
+          {collections.some(row => row.name === managed && row.count > 0) && <p>{tr("Entfernen geht nur, wenn die Sammlung leer ist.")}</p>}
+        </Menu>
+      )}
+      {menu?.id === "move" && doc && (
+        <Menu target={menu} label={tr("Verschieben nach")} close={() => setMenu(null)}>
+          <div className="lf-menu-caption">{tr("Verschieben nach")}</div>
+          {["", ...named.map(row => row.name)].map(name => (
+            <button role="menuitemradio" aria-checked={doc.collection === name} key={name}
+              onClick={() => { if (name !== doc.collection) { setDoc({ ...doc, collection: name }); setDirty(true); } }}>
+              <Check size={14} />{name || tr("Ohne Sammlung")}</button>
+          ))}
+          <p>{tr("Neue Auswahl mit „Speichern“ übernehmen.")}</p>
+        </Menu>
+      )}
+      {menu?.id === "access" && doc && (
+        <Menu target={menu} label={tr("KI-Zugriff auf diese Notiz")} close={() => setMenu(null)}>
+          <div className="lf-menu-caption">{tr("KI-Zugriff auf diese Notiz")}</div>
+          {([[null, "Regel der Sammlung übernehmen"], [true, "Lesen für diese Notiz erlauben"], [false, "Lesen für diese Notiz sperren"]] as const).map(([value, text]) => (
+            <button role="menuitemradio" aria-checked={doc.ai_override === value} key={text}
+              onClick={() => { if (value !== doc.ai_override) { setDoc({ ...doc, ai_override: value }); setDirty(true); } }}>
+              <Check size={14} />{tr(text)}</button>
+          ))}
+          <p>{tr("Gilt für Aufträge und Routinen auf diesem Server. Gewählte Inhalte können an deinen KI-Anbieter gesendet werden. Bereits angehängte Kopien bleiben erhalten.")}</p>
+          <p>{tr("Neue Auswahl mit „Speichern“ übernehmen.")}</p>
+        </Menu>
+      )}
+      {menu?.id === "more" && doc && (
+        <Menu target={menu} label={tr("Mehr")} close={() => setMenu(null)}>
+          {dirty
+            ? <p>{tr("Für den Export zuerst deine Änderungen speichern.")}</p>
+            : <a role="menuitem" href={"/api/documents/" + doc.id + "/export"}><Download size={16} />{tr("Als Markdown exportieren")}</a>}
+          <button role="menuitem" disabled={readOnly || busy}
+            onClick={() =>
+              mutate(async () => {
+                if (!confirm(tr("Diese Notiz löschen?"))) return;
+                await api("/documents/" + doc.id + "?revision=" + doc.revision, undefined, "DELETE");
+                setDoc(null);
+                setDirty(false);
+                await load();
+              })
+            }
+          >
+            <Trash2 size={16} />
+            {kind === "note" ? tr("Notiz entfernen …") : tr("Erinnerung entfernen …")}
+          </button>
+        </Menu>
+      )}
     </>
   );
 }

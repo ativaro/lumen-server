@@ -49,7 +49,7 @@ export function NoteTagsEditor({ value, readOnly, onChange, compact = false }: {
   return <div className="note-tags-editor" aria-label={tr("Tags")}>
     <div className="inline-actions">{tags.map(value => <span className="note-tag" key={value}><span className="note-tag-label" title={value}>#{value}</span>
       {!readOnly && <button type="button" disabled={busy} aria-label={tr("Tag entfernen") + ": " + value} onClick={() => void change("remove", value)}>×</button>}</span>)}
-      {!readOnly && (compact ? <details ref={entry} className="note-tag-entry" name="note-header-actions"
+      {!readOnly && (compact ? <details ref={entry} className="note-tag-entry"
         onToggle={e => { if (e.currentTarget.open) e.currentTarget.querySelector("input")?.focus(); }}
         onBlur={e => { if (!busy && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
         onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); cancelDraft(); } }}>

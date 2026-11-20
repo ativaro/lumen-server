@@ -64,7 +64,7 @@ for(const language of ['de','en']) {
  for(const theme of ['glass','graphite','atelier','midnight']) {
   await page.evaluate(theme=>{localStorage.setItem('lumen-appearance',theme);document.documentElement.dataset.theme=theme;},theme);
   const token=await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--window').trim());
-  assert(token===({glass:'#20343f',graphite:'#222529',atelier:'#f2efe8',midnight:'#10151f'})[theme],'Actual theme token '+theme+': '+token);
+  assert(token===({glass:'#202c34',graphite:'#222529',atelier:'#f2efe8',midnight:'#10151f'})[theme],'Actual theme token '+theme+': '+token);
   await page.mouse.move(0,0);
   for(const width of [1280,768,320]) {
    await page.setViewportSize({width,height:800});
@@ -82,13 +82,13 @@ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
 await page.setViewportSize({width:1280,height:800});
 
 if ('PHASE' !== 'before') {
- const tag = page.locator('.note-tag-entry summary'), more = page.locator('.knowledge-more summary');
+ const tag = page.locator('.note-tag-entry summary'), more = page.getByRole('button',{name:'Mehr',exact:true});
  await tag.focus();await page.keyboard.press('Enter');
  await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).waitFor();
  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Tag hinzufügen');
  await page.keyboard.press('Escape');assert(await tag.evaluate(e=>e===document.activeElement),'Tag Escape restores focus');
- await tag.press('Enter');await more.click();assert(!await page.locator('.note-tag-entry').evaluate(e=>e.open),'Only one header panel open');
- await more.press('Escape');assert(await more.evaluate(e=>e===document.activeElement),'More Escape focus');
+ await tag.press('Enter');await more.click();await page.getByRole('menu',{name:'Mehr',exact:true}).waitFor();assert(!await page.locator('.note-tag-entry').evaluate(e=>e.open),'Only one header panel open');
+ await page.keyboard.press('Escape');assert(await more.evaluate(e=>e===document.activeElement),'More Escape focus');
  const addsBeforeCancel=tagAdds;
  await tag.click();await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).fill('Verwerfen');
  await page.getByRole('button',{name:'Abbrechen',exact:true}).click();await tag.click();
@@ -113,7 +113,7 @@ if ('PHASE' !== 'before') {
   await page.getByRole('button',{name:i%2===0?/Zweite Notiz/:/Schreibprobe/}).click();
   await page.locator('.note-tag-entry summary').click();
   await page.keyboard.press('Escape');
-  assert(await page.locator('.note-tag-entry').count()===1 && await page.locator('.knowledge-more').count()===1,'Single header controls after switch');
+  assert(await page.locator('.note-tag-entry').count()===1 && await page.getByRole('button',{name:'Mehr',exact:true}).count()===1,'Single header controls after switch');
  }
  const longTag='planung-'+ 'lang'.repeat(24);
  await page.locator('.note-tag-entry summary').click();await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).fill(longTag);
@@ -123,9 +123,9 @@ if ('PHASE' !== 'before') {
   await page.setViewportSize(viewport);await page.evaluate(()=>window.scrollTo(0,0));
   const toggle=page.locator('.knowledge-collections-toggle');
   if(viewport.width<=1200) {
-   assert(await toggle.isVisible(),'Collections toggle '+viewport.width);await toggle.click();
-   await page.getByRole('button',{name:'Ohne Sammlung',exact:true}).click();await page.getByRole('heading',{name:'Ohne Sammlung',exact:true}).waitFor();
-   await page.getByRole('button',{name:'Alle Notizen',exact:true}).click();await page.getByRole('heading',{name:'Zuletzt bearbeitet',exact:true}).waitFor();await toggle.click();
+   await toggle.waitFor();await toggle.click();
+   await page.getByRole('button',{name:/^Ohne Sammlung/}).click();await page.getByRole('heading',{name:'Ohne Sammlung',exact:true}).waitFor();
+   await page.getByRole('button',{name:/^Alle Notizen/}).click();await page.getByRole('heading',{name:'Alle Notizen',exact:true}).waitFor();await toggle.click();
   }
   await page.getByRole('button',{name:'Tag entfernen: '+longTag,exact:true}).waitFor();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Long tag does not overflow '+viewport.width);
@@ -136,11 +136,11 @@ if ('PHASE' !== 'before') {
   assert(await form.getByRole('button',{name:'Hinzufügen',exact:true}).isVisible(),'Add visible');
   await page.screenshot({animations:'disabled',path:'output/playwright/open-tag-'+viewport.width+'x'+viewport.height+'.png',fullPage:viewport.height<700});
   await form.getByRole('button',{name:'Abbrechen',exact:true}).click();assert(await add.evaluate(e=>e===document.activeElement),'Cancel restores focus');
-  await page.locator('.knowledge-more summary').click();
-  const remove=page.getByRole('button',{name:'Notiz entfernen …',exact:true});await remove.scrollIntoViewIfNeeded();
-  assert(await remove.evaluate(e=>{const r=e.getBoundingClientRect(),panel=e.closest('.knowledge-actions').getBoundingClientRect(),editor=e.closest('.knowledge-editor').getBoundingClientRect();return r.bottom<=panel.bottom+1 && r.bottom<=editor.bottom+1 && r.top>=panel.top-1;}),'More bottom action reachable');
+  await page.getByRole('button',{name:'Mehr',exact:true}).click();
+  const remove=page.getByRole('menuitem',{name:'Notiz entfernen …',exact:true});await remove.waitFor();
+  assert(await remove.evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0 && r.left>=0 && r.right<=innerWidth+1 && r.bottom<=innerHeight+1;}),'More bottom action reachable');
   await page.screenshot({animations:'disabled',path:'output/playwright/open-more-'+viewport.width+'x'+viewport.height+'.png',fullPage:viewport.height<700});
-  await page.locator('.knowledge-more summary').press('Escape');
+  await page.keyboard.press('Escape');
  }
  await page.setViewportSize({width:1280,height:800});await page.evaluate(()=>window.scrollTo(0,0));
  docs[0]={...docs[0],revision:docs[0].revision+1,body:docs[0].body+'\n\n'+Array.from({length:80},(_,i)=>'Absatz '+i+' · langer synthetischer Inhalt.').join('\n\n')};
@@ -154,8 +154,8 @@ if ('PHASE' !== 'before') {
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await page.waitForFunction(()=>document.querySelectorAll('.note-tag').length===40);
  assert(await page.locator('.note-editor > div:has(> .note-rich-text)').evaluate(e=>e.clientHeight>=140),'Many tags retain writing height');
- assert(await page.locator('.knowledge-editor').evaluate(e=>e.scrollHeight>e.clientHeight),'Many tags leave editor scroll path');
- await page.getByRole('button',{name:'Speichern',exact:true}).scrollIntoViewIfNeeded();
+ assert(await page.locator('.note-tags-editor').evaluate(e=>e.getBoundingClientRect().height<=36 && e.firstElementChild.scrollWidth>e.firstElementChild.clientWidth),'Many tags stay on one scrolling line');
+ assert(await page.getByRole('button',{name:'Speichern',exact:true}).isVisible(),'Many tags keep Save in place');
  await page.screenshot({animations:'disabled',path:'output/playwright/many-tags-1280x800.png'});
  docs[0]={...docs[0],revision:docs[0].revision+1,body:normalBody};await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await page.waitForFunction(()=>document.querySelectorAll('.note-tag').length===4);

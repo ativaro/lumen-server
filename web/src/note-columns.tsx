@@ -42,9 +42,10 @@ export function NoteColumns({ children, ...attrs }: HTMLAttributes<HTMLDivElemen
   const layout = stacked ? "stacked" : wide ? "wide" : "compact";
   const usable = space.width - (wide ? 2 : 1) * grip;
   const navMin = 168, listMin = 208, editorMin = 340;
-  const nav = wide ? clamp(widths.navigation ?? clamp(usable * .20, 232, 320), navMin, usable - listMin - editorMin) : 0;
+  // Wide defaults follow Panorama: navigation 224, list 356; both stay adjustable.
+  const nav = wide ? clamp(widths.navigation ?? 224, navMin, usable - listMin - editorMin) : 0;
   const listKey = wide ? "list" : "compactList";
-  const list = clamp(widths[listKey] ?? clamp(usable * (wide ? .29 : .37), 290, 480), listMin, usable - nav - editorMin);
+  const list = clamp(widths[listKey] ?? (wide ? 356 : clamp(usable * .37, 290, 480)), listMin, usable - nav - editorMin);
 
   function change(next: Widths, persist: boolean) {
     latest.current = next;

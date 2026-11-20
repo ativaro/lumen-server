@@ -428,39 +428,6 @@ code {
 .document-list {
   background: var(--surface);
 }
-.doc-row {
-  width: 100%;
-  display: flex;
-  text-align: left;
-  align-items: flex-start;
-  justify-content: flex-start;
-  padding: 16px 12px;
-  border-radius: 8px;
-  gap: 10px;
-  margin: 5px 0;
-}
-.doc-row.active {
-  background: var(--soft);
-}
-.doc-row span {
-  min-width: 0;
-}
-.doc-row strong {
-  display: block;
-  font-size: 13px;
-}
-.doc-row small {
-  display: block;
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 7px;
-  max-width: 180px;
-}
-.doc-row svg {
-  color: var(--muted);
-}
 .editor {
   display: flex;
   flex-direction: column;
@@ -853,9 +820,6 @@ code {
   .document-list {
     max-height: 300px;
     overflow: auto;
-  }
-  .doc-row small {
-    max-width: none;
   }
   .form-grid {
     grid-template-columns: 1fr;
