@@ -6105,5 +6105,9 @@
   "ein Name": "a name",
   "eine gültige Ruhezeit": "valid quiet hours",
   "Ändere nichts ohne Rückfrage.": "Change nothing without asking.",
-  "Ändere per Klick, was nicht passt. Beim Speichern entscheidest du, ob die Routine aktiv ist.": "Click to change what does not fit. When saving you decide whether the routine is active."
+  "Ändere per Klick, was nicht passt. Beim Speichern entscheidest du, ob die Routine aktiv ist.": "Click to change what does not fit. When saving you decide whether the routine is active.",
+  "Bereite dazu eine pausierte Routine vor:": "Prepare a paused routine for this:",
+  "Oder beschreib es in einem Satz": "Or describe it in one sentence",
+  "Sag mir Bescheid, wenn die Waschmaschine fertig ist.": "Tell me when the washing machine is done.",
+  "Lumen bereitet die Routine in einem Gespräch vor. Sie bleibt pausiert, bis du sie hier geprüft und aktiviert hast.": "Lumen prepares the routine in a conversation. It stays paused until you have reviewed and activated it here."
 }

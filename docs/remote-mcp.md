@@ -106,6 +106,11 @@ vorhandenen Hintergrundfreigabe und derselben Einwilligung und Ruhezeit, jeweils
 nach dem Speichern Adresse und Schlüssel; Vorlagen sind vorausgefüllte Anweisungen für
 „Lumen fragen“, keine eigene Serverlogik) und
 je Routine eine Seite mit Ereignissen, Läufen und Verbindung (`routine-detail.tsx`).
+„In einem Satz beschreiben“ auf der Vorlagen-Seite übergibt den Satz an ein Gespräch mit Lumen;
+dort bereitet das Werkzeug `lumen_routine_prepare` die Routine pausiert vor. Es kennt dafür
+neben `schedule` auch `external`, `document.changed` und `file.created` (`trigger`). Eine so
+vorbereitete Ereignis-Routine hat noch keinen Schlüssel; der Besitzer erzeugt ihn auf der Seite
+der Routine.
 
 Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückkopplung über
 den Dienst (Lumen schaltet, der Dienst meldet das als neues Ereignis) wird deshalb nicht

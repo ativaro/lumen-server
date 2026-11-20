@@ -8,7 +8,7 @@
 .panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; margin: 0; width: 100%; }
 .panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 24px; margin: 0 auto; background:var(--surface); }
 /* Collection apps use the browser window; reading and dialog widths stay local. */
-.panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects], [data-page=inbox], [data-page=media]) .content { max-width: none; }
+.panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects], [data-page=inbox], [data-page=media], [data-page=routines], [data-page=devices], [data-page=settings]) .content { max-width: none; }
 @media (min-width: 1101px) {
   .panorama:not(.embedded-app)[data-page=photos] .photos-layout.has-selection { grid-template-columns: minmax(0, 1fr) minmax(270px, min(34%, 420px)); }
 }
@@ -88,6 +88,10 @@
 .panorama .routine-flow-step h2 { font-size: 18px; line-height: 26px; margin: 0; }
 .panorama .routine-flow-step h2:not(:first-child) { margin-top: 12px; }
 .panorama .routine-flow-note { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-flow-sentence { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
+.panorama .routine-flow-sentence label { font-weight: 600; }
+.panorama .routine-flow-sentence > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.panorama .routine-flow-sentence input { flex: 1 1 280px; min-width: 0; }
 .panorama .routine-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 .panorama .routine-cards button { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; min-height: 92px; padding: 16px; text-align: left; white-space: normal; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
 .panorama .routine-cards small, .panorama .routine-cards span { color: var(--muted); font-weight: 400; }

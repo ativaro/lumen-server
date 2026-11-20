@@ -42,12 +42,13 @@ const startPatch = (start: string) => clocks[start]
 const toggled = (set: Set<string>, id: string, on: boolean) => { const next = new Set(set); if (on) next.add(id); else next.delete(id); return next; };
 
 /** The one way to create or change a routine: pick a template, adjust everything on one page by click, save and, for events, connect. */
-export function RoutineEditor({ action, routine, initialKind, onDirty, onClose }: {
-  action: Action; routine?: Routine; initialKind?: string; onDirty: (dirty: boolean) => void; onClose: (id?: string) => void;
+export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onClose }: {
+  action: Action; routine?: Routine; initialKind?: string; ask?: (text: string) => void; onDirty: (dirty: boolean) => void; onClose: (id?: string) => void;
 }) {
   const cron = String(routine?.cron || "0 9 * * *").split(" ");
   const simple = /^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*" && ["*", "1-5", "1", "0"].includes(cron[4]);
   const [picked, setPicked] = useState(routine ? routine.name : initialKind ? " " : "");
+  const [sentence, setSentence] = useState("");
   const [form, setForm] = useState({
     name: routine?.name ?? "", kind: routine?.kind ?? initialKind ?? "summary", prompt: routine?.prompt ?? "",
     trigger: routine?.trigger ?? "schedule", interval: String(routine?.interval_minutes ?? 1440),
@@ -186,6 +187,18 @@ export function RoutineEditor({ action, routine, initialKind, onDirty, onClose }
           <h1 id="routine-flow-title">{tr("Was soll Lumen für dich tun?")}</h1>
           <p className="muted">{tr("Wähle eine Vorlage. Sie füllt alles aus, und du kannst danach jedes Detail ändern.")}</p>
         </div>
+        {ask && (
+          // The sentence goes to Lumen in a conversation; its routine tool prepares the paused routine.
+          <form className="routine-flow-sentence" onSubmit={event => { event.preventDefault(); ask(tr("Bereite dazu eine pausierte Routine vor:") + " " + sentence.trim()); }}>
+            <label htmlFor="routine-flow-sentence">{tr("Oder beschreib es in einem Satz")}</label>
+            <div>
+              <input id="routine-flow-sentence" value={sentence} maxLength={300} onChange={event => setSentence(event.target.value)}
+                placeholder={tr("Sag mir Bescheid, wenn die Waschmaschine fertig ist.")} />
+              <button type="submit" className="secondary" disabled={!sentence.trim()}>{tr("Lumen fragen")}</button>
+            </div>
+            <small className="muted">{tr("Lumen bereitet die Routine in einem Gespräch vor. Sie bleibt pausiert, bis du sie hier geprüft und aktiviert hast.")}</small>
+          </form>
+        )}
         <div className="routine-flow-step">
           <h2>{tr("Vorlagen")}</h2>
           <div className="routine-cards">
