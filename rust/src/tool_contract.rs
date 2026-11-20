@@ -23,14 +23,30 @@ pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
         .expect("packaged tool contracts")
 }
 
-pub(crate) fn project(name: &str, research: bool) -> bool {
+/// What a project conversation may reach on the public web, from its stored context: `research`,
+/// `links` (only its own web links) or nothing.
+pub(crate) fn project_web(metadata: &Value) -> &'static str {
+    if metadata["purpose"] == "research" {
+        "research"
+    } else if metadata["web_links"]
+        .as_array()
+        .is_some_and(|v| !v.is_empty())
+    {
+        "links"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn project(name: &str, web: &str) -> bool {
     CONTRACTS["project_tools"]
         .as_array()
         .is_some_and(|v| v.iter().any(|s| s == name))
-        || research
+        || web == "research"
             && CONTRACTS["project_research_tools"]
                 .as_array()
                 .is_some_and(|v| v.iter().any(|s| s == name))
+        || web == "links" && name == "lumen_web_read"
 }
 
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
@@ -77,5 +93,23 @@ mod policy_tests {
             super::permits_policy("unknown", "lumen_inbox_tasks"),
             Ok(false)
         ));
+    }
+
+    #[test]
+    fn a_project_conversation_reaches_the_web_only_as_far_as_its_context_says() {
+        use serde_json::json;
+        let links = super::project_web(&json!({"web_links":[{"url":"https://example.org/"}]}));
+        let none = super::project_web(&json!({"web_links":[]}));
+        let research = super::project_web(&json!({"purpose":"research"}));
+        assert_eq!((none, links, research), ("", "links", "research"));
+        for (web, read, search) in [
+            (none, false, false),
+            (links, true, false),
+            (research, true, true),
+        ] {
+            assert_eq!(super::project("lumen_web_read", web), read);
+            assert_eq!(super::project("lumen_web_search", web), search);
+            assert!(super::project("lumen_project_read", web));
+        }
     }
 }

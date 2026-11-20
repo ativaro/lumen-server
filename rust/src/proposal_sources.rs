@@ -345,7 +345,7 @@ async fn code_revision(
 
 struct ReadScope {
     policy: String,
-    project: Option<(Uuid, bool)>,
+    project: Option<(Uuid, &'static str)>,
 }
 
 async fn reads(
@@ -370,7 +370,7 @@ async fn reads(
         let spec = crate::tool_contract::get(name)?;
         if scope
             .project
-            .is_some_and(|(_, research)| !crate::tool_contract::project(name, research))
+            .is_some_and(|(_, web)| !crate::tool_contract::project(name, web))
         {
             return Err(denied());
         }
@@ -505,8 +505,12 @@ async fn context(
     } else {
         String::new()
     };
-    let project: Option<(Uuid, bool)> = sqlx::query_as("SELECT project_id,coalesce(metadata->>'purpose'='research',false) FROM project_chat_contexts WHERE task_id=$1")
-        .bind(id(&current["id"])?).fetch_optional(tx.connection()).await?;
+    let project: Option<(Uuid, Json<Value>)> =
+        sqlx::query_as("SELECT project_id,metadata FROM project_chat_contexts WHERE task_id=$1")
+            .bind(id(&current["id"])?)
+            .fetch_optional(tx.connection())
+            .await?;
+    let project = project.map(|(id, context)| (id, crate::tool_contract::project_web(&context.0)));
     let scope = ReadScope { policy, project };
     let mut pending = vec![task.clone()];
     let mut receipts = BTreeSet::new();

@@ -212,3 +212,39 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
 @pytest.fixture(autouse=True)
 def native_project_reader(drive_tools):
     return drive_tools
+
+
+def test_web_links_reach_the_conversation_and_bound_its_public_reader(isolated_database,rust_server):
+    client,user,p,note=setup();root='/api/project-collections/'+p['id']
+    revision=lambda:client.get(root).json()['project']['revision']
+    page=dict(id=str(uuid4()),title='Zinsen',url='https://unreachable.test.invalid/zinsen')
+    plain=dict(id=str(uuid4()),title='Alt',url='http://unreachable.test.invalid/alt')
+    for body in (page,plain):assert client.post(root+'/web-links',json={**body,'revision':revision()}).status_code==200
+    links={row['resource_id']:row['resource'] for row in client.get(root).json()['links'] if row['kind']=='url'}
+    assert links[page['id']]['readable'] is True and links[plain['id']]['readable'] is False
+    def ask(**extra):
+        return client.post(root+'/questions',json=dict(request_id=str(uuid4()),revision=revision(),question='Was steht auf der Seite?',project_chat=True,sources=[],**extra))
+    def offered(response):
+        assert response.status_code==200,response.text
+        with connection() as db:return db.execute('SELECT metadata FROM project_chat_contexts WHERE task_id=%s',(response.json()['task']['id'],)).fetchone()['metadata'].get('web_links')
+    # Without a selection every readable link is offered; an http address is left out.
+    assert offered(ask())==[page]
+    # A narrowed choice names its links. One the reader cannot open is refused, not dropped.
+    assert ask(selected_sources=True,web_links=[plain['id']]).status_code==409
+    assert ask(web_links=[page['id']]).status_code==422
+    bare=ask(selected_sources=True);assert offered(bare) is None
+    chosen=ask(selected_sources=True,web_links=[page['id']]);assert offered(chosen)==[page]
+    task=raw(chosen.json()['task']['id'])
+    assert invoke_project_read(task,dict(project_id=p['id']),uuid4())['project']['web_links']==[page]
+    def read(task,url):
+        with pytest.raises(HTTPException) as error:invoke_project_tool(task,'lumen_web_read',dict(url=url),uuid4())
+        return error.value.status_code
+    # Only the listed address passes the guard (the host does not exist, so the reader answers 502).
+    assert read(task,'https://example.org/?leak=37')==403
+    assert read(task,page['url'])==502
+    # A conversation without web links has no public reader at all, and none of them may search.
+    assert read(raw(bare.json()['task']['id']),page['url'])==503
+    with pytest.raises(HTTPException) as search:invoke_project_tool(task,'lumen_web_search',dict(query='Zinsen'),uuid4())
+    assert search.value.status_code==503
+    assert client.request('DELETE',root+'/links',json=dict(revision=revision(),kind='url',resource_id=page['id'])).status_code==200
+    assert read(task,page['url'])==403

@@ -362,10 +362,17 @@ impl ToolCall {
             if task.0["watched"] == true {
                 return Err(Error::Scope.into());
             }
-            let project: Option<bool> = sqlx::query_scalar("SELECT coalesce(metadata->>'purpose'='research',false) FROM project_chat_contexts WHERE task_id=$1")
-                .bind(id).fetch_optional(self.request.connection()).await?;
-            if project.is_some_and(|research| !crate::tool_contract::project(&self.name, research))
-            {
+            let project: Option<Json<Value>> =
+                sqlx::query_scalar("SELECT metadata FROM project_chat_contexts WHERE task_id=$1")
+                    .bind(id)
+                    .fetch_optional(self.request.connection())
+                    .await?;
+            if project.is_some_and(|context| {
+                !crate::tool_contract::project(
+                    &self.name,
+                    crate::tool_contract::project_web(&context.0),
+                )
+            }) {
                 return Err(Error::Scope.into());
             }
             crate::code_workflow::local_tool(db, &mut self.request, &task.0, &self.name).await?;

@@ -4305,7 +4305,7 @@
       "writes": false,
       "external": false,
       "native": true,
-      "description": "Read one Lumen project and its resource references. Linked contents are not read. Unavailable or revoked sources remain unavailable even if the project is shared. Paginate with next_offset.",
+      "description": "Read one Lumen project and its resource references. Linked contents are not read. Unavailable or revoked sources remain unavailable even if the project is shared. In a project conversation, project.web_links lists the public pages the user added as sources; read one with lumen_web_read using exactly its url. Paginate with next_offset.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

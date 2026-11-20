@@ -72,8 +72,9 @@ pub(crate) struct Tools {
     /// The device the task was started on; a phone needs each tool's own areas.
     pub device: Option<Uuid>,
     pub mobile: bool,
-    /// The project of a project conversation and whether it is a research task.
-    pub project: Option<(Uuid, bool)>,
+    /// The project of a project conversation and its reach on the public web
+    /// (`tool_contract::project_web`).
+    pub project: Option<(Uuid, &'static str)>,
     /// The tool policy of the automation step this task belongs to; empty for any other task.
     pub policy: String,
     /// A routine without its own tools gets only the delegated services and the bounded wait.
@@ -451,8 +452,8 @@ impl Tools {
             ));
         }
         match self.project {
-            Some((project, research)) => {
-                if !tool_contract::project(name, research) {
+            Some((project, web)) => {
+                if !tool_contract::project(name, web) {
                     return Err(ApiError(
                         StatusCode::FORBIDDEN,
                         "Dieses Werkzeug liegt außerhalb des Projektkontexts.",

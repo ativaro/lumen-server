@@ -301,7 +301,8 @@ impl Output {
             match cite {
                 Citation::Web { url, title } => {
                     let target = reqwest::Url::parse(url).map_err(|_| INVALID)?;
-                    if format != Format::Research
+                    if (format != Format::Research
+                        && crate::tool_contract::project_web(&scope["metadata"]).is_empty())
                         || !text(title, 200)
                         || target.scheme() != "https"
                         || target.host_str().is_none()
@@ -525,6 +526,27 @@ mod tests {
         assert!(Output::parse(Format::Research, &doc.to_string(), &scope, &web).is_err());
         doc["content"]["sections"][0]["sources"] = json!([1, 2]);
         assert!(Output::parse(Format::Research, &doc.to_string(), &scope, &web).is_ok());
+    }
+
+    #[test]
+    fn a_project_web_link_is_citable_only_when_offered_and_actually_read() {
+        let (mut doc, mut scope) = fixture(
+            "summary",
+            json!({"sections":[{"heading":"Zins","text":"Die Seite nennt den Zinssatz.","sources":[1,2]}]}),
+        );
+        let url = "https://example.org/hypothek";
+        doc["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"web","url":url,"title":"Hypothek"}));
+        let read = HashSet::from([url.to_owned()]);
+        let parse = |scope: &Value, web: &HashSet<String>| {
+            Output::parse(Format::Summary, &doc.to_string(), scope, web).is_ok()
+        };
+        assert!(!parse(&scope, &read));
+        scope["metadata"] = json!({"web_links":[{"id":"x","title":"Hypothek","url":url}]});
+        assert!(!parse(&scope, &HashSet::new()));
+        assert!(parse(&scope, &read));
     }
 
     #[test]

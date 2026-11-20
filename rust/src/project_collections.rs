@@ -208,7 +208,17 @@ pub(crate) async fn details(
     let links = rows
         .into_iter()
         .map(|(kind, id, mut row)| {
-            let resource = resources.remove(&(kind, id));
+            let mut resource = resources.remove(&(kind.clone(), id));
+            if kind == "url"
+                && let Some(link) = resource.as_mut()
+            {
+                // Whether the public reader of a project conversation can open this address.
+                link["readable"] = json!(
+                    link["url"]
+                        .as_str()
+                        .is_some_and(|url| crate::mail_html::image_url(url).is_some())
+                );
+            }
             row.0["available"] = json!(resource.is_some());
             row.0["resource"] = resource.unwrap_or(Value::Null);
             crate::drive::public_row(row)

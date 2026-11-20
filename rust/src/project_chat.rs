@@ -348,6 +348,19 @@ pub(crate) async fn inherit(
         metadata["format"] = parent["metadata"]["format"].clone();
         metadata["length"] = parent["metadata"]["length"].clone();
     }
+    // A follow-up keeps a narrowed choice of web links and drops what was unlinked meanwhile.
+    let kept = selected.then(|| {
+        parent["metadata"]["web_links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|link| link["id"].as_str()?.parse::<Uuid>().ok())
+            .collect::<Vec<_>>()
+    });
+    let links = crate::project_links::readable(tx, project, kept.as_deref()).await?;
+    if !links.is_empty() {
+        metadata["web_links"] = json!(links);
+    }
     if rerun && parent["metadata"]["format"] == "living" {
         for key in ["previous_output", "living_root"] {
             if let Some(value) = parent["metadata"].get(key) {

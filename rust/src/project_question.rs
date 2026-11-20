@@ -28,6 +28,9 @@ struct Question {
     project_chat: bool,
     #[serde(default)]
     selected_sources: bool,
+    /// Chosen web links of the project; without a selection the conversation gets all of them.
+    #[serde(default)]
+    web_links: Vec<Uuid>,
     #[serde(default)]
     format: Option<crate::project_output::Format>,
     #[serde(default)]
@@ -71,6 +74,9 @@ pub(crate) async fn ask(
         || body.question.chars().count() > 12000
         || body.question.contains('\0')
         || body.sources.len() > 20
+        || body.web_links.len() > 20
+        || body.web_links.iter().collect::<HashSet<_>>().len() != body.web_links.len()
+        || (!body.web_links.is_empty() && !(body.selected_sources && body.project_chat))
         || !matches!(
             body.purpose.as_str(),
             "conversation" | "analysis" | "research"
@@ -89,6 +95,7 @@ pub(crate) async fn ask(
     }
     if body.selected_sources
         && body.sources.is_empty()
+        && body.web_links.is_empty()
         && body.format.is_some_and(|f| !f.research())
     {
         return Err(ApiError(
@@ -230,6 +237,9 @@ pub(crate) async fn ask(
                 }
                 if selected && (sources.len()!=body.sources.len() || sources.iter().any(|s|s["eligible"]!=true || !body.sources.iter().any(|r|s["id"]==json!(r.id) && s["kind"]==r.kind && s["revision"]==r.revision))){return Err(ApiError(StatusCode::CONFLICT,"Die gewählte Projektquelle wurde geändert oder entzogen."));}
                 if body.format.is_some(){metadata["format"]=json!(body.format);metadata["length"]=json!(body.length);}
+                let links=crate::project_links::readable(&mut tx,project,selected.then_some(body.web_links.as_slice())).await?;
+                if selected && links.len()!=body.web_links.len(){return Err(ApiError(StatusCode::CONFLICT,"Ein gewählter Weblink fehlt oder ist für Lumen nicht lesbar."));}
+                if !links.is_empty(){metadata["web_links"]=json!(links);}
                 sqlx::query("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources,selected,initial_files) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(task).bind(project).bind(page["project"]["revision"].as_i64().ok_or_else(invalid)? as i32).bind(SqlJson(&metadata)).bind(SqlJson(sources)).bind(selected).bind(selected.then_some(SqlJson(initial))).execute(tx.connection()).await?;
                 json!({"project_id":project,"project_revision":page["project"]["revision"],"metadata":metadata})
             };

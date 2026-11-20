@@ -3830,7 +3830,6 @@
   "Gesprächsbeitrag": "Conversation turn",
   "Drive-Ordner": "Drive folder",
   "Weblink · Inhalt nicht automatisch gelesen": "Web link · content not read automatically",
-  "Der Link wird gespeichert. Sein Inhalt wird dabei nicht geladen oder als KI-Quelle gelesen.": "The link is saved. Its content is not fetched or read as an AI source.",
   "Verknüpfter Drive-Ordner": "Linked Drive folder",
   "Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.": "The folder stays linked. New files appear the next time you select sources; choose the files explicitly for each question.",
   "Frühere KI-Analyse, kein unabhängiger Originalbeleg": "Earlier AI analysis, not independent original evidence",
@@ -6118,6 +6117,8 @@
   "Keine Quelle passt zu dieser Auswahl.": "No source matches this selection.",
   "für Lumen gesperrt": "locked for Lumen",
   "aus einem Drive-Ordner": "from a Drive folder",
-  "liest Lumen noch nicht": "not read by Lumen yet",
-  "Dateien einzeln wählbar": "files can be chosen one by one"
+  "Dateien einzeln wählbar": "files can be chosen one by one",
+  "Lumen liest die Seite erst, wenn du dazu fragst. Auf dem Server wird keine Kopie gespeichert.": "Lumen reads the page only when you ask about it. No copy is stored on the server.",
+  "wird beim Fragen gelesen": "read when you ask",
+  "nur HTTPS-Seiten lesbar": "only HTTPS pages can be read"
 }

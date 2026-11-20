@@ -12,7 +12,7 @@ import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
 export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task" | "folder" | "url";
-type Resource = { output?:Pick<Resource,"id"|"title"|"kind"|"format"|"state">;id: string; title: string; url?: string; kind?: string; task_kind?: string; format?:string; archived?: boolean; state?: string; done?: boolean; revision?: number };
+type Resource = { output?:Pick<Resource,"id"|"title"|"kind"|"format"|"state">;id: string; title: string; url?: string; readable?: boolean; kind?: string; task_kind?: string; format?:string; archived?: boolean; state?: string; done?: boolean; revision?: number };
 export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
 type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
 type Page<T> = { items: T[]; next_offset: number | null };

@@ -86,7 +86,8 @@ impl Format {
         serde_json::json!({"format":self,"title":"...","summary":"...","citations":[{"kind":"note","id":"UUID of an actually read permitted source","revision":1,"title":"..."}],"content":content})
     }
 
-    pub(crate) fn schema(self, length: Length) -> serde_json::Value {
+    /// `public` admits citations of public pages the conversation actually read.
+    pub(crate) fn schema(self, length: Length, public: bool) -> serde_json::Value {
         use serde_json::{Value, json};
         fn schema(value: &Value, key: &str) -> Value {
             if value.is_number() {
@@ -165,7 +166,7 @@ impl Format {
         result["properties"]["format"] = json!({"const":self});
         let local = json!({"type":"object","additionalProperties":false,"required":["kind","id","revision","title"],"properties":{"kind":{"enum":["file","note","conversation"]},"id":{"type":"string"},"revision":{"type":"integer","minimum":1},"title":{"type":"string"}}});
         let web = json!({"type":"object","additionalProperties":false,"required":["kind","url","title"],"properties":{"kind":{"const":"web"},"url":{"type":"string"},"title":{"type":"string"}}});
-        result["properties"]["citations"]["items"] = if self.research() {
+        result["properties"]["citations"]["items"] = if public {
             json!({"oneOf":[local,web]})
         } else {
             local
@@ -317,7 +318,7 @@ mod tests {
     #[test]
     fn report_repairs_choose_from_actual_source_wording() {
         use serde_json::json;
-        let original = Format::Report.schema(Length::Short);
+        let original = Format::Report.schema(Length::Short, false);
         let reads = [json!({"text":"Druck: 1.5 bar. Die Herkunft ist unbekannt."})];
         let repaired = report_quote_choices(Format::Report, &original, &reads).unwrap();
         let options = &repaired["properties"]["content"]["properties"]["facts"]["items"]["properties"]
@@ -335,19 +336,19 @@ mod tests {
     #[test]
     fn native_schema_rejects_model_added_quiz_title() {
         let mut value = Format::Quiz.shape();
-        let schema = Format::Quiz.schema(Length::Standard);
+        let schema = Format::Quiz.schema(Length::Standard, false);
         assert!(jsonschema::is_valid(&schema, &value));
         value["content"]["quiz_title"] = serde_json::json!("Unrequested duplicate title");
         assert!(!jsonschema::is_valid(&schema, &value));
         let map = Format::Mindmap.shape();
         assert!(jsonschema::is_valid(
-            &Format::Mindmap.schema(Length::Standard),
+            &Format::Mindmap.schema(Length::Standard, false),
             &map
         ));
     }
     #[test]
     fn short_spoken_debate_requires_one_compact_turn_per_speaker() {
-        let schema = Format::DebateAudio.schema(Length::Short);
+        let schema = Format::DebateAudio.schema(Length::Short, false);
         let mut value = Format::DebateAudio.shape();
         let turns = value["content"]["sections"].as_array_mut().unwrap();
         turns.push(turns[0].clone());
@@ -360,7 +361,7 @@ mod tests {
         value["content"]["sections"][0]["text"] = serde_json::json!("x".repeat(81));
         assert!(!jsonschema::is_valid(&schema, &value));
         assert!(jsonschema::is_valid(
-            &Format::DebateAudio.schema(Length::Standard),
+            &Format::DebateAudio.schema(Length::Standard, false),
             &value
         ));
         let turns = value["content"]["sections"].as_array_mut().unwrap();

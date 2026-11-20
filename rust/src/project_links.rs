@@ -220,6 +220,66 @@ pub(crate) async fn save_web_link(
     Ok(result)
 }
 
+/// The project's web links the public reader can open: HTTPS, default port, no credentials.
+/// `chosen` narrows them to an explicit selection.
+pub(crate) async fn readable(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    chosen: Option<&[Uuid]>,
+) -> Result<Vec<Value>, ApiError> {
+    // a conversation gets at most 50 links; page them once projects outgrow that.
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("SELECT w.id,w.title,w.url FROM project_collection_links l JOIN project_web_links w ON w.id=l.resource_id WHERE l.project_id=$1 AND l.kind='url' AND ($2::uuid[] IS NULL OR w.id=ANY($2)) ORDER BY l.created,w.id LIMIT 50")
+        .bind(project)
+        .bind(chosen)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, url)| crate::mail_html::image_url(url).is_some())
+        .map(|(id, title, url)| serde_json::json!({"id":id,"title":title,"url":url}))
+        .collect())
+}
+
+/// Outside a research task a project conversation reads only its own, still linked web links:
+/// a source cannot make the reader carry project content to another address.
+pub(crate) async fn permit_read(call: &mut crate::access::ToolCall) -> Result<(), ApiError> {
+    let Some(task) = call.task_id() else {
+        return Ok(());
+    };
+    let context: Option<(Uuid, sqlx::types::Json<Value>)> =
+        sqlx::query_as("SELECT project_id,metadata FROM project_chat_contexts WHERE task_id=$1")
+            .bind(task)
+            .fetch_optional(call.request.connection())
+            .await?;
+    let Some((project, metadata)) = context else {
+        return Ok(());
+    };
+    if metadata.0["purpose"] == "research" {
+        return Ok(());
+    }
+    let url = call.arguments["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let listed = metadata.0["web_links"]
+        .as_array()
+        .is_some_and(|links| links.iter().any(|link| link["url"] == url.as_str()));
+    let linked: bool = listed
+        && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links l JOIN project_web_links w ON w.id=l.resource_id WHERE l.project_id=$1 AND l.kind='url' AND w.url=$2)")
+            .bind(project)
+            .bind(&url)
+            .fetch_one(call.request.connection())
+            .await?;
+    if linked {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Adresse gehört nicht zu den Weblinks dieses Projekts. Verwende genau eine url aus project.web_links.",
+        ))
+    }
+}
+
 pub(crate) async fn anchored(
     tx: &mut RequestTransaction,
     project: Uuid,

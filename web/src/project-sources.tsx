@@ -20,11 +20,12 @@ const kinds:Record<Kind,{icon:typeof FileText;name:string;plural:string;hint:str
 };
 const order=Object.keys(kinds) as Kind[];
 export const sourceKey=(s:Pick<ProjectSource,'kind'|'id'|'revision'>)=>s.kind+':'+s.id+'@'+s.revision;
+export const linkKey=(ref:Pick<ProjectReference,'kind'|'resource_id'>)=>ref.kind+':'+ref.resource_id;
 const linked=(ref:ProjectReference)=>ref.kind==='file'?ref.resource?.id??ref.resource_id:ref.resource_id;
 
 export function ProjectSources(p:{
  sources:ProjectSource[];links:ProjectReference[];moreLinks:boolean;more:boolean;loading:boolean;busy:boolean;editable:boolean;
- selection:string[]|null;setSelection:(value:string[]|null)=>void;toggle:(source:ProjectSource)=>void;reading:string;error:string;invalid:boolean;
+ selection:string[]|null;setSelection:(value:string[]|null)=>void;toggle:(key:string)=>void;reading:string;error:string;invalid:boolean;
  change:ChangeSource;preview:(source:ProjectSource)=>void;open:(ref:ProjectReference)=>void;loadMore:()=>void;retry:()=>void;repair:()=>void;onDirty:(value:boolean)=>void;
 }){
  const [query,setQuery]=useState(''),[filter,setFilter]=useState<Kind|'all'>('all');
@@ -50,8 +51,9 @@ export function ProjectSources(p:{
   return {key:sourceKey(s),kind:s.kind as Kind,title:s.title??tr('Inhalt nicht mehr verfügbar'),source:s,link,locked,
    meta:tr(kinds[s.kind].name)+(s.revision!=null?' · '+tr('Version')+' '+s.revision:'')+(note?' · '+tr(note):''),
    on:s.eligible&&(p.selection===null||p.selection.includes(sourceKey(s))),removable:s.kind!=='file'||!!link};
- }),...p.links.filter(ref=>ref.kind==='folder'||ref.kind==='url').map(ref=>({key:ref.kind+':'+ref.resource_id,kind:ref.kind as Kind,title:ref.resource?.title||tr('Nicht verfügbar'),link:ref,locked:true,on:false,removable:true,
-  meta:tr(kinds[ref.kind as Kind].name)+' · '+tr(ref.kind==='url'?'liest Lumen noch nicht':'Dateien einzeln wählbar')}))];
+ }),...p.links.filter(ref=>ref.kind==='folder'||ref.kind==='url').map(ref=>{const readable=ref.kind==='url'&&!!ref.resource?.readable,key=linkKey(ref);
+  return {key,kind:ref.kind as Kind,title:ref.resource?.title||tr('Nicht verfügbar'),link:ref,locked:!readable,on:readable&&(p.selection===null||p.selection.includes(key)),removable:true,
+   meta:tr(kinds[ref.kind as Kind].name)+' · '+tr(ref.kind==='folder'?'Dateien einzeln wählbar':readable?'wird beim Fragen gelesen':'nur HTTPS-Seiten lesbar')};})];
  const needle=query.trim().toLocaleLowerCase();
  const shown=rows.filter(row=>(filter==='all'||row.kind===filter)&&row.title.toLocaleLowerCase().includes(needle));
  const plus=p.more?'+':'';
@@ -85,7 +87,7 @@ export function ProjectSources(p:{
   {adding&&<div className="lpn-add"><strong>{tr('Was möchtest du hinzufügen?')}</strong>
    <div className="lpn-add-kinds">{order.map(kind=><button type="button" key={kind} aria-pressed={addKind===kind} onClick={()=>{setAddKind(kind);setTerm('');setFailure('');}}><strong>{tr(kinds[kind].name)}</strong><small>{tr(kinds[kind].hint)}</small></button>)}</div>
    {addKind==='url'&&<form onSubmit={e=>{e.preventDefault();void addLink();}}><input type="url" required autoFocus maxLength={4096} aria-label={tr('Adresse der Webseite')} placeholder="https://…" value={url} onChange={e=>setUrl(e.target.value)}/><button disabled={p.busy||!url.trim()}>{tr('Hinzufügen')}</button>
-    <small>{tr('Der Link wird gespeichert. Sein Inhalt wird dabei nicht geladen oder als KI-Quelle gelesen.')}</small></form>}
+    <small>{tr('Lumen liest die Seite erst, wenn du dazu fragst. Auf dem Server wird keine Kopie gespeichert.')}</small></form>}
    {addKind&&addKind!=='url'&&<div className="lpn-add-found"><input type="search" autoFocus aria-label={tr('Inhalte suchen')} placeholder={tr('Inhalte suchen …')} value={term} onChange={e=>setTerm(e.target.value)}/>
     {found.map(item=>{const has=p.links.some(ref=>ref.kind===addKind&&linked(ref)===item.id);return <button type="button" key={item.id} disabled={p.busy||has} onClick={()=>void add(addKind,item.id)}><span>{item.title}</span><strong>{tr(has?'Ist Quelle':'Hinzufügen')}</strong></button>;})}
     {searching&&<p className="muted" role="status">{tr('Inhalte werden gesucht …')}</p>}
@@ -101,7 +103,7 @@ export function ProjectSources(p:{
    <div className="lpn-reading"><span>{p.reading}</span><span className="lpn-chips"><button type="button" aria-pressed={p.selection===null} onClick={()=>p.setSelection(null)}>{tr('Alle')}</button><button type="button" aria-pressed={p.selection?.length===0} onClick={()=>p.setSelection([])}>{tr('Keine')}</button></span></div>
    {removed&&<div className="lpn-removed" role="status"><span>{tr('„{title}“ wurde entfernt.').replace('{title}',removed.title)}</span><button type="button" disabled={p.busy} onClick={()=>void undo()}>{tr('Rückgängig')}</button></div>}
    <ul className="lpn-source-list">{shown.map(row=>{const Icon=kinds[row.kind].icon;return <li key={row.key}><div className="lpn-source">
-     <input type="checkbox" aria-label={tr('Lumen darf lesen')+': '+row.title} disabled={row.locked||p.loading} checked={row.on} onChange={()=>row.source&&p.toggle(row.source)}/>
+     <input type="checkbox" aria-label={tr('Lumen darf lesen')+': '+row.title} disabled={row.locked||p.loading} checked={row.on} onChange={()=>p.toggle(row.key)}/>
      <Icon size={20} aria-hidden="true"/>
      <button type="button" className="lpn-source-open" title={row.title} disabled={row.source?!row.source.eligible:!row.link?.available||p.busy} onClick={()=>row.source?p.preview(row.source):p.open(row.link!)}><strong>{row.title}</strong><small>{row.meta}</small></button>
      {p.editable&&row.removable&&<button type="button" className="lpn-source-remove" aria-label={tr('Aus dem Projekt entfernen')+': '+row.title} aria-expanded={confirm===row.key} disabled={p.busy} onClick={()=>setConfirm(confirm===row.key?'':row.key)}><X size={18} aria-hidden="true"/></button>}
