@@ -31,23 +31,7 @@
 .lf-filebutton:hover:not(:disabled) { color: var(--accent); }
 .lf-search input:focus { box-shadow: none; }
 
-/* One compact action surface serves pointer, keyboard and touch. */
-.lf-menu{position:fixed;inset:auto;margin:0;width:min(280px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;padding:8px;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 32px #0003}
-.lf-menu-caption{padding:8px 12px 12px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lf-menu [role=menuitem]{display:flex;align-items:center;justify-content:flex-start;gap:12px;width:100%;min-height:40px;padding:10px 12px;border:0;border-radius:calc(var(--radius) * .7);color:var(--text);background:transparent;font:inherit;font-size:14px;line-height:1.5;text-align:left;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
-.lf-menu [role=menuitem] svg{flex-shrink:0;color:var(--muted)}
-.lf-menu [role=menuitem] small{display:block;margin-top:3px;color:var(--muted);font-size:12px;line-height:1.5}
-.lf-menu [role=menuitem]:disabled{opacity:1;cursor:default;color:var(--muted)}
-.lf-menu [role=menuitem]:hover,.lf-menu [role=menuitem]:focus-visible{background:var(--soft);color:var(--accent)}
-.lf-menu [role=menuitem]:focus-visible,.lf-more:focus-visible,.lf-inspector:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.lf-menu hr{border:0;border-top:1px solid var(--line);margin:6px 4px}
-.lf-menu summary{display:flex;align-items:center;gap:12px;min-height:40px;padding:10px 12px;border-radius:calc(var(--radius) * .7);cursor:pointer;font-size:14px;line-height:1.5;list-style:none}
-.lf-menu summary::-webkit-details-marker{display:none}
-.lf-menu summary svg{flex-shrink:0;color:var(--muted)}
-.lf-menu summary small{display:block;margin-top:3px;color:var(--muted);font-size:12px;line-height:1.5}
-.lf-menu summary:hover,.lf-menu summary:focus-visible{background:var(--soft);color:var(--accent)}
-.lf-menu summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.lf-menu details>div{padding-inline-start:12px}
+.lf-more:focus-visible,.lf-inspector:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .lf-details-dialog{width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:0}
 .lf-details-dialog .lf-inspector{border:0;padding:24px}
 .lf-inspecttitle button{min-width:32px;min-height:32px}
@@ -73,8 +57,6 @@
 .lf-share-right {flex:0 0 auto}.lf-share-right select {width:auto;min-width:0}.lf-share-members>li>div {flex:1;min-width:0}.lf-share-members>li {flex-wrap:wrap}.lf-share-members .lf-share-right {font-size:12px}.lf-share-dialog .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:600px){.lf-share-members>li>div{flex-basis:100%}}
 
-.lf-menu summary>span{flex:1;min-width:0}
-.lf-menu details[open] summary>svg:last-child{transform:rotate(90deg)}
 .lf-search-settings{margin:12px 0 20px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;font-size:12px}.lf-search-settings>summary{cursor:pointer}.lf-search-settings p{line-height:1.7;color:var(--muted)}.lf-search-settings label{display:flex;align-items:center;gap:10px}.lf-filebutton .lf-match{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:1.5;color:var(--text);margin-top:7px;max-width:65ch}
 .lf-row .lf-hit-link{grid-column:2/-1;font-size:12px;padding:0 12px 12px;color:var(--accent)}
 

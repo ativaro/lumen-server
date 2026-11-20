@@ -5,7 +5,7 @@ import { DriveCopy } from "./drive-copy";
 import { DriveReuse } from "./drive-reuse";
 import { uploadDrive } from "./drive-upload";
 import { AppIcon } from "./app-icon";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
 import { api, type Profile } from "./api";
 import { tr, locale } from "./i18n";
@@ -15,6 +15,7 @@ import type { Attachment } from "./context-picker";
 import { sourceCapability, type SourceCapability } from "./context-source";
 import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import { DriveShare, type ShareTarget } from "./drive-share";
+import { Menu as FileMenu, type MenuTarget } from "./menu";
 import "./files.css";
 
 const PDFWorkshop=lazy(()=>import("./pdf-workshop"));
@@ -37,41 +38,6 @@ const lumenFileActions = [
   ["Übersetzen", "Bitte übersetze diese Datei. Frage nach der Zielsprache, falls sie noch nicht bekannt ist."],
   ["Beschreiben", "Bitte beschreibe diese Datei. Nutze bei Bildern und PDF-Seiten auch die Seitenansicht, wenn sie für die Beschreibung nötig ist."],
 ] as const;
-type MenuTarget = { id: string; opener: HTMLElement; x: number; y: number };
-
-function FileMenu({ target, close, children }: { target: MenuTarget; close: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const node = ref.current!;
-    target.opener.focus({ preventScroll: true });
-    node.showPopover();
-    const position = () => {
-      const rect = node.getBoundingClientRect();
-      node.style.left = Math.max(8, Math.min(target.x, innerWidth - rect.width - 8)) + "px";
-      node.style.top = Math.max(8, Math.min(target.y, innerHeight - rect.height - 8)) + "px";
-    };
-    const observer = new ResizeObserver(position); observer.observe(node);
-    position(); window.addEventListener("resize", position);
-    node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
-    return () => { observer.disconnect(); window.removeEventListener("resize", position); if (node.matches(":popover-open")) node.hidePopover(); };
-  }, [target]);
-  return <div ref={ref} popover="auto" className="lf-menu" role="menu" aria-label={tr("Dateiaktionen")}
-    onToggle={event => { if (event.target === event.currentTarget && event.newState === "closed") close(); }}
-    onClick={event => { if ((event.target as HTMLElement).closest('[role="menuitem"]')) { ref.current?.hidePopover(); close(); } }}
-    onKeyDown={event => {
-      if (event.key === "Tab") { ref.current?.hidePopover(); close(); return; }
-      const group = (document.activeElement as HTMLElement)?.closest("details");
-      if (group && event.key === "ArrowRight") { event.preventDefault(); group.open = true; group.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus(); return; }
-      if (group && event.key === "ArrowLeft") { event.preventDefault(); group.open = false; group.querySelector("summary")?.focus(); return; }
-      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const items = [...ref.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled), summary')].filter(item => item.getClientRects().length);
-      const current = items.indexOf(document.activeElement as HTMLElement);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
-      items[next]?.focus();
-    }}>{children}</div>;
-}
-
 export function Files({ initialId, initialFolder, openReader, openPhotos, discuss }: {
   canCreate: boolean; action: (fn: () => Promise<unknown>) => Promise<void>; initialId?: string; initialFolder?: string;
   openPhotos: (id: string) => void; openReader: (id: string) => void; discuss: (attachments: Attachment[], prompt: string) => void;
@@ -357,7 +323,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
 
         </> : <div className="lf-empty"><FileText size={38}/><h3>{tr("Ein Blick genügt.")}</h3><p>{tr("Wähle eine Datei für Vorschau, Details und Versionen.")}</p></div>}
   </>;
-  const actionMenu = menu && menuFile && <FileMenu target={menu} close={() => setMenu(old => old === menu ? null : old)}>{fileActions(menuFile,menu.opener)}</FileMenu>;
+  const actionMenu = menu && menuFile && <FileMenu label={tr("Dateiaktionen")} target={menu} close={() => setMenu(old => old === menu ? null : old)}>{fileActions(menuFile,menu.opener)}</FileMenu>;
   return <section className="lf-shell" aria-label="Lumen Drive">
     <header className="lf-header"><div className="lf-brand"><AppIcon name="drive" size={32}/>LUMEN <small>DRIVE</small></div><label className="lf-search"><Search size={17}/><input aria-label={tr("Dateien durchsuchen")} placeholder={tr("Name oder Inhalt suchen …")} value={q} onChange={e => setQ(e.target.value)}/></label><span className="lf-space"><span className="dot"/>{tr("Deine Dateien")}</span></header>
     <div className="lf-layout">

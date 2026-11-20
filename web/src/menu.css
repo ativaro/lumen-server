@@ -1,0 +1,21 @@
+/* One compact action surface serves pointer, keyboard and touch. */
+.lf-menu{position:fixed;inset:auto;margin:0;width:min(280px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;padding:8px;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 32px #0003}
+.lf-menu-caption{padding:8px 12px 12px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lf-menu [role^=menuitem]{display:flex;align-items:center;justify-content:flex-start;gap:12px;width:100%;min-height:40px;padding:10px 12px;border:0;border-radius:calc(var(--radius) * .7);color:var(--text);background:transparent;font:inherit;font-size:14px;line-height:1.5;text-align:left;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+.lf-menu [role^=menuitem] svg{flex-shrink:0;color:var(--muted)}
+.lf-menu [role^=menuitem] small{display:block;margin-top:3px;color:var(--muted);font-size:12px;line-height:1.5}
+.lf-menu [role^=menuitem]:disabled{opacity:1;cursor:default;color:var(--muted)}
+.lf-menu [role^=menuitem]:hover,.lf-menu [role^=menuitem]:focus-visible{background:var(--soft);color:var(--accent)}
+.lf-menu [role^=menuitem]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.lf-menu hr{border:0;border-top:1px solid var(--line);margin:6px 4px}
+.lf-menu summary{display:flex;align-items:center;gap:12px;min-height:40px;padding:10px 12px;border-radius:calc(var(--radius) * .7);cursor:pointer;font-size:14px;line-height:1.5;list-style:none}
+.lf-menu summary::-webkit-details-marker{display:none}
+.lf-menu summary svg{flex-shrink:0;color:var(--muted)}
+.lf-menu summary small{display:block;margin-top:3px;color:var(--muted);font-size:12px;line-height:1.5}
+.lf-menu summary:hover,.lf-menu summary:focus-visible{background:var(--soft);color:var(--accent)}
+.lf-menu summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.lf-menu details>div{padding-inline-start:12px}
+.lf-menu [role^=menuitem][aria-checked=false]>svg:first-child{visibility:hidden}
+.lf-menu p{margin:6px 12px;color:var(--muted);font-size:12px;line-height:18px}
+.lf-menu summary>span{flex:1;min-width:0}
+.lf-menu details[open] summary>svg:last-child{transform:rotate(90deg)}
