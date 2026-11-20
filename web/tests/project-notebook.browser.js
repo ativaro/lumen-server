@@ -23,7 +23,8 @@ async page => {
   if(path.endsWith('/question-sources'))data={project,items:sources,next_offset:null};
   if(path.endsWith('/source-preview')){assert(req.postDataJSON().id===noteId,'Preview read a locked source');data={title:sources[0].title,text:'Eine geprüfte Quelle mit konkretem Inhalt.',provenance:{id:noteId,kind:'note',revision:1}};}
   if(path==='/api/project-collections/resources/search')data={items:url.searchParams.get('kind')==='note'?[{id:'20000000-0000-4000-8000-000000000003',kind:'note',title:'Zusätzliche Projektquelle',revision:1}]:[],next_offset:null};
-  if(path===`/api/project-collections/${projectId}/links`){const body=req.postDataJSON();sources.push({id:body.resource_id,kind:body.kind,title:'Zusätzliche Projektquelle',revision:1,eligible:true,reason:''});links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:{id:body.resource_id,title:'Zusätzliche Projektquelle',revision:1}});project={...project,revision:project.revision+1};data={};}
+  if(path===`/api/project-collections/${projectId}/links`&&method==='DELETE'){const body=req.postDataJSON();sources.splice(sources.findIndex(s=>s.id===body.resource_id),1);links=links.filter(r=>r.resource_id!==body.resource_id);project={...project,revision:project.revision+1};data=project;}
+  else if(path===`/api/project-collections/${projectId}/links`){const body=req.postDataJSON();sources.push({id:body.resource_id,kind:body.kind,title:'Zusätzliche Projektquelle',revision:1,eligible:true,reason:''});links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:{id:body.resource_id,title:'Zusätzliche Projektquelle',revision:1}});project={...project,revision:project.revision+1};data=project;}
   if(path.endsWith('/questions')){
    const body=req.postDataJSON();const id=crypto.randomUUID();const task={id,conversation_id:id,kind:'assistant',state:'completed',title:body.format?'Ausarbeitung: '+body.format:body.question,prompt:body.question,result:'## Belegtes Ergebnis\n\nDie Anforderungen sind festgehalten. [1](/?app=note&document='+noteId+')',revision:1,context_revision:1,generation:1,can_write:true,attachments:[],created:new Date().toISOString(),project_context:{id:projectId,title:project.title,revision:project.revision,purpose:body.purpose||'conversation',format:body.format||null,length:body.length||'standard'}};
    status={...status,sources:body.sources};tasks.push(task);links.push({kind:'conversation',resource_id:id,available:true,resource:{id,conversation_id:id,title:task.title,kind:body.purpose||'assistant',format:body.format,state:'completed',revision:1}});project={...project,revision:project.revision+1};data={task,linked:true};
@@ -46,12 +47,20 @@ async page => {
  await page.setViewportSize({width:1440,height:1000});
  await page.goto(origin+'/?app=projects&project='+projectId);
  const article=page.getByRole('article',{name:'Projektinhalt'});await article.getByRole('heading',{name:project.title,exact:true}).waitFor();
- const sidebar=article.getByRole('complementary',{name:'Projektquellen'});
- await sidebar.locator('.lpn-add > summary').click();await sidebar.getByRole('button',{name:'Notiz',exact:true}).click();const picker=page.getByRole('dialog',{name:'Inhalt zuordnen',exact:true});await picker.getByRole('button',{name:/Zusätzliche Projektquelle/}).click();await sidebar.getByRole('button',{name:/Zusätzliche Projektquelle/}).waitFor();
- await sidebar.getByRole('button',{name:/Anforderungen und offene Fragen/}).click();
+ const sidebar=article.getByRole('complementary',{name:/^Quellen/});
+ await sidebar.getByRole('button',{name:'Quelle hinzufügen',exact:true}).click();assert(await sidebar.locator('.lpn-add-kinds button').count()===5,'Not all five source kinds are offered');
+ await sidebar.locator('.lpn-add-kinds').getByRole('button',{name:/^Notiz/}).click();await sidebar.locator('.lpn-add-found').getByRole('button',{name:/Zusätzliche Projektquelle/}).click();
+ const added=sidebar.getByRole('checkbox',{name:/Zusätzliche Projektquelle/});await added.waitFor();await sidebar.getByText('Lumen liest 2 von 3 Quellen',{exact:true}).waitFor();
+ await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: Zusätzliche Projektquelle',exact:true}).click();
+ const question=sidebar.getByRole('alertdialog');await question.getByText('Die Notiz bleibt in Notes.').waitFor();assert(!writes.some(w=>w.method==='DELETE'),'Source was removed without confirmation');
+ await question.getByRole('button',{name:'Entfernen',exact:true}).click();await added.waitFor({state:'detached'});
+ await sidebar.getByRole('button',{name:'Rückgängig',exact:true}).click();await added.waitFor();
+ const changes=writes.filter(w=>w.path.endsWith('/links'));assert(changes.map(w=>w.method).join()==='POST,DELETE,POST'&&changes.every(w=>w.body.kind==='note'&&w.body.resource_id===changes[0].body.resource_id)&&changes.map(w=>w.body.revision).join()==='1,2,3','Remove and undo did not unlink and relink the same source');
+ assert(!writes.some(w=>w.path.startsWith('/api/documents')),'Removing a source touched the note itself');
+ await sidebar.locator('.lpn-source-open',{hasText:'Anforderungen und offene Fragen'}).click();
  const preview=page.getByRole('dialog',{name:'Quelle ansehen'});await preview.getByText('Eine geprüfte Quelle mit konkretem Inhalt.').waitFor();await preview.getByRole('button',{name:'Fertig',exact:true}).click();
  assert(await sidebar.getByRole('checkbox',{name:/Private gesperrte Notiz/}).isDisabled(),'Locked source became selectable');
- await sidebar.getByRole('checkbox',{name:'Alle freigegebenen Quellen',exact:true}).uncheck();
+ await sidebar.getByRole('button',{name:'Keine',exact:true}).click();await sidebar.getByText('Lumen liest 0 von 3 Quellen',{exact:true}).waitFor();
  await article.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).fill('Was wissen wir ohne Quellen?');
  await article.getByRole('button',{name:'Senden',exact:true}).click();
  await article.getByRole('heading',{name:'Belegtes Ergebnis',exact:true}).waitFor();
@@ -61,7 +70,7 @@ async page => {
  const notes=writes.filter(w=>w.path==='/api/documents');assert(notes.length===2&&notes[0].body.operation_id===notes[1].body.operation_id,'Note retry changed its idempotency key');assert(notes[0].body.ai_allowed===false,'Saving unexpectedly enabled AI access');
  status={changed:1,unavailable:0,added:1,outdated:true,sources:[]};await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));await article.getByText('Quellenstand geändert',{exact:true}).waitFor();
  await article.getByRole('button',{name:'Gesprächsübersicht',exact:true}).click();
- await sidebar.getByRole('checkbox',{name:/Für Antworten verwenden: Anforderungen/}).check();
+ await sidebar.getByRole('checkbox',{name:/Lumen darf lesen: Anforderungen/}).check();
  await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();
  await article.getByRole('button',{name:/Vergleich Gemeinsamkeiten/}).click();
  assert((await article.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).getAttribute('placeholder')).includes('Widersprüche'),'Comparison does not explain its actual work');
@@ -89,7 +98,7 @@ async page => {
   const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);assert(!overflow,'Horizontal overflow at '+width);sizes.push({width,overflow});
  }
  await page.reload();await article.getByRole('heading',{name:project.title,exact:true}).waitFor();await page.waitForFunction(()=>!document.querySelector('.lpn-skeleton'));
- assert(!await sidebar.locator('details').first().evaluate(e=>e.open),'Mobile sources should start collapsed');
+ assert(await sidebar.locator('.lpn-source-toggle').getAttribute('aria-expanded')==='false'&&await sidebar.locator('.lpn-source-body').isHidden(),'Mobile sources should start collapsed');
  await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();
  await page.screenshot({path:'output/playwright/project-notebook/studio-mobile.png',fullPage:true,animations:'disabled'});
  await page.setViewportSize({width:1440,height:1000});

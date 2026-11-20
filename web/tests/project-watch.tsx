@@ -16,7 +16,7 @@ function Fixture(){
  return <main className="panorama" style={{padding:24,maxWidth:1000,margin:'auto'}}>
   <ProjectJournal project={project} unavailable={()=>{}} links={[]} hasMore={false} busy={false} editable={true}
    question="" setQuestion={()=>{}} focus="" setFocus={()=>{}} chat={null} changedChat={()=>{}} closeChat={()=>{}} chatDirty={setDirty} view={view} setView={setView} ask={text=>setOpened('plan:'+text)} edit={()=>{}} archive={()=>{}}
-   openExternal={(kind,id)=>setOpened(kind+':'+id)} pick={()=>{}} open={ref=>setOpened(ref.kind+':'+ref.resource_id)} unlink={()=>{}} more={()=>{}}
+   openExternal={(kind,id)=>setOpened(kind+':'+id)} changeSource={async()=>{}} onSourcesDirty={()=>{}} open={ref=>setOpened(ref.kind+':'+ref.resource_id)} unlink={()=>{}} more={()=>{}}
    createdTask={id=>setOpened("created:"+id)} onTasksDirty={setDirty} tasksChanged={()=>{}} members={()=>{}}/>
   <p data-testid="dirty">{String(dirty)}</p><p role="status" data-testid="opened">{opened}</p>
  </main>;
