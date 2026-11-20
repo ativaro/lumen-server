@@ -21,10 +21,13 @@ export function TaskChanges({
   taskId,
   writable,
   navigation = true,
+  changed,
 }: {
   taskId: string;
   writable: boolean;
   navigation?: boolean;
+  /** Called after a decision changed the stored entry (applied or undone). */
+  changed?: () => void;
 }) {
   const [rows, setRows] = useState<Change[]>([]),
     [error, setError] = useState(""),
@@ -59,6 +62,7 @@ export function TaskChanges({
         approve ? "POST" : "DELETE",
       );
       setRows(await api("/tasks/" + taskId + "/proposals"));
+      if (approve) changed?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -124,7 +128,7 @@ export function TaskChanges({
           {row.state === "applied" && row.before.kind === "note" && writable && <button disabled={!!busy}
             onClick={async () => {
               setBusy(row.id); setError("");
-              try { await api("/proposals/"+row.id+"/undo", {}); setRows(await api("/tasks/"+taskId+"/proposals")); }
+              try { await api("/proposals/"+row.id+"/undo", {}); setRows(await api("/tasks/"+taskId+"/proposals")); changed?.(); }
               catch (e) { setError((e as Error).message); }
               finally { setBusy(""); }
             }}>{tr("Änderung rückgängig machen")}</button>}
