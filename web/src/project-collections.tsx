@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search } from "lucide-react";
 import { api, type Task } from "./api";
 import { tr, locale } from "./i18n";
 import { PageTitle } from "./ui";
 import "./projects.css";
 import "./project-collections.css";
-import { ProjectJournal, projectResourceKinds, type QuestionOptions, type JournalView } from "./project-journal";
+import { ProjectJournal, type QuestionOptions, type JournalView } from "./project-journal";
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
 import {isDesktopPresentation} from "./app-routes";
@@ -16,7 +16,6 @@ type Resource = { output?:Pick<Resource,"id"|"title"|"kind"|"format"|"state">;id
 export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
 type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
 type Page<T> = { items: T[]; next_offset: number | null };
-const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe", folder:"Drive-Ordner", url:"Weblink" };
 
 export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, openResource }: {
   initialId?: string; initialTask?:string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
@@ -36,21 +35,19 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   const [query, setQuery] = useState(""), [archived, setArchived] = useState(false);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const [draft, setDraft] = useState<Project | null>(null), [creating, setCreating] = useState(false);
-  const [picking, setPicking] = useState(false), [kind, setKind] = useState<ResourceKind>("file"), [term, setTerm] = useState("");
-  const [webLink,setWebLink] = useState({id:crypto.randomUUID(),title:"",url:""});
+  const [sourcesDirty,setSourcesDirty] = useState(false);
   const [folder,setFolder] = useState<Resource|null>(null),[folderFiles,setFolderFiles] = useState<{id:string;title:string;revision:number;reason:string}[]>([]),[folderNext,setFolderNext] = useState<number|null>(null);
   const folderDialog=useRef<HTMLDialogElement>(null),folderRequest=useRef<AbortController|null>(null);
-  const [resources, setResources] = useState<Resource[]>([]), [resourceNext, setResourceNext] = useState<number | null>(null);
-  const editor = useRef<HTMLDialogElement>(null), picker = useRef<HTMLDialogElement>(null);
-  const listRequest = useRef<AbortController | null>(null), detailRequest = useRef<AbortController | null>(null), resourceRequest = useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState(true), [searching, setSearching] = useState(false);
+  const editor = useRef<HTMLDialogElement>(null);
+  const listRequest = useRef<AbortController | null>(null), detailRequest = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(true);
   const writable = !!data && data.project.role !== "reader";
   const editable = writable && !data?.project.archived;
-  const unavailable=useCallback((message:string)=>{setData(null);setChat(null);setMembers(false);setPicking(false);setTrash(null);setProjects(rows=>rows.filter(row=>row.id!==selected));setError(message);},[selected]);
+  const unavailable=useCallback((message:string)=>{setData(null);setChat(null);setMembers(false);setTrash(null);setProjects(rows=>rows.filter(row=>row.id!==selected));setError(message);},[selected]);
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
-  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || outputFocus.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, outputFocus, membersDirty, picking, kind, webLink, onDirty]);
-  useEffect(() => { setQuestion(""); setOutputFocus(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected,initialTask]);
+  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || outputFocus.trim() || membersDirty || sourcesDirty)); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, outputFocus, membersDirty, sourcesDirty, onDirty]);
+  useEffect(() => { setQuestion(""); setOutputFocus(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); }, [selected,initialTask]);
   useEffect(()=>{
     const params=new URLSearchParams(location.search),output=params.get('output');
     if(!selected || selected!==params.get('project') || !output)return;
@@ -68,7 +65,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     return()=>controller.abort();
   },[folder]);
   useEffect(() => { if (draft) editor.current?.showModal(); else editor.current?.close(); }, [Boolean(draft)]);
-  useEffect(() => { if (picking) picker.current?.showModal(); else picker.current?.close(); }, [picking]);
   useEffect(() => {
     const controller = new AbortController(); listRequest.current = controller; setLoading(true); setNext(null);
     const timer = setTimeout(() => { void api<Page<Project>>("/project-collections?query=" + encodeURIComponent(query), undefined, undefined, controller.signal).then(result => {
@@ -84,14 +80,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     }).catch(e => { if (!controller.signal.aborted) {if([401,403,404].includes(e.status))unavailable(e.message);else setError(e.message);} });
     return () => controller.abort();
   }, [selected, refresh, unavailable]);
-  useEffect(() => {
-    if (!picking) return;
-    const controller = new AbortController(); resourceRequest.current = controller; setSearching(true); setResources([]); setResourceNext(null);
-    const timer = setTimeout(() => { void api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=all&query=${encodeURIComponent(term)}`, undefined, undefined, controller.signal).then(result => {
-      if (!controller.signal.aborted) { setResources(result.items); setResourceNext(result.next_offset); }
-    }).catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setSearching(false); }); }, 150);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [picking, kind, term]);
 
   async function action(fn: () => Promise<void>) {
     if (busy) return; setBusy(true); setError("");
@@ -110,12 +98,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     if (request.signal.aborted) return;
     if (result.project.revision !== data.project.revision) { setRefresh(x => x + 1); return; }
     setData(old => old?.project.id === result.project.id ? { ...result, links: [...old.links, ...result.links] } : old);
-  }
-  async function moreResources() {
-    const request = resourceRequest.current;
-    if (!request || request.signal.aborted || resourceNext === null) return;
-    const result = await api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=all&query=${encodeURIComponent(term)}&offset=${resourceNext}`, undefined, undefined, request.signal);
-    if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
   }
   function refreshTasks() {
     if(!data)return;
@@ -163,12 +145,17 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     if (request !== detailRequest.current || request?.signal.aborted) return;
     setTrash(null); setRefresh(x => x + 1);
   }
-  async function changeLink(ref: Pick<ProjectReference, "kind" | "resource_id">, remove = false) {
+  // Unlinking only drops the membership row; the original stays where it is, so linking it again restores the source.
+  async function changeSource(path: "links" | "web-links", body: object, remove = false) {
     if (!data) return;
-    if (!remove && (!picking || !editable || !projectResourceKinds.includes(ref.kind) ||
-      !resources.some(r => r.id === ref.resource_id && r.kind === ref.kind))) return;
-    await api(`/project-collections/${data.project.id}/links`, { revision: data.project.revision, kind: ref.kind, resource_id: ref.resource_id }, remove ? "DELETE" : "POST");
-    setPicking(false); setRefresh(x => x + 1);
+    const project = data.project;
+    setBusy(true); setError("");
+    try {
+      const saved = await api<Partial<Project>>(`/project-collections/${project.id}/${path}`, { ...body, revision: project.revision }, remove ? "DELETE" : "POST");
+      const revision = saved?.revision;
+      if (typeof revision === "number") setData(current => current?.project.id === project.id ? { ...current, project: { ...current.project, revision } } : current);
+      setRefresh(x => x + 1);
+    } finally { setBusy(false); }
   }
   function openReference(ref: ProjectReference,output=false) {
     if((tasksDirty||chatDirty)&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
@@ -181,14 +168,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       const id = ref.kind === "file" ? ref.resource.id : ref.resource_id;
       void action(() => openResource(ref.kind, id));
     }
-  }
-  async function addWebLink() {
-    if(!data)return;
-    const request=detailRequest.current;
-    try { await api(`/project-collections/${data.project.id}/web-links`,{...webLink,revision:data.project.revision}); }
-    catch(error){if(request===detailRequest.current&&!request?.signal.aborted)throw error;return;}
-    if(request!==detailRequest.current||request?.signal.aborted)return;
-    setWebLink({id:crypto.randomUUID(),title:"",url:""});setPicking(false);setRefresh(value=>value+1);
   }
   async function moreFolderFiles(){
     const request=folderRequest.current;if(!folder||folderNext===null||!request||request.signal.aborted)return;
@@ -244,10 +223,10 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
             chat={chat} changedChat={updateChat} chatDirty={setChatDirty} closeChat={()=>{setChat(null);setRefresh(value=>value+1);}}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
-            pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setKind(nextKind ?? "file"); setTerm(""); setSearching(true); setPicking(true); }}
+            changeSource={changeSource} onSourcesDirty={setSourcesDirty}
             openExternal={(kind,id)=>{if(!tasksDirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")))void action(()=>openResource(kind,id));}}
             open={openReference}
-            unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>}
+            unlink={ref => void changeSource("links",{kind:ref.kind,resource_id:ref.resource_id},true).catch(e => setError((e as Error).message))} more={() => void action(moreLinks)}/>}
 
         </>}
       </article>
@@ -267,23 +246,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     </dialog>
     <ProjectTrash open={!!trash} restoring={!!trash?.archived} title={trash?.title || ""} busy={busy} error={error}
       cancel={() => setTrash(null)} submit={() => void action(archiveProject)}/>
-    <dialog ref={picker} className="lp-editor" aria-label={tr("Inhalt zuordnen")} onCancel={e => { if (busy) e.preventDefault(); else setPicking(false); }}>
-      <div className="lp-detail-body"><header className="lpc-heading"><h2>{tr("Inhalt zuordnen")}</h2><button disabled={busy} aria-label={tr("Schließen")} onClick={() => setPicking(false)}><X size={18}/></button></header>
-        <label>{tr("Art")}<select value={kind} disabled={busy} onChange={e => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setSearching(true); setKind(e.target.value as ResourceKind); }}>{projectResourceKinds.map(key => <option key={key} value={key}>{tr(names[key])}</option>)}</select></label>
-        {kind==="url"&&<form onSubmit={event=>{event.preventDefault();void action(addWebLink);}}>
-          <label>{tr("Titel")}<input required maxLength={200} value={webLink.title} onChange={event=>setWebLink(old=>({...old,title:event.target.value}))}/></label>
-          <label>URL<input type="url" required maxLength={4096} value={webLink.url} onChange={event=>setWebLink(old=>({...old,url:event.target.value}))}/></label>
-          <p className="muted">{tr("Der Link wird gespeichert. Sein Inhalt wird dabei nicht geladen oder als KI-Quelle gelesen.")}</p>
-          <button disabled={busy||!webLink.title.trim()||!webLink.url} type="submit">{tr("Weblink hinzufügen")}</button>
-        </form>}
-        <input type="search" aria-label={tr("Inhalte suchen")} placeholder={tr("Inhalte suchen …")} value={term} onChange={e => setTerm(e.target.value)}/>
-        {error && <p role="alert" className="error">{error}</p>}
-        {resources.filter(r => r.kind === kind).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && (ref.kind === "file" ? ref.resource?.id : ref.resource_id) === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
-        {searching && <p className="muted" role="status">{tr("Inhalte werden gesucht …")}</p>}
-        {!searching && !resources.length && <p className="muted">{tr("Keine passenden Inhalte gefunden.")}</p>}
-        {resourceNext !== null && <button disabled={busy || searching} onClick={() => void action(moreResources)}>{tr("Weitere Inhalte")}</button>}
-      </div>
-    </dialog>
     <dialog ref={folderDialog} className="lp-editor" aria-label={tr("Verknüpfter Drive-Ordner")} onCancel={()=>setFolder(null)}>
       <form onSubmit={event=>event.preventDefault()}>
       <h2>{folder?.title}</h2><p>{tr("Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.")}</p>
