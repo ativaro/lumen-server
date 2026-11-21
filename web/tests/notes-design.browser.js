@@ -17,7 +17,7 @@ async (page, screenshot) => {
     note("2026-10-21", "Journal", "2026-10-21T09:00:00Z", "## Heute wichtig\n\n- [ ] Einkauf planen\n- [x] Sicherung prüfen\n\n## Notizen\n", {ai_allowed: false, ai_override: false}),
     note("2026-10-20", "Journal", "2026-10-20T09:00:00Z", "## Heute wichtig\n\n- [ ] Fotos sortieren\n\n## Notizen\n"),
   ];
-  const folders = new Set(["isa", "Journal", "Leer"]);
+  const folders = new Set(["isa", "Journal", "Leer", "Planung/Arbeitszimmer/Beleuchtung und Möbel für den Abend"]);
   const rules = [{collection: "Journal", allowed: true, edit_notes: false, revision: 1}];
   // The fixture mirrors the server's reading (rust/src/note_checklist.rs) for these plain bodies only.
   const checklist = body => {
@@ -138,6 +138,8 @@ async (page, screenshot) => {
   assert(await collection("Alle Notizen").locator("small").innerText() === "7" && await collection("Ohne Sammlung").locator("small").innerText() === "1"
     && await collection("Journal").locator("small").innerText() === "4", "Every collection shows its count");
   assert(await page.locator(".knowledge-consent, .knowledge-more, #note-ai-status, .note-ai-permission select").count() === 0, "Replaced controls are gone");
+  assert(await nav.evaluate(pane => [...pane.querySelectorAll(".knowledge-collection")].every(row => row.getBoundingClientRect().right <= pane.getBoundingClientRect().right
+    && row.querySelector("small").getBoundingClientRect().right <= row.getBoundingClientRect().right)), "A long collection name must not push counts out of the navigation");
   delay = 400;
   for (const name of ["isa", "Journal", "Ohne Sammlung", "Leer", "Alle Notizen"]) {
     await collection(name).click();
