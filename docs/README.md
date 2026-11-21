@@ -43,7 +43,7 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 
 - [Architekturgrundlagen](../SPEC-foundation.md), [Zugriffsmatrix](access-matrix.md), [Engine-Isolation](engine-isolation.md)
 - [KI- und Suchmodell-Abhängigkeiten](dependencies.md), [Suchmodell einrichten](memory/installation.md)
-- [MCP](remote-mcp.md), [delegierte Dienste](service-access.md), [Dienstprüfungen](service-checks.md)
+- [MCP](remote-mcp.md), [delegierte Dienste](service-access.md), [Dienstprüfungen](service-checks.md), [Infrastruktur](infrastructure.md)
 - [Server-Updates und private Releases](server-updates.md), [Host-Befehle](host-console.md), [Server-Recovery älterer Installationen](server-recovery.md)
 - [Staging-Desktop-Simulator](staging-desktop-simulator.md), [App-Diagnose](app-diagnostics.md)
 - [Veröffentlichung auf Forgejo](../FORGEJO.md), [Datierte Auslieferungshistorie](../PUBLICATION.md)

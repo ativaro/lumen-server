@@ -70,6 +70,7 @@ const Documents = React.lazy(() => import("./knowledge").then(module => ({defaul
 const Files = React.lazy(() => import("./files").then(module => ({default: module.Files})));
 const SettingsPage = React.lazy(() => import("./settings").then(module => ({default: module.SettingsPage})));
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
+const Infrastructure = React.lazy(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -1210,6 +1211,7 @@ function App() {
               initialKind={routineKind}
             />
           )}
+          {page === "infrastructure" && <Infrastructure key={profile.user.id} canCreate={canCreate}/>}
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}

@@ -131,6 +131,10 @@ rest_command:
     payload: '{"event":"haustuer_offen","data":{"zustand":"{{ states(''binary_sensor.haustuer'') }}"}}'
 ```
 
+Aufträge aus der App **Infrastruktur** sind die Ausnahme von „alle veröffentlichten Werkzeuge“: Sie
+erreichen nur die dort eingetragenen Verbindungen und nur Werkzeuge, die der Dienst als lesend
+ausweist ([Infrastruktur](infrastructure.md)). Für alle anderen Aufträge gilt das Obige unverändert.
+
 Lernläufe erhalten keine privaten Dienstverbindungen. `rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
 `rust/src/engine_process.rs` übergibt sie an den normalen OpenCode-MCP-Client. Seine
 Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben

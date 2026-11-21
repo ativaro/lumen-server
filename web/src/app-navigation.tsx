@@ -14,6 +14,7 @@ export const serverApps = [
   ["photos", "Photos", "photos"],
   ["vault", "Vault", "vault"],
   ["backups", "Sicherungen", "backups"],
+  ["infrastructure", "Infrastruktur", "server"],
 ] as const;
 
 export function AppNavigation({ items, active, select, catalog, children }: {

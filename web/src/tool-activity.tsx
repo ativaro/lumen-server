@@ -23,6 +23,7 @@ const names: Record<string, string> = {
   lumen_desktop_diagnose: "Gerätediagnose anfragen", lumen_desktop_diagnostic_result: "Diagnoseergebnis lesen",
   lumen_backups_status: "Sicherungen prüfen", lumen_vault_status: "Tresorabgleich prüfen",
   lumen_household_list: "Haushalt lesen", lumen_storage_usage: "Speicherbelegung prüfen",
+  lumen_infrastructure_read: "Infrastruktur lesen", lumen_infrastructure_record: "Befund festhalten", lumen_infrastructure_plan: "Upgrade-Plan vorlegen",
   lumen_inbox_contacts:"Kontakte suchen",lumen_inbox_contact_save:"Kontakt speichern",lumen_inbox_contact_archive:"Kontakt-Papierkorb ändern",
   lumen_inbox_accounts: "Mailkonten prüfen", lumen_calendar_accounts: "Kalenderkonten prüfen",
   lumen_media_list: "Aufnahmen suchen", lumen_inbox_draft: "Mailentwurf vorbereiten",

@@ -259,6 +259,14 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert peer["methods"].count("tools/call") == 1
     owner.delete("/api/infrastructure/plans/" + seen["plan"]["id"]).raise_for_status()
     assert owner.get("/api/infrastructure").json()["plans"] == []
+    # A repeated check is a check again and runs under the same guard.
+    current = owner.get("/api/tasks/" + identity).json()
+    repeated = owner.post("/api/tasks/" + identity + "/rerun", json=dict(revision=current["revision"], request_id=str(uuid4())))
+    assert repeated.status_code == 200, repeated.text
+    assert owner.get("/api/infrastructure").json()["last_check"]["task_id"] == repeated.json()["id"]
+    step, task = run(repeated.json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert seen["later"].status_code == 403 and peer["methods"].count("tools/call") == 1
 
 
 def test_an_ordinary_conversation_keeps_the_connection_as_it_was(monkeypatch, peer, rust_server):

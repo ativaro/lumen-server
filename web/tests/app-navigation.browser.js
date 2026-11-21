@@ -8,9 +8,10 @@ async page=>{
   await page.waitForFunction(expected=>JSON.parse(document.querySelector('#geometry').textContent||'{}').viewport===expected,width);
   await page.frameLocator('iframe').locator('body').evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
   const row=JSON.parse(await page.locator('#geometry').textContent());
-  if(row.overflow||row.all!==10||new Set(row.visible.map(v=>v.width)).size!==1||row.visible.some(v=>v.height!==44))throw Error(JSON.stringify(row));
+  if(row.overflow||row.all!==11||new Set(row.visible.map(v=>v.width)).size!==1||row.visible.some(v=>v.height!==44))throw Error(JSON.stringify(row));
   if(width>=1440&&!row.visible.some(v=>v.text==='Inbox'))throw Error('Inbox not promoted');
-  if(width===2560&&row.hidden.length)throw Error('Apps hidden despite sufficient space');
+  // Ten equal buttons fit at 2560px; the eleventh app waits in "Alle Apps" until it is the open one.
+  if(width===2560&&row.hidden.join()!=='Infrastruktur')throw Error('Apps hidden despite sufficient space');
   results.push(row);
  }
  await page.getByLabel('Fensterbreite').selectOption('390');
