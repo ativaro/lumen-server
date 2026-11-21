@@ -314,7 +314,15 @@ pub(crate) async fn relay(
         }
         if payload["method"] == "tools/call" {
             let name = payload["params"]["name"].as_str().ok_or_else(invalid)?;
-            if frames::reflected(name.as_bytes(), &known) {
+            // The (percent-encoded) header only mirrors the body: the tool that is checked and
+            // recorded is the one that is sent.
+            if frames::reflected(name.as_bytes(), &known)
+                || single(&incoming, "mcp-name", StatusCode::BAD_REQUEST)?.is_some_and(|mirrored| {
+                    percent_encoding::percent_decode_str(mirrored)
+                        .decode_utf8()
+                        .map_or(true, |mirrored| mirrored != name)
+                })
+            {
                 return Err(invalid());
             }
             resources.finish = true;

@@ -93,6 +93,7 @@ mod file_storage;
 mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
+mod infrastructure;
 // inbox-calendar
 mod inbox_attachment_upload;
 mod inbox_attachments;

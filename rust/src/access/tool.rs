@@ -146,6 +146,7 @@ impl Database {
                     | "lumen_project_task_read"
                     | "lumen_household_list"
                     | "lumen_household_entries"
+                    | "lumen_infrastructure_read"
             )
         };
         if !permitted {
@@ -604,6 +605,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         // Mobile devices never received the assistant household tool; MCP keeps its own grant.
         "lumen_household_list" => ("household", false, &[]),
         "lumen_household_entries" | "lumen_household_save" => ("household", false, &["household"]),
+        "lumen_infrastructure_read"
+        | "lumen_infrastructure_record"
+        | "lumen_infrastructure_plan" => ("services", true, &["services"]),
         _ => return Err(crate::api::invalid()),
     })
 }

@@ -19,6 +19,9 @@ pub(crate) struct Record {
     meta: Value,
     reserved: AtomicBool,
 }
+/// The receipt text of a call the Infrastructure guard refused; shown to the owner as it is.
+pub(crate) const REFUSED: &str =
+    "Von der Leitplanke abgelehnt: kein lesendes Werkzeug. Nichts wurde gesendet.";
 pub(crate) struct Outcome {
     pub status: &'static str,
     pub uncertain: bool,
@@ -29,6 +32,14 @@ impl Outcome {
         Self {
             status: "uncertain",
             uncertain: true,
+            body: None,
+        }
+    }
+    /// Refused before anything was sent: nothing happened at the service.
+    pub fn refused() -> Self {
+        Self {
+            status: "refused",
+            uncertain: false,
             body: None,
         }
     }
@@ -200,7 +211,11 @@ impl Record {
         let success = outcome.status == "success";
         let updated=sqlx::query("UPDATE assistant_tool_calls SET result=$4,state=$5,error=$6,finished=now() WHERE id=$1 AND task_id=$2 AND actor_id=$3 AND state='started'")
             .bind(self.id).bind(self.task).bind(self.actor).bind(Json(value)).bind(if success{"completed"}else{"failed"})
-            .bind((!success).then_some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar.")).execute(tx.connection()).await?.rows_affected();
+            .bind(match outcome.status {
+                "success" => None,
+                "refused" => Some(REFUSED),
+                _ => Some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar."),
+            }).execute(tx.connection()).await?.rows_affected();
         if updated == 1 {
             self.event(&mut tx).await?;
         }

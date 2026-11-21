@@ -329,6 +329,11 @@ pub(crate) async fn execute_with(
             call.workflow(database).await?;
             crate::mcp_household::tool(&mut call, operation).await?
         }
+        "lumen_infrastructure_read"
+        | "lumen_infrastructure_record"
+        | "lumen_infrastructure_plan" => {
+            crate::infrastructure::tool(database, &mut call, operation).await?
+        }
         // vault2: Vault labels, proposals and request status
         "lumen_vault_entries"
         | "lumen_vault_request"

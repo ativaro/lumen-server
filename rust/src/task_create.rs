@@ -667,6 +667,29 @@ pub(crate) async fn inbox_chat(
     snapshot: &Value,
     origin: &str,
 ) -> Result<Uuid, ApiError> {
+    personal_turn(tx, prompt, parent, key, &json!([snapshot]), origin).await
+}
+
+/// A turn of an Infrastructure conversation: an ordinary tool-enabled personal task. Its owner
+/// (`infrastructure`) admitted the caller and marks the task for the read-only guard.
+pub(crate) async fn infrastructure(
+    tx: &mut RequestTransaction,
+    prompt: String,
+    parent: Option<Uuid>,
+    key: String,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    personal_turn(tx, prompt, parent, key, &json!([]), origin).await
+}
+
+async fn personal_turn(
+    tx: &mut RequestTransaction,
+    prompt: String,
+    parent: Option<Uuid>,
+    key: String,
+    attachments: &Value,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
     let mut intent: Intent =
         serde_json::from_value(json!({"prompt":prompt,"parent_id":parent,"idempotency_key":key}))
             .map_err(|_| invalid())?;
@@ -676,7 +699,7 @@ pub(crate) async fn inbox_chat(
         tx,
         &intent,
         origin,
-        &json!([snapshot]),
+        attachments,
         owner,
         false,
         Admission::Admitted,

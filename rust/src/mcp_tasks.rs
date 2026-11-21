@@ -218,16 +218,19 @@ struct Access {
     connection: Value,
     config: Value,
     grant: Option<Arc<grants::Grant>>,
+    /// The Infrastructure system this connection is for a run of that app: read only.
+    system: Option<Uuid>,
 }
 
 async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     let mut tx = db.mcp_actor(ticket.user_id).await?;
-    let (connection, config, grant) = check(db, ticket, &mut tx).await?;
+    let (connection, config, grant, system) = check(db, ticket, &mut tx).await?;
     Ok(Access {
         transaction: tx,
         connection,
         config,
         grant,
+        system,
     })
 }
 
@@ -235,8 +238,9 @@ async fn check(
     db: &Database,
     ticket: &Ticket,
     tx: &mut RequestTransaction,
-) -> Result<(Value, Value, Option<Arc<grants::Grant>>), ApiError> {
+) -> Result<(Value, Value, Option<Arc<grants::Grant>>, Option<Uuid>), ApiError> {
     let scope = authority(db, tx, ticket.task_id, ticket.generation, true).await?;
+    let system = crate::infrastructure::system(tx, ticket.task_id, ticket.connection_id).await?;
     let (row, cfg) = grants::service(tx, ticket.connection_id, false).await?;
     let listed = |field: &str, id: Option<Uuid>| {
         id.is_none_or(|id| {
@@ -268,7 +272,7 @@ async fn check(
         )
         .await?;
     }
-    Ok((row, cfg, grant))
+    Ok((row, cfg, grant, system))
 }
 
 pub(crate) async fn receipt(
@@ -340,6 +344,7 @@ struct TaskAuthority {
     ticket: Ticket,
     nonce: Option<Uuid>,
     origin: String,
+    system: Option<Uuid>,
     record: tokio::sync::Mutex<Option<Arc<Record>>>,
 }
 impl TaskAuthority {
@@ -360,7 +365,7 @@ impl Authority for TaskAuthority {
     }
     fn start(&self, request: Value) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
-            let tx = self.current().await?;
+            let mut tx = self.current().await?;
             let secret = std::env::var("LUMEN_SECRET_KEY").map_err(|_| invalid())?;
             if secret.chars().count() < 32 {
                 return Err(invalid());
@@ -373,6 +378,16 @@ impl Authority for TaskAuthority {
                 &request,
                 secret.as_bytes(),
             )?);
+            if let Some(system) = self.system {
+                let tool = request["params"]["name"].as_str().unwrap_or("");
+                if !crate::infrastructure::reads(&mut tx, system, tool).await? {
+                    // Nothing is sent. The refusal keeps a receipt: the owner sees what was tried.
+                    record.reserve(tx).await?;
+                    let tx = self.db.mcp_actor(self.ticket.user_id).await?;
+                    record.finish(tx, Outcome::refused()).await?;
+                    return Err(crate::infrastructure::REFUSED);
+                }
+            }
             let mut slot = self.record.lock().await;
             if slot.is_some() {
                 return Err(ended());
@@ -383,6 +398,14 @@ impl Authority for TaskAuthority {
     }
     fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
+            if let (Some(system), Some(tools)) =
+                (self.system, response["result"]["tools"].as_array())
+            {
+                // The service's own tool listing is what later decides a call to this system.
+                let mut tx = self.current().await?;
+                crate::infrastructure::declared(&mut tx, system, tools).await?;
+                tx.commit().await?;
+            }
             let mut slot = self.record.lock().await;
             let Some(record) = slot.as_ref() else {
                 return Ok(());
@@ -466,6 +489,7 @@ async fn proxy(
             .as_str()
             .ok_or_else(denied)?
             .to_owned(),
+        system: access.system,
         record: tokio::sync::Mutex::new(None),
     });
     let cfg = &access.config;

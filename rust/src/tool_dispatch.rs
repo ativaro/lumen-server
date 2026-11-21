@@ -84,6 +84,8 @@ pub(crate) struct Tools {
     pub watch: Option<(crate::taskexec_watch::Watch, String)>,
     /// The Code turn this run belongs to: only the project's own capabilities exist.
     pub code: Option<Code>,
+    /// A run of the Infrastructure app: it reads, records what it found and changes nothing else.
+    pub infrastructure: bool,
 }
 
 /// A Code turn: its project, whether it builds or only plans, and the MCP commands of the
@@ -438,6 +440,18 @@ impl Tools {
                     "Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.",
                 );
             }
+        }
+        if self.infrastructure && !crate::infrastructure::TOOLS.contains(&name) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "In der Infrastruktur-App liest Lumen nur und hält fest, was es gefunden hat.",
+            ));
+        }
+        if !self.infrastructure && crate::infrastructure::RECORDING.contains(&name) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
+            ));
         }
         if self.delegated_only && name != "lumen_wait" {
             return Err(ApiError(

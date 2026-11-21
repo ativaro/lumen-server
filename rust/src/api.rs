@@ -499,6 +499,26 @@ pub fn router(database: Database) -> Router {
             get(crate::code_library::version).head(not_allowed),
         )
         .route(
+            "/api/infrastructure",
+            get(crate::infrastructure::page).head(not_allowed),
+        )
+        .route(
+            "/api/infrastructure/systems",
+            axum::routing::post(crate::infrastructure::add),
+        )
+        .route(
+            "/api/infrastructure/systems/{id}",
+            axum::routing::delete(crate::infrastructure::remove_system),
+        )
+        .route(
+            "/api/infrastructure/plans/{id}",
+            axum::routing::delete(crate::infrastructure::remove_plan),
+        )
+        .route(
+            "/api/infrastructure/tasks",
+            axum::routing::post(crate::infrastructure::start),
+        )
+        .route(
             "/api/routines",
             get(crate::routines::list)
                 .post(crate::routines::create)
