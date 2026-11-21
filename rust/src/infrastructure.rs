@@ -319,7 +319,7 @@ pub(crate) async fn page(
         }
     }
     value["connections"] = json!(free);
-    value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND jsonb_typeof(c.source_revisions)='object' AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
+    value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
     tx.commit().await?;
     Ok(Json(value))
 }

@@ -72,7 +72,9 @@ Grenzen: `readOnlyHint` ist die Angabe des Dienstes. Ein Dienst, der ein ändern
 lesend ausweist, wird nicht erkannt; ein eingeschränktes Lesekonto am System bleibt sinnvoll.
 Werkzeuglisten mehrerer Seiten werden zusammengeführt; ein Werkzeug, das der Dienst nicht mehr
 listet, bleibt bis zur nächsten Angabe mit seinem letzten Stand vermerkt. Andere MCP-Methoden
-als `tools/call` (etwa `resources/read`) werden wie bisher durchgereicht.
+als `tools/call` (etwa `resources/read`) werden wie bisher durchgereicht. Die Web-Werkzeuge rufen
+öffentliche Adressen ab: Dass eingeschleuster Text Lumen dazu bringt, Angaben über ein System in
+eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der Server.
 
 ## Zustandsprüfung und Fragen
 
