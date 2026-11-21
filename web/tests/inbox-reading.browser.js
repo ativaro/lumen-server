@@ -27,8 +27,16 @@ async page => {
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('img')?.naturalWidth);
   const returned = await read();
   assert(returned.imageReads === 2 && returned.mailReads === 2, 'Returning to a mail must reuse body and image bytes');
+  await page.goto('http://localhost:18891/tests/inbox-reading.html');
+  await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.lumen-ph'));
+  const hidden = await page.evaluate(() => { const box = document.querySelector('.li-mail-frame').contentDocument.querySelector('.lumen-ph').getBoundingClientRect(); return { width: box.width, height: box.height, images: document.querySelector('.li-mail-frame').contentDocument.images.length, reads: Number(document.documentElement.dataset.imageReads || 0) }; });
+  assert(!hidden.images && !hidden.reads && hidden.width > 100 && hidden.height < 120, 'A hidden image keeps its place as a calm block and nothing is fetched');
+  await page.getByRole('button', { name: 'Bilder laden', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('img')?.naturalWidth);
   await page.goto('http://localhost:18891/tests/inbox-reading.html?autoImages=1&imageError=1');
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('button'));
+  const failed = await page.evaluate(() => { const doc = document.querySelector('.li-mail-frame').contentDocument, box = doc.querySelector('.lumen-ph').getBoundingClientRect(), button = doc.querySelector('button').getBoundingClientRect(); return { width: box.width, height: box.height, button: button.height }; });
+  assert(failed.width > 100 && failed.height < 120 && failed.button < 40, 'A failed image shows one compact retry control, never a column of letters');
   await page.frameLocator('.li-mail-frame').getByRole('button', { name: 'Bild nicht verfügbar – erneut laden', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('img')?.naturalWidth);
   assert((await read()).loaded === 1, 'Retry must recover a failed image');
@@ -37,6 +45,17 @@ async page => {
     await page.waitForFunction(() => document.querySelector('#geometry')?.textContent);
     const geometry = JSON.parse(await page.locator('#geometry').textContent());
     assert(geometry.page <= geometry.viewport && geometry.bodyInset === geometry.titleInset && geometry.bodyInset === geometry.metaInset, 'Mail frame and header must align without page overflow');
+    assert(geometry.frame <= 760 && (size === 'mobile') === !geometry.list && geometry.toolsInList, 'Mail reads in one column of at most 760px; list tools stay with the list, which stays beside the mail on wide windows');
   }
-  return { ...first, cache: true, retry: true, responsive: true };
+  await page.goto('http://localhost:18891/tests/inbox-reading.html');
+  await page.locator('.li-actions-end summary').click();
+  await page.getByRole('button', { name: 'Immer so machen …', exact: true }).click();
+  const always = page.getByRole('dialog', { name: 'Immer so machen', exact: true });
+  await always.getByRole('button', { name: 'direkt ins Archiv legen', exact: true }).click();
+  await always.getByRole('button', { name: 'Entwurf vorschlagen', exact: true }).click();
+  await always.getByRole('button', { name: 'Pausiert speichern und testen', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.inbox-app')?.getAttribute('data-view') === 'rules');
+  const rule = JSON.parse(await page.evaluate(() => document.documentElement.dataset.rule)), trigger = JSON.parse(rule.plan.nodes[0].config).trigger;
+  assert(rule.name === 'direkt ins Archiv legen' && rule.plan.nodes.length === 2 && trigger.kind === 'message' && trigger.sender === 'news@example.test' && trigger.sample.uid === 1, 'One sentence on a mail saves a paused rule that starts with mails from this sender and keeps this mail as its sample');
+  return { ...first, cache: true, retry: true, responsive: true, always: true };
 }

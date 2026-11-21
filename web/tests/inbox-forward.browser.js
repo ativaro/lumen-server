@@ -1,6 +1,7 @@
 async tab=>{
  const page=tab.playwright,assert=(value,message)=>{if(!value)throw Error(message);};
  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=forward&direct=1&newsletter=1');
+ await page.locator('.li-split summary').click();
  await page.getByRole('button',{name:'Weiterleiten',exact:true}).click();
  await page.getByRole('button',{name:'Original entfernen',exact:true}).waitFor({state:'visible'});
  assert(!(await page.getByRole('textbox',{name:'Nachricht',exact:true}).innerText()).trim(),'Comment is separate, with no empty quote markers');

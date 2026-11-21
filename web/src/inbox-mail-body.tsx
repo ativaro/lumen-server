@@ -7,6 +7,16 @@ type Image = { src: string; alt: string };
 const tags = new Set("a abbr address article b blockquote br caption center code dd div dl dt em figcaption figure font h1 h2 h3 h4 h5 h6 hr header footer i img li main nav ol p pre section s small span strong style sub sup table tbody td tfoot th thead tr u ul".split(" "));
 const blocked = new Set("applet audio base button embed form iframe input link math meta noscript object script select svg template textarea title video".split(" "));
 const attributes = new Set("style class id title align valign width height bgcolor border cellpadding cellspacing colspan rowspan color face size dir lang".split(" "));
+// Stands where an image is not shown: keeps the image's place and reads as one calm block, never letter by letter.
+function placeholder(doc: Document, alt: string, node: Element) {
+  const box = doc.createElement("span"), raw = node.getAttribute("width") || "", width = Number(raw), height = Number(node.getAttribute("height"));
+  box.className = "lumen-ph";
+  if (width > 0) box.style.width = width + "px"; else if (/^\d+%$/.test(raw)) box.style.width = raw;
+  if (width > 0 && height > 0) box.style.aspectRatio = width + " / " + height; else if (height > 0) box.style.height = height + "px";
+  if (!alt) box.setAttribute("aria-hidden", "true");
+  else { box.setAttribute("role", "img"); box.setAttribute("aria-label", alt); if (!(width > 0 && width < 48) && !(height > 0 && height < 20)) box.textContent = alt; }
+  return box;
+}
 function link(value: string | null): string | undefined {
   try {
     const url = new URL(value || "");
@@ -43,7 +53,7 @@ export function InboxMailBody({ html, text, images, message, showImages, cache, 
           const index = images.findIndex(image => source && link(image.src) === source);
           const width = Number(node.getAttribute("width")), height = Number(node.getAttribute("height"));
           if (!alt && width > 0 && height > 0 && width <= 2 && height <= 2) { node.remove(); continue; }
-          if (!showImages || index < 0) { node.replaceWith(doc.createTextNode(alt)); continue; }
+          if (!showImages || index < 0) { node.replaceWith(placeholder(doc, alt, node)); continue; }
           node.setAttribute("alt", alt); node.setAttribute("data-lumen-image", String(index));
           node.style.maxWidth = "100%"; node.style.height = "auto";
         }
@@ -53,7 +63,7 @@ export function InboxMailBody({ html, text, images, message, showImages, cache, 
     try { sanitize(template.content, 0); }
     catch { doc.body.textContent = text || tr("Diese Nachricht konnte nicht dargestellt werden."); return; }
     const base = doc.createElement("style");
-    base.textContent = "html{color-scheme:light;background:#fff;overflow:hidden}*{box-sizing:border-box}body{margin:0;color:#222;font:14px Arial,sans-serif;overflow-wrap:anywhere}table{max-width:100%}img{max-width:100%}button{font:inherit;padding:6px;cursor:pointer}details.li-quoted{margin:16px 0;color:#555}details.li-quoted>summary{cursor:pointer;min-height:32px}";
+    base.textContent = "html{color-scheme:light;background:#fff;overflow:hidden}*{box-sizing:border-box}body{margin:0;color:#222;font:14px Arial,sans-serif;overflow-wrap:anywhere}table{max-width:100%}img{max-width:100%}img[data-lumen-image]:not([src]){visibility:hidden}.lumen-ph{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;max-width:100%;padding:4px 8px;overflow:hidden;vertical-align:middle;border-radius:3px;background:#f1efe9;color:#6a665c;font:12px/16px Arial,sans-serif;text-align:center;overflow-wrap:normal;word-break:normal}.lumen-ph[aria-hidden]{padding:0;background:none}.lumen-ph button{font:12px/16px Arial,sans-serif;padding:4px 10px;white-space:nowrap;cursor:pointer;color:#222;background:#fff;border:1px solid #c9c6bf;border-radius:4px}details.li-quoted{margin:16px 0;color:#555}details.li-quoted>summary{cursor:pointer;min-height:32px}";
     doc.body.replaceChildren(base, doc.importNode(template.content, true));
     if(collapseQuotes){for(const block of Array.from(doc.body.querySelectorAll('blockquote'))){
       if(block.parentElement?.closest('blockquote'))continue;
@@ -78,9 +88,13 @@ export function InboxMailBody({ html, text, images, message, showImages, cache, 
       const failed = () => {
         if (controller.signal.aborted) return;
         cache.remove(source);
-        const retry = doc.createElement("button"); retry.type = "button"; retry.textContent = tr("Bild nicht verfügbar – erneut laden");
-        retry.onclick = () => { retry.replaceWith(img); requests.delete(img); void load(img); };
-        img.replaceWith(retry); resize();
+        const box = placeholder(doc, "", img), narrow = Number(img.getAttribute("width")) > 0 && Number(img.getAttribute("width")) < 180;
+        box.removeAttribute("aria-hidden");
+        const retry = doc.createElement("button"); retry.type = "button"; retry.title = tr("Bild nicht verfügbar – erneut laden"); retry.setAttribute("aria-label", retry.title);
+        retry.textContent = narrow ? "↻" : tr("Erneut laden");
+        retry.onclick = () => { box.replaceWith(img); requests.delete(img); void load(img); };
+        if (!narrow) { const note = doc.createElement("span"); note.textContent = tr("Bild nicht verfügbar"); box.append(note); }
+        box.append(retry); img.replaceWith(box); resize();
       };
       try {
         const blob = cache.read(source) || await cache.load(source, controller.signal);

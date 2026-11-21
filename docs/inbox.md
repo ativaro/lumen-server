@@ -5,12 +5,36 @@ Kontakte, Regeln, Konten und Einstellungen. Desktop und Mobile verwenden dieselb
 Serverdaten und Fachfunktionen. Änderungen in dieser Quelle sind erst nach der
 zugehörigen Installationsabnahme auf einem Server verfügbar.
 
+## Aufbau (Entwurf vom 21.11.2026)
+
+Post, Kalender, Aufgaben und Kontakte stehen als Umschalter neben dem Titel.
+Regeln, Konten, Einstellungen und „Offline lesen“ liegen im Menü „Einrichten“.
+Links stehen in der Post nur „Neue Nachricht“, vier Ordner (Posteingang,
+Entwürfe, Gesendet, Archiv), „Weitere Ordner“ mit den sieben übrigen und das
+Mailkonto. Suche, Filter, Abgleichstand und das Listen-Menü (Aktualisieren,
+Tastenkürzel, Mailordner, Label, gespeicherte Suchen) gehören zur Liste. Die
+Sammelaktionen erscheinen, sobald eine Mail angehakt ist. Auf breiten Ansichten
+bleibt die Liste neben der geöffneten Mail; unter 1000 Pixeln ist eine Ansicht
+zur Zeit zu sehen, mit „Nachrichten“ als Rückweg.
+
+Betreff, Absender, Aktionen und Mail teilen eine mittige Spalte von höchstens
+760 Pixeln. Vorne stehen „Antworten“ (daneben „Allen antworten“ und
+„Weiterleiten“), „Mit Lumen besprechen“, Archivieren, Papierkorb und
+„Später / Nachfassen“; alles Weitere steht im Menü „Mehr“. Ausgeblendete und
+fehlgeschlagene Bilder behalten ihren Platz als ruhige Fläche; „Bilder laden“
+steht über der Mail, ein fehlgeschlagenes Bild bietet „Erneut laden“.
+
+„Immer so machen …“ im Menü „Mehr“ nimmt einen Satz entgegen, lässt Lumen
+daraus eine Regel entwerfen (derselbe Vorschlagsweg wie „Mit Lumen anpassen“)
+und speichert sie pausiert mit dem Absender und dieser Mail als Beispiel.
+Getestet und eingeschaltet wird sie anschließend in der geöffneten Regel.
+
 ## Im Gespräch
 
-„Mit Lumen“ öffnet das zunächst ausgeblendete Gespräch. Auf breiten Ansichten
+„Mit Lumen besprechen“ an der geöffneten Mail (in den übrigen Bereichen „Mit
+Lumen“ im Kopf) öffnet das zunächst ausgeblendete Gespräch. Auf breiten Ansichten
 steht es rechts neben dem geöffneten Inhalt, auf Höhe seines Anfangs.
-Ausblenden erhält Gespräch und ungespeicherte Eingaben; der Inhalt nutzt wieder
-die volle Breite. Die Mail-Liste ist über „Nachrichten“ erreichbar. Auf schmalen
+Ausblenden erhält Gespräch und ungespeicherte Eingaben. Auf schmalen
 Ansichten wechseln „Inhalt“ und „Lumen“ zwischen den beiden Flächen. Das
 aufgeklappte Aktionsmenü verschiebt weder den „Mehr“-Knopf noch den Mailtext.
 Es bietet „In Notes speichern“, „Zum Projekt hinzufügen“, „Aufgabe erstellen“,
@@ -314,7 +338,7 @@ Google-Kontakte werden über [People connections.list](https://developers.google
 
 Labels und Suchen (G11): Persönliche Labels werden nur auf ausdrückliche Aktion an der gewählten Mail gespeichert (max20/je100 Zeichen), per privatem Quellenverweis und Revisionsprüfung. Providerabrufe überschreiben sie nicht; das ist keine Umbenennung von IMAP-Ordnern oder Provider-Labels. Die private Labelansicht findet markierte Mails über bekannte Mailordner hinweg. Gespeicherte Suchen hängen an einem eigenen verbundenen Mailkonto, enthalten validierte Suchkriterien und niemals einen flüchtigen Ergebnis-Cursor. Sie lassen sich unter Inbox-Einstellungen entfernen. Neue Tabellen oder Bestandsumschreibungen sind dafür nicht nötig.
 
-„Regel aus dieser Mail“ übernimmt den tatsächlichen Absender, das Konto und einen geprüften privaten Originalverweis. Die neue Vorlage startet pausiert. Die vorhandene Vorschau liest passende Mails, verändert sie aber nicht. Die neue Regelaktion „Mit Label versehen“ arbeitet nur an künftig eintreffender Post; sie erzeugt keine Provider-Schreiboperation. Der Rücklink zum Original bleibt Teil der Regel.
+„Immer so machen …“ (früher „Regel aus dieser Mail“; „Bausteine selbst bearbeiten“ öffnet weiterhin den Regel-Editor) übernimmt den tatsächlichen Absender, das Konto und einen geprüften privaten Originalverweis. Die neue Vorlage startet pausiert. Die vorhandene Vorschau liest passende Mails, verändert sie aber nicht. Die neue Regelaktion „Mit Label versehen“ arbeitet nur an künftig eintreffender Post; sie erzeugt keine Provider-Schreiboperation. Der Rücklink zum Original bleibt Teil der Regel.
 
 Lesen (G12): Vor-/Zurück-Knöpfe wechseln innerhalb der sichtbaren Ergebnisliste und laden bei Bedarf deren nächste Seite. Optional wird nach Archiv/Papierkorb zur nächsten verbleibenden Mail gewechselt (am Ende zur vorherigen). Tastenkürzel starten ausgeschaltet, sind unter Einstellungen oder der sichtbaren Tastaturhilfe aktivierbar: J/K, R/A/F, E, Entf, S, /, Esc, ?. Eingabefelder, IME-Komposition, offene Dialoge/Menüs, Modifier, gehaltene Tasten und fremd behandelte Ereignisse lösen keine Mailaktion aus. Alle Änderungen laufen über die vorhandenen geprüften Mailaktionen, einschließlich revisionsgebundener Quittungen. Navigation ist bei ungespeichertem Antworttext gesperrt.
 
