@@ -28,6 +28,9 @@ export type InboxMessage = {
   attachments?: { id: number; name: string; size: number }[];
 };
 type Folder = { id: string; name: string };
+// What the server knows to hang on a mail: things made from it, and rule runs it started.
+type MailLink = { kind: "task"|"event"|"note"|"project"|"project_task"|"conversation"|"file"|"rule"; id: string; title?: string; url?: string; calendar?: string; state?: string; run?: string };
+const linkNames = { task: "Aufgabe", event: "Termin", note: "Notiz", project: "Projekt", project_task: "Projektaufgabe", conversation: "Gespräch", file: "Datei", rule: "Regel" } as const;
 type Receipt = { id: string; state: string; results: InboxMessage[]; detail: string };
 const mailDate=(value:string,detail=false)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString(locale(),detail?{dateStyle:"medium",timeStyle:"short"}:{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});};
 const boxNames: Record<string, string> = { inbox: "Posteingang", favorites: "Favoriten", later: "Später", waiting: "Warten auf Antwort", archive: "Archiv", trash: "Papierkorb", spam: "Spam", sent: "Gesendet" };
@@ -55,7 +58,7 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   const [organizing, setOrganizing] = useState(false),[organizationRevision,setOrganizationRevision]=useState(0), [snooze, setSnooze] = useState(""), [followup, setFollowup] = useState(""), [waiting, setWaiting] = useState(false);
   const [preferences,setPreferences]=useState<InboxPreferencesValue|null>(null),[showImages,setShowImages]=useState(false);
   const [attachment,setAttachment]=useState<{id:number;name:string}|null>(null);
-  const [handoff,setHandoff]=useState<{target:InboxHandoffTarget;analysis?:string}|null>(null),[always,setAlways]=useState(false);
+  const [handoff,setHandoff]=useState<{target:InboxHandoffTarget;analysis?:string}|null>(null),[always,setAlways]=useState(false),[links,setLinks]=useState<MailLink[]>([]);
   const [chatPane,setChatPane]=useState("Inhalt"),[chatDirty,setChatDirty]=useState(false),[composeDirty,setComposeDirty]=useState(false),[composeDraft,setComposeDraft]=useState<MailDraft|null>(null);
   const composing=!!intent&&intent.source_id===selected?.reference_id;
   const composingRef=useRef(composing);composingRef.current=composing;
@@ -73,6 +76,8 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   useEffect(()=>{setActiveLabel('');setTagging(false);},[account?.id,box]);
   useEffect(()=>setShowImages(!!preferences?.load_images),[selected?.reference_id,preferences?.load_images]);
   useEffect(() => { onDetail(!!selected); return () => onDetail(false); }, [selected, onDetail]);
+  const linkedMail=selected?.reference_id;
+  useEffect(()=>{setLinks([]);if(!linkedMail||handoff)return;const c=new AbortController();void api<{items:MailLink[]}>("/inbox/messages/"+linkedMail+"/links",undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted)setLinks(value.items);}).catch(()=>{/* Links are an extra; the mail reads without them. */});return()=>c.abort();},[linkedMail,!!handoff]);
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
   async function load(cursor?: number | string, signal?: AbortSignal) {
     if (!account) { setRows([]); setNext(null); return []; }
@@ -282,6 +287,8 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
               <button disabled={busy||reading||locked||!canCreate} onClick={()=>setAlways(true)}><Repeat2 size={16}/>{tr('Immer so machen …')}</button>
             </div>
           </details></span></div>
+          {links.filter(link=>link.kind==="rule").map(link=><p className="li-mail-auto" key={link.run}><Repeat2 size={16}/><span>{tr("Regel")} „{link.title}“ {tr(link.state==="completed"?"hat diese Mail bearbeitet.":link.state==="failed"?"konnte diese Mail nicht bearbeiten.":"bearbeitet diese Mail.")}</span><a className="button" href={"?app=code&entry="+link.id}>{tr("Verlauf")}</a></p>)}
+          {links.some(link=>link.kind!=="rule")&&<p className="li-mail-links"><span>{tr("Verknüpft")}</span>{links.filter(link=>link.kind!=="rule").map((link,index)=><a className="button" key={link.kind+link.id+index} href={link.kind==="task"?"?app=inbox&inbox_task="+link.id:link.kind==="event"?"?app=inbox&calendar="+link.calendar+"&event="+link.id:link.url}>{tr(linkNames[link.kind])}{link.title?": "+link.title:""}</a>)}</p>}
           {!!selected.labels?.length&&<div className="li-mail-labels">{selected.labels.map(name=><span key={name}>{name}<button disabled={busy||locked||!canCreate} aria-label={tr('Label entfernen')+': '+name} onClick={()=>void act(()=>labelMessage(selected.labels!.filter(value=>value!==name)))}>×</button></span>)}</div>}
         {tagging&&<form className="li-label-add" onSubmit={e=>{e.preventDefault();if(!canCreate||locked||busy)return;if(newLabel.trim())void act(()=>labelMessage([...(selected.labels||[]),newLabel.trim()]));}}><label>{tr('Label hinzufügen')}<input autoFocus list="inbox-known-labels" maxLength={100} value={newLabel} onChange={e=>setNewLabel(e.target.value)}/></label><datalist id="inbox-known-labels">{labelRows.map(label=><option key={label.name} value={label.name}/>)}</datalist><button disabled={busy||locked||!canCreate||!newLabel.trim()}>{tr('Hinzufügen')}</button></form>}
         {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {

@@ -48,6 +48,9 @@ async page => {
     assert(geometry.frame <= 760 && (size === 'mobile') === !geometry.list && geometry.toolsInList, 'Mail reads in one column of at most 760px; list tools stay with the list, which stays beside the mail on wide windows');
   }
   await page.goto('http://localhost:18891/tests/inbox-reading.html');
+  await page.locator('.li-mail-links a').first().waitFor({ state: 'visible' });
+  const linked = await page.evaluate(() => ({ rule: document.querySelector('.li-mail-auto')?.textContent, run: document.querySelector('.li-mail-auto a')?.getAttribute('href'), links: [...document.querySelectorAll('.li-mail-links a')].map(a => a.textContent + ' ' + a.getAttribute('href')) }));
+  assert(linked.rule.includes('Regel „Rechnungen ablegen“ hat diese Mail bearbeitet.') && linked.run === '?app=code&entry=entry-1' && linked.links[0] === 'Aufgabe: Angebot prüfen ?app=inbox&inbox_task=task-1' && linked.links[1].startsWith('Notiz http'), 'The open mail names the rule that handled it and links what was made from it');
   await page.locator('.li-actions-end summary').click();
   await page.getByRole('button', { name: 'Immer so machen …', exact: true }).click();
   const always = page.getByRole('dialog', { name: 'Immer so machen', exact: true });

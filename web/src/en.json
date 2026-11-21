@@ -6176,5 +6176,9 @@
   "Jede neue Mail in diesem Mailordner": "Every new mail in this mail folder",
   "Eine Regel sendet nie eine Mail. Sie wird pausiert gespeichert. Danach testest du sie mit genau dieser Mail und schaltest sie ein.": "A rule never sends mail. It is saved paused. Then you test it with exactly this mail and switch it on.",
   "Pausiert speichern und testen": "Save paused and test",
-  "Bausteine selbst bearbeiten": "Edit the blocks yourself"
+  "Bausteine selbst bearbeiten": "Edit the blocks yourself",
+  "hat diese Mail bearbeitet.": "handled this mail.",
+  "konnte diese Mail nicht bearbeiten.": "could not handle this mail.",
+  "bearbeitet diese Mail.": "is handling this mail.",
+  "Verknüpft": "Linked"
 }

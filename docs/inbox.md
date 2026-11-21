@@ -29,6 +29,14 @@ daraus eine Regel entwerfen (derselbe Vorschlagsweg wie „Mit Lumen anpassen“
 und speichert sie pausiert mit dem Absender und dieser Mail als Beispiel.
 Getestet und eingeschaltet wird sie anschließend in der geöffneten Regel.
 
+Unter den Aktionen nennt die geöffnete Mail, was an ihr hängt
+(`GET /api/inbox/messages/{id}/links`, nur eigene Zeilen, sonst 404): die Regel,
+die für diese Mail gelaufen ist (ohne Testläufe), mit Weg zu ihrem Verlauf, und
+unter „Verknüpft“ die aus der Mail angelegten Aufgaben, Termine, Notizen,
+Projektverweise, Projektaufgaben, Gespräche und abgelegten Anhänge. Übergaben
+werden aus ihren Belegen gelesen; ein später gelöschtes Ziel bleibt deshalb als
+Verweis stehen. Geräte ohne Code-Recht sehen die Verweise ohne die Regelzeile.
+
 ## Im Gespräch
 
 „Mit Lumen besprechen“ an der geöffneten Mail (in den übrigen Bereichen „Mit

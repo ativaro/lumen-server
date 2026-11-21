@@ -13,6 +13,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p==='/api/inbox/accounts/account/messages')return Response.json({messages:rows.map(({body,body_html,...header})=>header),before:null});
  if(p.endsWith('/reference'))return Response.json(rows[0]);
  if(p.endsWith('/analyses'))return Response.json([]);
+ if(p.endsWith('/links'))return Response.json({items:p.includes('message-0')?[{kind:'task',id:'task-1',title:'Angebot prüfen',done:false},{kind:'note',id:'note-1',url:location.origin+'/?app=note&note=note-1'},{kind:'rule',id:'entry-1',title:'Rechnungen ablegen',state:'completed',run:'run-1'}]:[]});
  if(p.endsWith('/thread'))return Response.json({items:[],truncated:false,coverage:'complete'});
  if(p.endsWith('/sync'))return Response.json({revision:1,folders_total:1,folders_done:1,complete:true,limited:false,error:''});
  if(p==='/api/inbox/labels')return Response.json({items:[]});

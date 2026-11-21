@@ -317,7 +317,7 @@
 /* Inbox nach dem freigegebenen Entwurf vom 21.11.2026: Bereiche im Kopf, Ordner links, Liste und Mail nebeneinander. */
 .li-header>.li-area-links{display:flex;gap:2px;padding:2px;margin-inline:8px auto;border:1px solid var(--line);border-radius:calc(var(--radius)*.7)}
 .li-area-links button{border:0;background:transparent;min-height:32px;padding:4px 12px;font-size:14px;white-space:nowrap}
-.li-setup,.li-list-more,.li-search-filters,.li-message-actions details{position:relative}
+.li-setup,.li-list-more,.li-mail-search,.li-message-actions details{position:relative}
 .li-setup>summary{border:1px solid var(--line);padding:0 12px;font-size:14px}
 .li-setup>summary[aria-current=page]{color:var(--accent)}
 .li-setup>summary::-webkit-details-marker,.li-list-more>summary::-webkit-details-marker,.li-search-filters>summary::-webkit-details-marker,.li-message-actions summary::-webkit-details-marker,.li-original>summary::-webkit-details-marker{display:none}
@@ -338,7 +338,7 @@
 .inbox-app .li-mail-columns>.li-chat{padding-top:24px;padding-right:24px}
 .li-mail-search{margin-bottom:8px}
 .inbox-app .li-mail-search form{flex-wrap:nowrap}
-.li-search-filters .li-filter-fields{position:absolute;z-index:3;inset-inline-end:0;top:calc(100% + 4px);width:min(340px,calc(100vw - 48px));padding:16px;background:var(--window);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 32px #0004}
+.li-search-filters .li-filter-fields{position:absolute;z-index:3;inset-inline:0;top:calc(100% + 4px);grid-template-columns:minmax(0,1fr);padding:16px;background:var(--window);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 32px #0004}
 .li-list-head{display:flex;align-items:center;gap:8px;min-height:40px;margin-bottom:4px;padding-left:8px}
 .li-list-head h2{margin:0 auto 0 0!important;font-size:16px!important;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .li-sync>span[data-current=true]::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:#5fbf8f}
@@ -370,7 +370,7 @@
 .li-mail-details>summary{cursor:pointer;width:fit-content;min-height:24px}
 .li-split{display:inline-flex}
 .li-split>button{border-start-end-radius:0;border-end-end-radius:0}
-.li-split summary.primary{min-width:32px;height:100%;padding:0;border-start-start-radius:0;border-end-start-radius:0;border-inline-start:1px solid color-mix(in srgb,var(--on-accent,#000) 30%,transparent)}
+.li-split summary.primary{min-width:32px;height:100%;padding:0;background:var(--accent);color:var(--on-accent);border-start-start-radius:0;border-end-start-radius:0;border-inline-start:1px solid color-mix(in srgb,var(--on-accent,#000) 30%,transparent)}
 .li-split .li-message-menu{inset-inline:0 auto}
 .li-message-actions button{font-size:14px}
 .li-discuss[aria-pressed=true]{background:var(--soft);color:var(--accent)}
@@ -378,7 +378,12 @@
 .inbox-app .li-actions-end>.li-icon{min-width:36px;min-height:36px;justify-content:center}
 .li-mail-image-control{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0 0 12px;padding:8px 12px;border:1px solid var(--line);border-radius:calc(var(--radius)*.7);font-size:13px}
 .li-mail-image-control>span{flex:1;min-width:200px}
-.li-mail-image-control>button{font-size:13px;min-height:32px;padding:4px 12px}
+.li-mail-image-control>button{font-size:13px;min-height:32px;padding:4px 12px;border:1px solid var(--line)}
+.li-mail-auto{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0 0 12px;padding:8px 12px;border:1px solid var(--line);border-radius:calc(var(--radius)*.7);font-size:13px}
+.li-mail-auto>span{flex:1;min-width:200px}
+.li-mail-auto>a,.li-mail-links>a{font-size:12px;min-height:28px;padding:2px 10px;border:1px solid var(--line);color:var(--text)}
+.li-mail-links{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 12px;font-size:12px;color:var(--muted)}
+.li-mail-links>a{border-radius:999px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .li-always{width:min(640px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:24px;color:var(--text);background:var(--window);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 20px 70px #0005;overflow:auto}
 .li-always::backdrop{background:#0007}
 .li-always>header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:8px}

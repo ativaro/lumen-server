@@ -1197,6 +1197,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_messages::read_reference).head(not_allowed),
         )
         .route(
+            "/api/inbox/messages/{id}/links",
+            get(crate::inbox_links::links).head(not_allowed),
+        )
+        .route(
             "/api/inbox/messages/{id}",
             get(crate::inbox_messages::read)
                 .patch(crate::inbox_messages::organize)

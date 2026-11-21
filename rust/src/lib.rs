@@ -110,6 +110,7 @@ mod inbox_handoffs;
 mod inbox_identity;
 mod inbox_images;
 mod inbox_incoming;
+mod inbox_links;
 mod inbox_messages;
 mod inbox_metadata;
 mod inbox_oauth;
