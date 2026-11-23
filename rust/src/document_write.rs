@@ -402,7 +402,7 @@ pub(crate) async fn edit(
 }
 
 /// Writes `body` to document `id` at its expected revision inside the caller's transaction.
-async fn edit_in(
+pub(crate) async fn edit_in(
     tx: &mut RequestTransaction,
     id: Uuid,
     owner: &Owner,

@@ -11,7 +11,7 @@ import { Answer } from "./answer";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string;
   created:string; updated?:string; kind?:string; origin?:NoticeOrigin;observation_id?:string;source_current?:boolean; prepared?:{id:string;kind:'note'|'inbox_draft';title:string}[]; evidence?:{id:string;kind:string;revision:number;quote:string}[]; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
-export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'; id:string; item_id?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number };
+export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'; id:string; item_id?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 type Monitoring = {active:number;problems:number;checked:string|null};

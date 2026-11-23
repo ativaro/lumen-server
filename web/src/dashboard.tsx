@@ -72,7 +72,7 @@ const apps = [
     icon: GitBranch,
     text: "Projekte, Vorhaben und Aufgaben.",
   },
-  { id: "infrastructure", name: "Infrastruktur", icon: Cpu, text: "Fremde IT-Systeme im Blick. Lumen liest nur." },
+  { id: "infrastructure", name: "Infrastruktur", icon: Cpu, text: "Fremde IT-Systeme im Blick. Lumen ändert nur mit deinem Ja." },
 ];
 export function AppCatalog({
   go,

@@ -1,11 +1,12 @@
 # Lumen Infrastruktur
 
-Stand: Bauschritt 3 vom 23.11.2026, dazu der Dialog „System hinzufügen“ in einem Zug (23.11.2026).
-Lumen **liest nur**; an den Systemen ändert es nichts.
-Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 Systeme über SSH, je System
+Stand: Bauschritt 4 vom 23.11.2026, mit dem Dialog „System hinzufügen“ in einem Zug. Lumen liest;
+**ändern kann es nur mit dem ausdrücklichen Ja des Besitzers je Ausführung**, an Systemen, die er
+dafür freigeschaltet hat. Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 Systeme über SSH, je System
 eine Notes-Sammlung und Anleitungen, die der Besitzer freigibt. Schritt 3 öffnet SSH für alle
 Konten zu Zielen, die die Serververwaltung freigegeben hat, und bringt die Web-Schnittstelle
-(HTTP-API) als dritten Zugriffsweg.
+(HTTP-API) als dritten Zugriffsweg. Schritt 4 bringt ändernde Befehle und Aufrufe: Lumen schlägt
+vor, der Besitzer stimmt im Browser zu.
 
 Die App dient dazu, fremde IT-Systeme im Blick zu behalten: Virtualisierung, Speicher,
 Firewall, Switches, Server, Cloud. Sie ist nicht für Lumens eigene Umgebung da; „Lumen
@@ -41,12 +42,14 @@ lange Inhalte rollen in ihrer Spalte.
 - **Leitplanken:** was Lumen darf, je System die Zahl der lesenden und ändernden Werkzeuge
   aus der letzten Werkzeugliste des Dienstes, und das Protokoll der Aufrufe aus den Gesprächen
   der App, einschließlich abgelehnter.
+- **Kopfzeile:** „Not-Aus“ hält alles Ändernde an (siehe unten). Wartet ein Vorschlag, steht im
+  Überblick und in der Ansicht des Systems „Wartet auf dein Ja“; ein Klick zeigt die Vorschau.
 - **Lumen-Spalte:** „Jetzt prüfen“ startet eine Zustandsprüfung, darunter Fragen an Lumen. Beides
   sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen.
 
-Es gibt keine ändernden Befehle, keinen Probelauf, kein Wartungsfenster, kein Not-Aus, keine
-höhere Stufe als „nur lesen“, kein Vertrauen je Anleitung, keine Gegenprüfung, kein „Ich mache es
-selbst“, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
+Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
+Anleitung), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
+Zug, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
 Prognose. Die Oberfläche zeigt dafür nichts an.
 
 ## Nachsehen, was an einer Adresse antwortet
@@ -78,6 +81,72 @@ Ist ein Ziel für einen Verwalter noch nicht freigegeben, gibt er es im Schritt 
 (`POST /api/services/origins`, derselbe Weg wie in den Einstellungen). Über SSH ist der Haken
 freiwillig, über die Web-Schnittstelle nötig. Wer nicht verwaltet, sieht die fehlenden Einträge zum
 Kopieren und den Hinweis auf die Serververwaltung.
+
+## Ändern mit Ja
+
+**Stufe je System.** Ein System über SSH oder Web-Schnittstelle steht auf „nur lesen“ (Standard)
+oder „mit Ja ändern“ (`infrastructure_systems.level`: `read` / `confirm`). Nur der Besitzer stellt
+das um, nur im Browser (`POST /api/infrastructure/systems/{id}/level`); das Anheben fragt nach.
+Zurück auf „nur lesen“ schließt die offenen Vorschläge des Systems. MCP-Systeme bleiben lesend.
+
+**Vorschlagen.** In einem Infrastruktur-Auftrag schlägt Lumen mit `lumen_infrastructure_propose`
+genau eine Zeile vor, die eine freigegebene, unveränderte Anleitung des Systems als „ändert“
+kennzeichnet, mit den Platzhalterwerten und einer kurzen Begründung. Geprüft wird wie beim Lesen
+(System, Sperre, Anleitung, Werte, Zielfreigabe, Dienstzugang), dazu: Stufe „mit Ja ändern“, Not-Aus
+aus, höchstens fünf offene Vorschläge je System. Ausgeführt wird dabei nichts. Der Vorschlag
+(`infrastructure_proposals`) hält die Notiz und den Hash des freigegebenen Inhalts, die Zeile wie in
+der Anleitung, die Werte und die exakte Zeile, die gesendet würde. `lumen_infrastructure_run` lehnt
+ändernde Zeilen weiterhin ab und verweist aufs Vorschlagen.
+
+**Bescheid.** Der Server legt eine Meldung an („Braucht dich“, Art `decision`, fester Wortlaut,
+Ursprung `infrastructure`; `notification_delivery::publish`). Weder die Zeile noch Lumens
+Begründung stehen in der Meldung. Mit der Entscheidung oder dem Verfall ist sie erledigt.
+
+**Ja je Ausführung.** Die Vorschau zeigt System, Anleitung, die exakte Zeile mit eingesetzten Werten
+und Lumens Begründung als dessen Angabe. „Ausführen“ (`POST /api/infrastructure/proposals/{id}/approve`)
+und „Ablehnen“ (`…/decline`) gehen nur in einer Browser-Sitzung des Besitzers; ein Gerät, ein
+Auftrag oder das Modell hat dafür keinen Weg. Das Ja wird nicht aufbewahrt: Es **ist** die
+Ausführung dieses einen Vorschlags. Vorher prüft der Server alles noch einmal, in derselben
+Transaktion, die den Vorschlag übernimmt: nicht verfallen (15 Minuten nach dem Vorschlag, wie bei
+Dienstanfragen), Not-Aus aus, Stufe „mit Ja ändern“, nicht gesperrt, die Zeile steht weiter als
+„ändert“ in einer freigegebenen Anleitung, **Notiz und Hash sind die des Vorschlags**, die aus Zeile
+und Werten neu gebildete Zeile ist **wörtlich die vorgeschlagene**, das Ziel ist freigegeben, der
+Dienstzugang benutzbar. Trifft etwas nicht zu, wird der Vorschlag mit dem Grund geschlossen und
+nichts ausgeführt; ein geschlossener Vorschlag lässt sich nicht mehr bestätigen. Auch eine
+geänderte und wieder freigegebene Anleitung ist ein anderer Inhalt.
+
+**Ausführung.** Über dieselben Wege wie das Lesen (`infrastructure_guides::send`): Code-Laufzeit für
+SSH, Sender des Dienst-Brokers für Aufrufe. Der Vorschlag geht einmal auf `executing`; je System
+läuft höchstens eine Änderung zugleich (eindeutiger Index). Die Antwort auf das Ja wartet nicht auf
+das System; die Seite zeigt den Ausgang, sobald er da ist.
+- SSH: Zeitlimit 10 Minuten (ein Paketupdate oder Neustart eines Dienstes braucht Minuten; längere
+  Arbeiten gehören in ein Wartungsfenster, das es noch nicht gibt). Ein ändernder Befehl wird nie
+  wegen seiner Ausgabe abgebrochen (ein halb gelaufenes Update wäre schlimmer als eine lange
+  Ausgabe); behalten werden Anfang (4 KiB) und Ende (8 KiB). Ändernde SSH-Zeilen dürfen verkettet
+  sein (`apt update && apt dist-upgrade`): Der Besitzer gibt den Wortlaut frei und bestätigt ihn.
+- Aufruf: `POST`, `PUT`, `PATCH`, `DELETE` mit den Grenzen des Brokers (15 Sekunden, 1 MiB, JSON,
+  keine Weiterleitung). Ein Rumpf wird nur gesendet, wenn er wörtlich in der Anleitung steht:
+  ``- ändert: `POST /api/v1/update/install {"version":"<version>","reboot":false}` `` – nach dem Pfad
+  ein JSON-Objekt oder -Feld. Platzhalter stehen darin in JSON-Zeichenketten; ihre geprüften Werte
+  (Buchstaben, Ziffern, `.`, `:`, `-`) können die Zeichenkette nicht verlassen. Das Modell schreibt
+  nie einen Rumpf. Ohne Rumpf in der Anleitung sendet der Broker `{}`.
+- Ausgang: `completed` (Exit 0 bzw. HTTP 2xx), `failed` (Befehl lief und endete mit Fehler, oder
+  es wurde sicher nichts gesendet: Host-Schlüssel, Schlüssel abgelehnt, Adresse), `uncertain`
+  (Zeitlimit, Verbindungsabbruch, Laufzeit oder API neu gestartet, HTTP-Antwort ohne Erfolg – wie
+  beim Broker gilt eine Schreibanfrage ohne Erfolg als unklar). Nichts wird wiederholt.
+
+**Änderungsprotokoll in Notes.** Nach jeder Ausführung schreibt der Server (nicht das Modell) einen
+Eintrag in die Notiz „Änderungsprotokoll“ der Sammlung des Systems: Zeit, wer zugestimmt hat,
+Anleitung, exakte Zeile, Ausgang und ein Auszug der Ausgabe (höchstens 4.000 Zeichen, als
+Code-Block, als ungeprüfte Daten gekennzeichnet). Abgelehnte, verfallene und geschlossene
+Vorschläge stehen im Protokoll der App (Leitplanken → „Vorschläge und Änderungen“), nicht in der
+Notiz.
+
+**Not-Aus.** Ein Schalter je Konto in der Kopfzeile (`POST /api/infrastructure/stop`, nur im
+Browser). Solange er an ist: Kein Vorschlag wird angenommen, kein Ja ausgeführt, alle offenen
+Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Leitplanken sagen es. Lesen bleibt
+möglich. Eine bereits gesendete Ausführung holt der Not-Aus nicht zurück: Sie läuft bis zu ihrem
+Ende oder Zeitlimit.
 
 ## Systeme über SSH
 
@@ -281,7 +350,8 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    `.`, `:` und `-`, beginnend mit Buchstabe oder Ziffer; das Ziel ist noch freigegeben (SSH:
    `ssh://…` oder Verwalterkonto; Web-Schnittstelle: Ursprung des Dienstzugangs), bei der
    Web-Schnittstelle ist außerdem der Dienstzugang nicht widerrufen und für Aufträge freigegeben
-   und die Methode `GET` oder `HEAD`. Sonst wird nichts gesendet, mit dem Grund: steht in keiner
+   und die Methode `GET` oder `HEAD`. Dieselben Prüfungen gelten für das Vorschlagen und noch
+   einmal beim Ja einer Änderung (Abschnitt „Ändern mit Ja“). Sonst wird nichts gesendet, mit dem Grund: steht in keiner
    freigegebenen Anleitung; Anleitung nach der Freigabe geändert; als ändernd gekennzeichnet (in
    diesem Schritt immer abgelehnt); Platzhalterwert unzulässig; Zugang gesperrt; Ziel nicht mehr
    freigegeben; Adresse nicht erlaubt; Dienstzugang fehlt oder nicht freigegeben; Host-Schlüssel
@@ -300,11 +370,13 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    Leitplanken → Protokoll und in den Arbeitsschritten.
 5. **Kein anderes Lumen-Werkzeug.** Der Lauf sieht nur `lumen_infrastructure_read`,
    `lumen_infrastructure_record`, `lumen_infrastructure_plan`, `lumen_infrastructure_run`,
+   `lumen_infrastructure_propose`,
    `lumen_notes_read`, `lumen_notes_create`, `lumen_notes_propose_edit`, `lumen_web_search`,
    `lumen_web_read`, `lumen_wait` und `lumen_conversation_read` (`tool_dispatch::permitted`).
    Die Notes-Werkzeuge gelten in einem solchen Lauf nur für Notizen in der Sammlung eines
    eingetragenen Systems (`infrastructure_guides::note_scope`). In Lumen ändert der Lauf also
-   nur: Befunde und Pläne der App, Entwürfe und Vorschläge in diesen Sammlungen.
+   nur: Befunde, Pläne und Änderungsvorschläge der App, Entwürfe und Vorschläge in diesen
+   Sammlungen.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
    Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
    keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz.
@@ -313,6 +385,13 @@ Die Kopfzeile `Mcp-Name` eines weitergeleiteten `tools/call` muss dem Namen im R
 das gilt für alle Remote-MCP-Verbindungen. Sonst bleibt die Bedeutung einer Verbindung
 **unverändert**: In gewöhnlichen Gesprächen, Projekten, Code und Routinen erlaubt sie weiterhin
 alle veröffentlichten Werkzeuge. Wer ein System dort anspricht, arbeitet ohne diese Leitplanke.
+
+Grenzen beim Ändern: Der Besitzer bestätigt eine Zeile; was sie am System bewirkt, prüft der Server
+nicht. Lumens Begründung ist ungeprüft. Ein Befehl, der die Verbindung beendet (Neustart), endet
+als „unklar“. Der Not-Aus stoppt nichts, was schon gesendet ist. Läuft der API-Prozess während
+einer Ausführung neu an, bleibt der Ausgang unklar (nach zwölf Minuten so vermerkt), und der
+Eintrag im Änderungsprotokoll fehlt; der Vorschlag selbst zeigt das. Zustimmen kann jede
+Browser-Sitzung des Kontos; eine zweite Bestätigung auf einem anderen Gerät gibt es nicht.
 
 Grenzen über SSH: Ob ein Befehl wirklich nur liest, sagt die Anleitung, und der Besitzer gibt sie
 frei; der Server prüft die Wirkung eines Befehls nicht. Ein als lesend freigegebener Befehl, der
@@ -355,15 +434,16 @@ Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden 
 Dienstes, über SSH und Web-Schnittstelle mit den lesenden Befehlen und Aufrufen der freigegebenen
 Anleitungen –, die aktuelle Doku der
 Hersteller mit `lumen_web_search` und `lumen_web_read` lesen, Ergebnisse festhalten. Dafür gibt es
-vier Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
-`rust/src/infrastructure_guides.rs`):
+fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
+`rust/src/infrastructure_guides.rs`, `rust/src/infrastructure_changes.rs`):
 
 | Werkzeug | Wirkung |
 | --- | --- |
 | `lumen_infrastructure_record` | Hält einen Befund (`finding`) oder ein eingelesenes Faktum (`fact`) fest: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Sperre und den Notizen ihrer Sammlung: Steckbrief, Anleitungen mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne und die letzte Prüfung zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
+| `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile einer freigegebenen Anleitung vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre und den Notizen ihrer Sammlung: Steckbrief, Anleitungen mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen
 hat. Der Server prüft das am Beleg des Lesens und trägt dessen Zeit als Lesedatum ein; eine nicht
@@ -395,7 +475,10 @@ auf den Zugang, kein Geheimnis), `collection` und `locked`, `connection_id` darf
 einer der Zugriffswege); neu ist `infrastructure_guides` (Freigaben). Migration
 `206_infrastructure_api.sql`, additiv: `service_id` (Verweis auf den Dienstzugang, kein
 Geheimnis), genau einer der drei Zugriffswege, jeder Dienstzugang einmal je Konto. SSH-Ziele
-brauchen keine Migration: Sie stehen in `service_origins`. Alle fünf Tabellen
+brauchen keine Migration: Sie stehen in `service_origins`. Migration
+`207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
+Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
+Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
 bleiben unberührt.
@@ -409,6 +492,10 @@ bleiben unberührt.
 | `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
+| `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
+| `POST /api/infrastructure/proposals/{id}/approve` | das Ja des Besitzers für genau diesen Vorschlag (Browser); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
+| `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |
+| `POST /api/infrastructure/stop` | `{stopped}`: Not-Aus des Kontos (Browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
@@ -461,6 +548,20 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   und mit Token samt Zielfreigabe durch den Verwalter, MCP, nicht freigegebenes Ziel, verworfener
   Zugang, „Passt so“ und „Später ansehen“), Anleitung ansehen,
   freigeben und zurücknehmen, Sperre, Entwerfen lassen,
+  Ändern: Vorschlag führt nichts aus; Stufe „nur lesen“ nimmt keinen Vorschlag an; Ausführung nur
+  nach Ja im Browser, einmal; Ja eines fremden Kontos und eines gekoppelten Geräts abgelehnt, kein
+  Werkzeug zum Zustimmen; verfallen, abgelehnt; geänderte Anleitung, entzogenes Ziel, Sperre, Stufe
+  zurück, Not-Aus zwischen Vorschlag und Ja; andere Zeile oder andere Werte als vorgeschlagen;
+  zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Anleitung,
+  eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
+  Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
+- Cargo: `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash), `infrastructure::tests`,
+  `service_config::tests` (Schreibweise der SSH-Ziele).
+- `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
+  eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, System über
+  SSH, Web-Schnittstelle und MCP eintragen, nicht freigegebenes SSH-Ziel, Anleitung ansehen,
+  freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Stufe,
+  Not-Aus, Sperre, Entwerfen lassen,
   Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen

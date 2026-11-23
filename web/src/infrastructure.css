@@ -11,6 +11,10 @@
 .infra-head h1 { flex: none; font-size: 26px; font-weight: 500; line-height: 1.3; letter-spacing: -.5px; }
 .infra-checked { min-width: 0; margin-left: auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .infra :is(.primary, .secondary) { flex: none; min-height: 36px; padding: 7px 12px; gap: 8px; font-size: 14px; }
+/* The emergency stop keeps its place and width in both states. */
+.infra-stop { flex: none; justify-content: center; width: 160px; min-height: 36px; padding: 7px 12px; color: var(--danger); font-size: 14px; border: 1px solid var(--danger); border-radius: var(--infra-part); }
+.infra-stop:hover:not(:disabled) { background: var(--soft); }
+.infra-stop.on, .infra-stop.on:hover:not(:disabled) { color: var(--surface); background: var(--danger); }
 .infra-tabs { display: flex; flex: none; align-self: flex-start; max-width: 100%; height: 38px; padding: 2px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--infra-part); }
 .infra-tabs button { min-height: 32px; padding: 4px 12px; font-size: 14px; white-space: nowrap; border-radius: calc(var(--infra-part) - 2px); }
 .infra-tabs button:hover { background: var(--soft); }
@@ -92,6 +96,7 @@ button.infra-row:hover, .infra-row[aria-current] { background: var(--soft); }
 a.infra-row { color: inherit; text-decoration: none; }
 a.infra-row:hover { background: var(--soft); }
 .infra-row > .secondary { align-self: center; }
+.infra-row > div > .infra-cmd { flex: none; margin-top: 4px; }
 .infra-lead { margin: 0 0 4px; font-size: 12px !important; line-height: 18px !important; }
 /* A command is shown as the plain line it is. */
 .infra-cmd { display: block; flex: 1; min-width: 0; padding: 4px 8px; font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); border-radius: 6px; }

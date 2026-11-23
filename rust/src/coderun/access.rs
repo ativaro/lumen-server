@@ -17,8 +17,11 @@ use std::{
 use uuid::Uuid;
 
 const KIND: &str = "infra-";
-const SECONDS: u64 = 30;
+/// The longest a call may ask for; the caller sets the limit of each call below it.
+const SECONDS: u64 = 900;
 const OUTPUT: usize = 12 * 1024;
+/// What is kept of a command that is never cut off for its output: its beginning and its end.
+const HEAD: usize = 4 * 1024;
 const DENIED: &str = "Dieser SSH-Zugang gehört nicht zu deinem Konto.";
 
 /// The strongest host key the system offers right now, in canonical form.
@@ -158,16 +161,23 @@ impl Registry {
 
     /// Run one command line on the system. It is the remote account's shell that reads the line;
     /// nothing is interpreted here. A changed host key, a refused key or a slow system ends the
-    /// call with `failure`; output beyond the bound is cut off.
+    /// call with `failure`. A reading command is cut off once its output passes the bound. A
+    /// changing one (`whole`) is never ended for its output: stopping it halfway would be worse
+    /// than a long answer, so only its beginning and its end are kept.
     pub(crate) fn access_run(
         &self,
         owner: &str,
         identity: &str,
-        address: &Value,
-        command: &str,
+        request: &Value,
     ) -> Outcome<Value> {
         let stored = self.access(owner, identity)?;
-        let address = checked(address)?;
+        let address = checked(&request["address"])?;
+        let command = request["command"].as_str().unwrap_or_default();
+        let whole = request["whole"] == true;
+        let seconds = request["seconds"]
+            .as_u64()
+            .filter(|seconds| (1..=SECONDS).contains(seconds))
+            .ok_or_else(|| value("Ungültiges Zeitlimit."))?;
         // Nothing that SSH itself could read as one of its options.
         if command.is_empty()
             || command.starts_with('-')
@@ -203,20 +213,26 @@ impl Registry {
                 }
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(SECONDS);
+        let deadline = Instant::now() + Duration::from_secs(seconds);
         let (mut output, mut truncated, mut slow) = (Vec::new(), false, false);
-        while !truncated && !slow {
+        while !(truncated && !whole) && !slow {
             match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(part) => {
                     output.extend(part);
-                    truncated = output.len() > OUTPUT;
+                    if output.len() > OUTPUT {
+                        truncated = true;
+                        if whole {
+                            // Keep the beginning and the newest end; the middle is dropped.
+                            output.drain(HEAD..output.len() - (OUTPUT - HEAD));
+                        }
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => slow = true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         // The pipe closed: the command ended. Anything else is cut off here.
-        let status = if truncated || slow {
+        let status = if truncated && !whole || slow {
             None
         } else {
             loop {
@@ -234,14 +250,14 @@ impl Registry {
             let _ = child.kill();
             let _ = child.wait();
         }
-        if slow {
-            return Ok(json!({"failure":"slow"}));
-        }
         output.truncate(OUTPUT);
         let text: String = String::from_utf8_lossy(&output)
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
+        if slow {
+            return Ok(json!({"failure":"slow","output":text,"truncated":truncated}));
+        }
         if status == Some(255) {
             // SSH itself failed: nothing ran. The reason is a word; the caller owns the texts.
             let failure = if text.contains("Host key verification failed")
@@ -253,7 +269,7 @@ impl Registry {
             } else {
                 "unreachable"
             };
-            return Ok(json!({"failure":failure}));
+            return Ok(json!({"failure":failure,"output":""}));
         }
         Ok(json!({"exit_code":status,"output":text,"truncated":truncated}))
     }

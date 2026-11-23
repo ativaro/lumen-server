@@ -326,13 +326,13 @@ async fn handle(
                     ("POST", 3, "read") if keys(&request, &["owner"]) => {
                         registry.access_read(owner, part(1))
                     }
-                    ("POST", 3, "run") if keys(&request, &["owner", "address", "command"]) => {
-                        registry.access_run(
-                            owner,
-                            part(1),
-                            &request["address"],
-                            request["command"].as_str().unwrap_or_default(),
-                        )
+                    ("POST", 3, "run")
+                        if keys(
+                            &request,
+                            &["owner", "address", "command", "seconds", "whole"],
+                        ) =>
+                    {
+                        registry.access_run(owner, part(1), &request)
                     }
                     ("DELETE", 2, _) if keys(&request, &["owner"]) => registry
                         .access_remove(owner, part(1))

@@ -519,6 +519,22 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_probe::probe),
         )
         .route(
+            "/api/infrastructure/systems/{id}/level",
+            axum::routing::post(crate::infrastructure_changes::level),
+        )
+        .route(
+            "/api/infrastructure/stop",
+            axum::routing::post(crate::infrastructure_changes::stop),
+        )
+        .route(
+            "/api/infrastructure/proposals/{id}/approve",
+            axum::routing::post(crate::infrastructure_changes::approve),
+        )
+        .route(
+            "/api/infrastructure/proposals/{id}/decline",
+            axum::routing::post(crate::infrastructure_changes::decline),
+        )
+        .route(
             "/api/infrastructure/accesses",
             axum::routing::post(crate::infrastructure::access_add),
         )
