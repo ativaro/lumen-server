@@ -20,7 +20,7 @@ type Access = { id: string; hostname: string; port: number; user: string; finger
 type Reach = Omit<Access, "id"> & { access: string; group?: string | null };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
   reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
-  collection: string; locked: boolean; level: "read" | "confirm"; source: boolean; approved: number; notes: Note[] };
+  collection: string; locked: boolean; level: "read" | "confirm"; source: boolean; pin: string | null; approved: number; notes: Note[] };
 // What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly this line.
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
@@ -73,6 +73,8 @@ const proposalStates: Record<Proposal["state"], [keyof typeof symbols, string]> 
   completed: ["ok", "ausgeführt"], failed: ["bad", "fehlgeschlagen"], uncertain: ["bad", "Ausgang unklar"], declined: ["info", "abgelehnt"], expired: ["info", "verfallen"] };
 const ways: Record<Way, string> = { ssh: "SSH", api: "Web-Schnittstelle", mcp: "MCP" };
 const keyName = (ssh: Reach) => ssh.public_key.split(" ").pop();
+// The fingerprint of a held certificate as devices and browsers show it: pairs of hex digits.
+const shownPin = (pin: string) => (pin.slice(7).toUpperCase().match(/../g) ?? []).join(":");
 const noteLink = (id: string) => "/?app=note&note=" + encodeURIComponent(id);
 // Requests to the model, not behaviour of this page.
 const questions = ["Was braucht gerade meine Aufmerksamkeit?", "Welche Updates stehen an und was betrifft mich?", "Was hat sich seit der letzten Prüfung geändert?"];
@@ -241,6 +243,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
                 <small>{tr("Lumen benutzt den Zugang, sieht die Zugangsdaten aber nie.")} {shown.via === "api" && open}
                   {shown.via === "api" && shown.service && !shown.service.usable && <> {tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></>}
                   {shown.via === "api" && !shown.service && <> {tr("Der Dienstzugang wurde widerrufen oder entfernt.")}</>}</small></div>{shown.via === "api" && lock}</li>}
+              {shown.pin && <li className="infra-row"><div><strong>{tr("Zertifikat")}: {shownPin(shown.pin)}</strong>
+                <small>{tr("Beim Erfassen festgehalten. Zeigt das System später ein anderes, sendet Lumen nichts.")}</small></div></li>}
               <li className="infra-row"><div><strong>{tr("Lumen darf")}: {tr(shown.level === "confirm" ? "mit Ja ändern" : "nur lesen")}</strong>
                 <small>{tr(shown.level === "confirm" ? "Ändernde Befehle und Aufrufe aus freigegebenen Anleitungen schlägt Lumen vor; jeder einzelne läuft erst nach deinem Ja."
                   : ssh ? "Und nur mit lesenden Befehlen aus freigegebenen Anleitungen." : guided ? "Und nur mit lesenden Aufrufen aus freigegebenen Anleitungen." : "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.")}</small></div>
@@ -489,10 +493,12 @@ function DraftGuide({ close, start }: { close: () => void; start: (purpose: stri
   </dialog>;
 }
 
-type Found = { way: "ssh" | "api"; port: number; origin: string; approved: boolean; state: "open" | "closed" | "untrusted" | "unapproved"; detail: string };
+// `unverified`: a web interface with a certificate no authority vouches for; its fingerprint can be held fast.
+type Found = { way: "ssh" | "api"; port: number; origin: string; approved: boolean; state: "open" | "closed" | "untrusted" | "unverified" | "unapproved"; detail: string; certificate?: string | null };
+const usable = (row: Pick<Found, "state">) => row.state === "open" || row.state === "unverified";
 type Probe = { host: string; user: string | null; name: string; ways: Found[] };
 // What answered in a searched network; each device then goes through the same steps as a single address.
-type Scan = { range: string; asked: number; found: { address: string; ways: Pick<Found, "way" | "port" | "state" | "detail">[] }[] };
+type Scan = { range: string; asked: number; found: { address: string; ways: Pick<Found, "way" | "port" | "state" | "detail" | "certificate">[] }[] };
 // The first call of a web interface entered with a token: the page the look already read.
 const startCall = { id: "start", title: "Startseite lesen", method: "GET", path: "/" };
 
@@ -532,7 +538,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   }
   const look = (where = address) => act(async () => {
     const next = await api<Probe>("/infrastructure/probe", { address: where.trim() });
-    setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(row => row.state === "open")); setCopied(false); setAsked(false); setStep(1);
+    setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(usable)); setCopied(false); setAsked(false); setStep(1);
   });
   // One system is done: the dialog closes, or goes on with the next device of a search.
   const leave = (id?: string) => {
@@ -549,7 +555,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       await reload(); setRange(where); setFresh("");
     }
     const next = await api<Scan>("/infrastructure/scan", { range: where });
-    setSeen(next); setChosen(next.found.filter(row => row.ways.some(item => item.state === "open")).map(row => row.address));
+    setSeen(next); setChosen(next.found.filter(row => row.ways.some(usable)).map(row => row.address));
   });
   const enter = (body: object) => act(async () => {
     const saved = await api<{ id: string }>("/infrastructure/systems", { name: name.trim(), kind, location: location.trim(), ...(source && !mcp ? { source: true } : {}), ...body });
@@ -577,7 +583,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         setService(id); setToken("");
       }
       const intro = (await reload())?.services.find(row => row.id === id)?.intro;
-      await enter({ service_id: id, ...(intro ? { intro: intro.hash } : {}) });
+      await enter({ service_id: id, ...(intro ? { intro: intro.hash } : {}), ...(way.certificate ? { pin: way.certificate } : {}) });
     });
   };
   const finish = () => act(async () => {
@@ -601,7 +607,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     const what = `${row.port} ${row.way === "ssh" ? "SSH" : tr("Web-Schnittstelle")}`;
     return row.state === "open" ? ["✓", `${what} ${tr("antwortet")}`, row.detail]
       : row.state === "closed" ? ["–", `${what} ${tr("antwortet nicht")}`, ""]
-      : row.state === "untrusted" ? ["!", `${what} ${tr("antwortet, aber ohne gültiges HTTPS-Zertifikat")}`, tr("So lässt sich die Web-Schnittstelle nicht benutzen.")]
+      : row.state === "unverified" ? ["!", `${what} ${tr("antwortet mit einem Zertifikat, das keine Stelle bestätigt")}`, tr("Du kannst es im nächsten Schritt vergleichen und festhalten.")]
+      : row.state === "untrusted" ? ["!", `${what} ${tr("antwortet, aber nicht über HTTPS")}`, tr("So lässt sich die Web-Schnittstelle nicht benutzen.")]
       : ["!", `${what} ${tr("ist nicht freigegeben")}`, row.origin];
   };
   let body: ReactNode, submit: () => unknown, footer: ReactNode;
@@ -619,7 +626,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     footer = <>{state.can_add_ssh && goBack}{cancel}{state.connections.length > 0 && <button className="primary" disabled={busy || !name.trim() || !connection}>{tr("Eintragen")}</button>}</>;
   } else if (scanning && step === 0) {
     const way = (item: Scan["found"][number]["ways"][number]) => (item.way === "ssh" ? "SSH" : tr("Web-Schnittstelle"))
-      + (item.state === "untrusted" ? ` (${tr("ohne gültiges Zertifikat")})` : "") + (item.detail ? ` · ${item.detail}` : "");
+      + (item.state === "untrusted" ? ` (${tr("kein HTTPS")})` : item.state === "unverified" ? ` (${tr("Zertifikat zum Festhalten")})` : "") + (item.detail ? ` · ${item.detail}` : "");
     submit = seen && chosen.length ? () => { setQueue(chosen.slice(1)); setScanning(false); setSeen(null); setAddress(chosen[0]); void look(chosen[0]); } : search;
     body = <>{head("Netz durchsuchen")}<div className="infra-sheet-body">
       <label>{tr("Bereich")}<select value={range} onChange={e => { setRange(e.target.value); setSeen(null); setError(""); }}>
@@ -667,9 +674,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         {asked && <> {tr("Die Serververwaltung hat eine Meldung bekommen. Sieh danach noch einmal nach.")}</>}</p>}
       {picked < 0 ? <p>{tr(closed.length ? "Solange kein Ziel freigegeben ist, kann Lumen dieses System nicht erfassen." : "Dort antwortet weder SSH noch eine Web-Schnittstelle, die Lumen benutzen kann. Prüfe die Adresse, oder nenne den Port mit, zum Beispiel adresse:8006.")}</p> : <>
         {fields}
-        <fieldset className="infra-ways"><legend>{tr("Zugriff")}</legend>{found.ways.map((row, index) => row.state === "open" && <label key={row.origin} className="infra-opt">
+        <fieldset className="infra-ways"><legend>{tr("Zugriff")}</legend>{found.ways.map((row, index) => usable(row) && <label key={row.origin} className="infra-opt">
           <input type="radio" name="way" checked={picked === index} onChange={() => setPicked(index)}/>
-          <span>{tr(ways[row.way])}{row.port !== (row.way === "ssh" ? 22 : 443) && ` · Port ${row.port}`}</span></label>)}</fieldset>
+          <span>{tr(ways[row.way])}{row.port !== (row.way === "ssh" ? 22 : 443) && ` · Port ${row.port}`}{row.state === "unverified" && ` · ${tr("Zertifikat festhalten")}`}</span></label>)}</fieldset>
         <label className="infra-opt"><input type="checkbox" checked={source} onChange={e => setSource(e.target.checked)}/>
           <span>{tr("Das ist eine Quelle")}<small>{tr("Darunter liegen weitere Systeme, zum Beispiel Knoten, Dienste oder Speicher. Lumen liest sie mit ein.")}</small></span></label>
         <p className="muted infra-sources">{tr("Name, Art und Standort kannst du anpassen. Die Art prüft Lumen beim Kennenlernen und hält fest, was es erkennt.")}</p>
@@ -707,6 +714,11 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         <h3>{tr("Erste Anleitung")}: {state.intro.title.replace(/^Anleitung: /, "")}</h3>
         {lines(state.intro.commands)}
         <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“.")}</p>
+      </>}
+      {!ssh && way.certificate && <>
+        <h3>{tr("Zertifikat des Systems")}</h3>
+        <code className="infra-cmd">{shownPin(way.certificate)}</code>
+        <p className="muted infra-sources">{tr("Keine Stelle bestätigt dieses Zertifikat: Es ist selbst ausgestellt oder für einen anderen Namen. Vergleiche den Fingerabdruck (SHA-256) mit dem Gerät. Lumen hält ihn fest und sendet nichts, wenn das System später ein anderes zeigt.")}</p>
       </>}
       {!ssh && <>
         {matching.length > 0 && <label>{tr("Dienstzugang")}<select value={service} onChange={e => setService(e.target.value)}>

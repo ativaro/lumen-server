@@ -109,8 +109,10 @@ async (page, screenshot) => {
       assert(Object.keys(input).join() === "address", "The look is asked with the address alone");
       const text = input.address.replace(/^https:\/\//, ""), host = text.split("@").pop().split(":")[0], named = Number(text.split(":")[1]) || 0, open = !host.startsWith("nicht-");
       const listed = host !== "neu-05.intern.example", device = host.startsWith("192.168.110."), ssh = device || ["speicher-04", "verworfen"].includes(host.split(".")[0]);
+      // geraet-07 shows a certificate no authority vouches for.
+      const held = host.startsWith("geraet-07");
       const found = (way, port, on, detail) => ({way, port, origin: way === "ssh" ? `ssh://${host}:${port}` : `https://${host}${port === 443 ? "" : ":" + port}`, approved: open && listed,
-        state: !open ? "unapproved" : on ? "open" : "closed", detail: open && on ? detail : ""});
+        state: !open ? "unapproved" : on ? held && way === "api" ? "unverified" : "open" : "closed", detail: open && on && !held ? detail : "", certificate: held && way === "api" ? "SHA256:" + "ab".repeat(32) : null});
       return send({host, user: text.includes("@") ? text.split("@")[0] : null, name: device ? host : host.split(".")[0],
         ways: [found("ssh", 22, ssh, "OpenSSH_9.6"), ...(named ? [found("api", named, true, "„Neu 05“")] : []), found("api", 443, !ssh || host.startsWith("speicher"), "nginx · „Verwaltung“")]});
     }
@@ -120,9 +122,9 @@ async (page, screenshot) => {
     if (path === "/infrastructure/scan" && method === "POST") {
       assert(Object.keys(input).join() === "range" && state.ranges.includes(input.range), "A search names an allowed range and nothing else");
       return send({range: input.range, asked: 254, found: input.range !== "192.168.110.0/24" ? [] : [
-        {address: "192.168.110.1", ways: [{way: "api", port: 443, state: "untrusted", detail: ""}]},
+        {address: "192.168.110.1", ways: [{way: "api", port: 443, state: "untrusted", detail: "", certificate: null}]},
         {address: "192.168.110.20", ways: [{way: "ssh", port: 22, state: "open", detail: "OpenSSH_9.6"}]},
-        {address: "192.168.110.31", ways: [{way: "ssh", port: 22, state: "open", detail: "<b>dropbear</b>"}, {way: "api", port: 443, state: "untrusted", detail: ""}]}]});
+        {address: "192.168.110.31", ways: [{way: "ssh", port: 22, state: "open", detail: "<b>dropbear</b>"}, {way: "api", port: 443, state: "unverified", detail: "", certificate: "SHA256:" + "cd".repeat(32)}]}]});
     }
     if (path === "/services" && method === "POST") {
       assert(Object.keys(input).sort().join() === "always_on,id,operations,origin,title,token_secret" && input.always_on === true && JSON.stringify(input.operations) === '[{"id":"start","title":"Startseite lesen","method":"GET","path":"/"}]',
@@ -159,12 +161,12 @@ async (page, screenshot) => {
     }
     if (path === "/infrastructure/systems" && method === "POST" && input.service_id) {
       const free = state.services.find(row => row.id === input.service_id);
-      assert(free && Object.keys(input).filter(key => key !== "source").sort().join() === (free.intro ? "intro,kind,location,name,service_id" : "kind,location,name,service_id") && (!free.intro || input.intro === free.intro.hash),
+      assert(free && Object.keys(input).filter(key => key !== "source" && key !== "pin").sort().join() === (free.intro ? "intro,kind,location,name,service_id" : "kind,location,name,service_id") && (!free.intro || input.intro === free.intro.hash),
         "A system over a web interface is a service access with name, kind and location, and the first guide if one was shown");
       state.services.splice(state.services.indexOf(free), 1);
       const n = free.id === id("6", 40) ? 40 : 45 + entered++;
       systems.push({...called(n, input.name, input.kind, input.location, free.intro ? [guide(n * 10 + 1, "Kennenlernen", "approved", free.intro.purpose, free.intro.commands.map(line => [line.kind, line.command]))] : [], free.usable),
-        id: id("1", n), source: input.source === true, service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
+        id: id("1", n), source: input.source === true, pin: input.pin ?? null, service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
       return send({id: id("1", n)});
     }
     if (path === "/infrastructure/systems" && method === "POST") {
@@ -587,6 +589,29 @@ async (page, screenshot) => {
   state.admin = false;
   await view.getByRole("button", {name: "Alle Systeme"}).click();
 
+  // A web interface with a certificate no authority vouches for: the fingerprint is shown, compared and held fast.
+  await view.getByRole("button", {name: "System hinzufügen"}).click();
+  await sheet.getByLabel("Adresse").fill("geraet-07.intern.example");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  assert((await sheet.innerText()).includes("antwortet mit einem Zertifikat, das keine Stelle bestätigt") && await sheet.getByRole("radio").count() === 1
+    && (await sheet.getByRole("radio").locator("xpath=..").innerText()).includes("Zertifikat festhalten"), "Such a web interface can be chosen, and the choice says what it means");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  const pinned = Array(32).fill("AB").join(":");
+  assert((await sheet.innerText()).includes(pinned) && (await sheet.innerText()).includes("Vergleiche den Fingerabdruck") && await box() === addBox, "The fingerprint is shown the way devices show it, in the same frame");
+  await sheet.getByLabel("Zugangstoken einfügen").fill("synthetic-token-789");
+  await shot("hinzufuegen-zertifikat");
+  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
+  await step("Lumen lernt das System kennen");
+  assert(calls.findLast(call => call.path === "/infrastructure/systems").input.pin === "SHA256:" + "ab".repeat(32), "The system is entered with the fingerprint that was shown");
+  await ready("Passt so – hinzufügen");
+  await sheet.getByRole("button", {name: "Später ansehen"}).click();
+  await sheet.waitFor({state: "detached"});
+  await view.getByRole("heading", {name: "geraet-07"}).waitFor();
+  assert((await view.innerText()).includes("Zertifikat: " + pinned) && (await view.innerText()).includes("sendet Lumen nichts"), "The system shows the certificate that is held fast");
+  await view.getByRole("button", {name: "Alle Systeme"}).click();
+
   // A source: one read access, and what lies beneath it appears under it.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   await sheet.getByRole("button", {name: "Quelle verbinden"}).click();
@@ -641,7 +666,7 @@ async (page, screenshot) => {
   await sheet.getByText("3 von 254 Adressen antworten").waitFor();
   const ticks = sheet.getByRole("checkbox");
   assert(await ticks.count() === 3 && !(await ticks.nth(0).isChecked()) && await ticks.nth(1).isChecked() && await ticks.nth(2).isChecked() && (await sheet.innerText()).includes("<b>dropbear</b>")
-    && (await sheet.innerText()).includes("ohne gültiges Zertifikat") && await page.evaluate(() => !window.__infraInjected) && await box() === addBox, "What answers is a list to tick, as plain text; a device Lumen cannot use yet is not ticked");
+    && (await sheet.innerText()).includes("kein HTTPS") && (await sheet.innerText()).includes("Zertifikat zum Festhalten") && await page.evaluate(() => !window.__infraInjected) && await box() === addBox, "What answers is a list to tick, as plain text; a device Lumen cannot use yet is not ticked");
   await shot("netz-durchsuchen");
   await sheet.getByRole("button", {name: "Ausgewählte hinzufügen"}).click();
   await step("Lumen hat nachgesehen");

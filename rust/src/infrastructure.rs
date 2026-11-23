@@ -95,6 +95,10 @@ struct System {
     /// A source: other systems lie beneath it (nodes, services, volumes) and are read in with it.
     #[serde(default)]
     source: bool,
+    /// The fingerprint of the web interface's certificate as the dialog showed it: the owner
+    /// compared it, and from now on only this certificate is accepted for the system.
+    #[serde(default)]
+    pin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -360,7 +364,7 @@ pub(crate) async fn instruction(
     )))
 }
 
-const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'locked',locked,'level',level,'source',source,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
+const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
 
 /// The systems with the notes of their collections: profile, guides and their approvals.
 async fn systems(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
@@ -661,6 +665,10 @@ pub(crate) async fn add(
             .as_ref()
             .is_some_and(|ssh| !access_name(&ssh.access))
         || body.source && body.connection_id.is_some()
+        || body
+            .pin
+            .as_deref()
+            .is_some_and(|pin| body.service_id.is_none() || !crate::tls_pin::valid(pin))
     {
         return Err(invalid());
     }
@@ -754,8 +762,27 @@ pub(crate) async fn add(
         // A stored service access of the caller (never a remote MCP connection): its fixed
         // HTTPS target is approved by the administration, its credential stays where it is.
         let (_, cfg) = crate::service_access::owned(&mut tx, service).await?;
-        crate::service_config::approved(&mut tx, cfg["origin"].as_str().ok_or_else(invalid)?)
-            .await?;
+        let origin = cfg["origin"].as_str().ok_or_else(invalid)?;
+        crate::service_config::approved(&mut tx, origin).await?;
+        // A certificate is held fast only if it is the one the system shows right now.
+        if let Some(pin) = &body.pin {
+            let (url, addresses) =
+                crate::service_config::target(&format!("{origin}/"), origin, false).await?;
+            let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+            let shown = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                crate::tls_pin::shown(host, addresses[0]),
+            )
+            .await
+            .ok()
+            .flatten();
+            if shown.as_ref() != Some(pin) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Das Zertifikat stimmt nicht mit dem angezeigten überein. Bitte neu nachsehen.",
+                ));
+            }
+        }
         // What the owner fixed as reading operations there can be the first guide, if the
         // dialog showed it and the owner confirmed it by adding the system.
         if !body.intro.is_empty() {
@@ -780,7 +807,7 @@ pub(crate) async fn add(
         None
     };
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9)")
+    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind(id)
         .bind(body.connection_id)
         .bind(body.service_id)
@@ -797,6 +824,7 @@ pub(crate) async fn add(
         .bind(&body.kind)
         .bind(location)
         .bind(body.source)
+        .bind(&body.pin)
         .execute(tx.connection())
         .await?;
     let profile = format!(

@@ -71,8 +71,9 @@ jedes Ziel:
   `GET /` ohne Zugangswert, ohne Weiterleitung und ohne Proxy, TLS gegen den Hostnamen, vier
   Sekunden, höchstens 64 KiB. Keine Anmeldung.
 
-Die Antwort nennt je Ziel `open`, `closed`, `untrusted` (dort antwortet etwas ohne HTTPS mit
-gültigem Zertifikat) oder `unapproved`, ob das Ziel in der Liste steht, und als kurzen reinen Text
+Die Antwort nennt je Ziel `open`, `closed`, `unverified` (HTTPS mit einem Zertifikat, das keine
+Stelle bestätigt; der Fingerabdruck kommt als `certificate` mit, gelesen in einem Handshake ohne
+Anfrage), `untrusted` (dort antwortet etwas, aber nicht über HTTPS) oder `unapproved`, ob das Ziel in der Liste steht, und als kurzen reinen Text
 (80 Zeichen) die Software aus der SSH-Begrüßung beziehungsweise `Server`-Kopfzeile und Seitentitel.
 Dazu einen Namensvorschlag (erster Teil des Hostnamens) und den Benutzer aus der Eingabe. Der Code
 kennt keinen Hersteller: Die Art wählt der Benutzer im Dialog als erste Annahme. Beim Kennenlernen
@@ -331,6 +332,22 @@ SSH). Sonst läuft beim Erfassen nichts gegen das System: Der Auftrag „Kennenl
 des Herstellers, schlägt den Steckbrief vor und entwirft „Zustand prüfen“; erst die Freigabe
 erlaubt den ersten Aufruf.
 
+**Festgehaltenes Zertifikat.** Zeigt die Web-Schnittstelle ein Zertifikat, das keine Stelle
+bestätigt (selbst ausgestellt oder für einen anderen Namen), lehnt Lumen das System nicht ab,
+sondern behandelt es wie ein SSH-System mit festgehaltenem Host-Schlüssel (`rust/src/tls_pin.rs`):
+Der Dialog zeigt den SHA-256-Fingerabdruck des Zertifikats zum Vergleichen mit dem Gerät. Mit dem
+Eintragen (`pin` in `POST /api/infrastructure/systems`) prüft der Server, dass das System genau
+dieses Zertifikat jetzt zeigt, und hält den Fingerabdruck am System fest
+(`infrastructure_systems.pin`, kein Geheimnis). Für Aufrufe aus der Infrastruktur-App an dieses
+System gilt danach: angenommen wird genau dieses Zertifikat und kein anderes, Name, Aussteller und
+Ablaufdatum werden nicht geprüft, die Signatur des Handshakes immer (die Gegenstelle muss den
+privaten Schlüssel besitzen). Vor jedem Aufruf sieht der Server das Zertifikat an; zeigt das
+System ein anderes, wird nichts gesendet („Zertifikat … nicht mehr das beim Erfassen
+festgehaltene“). Neu festhalten heißt: System entfernen und neu erfassen. Die Ausnahme gilt nur
+für dieses System in der Infrastruktur-App: Der Dienstzugang selbst kennt sie nicht, in
+gewöhnlichen Aufträgen prüft der Sender das Zertifikat wie bisher, und über `POST /api/services`
+lässt sie sich nicht setzen.
+
 ## Doku und Anleitungen in Notes
 
 Jedes System bekommt beim Eintragen die Notes-Sammlung `Infrastruktur/<Name>` mit der Notiz
@@ -535,7 +552,9 @@ brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
 Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
-`infrastructure_findings` die Art `member` und die Spalte `member_group`.
+`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration
+`209_infrastructure_certificate.sql`, additiv: `pin` je System (Fingerabdruck eines festgehaltenen
+Zertifikats, nur bei Web-Schnittstelle).
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -549,7 +568,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/scan` | `{range}`: welche Adressen eines erlaubten Bereichs über SSH oder HTTPS antworten (nur Verwalter im Browser); 403 für einen nicht erlaubten Bereich, 429 über zwei Suchen je Minute |
 | `POST /api/infrastructure/accesses` | `{hostname, port, user, group?}`: SSH-Zugang anlegen, mit `group` (Standort) mit dem Schlüssel dieser Gruppe (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
-| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
+| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, pin?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
@@ -606,6 +625,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Anleitung,
   eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
+  Festgehaltenes Zertifikat: Nachsehen nennt den Fingerabdruck eines selbst ausgestellten
+  Zertifikats, ohne eine Anfrage zu senden; Eintragen nur mit dem jetzt gezeigten Zertifikat;
+  Aufruf mit festgehaltenem Zertifikat kommt an; anderes Zertifikat sendet nichts; dasselbe Gerät
+  ohne festgehaltenes Zertifikat wird nicht erreicht.
   Freigabe anfragen: Meldung beim Verwalter mit den Zielen, keine beim Anfragenden, nichts wird
   dadurch freigegeben, falsch geschriebene Ziele abgelehnt, Drossel. Erkannte Art ersetzt die
   gewählte.
@@ -615,7 +638,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Quellen: Bestand als `member` mit Gruppe festgehalten, ohne System oder mit Gruppe an einem
   Befund abgelehnt; System als Quelle eingetragen (nicht über MCP); Wortlaut von Kennenlernen und
   Einlesen.
-- Cargo: `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
+- Cargo: `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
+  `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
   `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
   `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash),
   `infrastructure::tests`.
@@ -623,7 +647,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
   „System hinzufügen“ in seinen Schritten (SSH mit eigenem und mit Gruppenschlüssel,
   Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
-  Verwalter, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
+  Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.

@@ -265,6 +265,16 @@ pub(crate) fn clean(value: Value, secrets: &[String]) -> Value {
     }
 }
 pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiError> {
+    send_held(cfg, call, None).await
+}
+
+/// `send` for a system of the Infrastructure app whose certificate the owner held fast: with a
+/// `pin` exactly the certificate with this fingerprint is accepted, and no other.
+pub(crate) async fn send_held(
+    cfg: &Value,
+    call: &Value,
+    pin: Option<&str>,
+) -> Result<(u16, Value), ApiError> {
     let op = cfg["operations"]
         .as_array()
         .and_then(|ops| ops.iter().find(|op| op["id"] == call["operation"]))
@@ -298,16 +308,18 @@ pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiE
         _ => return Err(invalid()),
     };
     let header = cfg["header"].as_str().ok_or_else(invalid)?;
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .http1_only()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15))
-        .resolve_to_addrs(url.host_str().ok_or_else(invalid)?, &addresses)
-        .build()
-        .map_err(|_| denied())?;
+        .resolve_to_addrs(url.host_str().ok_or_else(invalid)?, &addresses);
+    if let Some(pin) = pin {
+        client = client.tls_backend_preconfigured(crate::tls_pin::pinned(pin).ok_or_else(invalid)?);
+    }
+    let client = client.build().map_err(|_| denied())?;
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut request = client
             .request(

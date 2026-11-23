@@ -69,6 +69,9 @@ const VALUES: ApiError = refused(
 const HOST_KEY: ApiError = refused(
     "Leitplanke Infrastruktur: Der Host-Schlüssel des Systems ist nicht mehr der beim Erfassen festgehaltene. Nichts wurde ausgeführt. Der Besitzer muss das System prüfen und neu erfassen.",
 );
+const CERTIFICATE: ApiError = refused(
+    "Leitplanke Infrastruktur: Das Zertifikat des Systems ist nicht mehr das beim Erfassen festgehaltene. Nichts wurde gesendet. Der Besitzer muss das System prüfen und neu erfassen.",
+);
 const NOTES: ApiError = refused(
     "Leitplanke Infrastruktur: In der Infrastruktur-App liest, entwirft und ändert Lumen Notizen nur in der Sammlung eines eingetragenen Systems.",
 );
@@ -524,6 +527,8 @@ pub(crate) struct Resolved {
     pub level: String,
     ssh: Option<Value>,
     service: Option<Uuid>,
+    /// The fingerprint of the certificate held fast for a web interface, if there is one.
+    pin: Option<String>,
     /// The approved note the line stands in and the hash of its content.
     pub note: Uuid,
     pub hash: String,
@@ -543,7 +548,7 @@ pub(crate) async fn resolve(
     reads: bool,
 ) -> Result<Resolved, ApiError> {
     let found: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('name',name,'ssh',ssh,'service_id',service_id,'locked',locked,'level',level) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()",
+        "SELECT jsonb_build_object('name',name,'ssh',ssh,'service_id',service_id,'locked',locked,'level',level,'pin',pin) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()",
     )
     .bind(system)
     .fetch_optional(tx.connection())
@@ -594,6 +599,7 @@ pub(crate) async fn resolve(
         level: text(&found["level"])?,
         ssh,
         service,
+        pin: found["pin"].as_str().map(str::to_owned),
         note: guide["id"]
             .as_str()
             .and_then(|id| id.parse().ok())
@@ -611,8 +617,9 @@ pub(crate) enum Reach {
         host: String,
         port: u16,
     },
-    /// The decrypted service access. It never leaves this process and is never logged.
-    Api(Value),
+    /// The decrypted service access, and the fingerprint of the certificate held fast for this
+    /// system. The access never leaves this process and is never logged.
+    Api(Value, Option<String>),
 }
 
 /// The target is one the administration still approves, asked at every execution. A web
@@ -635,7 +642,7 @@ pub(crate) async fn reach(
         crate::service_config::approved(tx, cfg["origin"].as_str().ok_or_else(invalid)?)
             .await
             .map_err(|_| TARGET)?;
-        return Ok(Reach::Api(cfg));
+        return Ok(Reach::Api(cfg, resolved.pin.clone()));
     }
     let ssh = resolved.ssh.as_ref().ok_or(NOT_SSH)?;
     let port = ssh["port"]
@@ -680,18 +687,39 @@ pub(crate) async fn send(
         failure: Some(failure),
     };
     match reach {
-        Reach::Api(mut cfg) => {
+        Reach::Api(mut cfg, pin) => {
             let Some(call) = call(line) else {
                 return unsent(invalid());
             };
+            // A held certificate is looked at before anything is sent: another one sends nothing.
+            if let Some(pin) = &pin {
+                let origin = cfg["origin"].as_str().unwrap_or_default();
+                let Ok((url, addresses)) =
+                    crate::service_config::target(&format!("{origin}/"), origin, false).await
+                else {
+                    return unsent(ADDRESS);
+                };
+                let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    crate::tls_pin::shown(host, addresses[0]),
+                )
+                .await
+                {
+                    Ok(Some(shown)) if shown == *pin => {}
+                    Ok(Some(_)) => return unsent(CERTIFICATE),
+                    _ => return unsent(UNSENT),
+                }
+            }
             // The broker's own sender: the service's fixed origin and stored credential, the
             // address checked for this connection, no redirect, bounded, known secrets blacked out.
             cfg["operations"] =
                 json!([{"id":"infrastructure","method":call.method,"path":call.path}]);
             let body = call.body.unwrap_or_else(|| json!({}));
-            match crate::service_decision::send(
+            match crate::service_decision::send_held(
                 &cfg,
                 &json!({"operation":"infrastructure","body":body}),
+                pin.as_deref(),
             )
             .await
             {

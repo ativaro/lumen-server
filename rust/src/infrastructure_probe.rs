@@ -5,7 +5,9 @@
 //! administrator), only addresses the service targets allow, at most four fixed targets per
 //! request (SSH and HTTPS on their usual ports and on a port the address names), no login, no
 //! credential, nothing sent over SSH, one `GET /` without redirect over HTTPS. What comes back is
-//! a few short facts as plain text. Nothing here knows a vendor.
+//! a few short facts as plain text. Nothing here knows a vendor. A web interface whose certificate
+//! no authority vouches for is named with the fingerprint of that certificate, read in a
+//! handshake that sends no request, so the owner can compare it and hold it fast.
 //!
 //! `POST /api/infrastructure/scan` asks the same two questions of every address of a network:
 //! only for an administrator, only in a network the administration allowed by name
@@ -181,7 +183,8 @@ fn title(page: &[u8]) -> Option<String> {
 }
 
 /// One `GET /` without credential and without following a redirect; TLS verifies the named host.
-/// `Err` when something listens there that does not speak HTTPS with a valid certificate.
+/// `Err` when something listens there that does not speak HTTPS with a valid certificate; `None`
+/// when nothing listens or the answer does not come in time.
 async fn https(host: &str, port: u16, address: SocketAddr) -> Option<Result<String, ()>> {
     TcpStream::connect(address).await.ok()?;
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -218,7 +221,26 @@ async fn https(host: &str, port: u16, address: SocketAddr) -> Option<Result<Stri
         let facts = [server, title(&page).map(|title| format!("„{title}“"))];
         Ok(facts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
     };
-    Some(timeout(WAIT, work).await.unwrap_or(Err(())))
+    timeout(WAIT, work).await.ok()
+}
+
+/// What a web interface answers: `open` with valid HTTPS, `unverified` with a certificate no
+/// authority vouches for (its fingerprint comes along), `untrusted` when it speaks no TLS.
+async fn web(host: &str, port: u16, address: SocketAddr) -> (&'static str, String, Option<String>) {
+    match timeout(WAIT, https(host, port, address)).await {
+        Ok(Some(Ok(facts))) => ("open", facts, None),
+        Ok(Some(Err(()))) => {
+            match timeout(WAIT, crate::tls_pin::shown(host, address))
+                .await
+                .ok()
+                .flatten()
+            {
+                Some(certificate) => ("unverified", String::new(), Some(certificate)),
+                None => ("untrusted", String::new(), None),
+            }
+        }
+        _ => ("closed", String::new(), None),
+    }
 }
 
 type Seen = Mutex<Option<HashMap<Uuid, (Instant, u32)>>>;
@@ -274,8 +296,8 @@ pub(crate) async fn probe(
     for (way, port) in target.ways {
         let origin = origin(&target.host, way, port);
         let approved = listed.contains(&origin);
-        let (state, detail) = if !approved && !admin {
-            ("unapproved", String::new())
+        let (state, detail, certificate) = if !approved && !admin {
+            ("unapproved", String::new(), None)
         } else {
             // Resolved and checked for every target; the connection goes to the checked address.
             let address = addresses(&target.host, port).await.map_err(|_| {
@@ -286,19 +308,15 @@ pub(crate) async fn probe(
             })?[0];
             match way {
                 Way::Ssh => match timeout(WAIT, ssh(address)).await.ok().flatten() {
-                    Some(software) => ("open", software),
-                    None => ("closed", String::new()),
+                    Some(software) => ("open", software, None),
+                    None => ("closed", String::new(), None),
                 },
-                Way::Api => match timeout(WAIT, https(&target.host, port, address)).await {
-                    Ok(Some(Ok(facts))) => ("open", facts),
-                    Ok(Some(Err(()))) => ("untrusted", String::new()),
-                    _ => ("closed", String::new()),
-                },
+                Way::Api => web(&target.host, port, address).await,
             }
         };
         ways.push(
             json!({"way":if way == Way::Ssh { "ssh" } else { "api" },"port":port,"origin":origin,
-            "approved":approved,"state":state,"detail":detail}),
+            "approved":approved,"state":state,"detail":detail,"certificate":certificate}),
         );
     }
     // A name to start with: the first label of a host name, or the address itself.
@@ -418,11 +436,10 @@ async fn device(address: std::net::Ipv4Addr) -> Option<Value> {
         .await
         .is_ok_and(|open| open.is_ok())
     {
-        let (state, detail) = match timeout(WAIT, https(&name, 443, at(443))).await {
-            Ok(Some(Ok(facts))) => ("open", facts),
-            _ => ("untrusted", String::new()),
-        };
-        ways.push(json!({"way":"api","port":443,"state":state,"detail":detail}));
+        let (state, detail, certificate) = web(&name, 443, at(443)).await;
+        if state != "closed" {
+            ways.push(json!({"way":"api","port":443,"state":state,"detail":detail,"certificate":certificate}));
+        }
     }
     (!ways.is_empty()).then(|| json!({"address":name,"ways":ways}))
 }

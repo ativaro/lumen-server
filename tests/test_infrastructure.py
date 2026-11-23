@@ -924,7 +924,7 @@ def test_the_look_at_an_address_reaches_only_approved_targets_and_logs_in_nowher
     # Who does not administer gets no connection to a target the administration has not approved.
     seen = look(owner, ssh).json()
     assert {row["state"] for row in seen["ways"]} == {"unapproved"} and not any(row["detail"] or row["approved"] for row in seen["ways"])
-    assert look(owner, web).json()["ways"][0] == dict(way="api", port=int(web.rsplit(":", 1)[1]), origin=web, approved=False, state="unapproved", detail="")
+    assert look(owner, web).json()["ways"][0] == dict(way="api", port=int(web.rsplit(":", 1)[1]), origin=web, approved=False, state="unapproved", detail="", certificate=None)
     assert device.requests == []
     # The administrator sees what answers: the SSH greeting, read without sending anything, and one GET / without a credential.
     seen = look(admin, "lumen-lesen@" + ssh).json()
@@ -979,6 +979,107 @@ def test_an_account_asks_the_administration_for_a_target_and_the_server_tells_it
     # At most five requests a minute per account.
     codes = [owner.post(ask, json=dict(origins=[f"ssh://speicher-{n}.intern.example:22"])).status_code for n in range(4)]
     assert codes == [200, 200, 200, 429], codes
+
+
+def test_a_certificate_no_authority_vouches_for_is_held_fast_for_one_system(monkeypatch, device, rust_server, tmp_path):
+    """A second synthetic device whose certificate is self-signed: no authority of this test vouches for it."""
+    import hashlib
+    import ipaddress
+    import ssl
+    import threading
+    from datetime import datetime, timedelta, timezone
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    host, now, requests = local_address(), datetime.now(timezone.utc), []
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "geraet-07")])
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
+                   .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), False).sign(key, hashes.SHA256()))
+    (tmp_path / "own.pem").write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    (tmp_path / "own.key").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    pin = "SHA256:" + hashlib.sha256(certificate.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Authorization")))
+            raw = json.dumps({"product": "Synthetic Device", "version": "2.4"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer((host, 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "own.pem", tmp_path / "own.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=.05), daemon=True)
+    thread.start()
+    try:
+        origin = f"https://{host}:{server.server_port}"
+        owner, _ = administrator()
+        # The look names the certificate instead of refusing the system, and sends no request for that.
+        way = owner.post(PROBE, json=dict(address=origin)).json()["ways"][0]
+        assert (way["state"], way["certificate"], way["detail"]) == ("unverified", pin, "") and requests == [], way
+        assert owner.post(ORIGINS, json={"origin": origin}).status_code == 200
+        body = dict(id=str(uuid4()), title="Gerät 07", origin=origin, token_secret=SECRET, always_on=True,
+                    operations=[dict(id="status", title="Status", method="GET", path="/api/v1/status")])
+        assert owner.post("/api/services", json=body).status_code == 200
+        free = next(row for row in owner.get("/api/infrastructure").json()["services"] if row["id"] == body["id"])
+        enter_ = lambda **extra: owner.post("/api/infrastructure/systems", json=dict(  # noqa: E731
+            service_id=body["id"], name="geraet-07", kind="storage", location="", intro=free["intro"]["hash"], **extra))
+        # Only the certificate the system shows right now is held fast, and only for a web interface.
+        assert enter_(pin="SHA256:" + "0" * 64).status_code == 409 and enter_(pin="sha256:x").status_code == 422
+        assert owner.post("/api/infrastructure/systems", json=dict(connection_id=str(uuid4()), name="x", kind="server", pin=pin)).status_code == 422
+        assert enter_(pin=pin).status_code == 200
+        # The same device entered without holding the certificate fast: an ordinary connection still verifies it.
+        other = dict(body, id=str(uuid4()), title="Gerät 07 ohne Zertifikat")
+        assert owner.post("/api/services", json=other).status_code == 200
+        assert owner.post("/api/infrastructure/systems", json=dict(service_id=other["id"], name="geraet-08", kind="storage", location="",
+                                                                   intro=free["intro"]["hash"])).status_code == 200
+        system, loose = owner.get("/api/infrastructure").json()["systems"]
+        assert (system["pin"], loose["pin"]) == (pin, None) and requests == []
+        seen = {}
+
+        def respond(task, context, check, progress):
+            native = task["_native"]
+            run_ = lambda identity: call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="GET /api/v1/status"), identity)  # noqa: E731
+            seen["held"] = value(run_(20))
+            seen["arrived"] = list(requests)
+            seen["loose"] = call(native, "lumen_infrastructure_run", dict(system_id=loose["id"], command="GET /api/v1/status"), 22)
+            # The system shows another certificate than the one held fast: nothing is sent.
+            with connection() as db:
+                db.execute("UPDATE infrastructure_systems SET pin=%s WHERE id=%s", ("SHA256:" + "1" * 64, system["id"]))
+            seen["changed"] = refusal(run_(21))
+            seen["after"] = list(requests)
+            check()
+            return "Gelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        started = start(owner)
+        assert started.status_code == 200, started.text
+        step, task = run(started.json()["id"])
+        assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+        assert "Synthetic Device" in json.dumps(seen["held"]) and SECRET not in json.dumps(seen["held"])
+        assert seen["arrived"] == [("/api/v1/status", "Bearer " + SECRET)]
+        assert "nicht mehr das beim Erfassen festgehaltene" in seen["changed"] and seen["after"] == seen["arrived"]
+        assert seen["loose"].get("isError") or "Synthetic Device" not in json.dumps(seen["loose"]), seen["loose"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_a_search_runs_only_for_the_administration_in_a_network_it_allowed():

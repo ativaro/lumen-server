@@ -247,6 +247,7 @@ mod task_read;
 mod task_rerun;
 mod task_sources;
 mod telemetry;
+mod tls_pin;
 pub mod tool;
 mod tool_contract;
 pub mod translate;

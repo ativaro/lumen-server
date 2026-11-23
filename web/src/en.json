@@ -6418,7 +6418,6 @@
   "Zugangstoken einfügen": "Paste access token",
   "antwortet": "answers",
   "antwortet nicht": "does not answer",
-  "antwortet, aber ohne gültiges HTTPS-Zertifikat": "answers, but without a valid HTTPS certificate",
   "in ~/.ssh/authorized_keys des Benutzers": "into ~/.ssh/authorized_keys of the user",
   "ist nicht freigegeben": "is not approved",
   "Lumen benutzt einen eigenen Schlüssel und liest den Host-Schlüssel des Systems. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt.": "Lumen uses a key of its own and reads the system’s host key. You enter a password nowhere. An account that may only read is enough.",
@@ -6517,7 +6516,6 @@
   "Lumen hat darunter nichts festgehalten. Im System kannst du es später neu einlesen lassen.": "Lumen recorded nothing beneath it. In the system you can have it read in again later.",
   "Freigeben und einlesen": "Approve and read in",
   "noch": "left",
-  "ohne gültiges Zertifikat": "without a valid certificate",
   "Netz durchsuchen": "Search a network",
   "Anderen Bereich erlauben …": "Allow another range …",
   "Neuer Bereich": "New range",
@@ -6535,5 +6533,15 @@
   "Freigabe anfragen": "Request approval",
   "Die Serververwaltung hat eine Meldung bekommen. Sieh danach noch einmal nach.": "The server administration has received a notice. Look again afterwards.",
   "Name, Art und Standort kannst du anpassen. Die Art prüft Lumen beim Kennenlernen und hält fest, was es erkennt.": "You can adjust name, kind and location. Lumen checks the kind while getting to know the system and records what it recognises.",
-  "So führt Lumen das System nach dem Kennenlernen.": "This is how Lumen lists the system after getting to know it."
+  "So führt Lumen das System nach dem Kennenlernen.": "This is how Lumen lists the system after getting to know it.",
+  "antwortet mit einem Zertifikat, das keine Stelle bestätigt": "answers with a certificate no authority vouches for",
+  "Du kannst es im nächsten Schritt vergleichen und festhalten.": "You can compare it and hold it fast in the next step.",
+  "antwortet, aber nicht über HTTPS": "answers, but not over HTTPS",
+  "Zertifikat festhalten": "hold certificate fast",
+  "Zertifikat des Systems": "Certificate of the system",
+  "Keine Stelle bestätigt dieses Zertifikat: Es ist selbst ausgestellt oder für einen anderen Namen. Vergleiche den Fingerabdruck (SHA-256) mit dem Gerät. Lumen hält ihn fest und sendet nichts, wenn das System später ein anderes zeigt.": "No authority vouches for this certificate: it is self-signed or issued for another name. Compare the fingerprint (SHA-256) with the device. Lumen holds it fast and sends nothing if the system later shows another one.",
+  "kein HTTPS": "no HTTPS",
+  "Zertifikat zum Festhalten": "certificate to hold fast",
+  "Zertifikat": "Certificate",
+  "Beim Erfassen festgehalten. Zeigt das System später ein anderes, sendet Lumen nichts.": "Held fast when the system was added. If the system later shows another one, Lumen sends nothing."
 }
