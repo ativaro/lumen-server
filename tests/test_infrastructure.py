@@ -186,11 +186,14 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
         seen["sourced"] = value(call(native, "lumen_infrastructure_record",
                                      {**record, "kind": "fact", "title": "Version 8.0.4 ist aktuell",
                                       "sources": [dict(title="Release notes", url="https://vendor.example/notes")]}, 17))
-        # What lies beneath a system is recorded as members: one named thing each, with its kind in a word.
-        member = dict(kind="member", area="compute", title="knoten-01", text="läuft", system_id=system["id"], group="Knoten")
-        seen["member"] = value(call(native, "lumen_infrastructure_record", member, 18))
-        seen["loose"] = [call(native, "lumen_infrastructure_record", wrong, 19 + n) for n, wrong in enumerate((
-            {k: v for k, v in member.items() if k != "system_id"}, {**record, "group": "Knoten"}))]
+        # The inventory: the parts a system lists, recorded in batches. A part is known by system, kind and name.
+        parts = [dict(name=f"vm-{n:02}", kind="Virtuelle Maschinen", area="compute", detail="Debian 12") for n in range(1, 4)]
+        seen["parts"] = value(call(native, "lumen_infrastructure_inventory", dict(system_id=system["id"], items=parts + [
+            dict(name="ap-07", kind="Access Points", area="network", site="Hauptsitz", state="important", note="<b>nicht</b> erreichbar")]), 18))
+        seen["again"] = value(call(native, "lumen_infrastructure_inventory", dict(
+            system_id=system["id"], items=[dict(name="vm-01", kind="Virtuelle Maschinen", area="compute", detail="Debian 13")]), 19))
+        seen["loose"] = [call(native, "lumen_infrastructure_inventory", wrong, 24 + n) for n, wrong in enumerate((
+            dict(system_id=str(uuid4()), items=parts), dict(system_id=system["id"], items=[dict(name="x", kind="y", area="keller")])))]
         plan = dict(area="compute", title="Virtualisierung 8.0.2 → 8.0.4", summary="Behebt zwei Lücken.", duration="40 Minuten",
                     risk="low", rollback="Sicherung aus Schritt 2 zurückspielen.", system_id=system["id"],
                     steps=[dict(kind="reads", title="Vorprüfung", text="Alle Hosts gesund."), dict(kind="changes", title="Aktualisieren")])
@@ -215,7 +218,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert unrelated["id"].replace("-", "")[:12] not in seen["context"]
     # Nothing else of Lumen is reachable from this run (a tool outside the catalogue ends a run's tool connection).
     assert seen["names"] == {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan",
-                             "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_notes_read", "lumen_notes_create",
+                             "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_infrastructure_inventory", "lumen_notes_read", "lumen_notes_create",
                              "lumen_notes_propose_edit",
                              "lumen_web_search", "lumen_web_read", "lumen_wait", "lumen_conversation_read"}
 
@@ -237,9 +240,16 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     page = owner.get("/api/infrastructure").json()
     # What the run established the system to be replaces the kind chosen when it was added.
     assert system["kind"] != "firewall" and page["systems"][0]["kind"] == "firewall"
-    finding, fact, sourced, member = page["findings"]
-    assert seen["member"]["recorded"] and all(row["isError"] for row in seen["loose"])
-    assert (member["kind"], member["title"], member["group"], member["system_id"]) == ("member", "knoten-01", "Knoten", system["id"]) and fact["group"] == ""
+    finding, fact, sourced = page["findings"]
+    assert seen["parts"] == {"recorded": 4, "removed": 0} and seen["again"] == {"recorded": 1, "removed": 0} and all(row["isError"] for row in seen["loose"])
+    *machines, access_point = page["objects"]
+    assert (access_point["area"], access_point["kind"], access_point["name"], access_point["site"], access_point["state"], access_point["note"]) == (
+        "network", "Access Points", "ap-07", "Hauptsitz", "important", "<b>nicht</b> erreichbar")
+    assert [(row["name"], row["detail"]) for row in machines] == [("vm-01", "Debian 13"), ("vm-02", "Debian 12"), ("vm-03", "Debian 12")]
+    assert {row["system_id"] for row in page["objects"]} == {system["id"]}
+    # The reading tool gets the inventory as numbers, not every part.
+    assert [(row["area"], row["kind"], row["count"], row["not_ok"]) for row in seen["state"]["inventory"]] == [
+        ("compute", "Virtuelle Maschinen", 3, 0), ("network", "Access Points", 1, 1)] and "objects" not in seen["state"]
     source, = sourced["sources"]
     assert (source["title"], source["url"]) == ("Release notes", "https://vendor.example/notes") and source["read"][:2] == "20"
     assert seen["sourced"]["recorded"]
@@ -260,7 +270,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Anleitung: Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[],
-                         proposals=[], stopped=False, ranges=[])
+                         proposals=[], stopped=False, ranges=[], inventory=[], objects=[])
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
     # and so does a repeated run.
@@ -745,6 +755,35 @@ def test_any_account_enters_an_ssh_system_to_a_target_the_administration_approve
 
 
 SECRET = "synthetic-device-secret-4711"
+
+
+def test_a_full_listing_removes_the_parts_a_system_no_longer_lists(monkeypatch, peer, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = account()
+    enter(owner, connect(owner, peer["origin"])).raise_for_status()
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    part = lambda name: dict(name=name, kind="Container", area="compute")  # noqa: E731
+
+    def listing(items, **more):
+        seen = {}
+
+        def respond(task, context, check, progress):
+            seen["result"] = value(call(task["_native"], "lumen_infrastructure_inventory", dict(system_id=system["id"], items=items, **more), 20))
+            check()
+            return "Eingelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        step, task = run(start(owner, "ask", prompt="Lies den Bestand ein.").json()["id"])
+        assert task["state"] == "completed", task["error"]
+        return seen["result"], [row["name"] for row in owner.get("/api/infrastructure").json()["objects"]]
+
+    assert listing([part("proxy"), part("wiki"), part("git")]) == ({"recorded": 3, "removed": 0}, ["git", "proxy", "wiki"])
+    # A batch that is not the end of a full listing removes nothing; the end of one removes what was not listed.
+    assert listing([part("chat")]) == ({"recorded": 1, "removed": 0}, ["chat", "git", "proxy", "wiki"])
+    assert listing([part("proxy"), part("chat")], complete=True) == ({"recorded": 2, "removed": 2}, ["chat", "proxy"])
+    # Removing the system removes its parts.
+    assert owner.delete("/api/infrastructure/systems/" + system["id"]).status_code == 200
+    assert owner.get("/api/infrastructure").json()["objects"] == []
 
 
 def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):

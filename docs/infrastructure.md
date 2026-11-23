@@ -35,8 +35,13 @@ lange Inhalte rollen in ihrer Spalte.
   [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
   die Notizen bleiben.
-- **Compute, Storage, Netzwerk:** Befunde und eingelesene Fakten des Bereichs mit System,
-  Zeit und Quellen.
+- **Bestand:** alles, was Lumen eingelesen hat, in einer Liste (erscheint, sobald es Teile gibt).
+- **Bereiche:** Compute, Storage und Netzwerk sind immer da; Dienste, Zugänge & Sicherheit,
+  Sicherung, Arbeitsplätze, Umgebung und Cloud erscheinen, sobald Lumen dort etwas eingelesen hat.
+  Jeder Reiter trägt die Zahl seiner Teile. Im Bereich: die Arten mit Anzahl zur Auswahl, Suche,
+  „Nur Auffälliges“, „Nach System ordnen“, die Teile zu je 50, darunter Befunde und eingelesene
+  Fakten des Bereichs mit System, Zeit und Quellen. Ein Klick auf ein Teil zeigt, über welches
+  System Lumen es liest.
 - **Patches & Upgrades:** vorgelegte Pläne mit Dauer, Risiko, Rückweg, Schritten (jeweils
   „liest nur“ oder „ändert“) und Quellen. Ein Plan wird nur angezeigt. Er lässt sich entfernen.
 - **Leitplanken:** was Lumen darf, je System die Zahl der lesenden und ändernden Werkzeuge
@@ -210,19 +215,34 @@ freigegebener Anleitungen und hält es fest.
 - **Kennenlernen** einer Quelle entwirft zusätzlich die Anleitung „Bestand lesen“ (die lesenden
   Zeilen, die auflisten, was darunter liegt). „Passt so – einlesen“ gibt die Entwürfe frei.
 - **Einlesen** ist der Auftrag `inventory` zu einem System (fester Wortlaut, vermerkt als Frage):
-  Lumen führt die lesenden Zeilen aus und hält jedes Teil mit `lumen_infrastructure_record` als
-  `kind:"member"` fest: Name als Titel, die Quelle als `system_id`, Bereich, in `group` die Art in
-  einem Wort des Herstellers (höchstens 40 Zeichen), eine kurze Zeile Text. Listet keine
-  freigegebene Anleitung den Bestand auf, entwirft Lumen „Bestand lesen“; der Dialog zeigt den
-  Entwurf mit „Freigeben und einlesen“.
-- **Anzeige:** In der Liste stehen unter der Quelle je Gruppe eine Zeile („4 Knoten · über die
-  Quelle“), in der Ansicht des Systems der Abschnitt „Darunter“ mit „Neu einlesen“. Der Bestand
-  ist kein eigenes System: Er hat keinen eigenen Zugang, gelesen wird er über die Quelle.
-- **Aktualität:** Der Bestand gilt wie Fakten und Befunde: Eine abgeschlossene Zustandsprüfung
-  ersetzt ihn; ihr Auftragstext sagt, dass der Bestand jeder Quelle neu einzulesen ist. Je Auftrag
-  höchstens 200 Einträge, angezeigt werden höchstens 400 Einträge aller Arten.
+  Lumen führt die lesenden Zeilen aus und hält die Teile im Bestand fest (nächster Abschnitt).
+  Listet keine freigegebene Anleitung den Bestand auf, entwirft Lumen „Bestand lesen“; der Dialog
+  zeigt den Entwurf mit „Freigeben und einlesen“.
+- **Anzeige:** In der Liste der Systeme stehen unter der Quelle je Art eine Zeile („4 Knoten · über
+  die Quelle“), in der Ansicht des Systems der Abschnitt „Darunter“ mit „Neu einlesen“.
 
 Eine Inventarliste als Datei und das Erkennen einer Quelle durch Lumen beim Nachsehen gibt es nicht.
+
+## Bestand
+
+Der Bestand ist jedes Teil der Umgebung, das Lumen eingelesen hat: Server, virtuelle Maschinen,
+Container, Datenträger, Freigaben, Switches, Access Points, Netze, Datenbanken, Anwendungen,
+Konten, Zertifikate, Sicherungsaufträge, Rechner, Drucker, Notstrom, Cloud-Konten, Domains
+(`infrastructure_objects`). Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
+eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Anleitungen und Stufe.
+
+- **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt
+  keine Art. **Bereich** ist einer von neun: `compute`, `storage`, `network`, `services`,
+  `security`, `backup`, `workplaces`, `environment`, `cloud`. Dazu Name, Standort, „Stand“ (eine
+  kurze Angabe wie die Version), Zustand (`ok`, `notice`, `important`) mit kurzem Grund.
+- **Einlesen** geschieht mit `lumen_infrastructure_inventory`, bis zu 100 Teile je Aufruf. Ein Teil
+  ist durch System, Art und Name bestimmt; erneut festgehalten wird es aktualisiert. `complete:
+  true` beim letzten Stapel einer vollständigen Liste entfernt die Teile des Systems, die dieser
+  Auftrag nicht genannt hat. Höchstens 5.000 Teile je Konto; die Seite bekommt alle auf einmal und
+  sucht selbst (kein Blättern auf dem Server).
+- `lumen_infrastructure_read` nennt den Bestand als Zahlen je System, Bereich und Art
+  (`inventory`), nicht jedes Teil. Befunde, Fakten und Pläne gibt es in denselben neun Bereichen.
+- Entfernen eines Systems entfernt seine Teile.
 
 ## Systeme über SSH
 
@@ -532,7 +552,8 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 
 | Werkzeug | Wirkung |
 | --- | --- |
-| `lumen_infrastructure_record` | Hält einen Befund (`finding`), ein eingelesenes Faktum (`fact`) oder ein Teil unter einer Quelle (`member`, mit `group` und `system_id`) fest, mit `system_kind` einmal auch die erkannte Art des Systems: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Zustand mit Grund), `complete`. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_record` | Hält einen Befund (`finding`) oder ein eingelesenes Faktum (`fact`) fest, mit `system_kind` einmal auch die erkannte Art des Systems: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile oder einen Plan (`steps`, bis zu zwölf Zeilen in Reihenfolge) aus freigegebenen Anleitungen vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
@@ -572,7 +593,9 @@ brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
 Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
-`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `210_infrastructure_plan_runs.sql`, additiv: `steps` je Vorschlag; vorhandene Vorschläge
+`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
+neun Bereiche für Befunde und Pläne; was als `member` festgehalten war, wird in die neue Tabelle
+übernommen, danach entfallen die Art `member` und die Spalte `member_group`. Migration `210_infrastructure_plan_runs.sql`, additiv: `steps` je Vorschlag; vorhandene Vorschläge
 werden zu Plänen mit einem Schritt. Migration
 `209_infrastructure_certificate.sql`, additiv: `pin` je System (Fingerabdruck eines festgehaltenen
 Zertifikats, nur bei Web-Schnittstelle).
@@ -660,9 +683,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Schritten abgelehnt; erster fehlgeschlagener Schritt beendet den Lauf, der folgende wird nicht
   gesendet; während des Laufs geänderte Anleitung hält ihn an; Änderungsprotokoll nennt das eine
   Ja und jeden Schritt.
-  Quellen: Bestand als `member` mit Gruppe festgehalten, ohne System oder mit Gruppe an einem
-  Befund abgelehnt; System als Quelle eingetragen (nicht über MCP); Wortlaut von Kennenlernen und
-  Einlesen.
+  Bestand: Teile in Stapeln festgehalten und aktualisiert, fremdes System und unbekannter Bereich
+  abgelehnt, das Lese-Werkzeug bekommt Zahlen statt Teile, eine vollständige Liste entfernt, was
+  nicht mehr genannt wird, Entfernen des Systems entfernt seine Teile. Quellen: System als Quelle
+  eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen.
 - Cargo: `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
   `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
   `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
@@ -673,7 +697,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   „System hinzufügen“ in seinen Schritten (SSH mit eigenem und mit Gruppenschlüssel,
   Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
   Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
-  und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Anleitung ansehen,
+  und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Bestand mit 136
+  Teilen (Reiter je Bereich mit Zahl, Arten aus den Daten, Nachladen, Suche, „Nur Auffälliges“,
+  Teil mit seinem System, alles als reiner Text), Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.

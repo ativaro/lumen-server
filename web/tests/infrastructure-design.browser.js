@@ -86,7 +86,7 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, stopped: false, intro, can_add_ssh: true, admin: false, ranges: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
+  const state = {access: "read_only", systems, findings, plans, log, proposals, stopped: false, intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
     services: [{id: id("6", 40), title: "Lesekonto Firewall", origin: "https://fw-02.intern.example", usable: true,
       intro: {title: "Anleitung: Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
       {id: id("6", 41), title: "Konto WLAN", origin: "https://wlan.intern.example", usable: false, intro: null}],
@@ -211,7 +211,7 @@ async (page, screenshot) => {
         if (row.check) state.last_check = {task_id: row.id, state: "completed", started: now, checked: new Date().toISOString()};
         // Reading in a source records what lies beneath it.
         if (row.reads) for (const [group, area, names] of [["Knoten", "compute", ["knoten-01", "knoten-02", "knoten-03", "knoten-04"]], ["Speicher", "storage", ["schnell-01", "<b>daten</b>-02"]]])
-          for (const title of names) findings.push({id: id("3", ++sequence), kind: "member", group, area, severity: "info", title, text: "", system_id: row.reads, sources: [], created: now});
+          for (const name of names) state.objects.push({id: id("b", ++sequence), system_id: row.reads, area, kind: group, name, site: "", detail: "", state: "ok", note: "", seen: now});
         // Getting to know a system leaves a drafted guide in its collection.
         const met = systems.find(item => item.id === row.learns);
         // Getting to know a system also settles what kind of system it is.
@@ -223,7 +223,8 @@ async (page, screenshot) => {
     return route.fulfill({status: 403, json: {detail: "No other fixture data"}});
   });
 
-  const tab = name => page.locator(".infra-tabs button").filter({hasText: new RegExp("^" + name + "$")});
+  // A tab carries the number of parts in its area once Lumen read some.
+  const tab = name => page.locator(".infra-tabs button").filter({hasText: new RegExp("^" + name + "( \\d+)?$")});
   const view = page.locator(".infra-view"), side = page.locator(".infra-side");
   const parts = [".server-nav", ".infra-head", ".infra-head h1", ".infra-head .secondary", ".infra-head .primary", ".infra-stop", ".infra-tabs", ".infra-body", ".infra-view", ".infra-side", ".statusbar"];
   const geometry = () => page.evaluate(selectors => JSON.stringify(selectors.map(selector => {
@@ -722,6 +723,47 @@ async (page, screenshot) => {
   assert(await view.innerText().then(text => text.includes("nur lesen") && text.includes("Noch nicht geprüft") && text.includes("Werkzeuge des Dienstes") && !text.includes("Entwerfen lassen")), "A new MCP system reads only, is not checked yet and has no guides");
   await still(frame, "Adding a system keeps every frame");
   await view.getByRole("button", {name: "Alle Systeme"}).click();
+
+  // The inventory at the size of a real environment: areas appear with what was read, kinds come from the data,
+  // the list is searched and filtered, and a part says through which system it is read.
+  const kept = state.objects.splice(0);
+  const part = (n, area, kind, name, extra = {}) => ({id: id("c", n), system_id: id("1", 1), area, kind, name, site: n % 3 ? "Hauptsitz" : "Außenstelle", detail: "", state: "ok", note: "", seen: earlier, ...extra});
+  for (let n = 1; n <= 120; n++) state.objects.push(part(n, "compute", n <= 100 ? "Virtuelle Maschinen" : "Container", (n <= 100 ? "vm-" : "ct-") + String(n).padStart(3, "0"),
+    n === 7 ? {state: "important", note: "<b>startet</b> immer neu", detail: "Debian 12"} : {detail: n % 2 ? "Debian 12" : "Windows Server 2022"}));
+  for (let n = 1; n <= 12; n++) state.objects.push(part(200 + n, "network", "Access Points", "ap-" + String(n).padStart(2, "0"), n === 3 ? {state: "notice", note: "alte Firmware"} : {}));
+  for (let n = 1; n <= 4; n++) state.objects.push(part(300 + n, "services", "Datenbanken", "db-" + n, {detail: "PostgreSQL 16.4"}));
+  await page.reload();
+  await tab("Bestand").waitFor();
+  const labels = (await page.locator(".infra-tabs button").allInnerTexts()).map(text => text.replace(/\s+/g, " "));
+  assert(labels.join("|") === "Überblick|Systeme|Bestand 136|Compute 120|Storage|Netzwerk 12|Dienste 4|Patches & Upgrades|Leitplanken", "Areas appear with what was read, each with its number: " + labels.join("|"));
+  assert((await view.locator(".infra-tile").allInnerTexts()).some(text => text.includes("100 Virtuelle Maschinen · 20 Container") && text.includes("120 im Bestand · 1 auffällig")), "The overview counts what each area holds");
+  await tab("Compute").click();
+  const shelf = view.locator(".infra-stock");
+  assert((await shelf.locator(".infra-chips button").allInnerTexts()).join("|") === "Alle 120|Virtuelle Maschinen 100|Container 20" && await shelf.locator("tbody tr").count() === 50
+    && (await shelf.innerText()).includes("50 von 120 angezeigt"), "The kinds come from the data, and the list shows fifty at a time");
+  await shelf.getByRole("button", {name: "Weitere 50 laden"}).click();
+  assert(await shelf.locator("tbody tr").count() === 100, "More are loaded on request");
+  await shelf.getByRole("button", {name: "Container 20"}).click();
+  assert(await shelf.locator("tbody tr").count() === 20 && (await shelf.innerText()).includes("20 von 20 angezeigt"), "A kind narrows the list");
+  await shelf.getByRole("button", {name: "Alle 120"}).click();
+  await shelf.getByLabel("Im Bestand suchen").fill("windows");
+  assert(await shelf.locator("tbody tr").count() === 50 && (await shelf.innerText()).includes("50 von 60 angezeigt"), "The search looks at name, state and place");
+  await shelf.getByLabel("Im Bestand suchen").fill("");
+  await shelf.getByLabel("Nur Auffälliges").check();
+  assert(await shelf.locator("tbody tr").count() === 1 && (await shelf.innerText()).includes("<b>startet</b> immer neu") && await page.evaluate(() => !document.querySelector(".infra-stock b")), "Only what is not in order, as plain text");
+  await shot("bestand-compute");
+  await shelf.locator("tbody tr").first().click();
+  const single = await sheet.innerText();
+  assert(await box() === guideBox && single.includes("vm-007") && single.includes("Gelesen über: virt-hauptsitz") && single.includes("Stand: Debian 12") && single.includes("keinen eigenen Zugang"), "A part says through which system it is read: " + single);
+  await shot("bestand-teil");
+  await sheet.getByRole("button", {name: "System öffnen"}).click();
+  await view.getByRole("heading", {name: "virt-hauptsitz"}).waitFor();
+  assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter"), "The system shows what was read through it");
+  await tab("Bestand").click();
+  assert(await view.locator(".infra-stock tbody tr").count() === 50 && (await view.locator(".infra-stock thead").innerText()).includes("Bereich") && (await view.locator(".infra-stock").innerText()).includes("50 von 136 angezeigt"), "The whole inventory in one list, with the area of each part");
+  await shot("bestand-alles");
+  state.objects.length = 0; state.objects.push(...kept);
+  await page.reload();
 
   // Part 6: "Jetzt prüfen" and questions are ordinary tasks shown in the Lumen column.
   await page.getByRole("button", {name: "Jetzt prüfen"}).click();

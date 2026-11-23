@@ -15,7 +15,7 @@
 .infra-stop { flex: none; justify-content: center; width: 160px; min-height: 36px; padding: 7px 12px; color: var(--danger); font-size: 14px; border: 1px solid var(--danger); border-radius: var(--infra-part); }
 .infra-stop:hover:not(:disabled) { background: var(--soft); }
 .infra-stop.on, .infra-stop.on:hover:not(:disabled) { color: var(--surface); background: var(--danger); }
-.infra-tabs { display: flex; flex: none; align-self: flex-start; max-width: 100%; height: 38px; padding: 2px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--infra-part); }
+.infra-tabs { display: flex; flex: none; align-self: stretch; max-width: 100%; height: 38px; padding: 2px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--infra-part); }
 .infra-tabs button { min-height: 32px; padding: 4px 12px; font-size: 14px; white-space: nowrap; border-radius: calc(var(--infra-part) - 2px); }
 .infra-tabs button:hover { background: var(--soft); }
 .infra-tabs button[aria-pressed=true] { background: var(--soft); color: var(--accent); }
@@ -56,7 +56,7 @@
 .infra-status.bad { color: var(--danger); }
 .infra-status.info { color: var(--muted); }
 
-.infra-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 24px; }
+.infra-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 24px; }
 .infra-tile { display: grid; grid-template-rows: 22px 28px 18px 18px; align-content: start; justify-content: stretch; gap: 6px; height: 150px; padding: 16px; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); }
 .infra-tile:hover { background: var(--soft); }
 .infra-tile > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -167,3 +167,12 @@ a.infra-row:hover { background: var(--soft); }
 .infra-door:disabled { opacity: .55; }
 .infra-dialog footer .infra-queue { margin-right: auto; }
 .infra-steps .infra-out { margin-top: 4px; color: var(--muted); }
+.infra-tabs button small { display: inline; margin: 0; color: var(--muted); font-size: 12px; }
+.infra-stock { margin-bottom: 24px; }
+.infra-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.infra-chips button { min-height: 30px; padding: 2px 10px; font-size: 13px; color: inherit; background: none; border: 1px solid var(--line); border-radius: 8px; }
+.infra-chips button[aria-pressed=true] { background: var(--soft); border-color: var(--accent); }
+.infra-find { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; }
+.infra-find input:not([type]) { flex: 1; min-width: 200px; height: 36px; padding: 6px 12px; }
+.infra-find label { display: flex; flex: none; flex-direction: row; align-items: center; gap: 6px; font-size: 12px; }
+.infra-find input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
