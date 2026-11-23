@@ -12,6 +12,7 @@ daraus entsteht keine globale Workspace-Auswahl.
 Kein Secret-Feld im lesenden API-/MCP-Schema und keine Anfragekörper in Logs.
 
 - Dienstursprünge werden unter Einstellungen → Dienstzugänge von einem Administrator freigegeben; alternativ am Host mit `LUMEN_SERVICE_ORIGINS`.
+  In derselben Liste stehen die SSH-Ziele der App [Infrastruktur](infrastructure.md) als `ssh://adresse:port`; für sie gelten dieselben Adressregeln, sie geben keinen Dienstzugang frei.
   Requests akzeptieren nur HTTPS, keine URL-Zugangsdaten/Redirects/Proxies.
   DNS wird pro Request geprüft; Loopback, Link-local, Multicast und nicht
   spezifizierte Ziele sind gesperrt. Verbindung geht an die geprüfte Adresse,
@@ -64,6 +65,11 @@ Widerruf pro Gerät, echte TLS-Verifikation, Redirect-Abwehr, Secret-Echo,
 Antwortgröße und langsame Übertragung. Nur synthetische Testzugänge verwendet.
 Webformular/Schreibvorschau/HTTP-202-Anzeige auf Deutsch und Englisch bei
 390/768/1440 px geprüft. Backend-Validierungsfehler spiegeln keine Formulardaten.
+
+Die App [Infrastruktur](infrastructure.md) benutzt einen Dienstzugang für Systeme mit
+Web-Schnittstelle: Ihr Auftrag sendet über denselben Sender nur `GET` und `HEAD` mit Pfaden, die
+wörtlich in einer vom Besitzer freigegebenen Anleitung stehen, statt der festen Vorgänge des
+Dienstzugangs; nur mit „Auch nach Serverneustart automatisch nutzen dürfen“.
 
 Web und freigegebenes Desktop-MCP können ausdrücklich gewählte Dienste an
 Serveraufträge übergeben. Routinen verwenden ausschließlich lesende Aktionen

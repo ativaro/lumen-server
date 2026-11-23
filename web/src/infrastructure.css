@@ -79,6 +79,8 @@ button.infra-row:hover, .infra-row[aria-current] { background: var(--soft); }
 .infra-table thead th { padding: 6px 8px; color: var(--muted); font-size: 12px; font-weight: 400; text-align: left; }
 .infra-table :is(td, tbody th) { padding: 10px 8px; font-weight: 400; text-align: left; vertical-align: top; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .infra-table tbody th { font-weight: 600; }
+/* The list of systems keeps its words whole: a column is as wide as its longest word. */
+.infra-table.wide :is(td, tbody th) { overflow-wrap: break-word; }
 .infra-table tbody th small { display: block; font-weight: 400; }
 .infra-table td:has(> .infra-icon) { width: 48px; padding-block: 4px; }
 /* A system's row opens its view; the name is the control a keyboard reaches. */

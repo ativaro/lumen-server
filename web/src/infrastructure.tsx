@@ -17,16 +17,19 @@ type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; nam
   purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string };
 type Access = { id: string; hostname: string; port: number; user: string; fingerprint: string; public_key: string };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
-  reading: number; changing: number; connection?: Connection; via: "mcp" | "ssh"; ssh: (Omit<Access, "id"> & { access: string }) | null;
+  reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: (Omit<Access, "id"> & { access: string }) | null;
   collection: string; locked: boolean; approved: number; notes: Note[] };
 type Intro = { title: string; hash: string; purpose: string; commands: Command[] };
+// How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
+type Way = "ssh" | "api" | "mcp";
+type Service = Connection & { intro: Intro | null };
 type Finding = { id: string; kind: "finding" | "fact"; area: Area; severity: "info" | "notice" | "important"; title: string; text: string;
   system_id: string | null; sources: Source[]; created: string };
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
 type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
   system_id: string | null; command: string | null; error: string | null };
-type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; log: Entry[]; intro: Intro; can_add_ssh: boolean;
+type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean;
   last_check: { task_id: string; state: string; started: string; checked: string | null } | null };
 type Area = "compute" | "storage" | "network";
 type Tab = "overview" | "systems" | Area | "plans" | "guard";
@@ -41,7 +44,8 @@ const risks = { low: ["ok", "Risiko gering"], medium: ["warn", "Risiko mittel"],
 const rules = [
   "Lumen liest nur. An deinen Systemen ändert Lumen nichts.",
   "Über MCP führt der Server nur Werkzeuge aus, die der Dienst selbst als lesend ausweist. Alles andere lehnt er ab.",
-  "Über SSH führt der Server nur Befehle aus, die wörtlich in einer von dir freigegebenen Anleitung stehen und dort als lesend gekennzeichnet sind.",
+  "Über SSH und Web-Schnittstelle führt der Server nur Befehle und Aufrufe aus, die wörtlich in einer von dir freigegebenen Anleitung stehen und dort als lesend gekennzeichnet sind.",
+  "SSH-Ziele und die Ziele von Web-Schnittstellen gibt die Serververwaltung frei. Entzieht sie eine Freigabe, erreicht Lumen das System nicht mehr.",
   "Eine Freigabe gilt für genau den Inhalt, den du gesehen hast. Wird die Notiz geändert, gilt sie nicht mehr.",
   "Anleitungen gibst nur du frei, hier in der App. Lumen kann sie entwerfen, aber nicht freigeben.",
   "In Aufträgen dieser App erreicht Lumen nur die hier eingetragenen Systeme.",
@@ -52,6 +56,7 @@ const rules = [
 ];
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
+const ways: Record<Way, string> = { ssh: "SSH", api: "Web-Schnittstelle", mcp: "MCP" };
 const noteLink = (id: string) => "/?app=note&note=" + encodeURIComponent(id);
 // Requests to the model, not behaviour of this page.
 const questions = ["Was braucht gerade meine Aufmerksamkeit?", "Welche Updates stehen an und was betrifft mich?", "Was hat sich seit der letzten Prüfung geändert?"];
@@ -144,7 +149,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   let content: ReactNode;
   if (tab === "overview") content = !systems.length
     ? <div className="infra-empty"><h2>{tr("Noch kein System eingetragen")}</h2>
-      <p className="muted">{tr("Trage ein System ein, das Lumen über SSH oder eine deiner Remote-MCP-Verbindungen erreicht. Lumen liest dann ein, was es dort gibt, und ändert nichts.")}</p>
+      <p className="muted">{tr("Trage ein System ein, das Lumen über SSH, seine Web-Schnittstelle oder eine deiner Remote-MCP-Verbindungen erreicht. Lumen liest dann ein, was es dort gibt, und ändert nichts.")}</p>
       <button className="primary" onClick={() => { go("systems"); setAdding(true); }}><Plus size={16}/>{tr("System hinzufügen")}</button></div>
     : <>
       <div className="infra-tiles">{areas.map(([id, label]) => {
@@ -175,12 +180,19 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         </section>
       </div></>;
   else if (tab === "systems") {
-    const health = (row: System) => row.via === "ssh" ? row.locked ? ["bad", tr("Zugang gesperrt")] as const : condition(findings.filter(item => item.system_id === row.id), checked)
-      : !row.connection?.usable ? ["bad", tr("Verbindung nicht nutzbar")] as const : condition(findings.filter(item => item.system_id === row.id), checked && !!row.tools_seen);
+    const health = (row: System) => {
+      const own = () => condition(findings.filter(item => item.system_id === row.id), checked && (row.via !== "mcp" || !!row.tools_seen));
+      if (row.via === "mcp") return row.connection?.usable ? own() : ["bad", tr("Verbindung nicht nutzbar")] as const;
+      if (row.locked) return ["bad", tr("Zugang gesperrt")] as const;
+      if (row.via === "api" && !row.service?.usable) return ["bad", tr(row.service ? "Dienstzugang nicht für Aufträge freigegeben" : "Dienstzugang fehlt")] as const;
+      return own();
+    };
     const shown = systems.find(row => row.id === opened);
     if (shown) {
-      const [kind, text] = health(shown), guides = guidesOf(shown), waiting = guides.length - shown.approved, ssh = shown.ssh;
+      const [kind, text] = health(shown), guides = guidesOf(shown), waiting = guides.length - shown.approved, ssh = shown.ssh, guided = shown.via !== "mcp";
       const collection = shown.collection.replace("/", " / ");
+      const lock = <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/lock`, { locked: !shown.locked }); await load(); })}>{tr(shown.locked ? "Entsperren" : "Sperren")}</button>;
+      const open = tr(shown.locked ? "Der Zugang ist gesperrt: Lumen erreicht dieses System gerade nicht." : "Der Zugang ist offen.");
       content = <>
         <p><button className="secondary" onClick={() => setOpened("")}><ArrowLeft size={16}/>{tr("Alle Systeme")}</button></p>
         <div className="infra-bar"><h2>{shown.name}</h2><Status kind={kind}>{text}</Status>
@@ -188,18 +200,19 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         <div className="infra-two">
           <section><h2>{tr("Zugang")}</h2>
             <ul className="infra-rows">
-              <li className="infra-row"><div><strong>{ssh ? "SSH" : "MCP"}</strong>
-                <small>{tr("So erreicht Lumen das System.")}{ssh ? ` ${ssh.user}@${ssh.hostname}:${ssh.port}` : shown.connection ? " " + shown.connection.origin : ""}</small></div></li>
+              <li className="infra-row"><div><strong>{tr(ways[shown.via])}</strong>
+                <small>{tr("So erreicht Lumen das System.")}{ssh ? ` ${ssh.user}@${ssh.hostname}:${ssh.port}` : " " + ((shown.service ?? shown.connection)?.origin ?? "")}</small></div></li>
               {ssh ? <>
                 <li className="infra-row"><div><strong>{tr("Schlüssel von Lumen")}: „lumen-{ssh.access}“</strong>
-                  <small>{tr("Lumen benutzt den Zugang, sieht den Schlüssel aber nie.")} {tr(shown.locked ? "Der Zugang ist gesperrt: Lumen erreicht dieses System gerade nicht." : "Der Zugang ist offen.")}</small></div>
-                  <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/lock`, { locked: !shown.locked }); await load(); })}>{tr(shown.locked ? "Entsperren" : "Sperren")}</button></li>
+                  <small>{tr("Lumen benutzt den Zugang, sieht den Schlüssel aber nie.")} {open}</small></div>{lock}</li>
                 <li className="infra-row"><div><strong>{tr("Host-Schlüssel")}: {ssh.fingerprint}</strong>
                   <small>{tr("Beim Erfassen festgehalten. Zeigt das System später einen anderen, führt Lumen nichts aus.")}</small></div></li>
-              </> : <li className="infra-row"><div><strong>{tr("Dienstzugang")}: „{shown.connection?.title ?? ""}“</strong>
-                <small>{tr("Lumen benutzt den Zugang, sieht die Zugangsdaten aber nie.")}</small></div></li>}
+              </> : <li className="infra-row"><div><strong>{tr("Dienstzugang")}: „{(shown.service ?? shown.connection)?.title ?? ""}“</strong>
+                <small>{tr("Lumen benutzt den Zugang, sieht die Zugangsdaten aber nie.")} {shown.via === "api" && open}
+                  {shown.via === "api" && shown.service && !shown.service.usable && <> {tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></>}
+                  {shown.via === "api" && !shown.service && <> {tr("Der Dienstzugang wurde widerrufen oder entfernt.")}</>}</small></div>{shown.via === "api" && lock}</li>}
               <li className="infra-row"><div><strong>{tr("Lumen darf")}: {tr("nur lesen")}</strong>
-                <small>{tr(ssh ? "Und nur mit lesenden Befehlen aus freigegebenen Anleitungen." : "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.")}</small></div></li>
+                <small>{tr(ssh ? "Und nur mit lesenden Befehlen aus freigegebenen Anleitungen." : guided ? "Und nur mit lesenden Aufrufen aus freigegebenen Anleitungen." : "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.")}</small></div></li>
             </ul>
             <h2>{tr("Doku in Notes")}</h2>
             {shown.notes.some(note => note.kind !== "guide") ? <ul className="infra-rows">{shown.notes.filter(note => note.kind !== "guide").map(note => <li key={note.id}>
@@ -207,20 +220,21 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
               : <p className="muted">{tr("In der Sammlung dieses Systems liegt noch keine Notiz.")}</p>}
           </section>
           <section>
-            {ssh ? <>
+            {guided ? <>
               <div className="infra-bar"><h2>{tr("Anleitungen")}</h2>
                 <button className="secondary" disabled={busy || active || !canCreate} onClick={() => setDrafting(true)}>{tr("Entwerfen lassen")}</button></div>
               <p className="muted infra-lead">{tr("Eine Anleitung ist eine Notiz. Lumen entwirft sie aus der Herstellerdoku, du gibst sie frei. Was nicht in einer freigegebenen Anleitung steht, führt Lumen hier nicht aus.")}</p>
-              <ul className="infra-rows">{guides.map(note => <li key={note.id} className="infra-row">
+              {guides.length ? <ul className="infra-rows">{guides.map(note => <li key={note.id} className="infra-row">
                 <div><strong>{note.name}</strong><small className="infra-text clamp">{note.problem ? tr(note.problem) : note.purpose}</small></div>
                 <Status kind={guideStates[note.state!][0]}>{tr(guideStates[note.state!][1])}</Status>
                 <button className="secondary" onClick={() => setViewing(note.id)}>{tr("Ansehen")}</button></li>)}</ul>
+                : <p className="muted">{tr("Noch keine Anleitung. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
             </> : <><h2>{tr("Werkzeuge des Dienstes")}</h2>
               <p className="muted">{shown.tools_seen ? `${shown.reading} ${tr("lesende")}, ${shown.changing} ${tr("ändernde Werkzeuge")}. ` : tr("Werkzeuge noch nicht eingelesen") + ". "}
                 {tr("Der Server lässt nur die lesenden zu.")}</p></>}
             <h2>{tr("Was Lumen hier noch nicht kann")}</h2>
-            <p className="muted">{ssh ? waiting ? (waiting === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${waiting} ${tr("Anleitungen warten auf deine Freigabe.")}`) : tr("Alle Anleitungen sind freigegeben.") : ""} {tr("Ändern kann Lumen hier nichts: Ändernde Befehle und Werkzeuge lehnt der Server ab.")}</p>
-            <p><button className="secondary" disabled={busy} onClick={() => { if (confirm(tr(ssh ? "Dieses System mit seinen Befunden, Plänen, Freigaben und dem Schlüssel aus der Infrastruktur entfernen? Die Notizen bleiben in Notes." : "Dieses System mit seinen Befunden und Plänen aus der Infrastruktur entfernen? Die Verbindung selbst bleibt."))) void run(async () => { await api("/infrastructure/systems/" + shown.id, undefined, "DELETE"); setOpened(""); await load(); }); }}>{tr("System entfernen")}</button></p>
+            <p className="muted">{!guided ? "" : waiting ? (waiting === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${waiting} ${tr("Anleitungen warten auf deine Freigabe.")}`) : guides.length ? tr("Alle Anleitungen sind freigegeben.") : ""} {tr("Ändern kann Lumen hier nichts: Ändernde Befehle, Aufrufe und Werkzeuge lehnt der Server ab.")}</p>
+            <p><button className="secondary" disabled={busy} onClick={() => { if (confirm(tr(ssh ? "Dieses System mit seinen Befunden, Plänen, Freigaben und dem Schlüssel aus der Infrastruktur entfernen? Die Notizen bleiben in Notes." : guided ? "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Dienstzugang und die Notizen bleiben." : "Dieses System mit seinen Befunden und Plänen aus der Infrastruktur entfernen? Die Verbindung selbst bleibt."))) void run(async () => { await api("/infrastructure/systems/" + shown.id, undefined, "DELETE"); setOpened(""); await load(); }); }}>{tr("System entfernen")}</button></p>
           </section>
         </div></>;
     } else content = <>
@@ -232,8 +246,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           const [kind, text] = health(row), guides = guidesOf(row);
           return <tr key={row.id} className="infra-click" onClick={() => { setOpened(row.id); if (view.current) view.current.scrollTop = 0; }}>
             <th scope="row"><button className="infra-name">{row.name}</button></th><td>{tr(kinds[row.kind] ?? row.kind)}</td><td>{row.location}</td>
-            <td>{row.via === "ssh" ? "SSH" : "MCP"}</td><td>{row.ssh ? `${tr("Schlüssel von Lumen")} · ${row.ssh.user}` : row.connection?.title ?? ""}</td>
-            <td>{tr("nur lesen")}</td><td>{row.ssh ? `${row.approved} ${tr("von")} ${guides.length}` : "–"}</td><td><Status kind={kind}>{text}</Status></td></tr>;
+            <td>{tr(ways[row.via])}</td><td>{row.ssh ? `${tr("Schlüssel von Lumen")} · ${row.ssh.user}` : (row.service ?? row.connection)?.title ?? ""}</td>
+            <td>{tr("nur lesen")}</td><td>{row.via === "mcp" ? "–" : `${row.approved} ${tr("von")} ${guides.length}`}</td><td><Status kind={kind}>{text}</Status></td></tr>;
         })}</tbody></table>}
       <p className="muted infra-note">{tr("Ein Klick auf ein System zeigt Zugang, Doku und Anleitungen. Jedes neue System startet mit „nur lesen“.")}</p></>;
   }
@@ -268,8 +282,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       {systems.length ? <table className="infra-table"><thead><tr><th>{tr("System")}</th><th>{tr("Lesen")}</th><th>{tr("Ändern")}</th></tr></thead>
         <tbody>{systems.map(row => {
           const lines = guidesOf(row).filter(note => note.state === "approved").flatMap(note => note.commands ?? []), changing = lines.filter(line => line.kind === "changes").length;
-          const none = row.ssh ? !changing : !!row.tools_seen && !row.changing;
-          return <tr key={row.id}><th scope="row">{row.name}<small>{row.ssh ? `SSH · ${lines.length - changing} ${tr("lesende")}, ${changing} ${tr("ändernde Befehle in freigegebenen Anleitungen")}`
+          const none = row.via !== "mcp" ? !changing : !!row.tools_seen && !row.changing;
+          return <tr key={row.id}><th scope="row">{row.name}<small>{row.via !== "mcp" ? `${tr(ways[row.via])} · ${lines.length - changing} ${tr("lesende")}, ${changing} ${tr(row.ssh ? "ändernde Befehle in freigegebenen Anleitungen" : "ändernde Aufrufe in freigegebenen Anleitungen")}`
             : "MCP · " + (row.tools_seen ? `${row.reading} ${tr("lesende")}, ${row.changing} ${tr("ändernde Werkzeuge")}` : tr("Werkzeuge noch nicht eingelesen"))}</small></th>
             <td>{row.locked ? <Status kind="info">{tr("gesperrt")}</Status> : <Status kind="ok">{tr("erlaubt")}</Status>}</td>
             <td>{none ? <span className="muted">{tr("gibt es nicht")}</span> : <Status kind="info">{tr("gesperrt")}</Status>}</td></tr>;
@@ -333,8 +347,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         </form>}
       </aside>
     </div>
-    {adding && <AddSystem connections={state.connections} intro={state.intro} ssh={state.can_add_ssh} close={() => setAdding(false)}
-      added={(id, name, ssh) => { setAdding(false); setTab("systems"); setOpened(id); void load(); if (ssh && canCreate) void start("learn", "", { id, name }); }}/>}
+    {adding && <AddSystem connections={state.connections} services={state.services} intro={state.intro} person={state.can_add_ssh} admin={state.admin} close={() => setAdding(false)}
+      added={(id, name, guided) => { setAdding(false); setTab("systems"); setOpened(id); void load(); if (guided && canCreate) void start("learn", "", { id, name }); }}/>}
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
@@ -354,7 +368,7 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
           : tr(note.state === "changed" ? "nach deiner Freigabe geändert, gilt nicht mehr" : "Entwurf, noch nicht freigegeben")}</p>
         {note.problem ? <p className="error" role="alert">{tr(note.problem)}</p> : <>
           <p className="infra-text">{note.purpose}</p>
-          <h3>{tr("Befehle über SSH")}</h3>
+          <h3>{tr(system.ssh ? "Befehle über SSH" : "Aufrufe der Web-Schnittstelle")}</h3>
           <ol className="infra-steps">{note.commands!.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code>
             <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind === "changes" ? "ändert · führt Lumen nicht aus" : "liest nur")}</span></li>)}</ol>
           {note.sources!.length ? note.sources!.map((source, index) => <p key={index} className="infra-sources">{tr("Quelle")}: {source}</p>)
@@ -384,17 +398,24 @@ function DraftGuide({ close, start }: { close: () => void; start: (purpose: stri
   </dialog>;
 }
 
-/** Enter a system. Over SSH the server first makes the access: the key to install and the host key to compare. */
-function AddSystem({ connections, intro, ssh: allowed, close, added }: { connections: Connection[]; intro: Intro; ssh: boolean; close: () => void;
-  added: (id: string, name: string, ssh: boolean) => void }) {
+/** Enter a system. Over SSH the server first makes the access: the key to install and the host key to compare.
+ *  Over a web interface the system uses one of the owner's stored service accesses. */
+function AddSystem({ connections, services, intro, person, admin, close, added }: { connections: Connection[]; services: Service[]; intro: Intro; person: boolean; admin: boolean;
+  close: () => void; added: (id: string, name: string, guided: boolean) => void }) {
   const dialog = useRef<HTMLDialogElement>(null), unused = useRef("");
-  const [via, setVia] = useState<"ssh" | "mcp">(allowed ? "ssh" : "mcp"), [connection, setConnection] = useState(connections[0]?.id ?? ""), [name, setName] = useState(""),
-    [kind, setKind] = useState("virtualization"), [location, setLocation] = useState(""), [hostname, setHostname] = useState(""), [port, setPort] = useState("22"),
+  const [via, setVia] = useState<Way>(person ? "ssh" : "mcp"), [connection, setConnection] = useState(connections[0]?.id ?? ""), [service, setService] = useState(services[0]?.id ?? ""),
+    [name, setName] = useState(""), [kind, setKind] = useState("virtualization"), [location, setLocation] = useState(""), [hostname, setHostname] = useState(""), [port, setPort] = useState("22"),
     [user, setUser] = useState(""), [access, setAccess] = useState<Access | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
-  const ready = via === "mcp" ? !!connection && !!name.trim() : !!name.trim() && !!hostname.trim() && !!user.trim() && Number(port) > 0;
+  const chosen = services.find(row => row.id === service), settings = <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a>;
+  const missing = via === "mcp" ? !connections.length : via === "api" && !services.length;
+  const ready = !!name.trim() && (via === "mcp" ? !!connection : via === "api" ? !!chosen : !!hostname.trim() && !!user.trim() && Number(port) > 0);
+  const first = (shown: Intro, text: string) => <>
+    <h3>{tr("Erste Anleitung")}: {shown.title.replace(/^Anleitung: /, "")}</h3>
+    <ol className="infra-steps">{shown.commands.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code><span className="infra-kind">{tr("liest nur")}</span></li>)}</ol>
+    <p className="muted infra-sources">{tr(text)}</p></>;
   async function save() {
     setBusy(true); setError("");
     try {
@@ -404,9 +425,10 @@ function AddSystem({ connections, intro, ssh: allowed, close, added }: { connect
         return;
       }
       const saved = await api<{ id: string }>("/infrastructure/systems", { name: name.trim(), kind, location: location.trim(),
-        ...(access ? { ssh: { access: access.id, fingerprint: access.fingerprint }, intro: intro.hash } : { connection_id: connection }) });
+        ...(access ? { ssh: { access: access.id, fingerprint: access.fingerprint }, intro: intro.hash }
+          : via === "api" ? { service_id: service, ...(chosen?.intro ? { intro: chosen.intro.hash } : {}) } : { connection_id: connection }) });
       unused.current = "";
-      added(saved.id, name.trim(), !!access);
+      added(saved.id, name.trim(), via !== "mcp");
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-add-title" onClose={() => { drop(); close(); }}>
@@ -414,12 +436,16 @@ function AddSystem({ connections, intro, ssh: allowed, close, added }: { connect
       <h2 id="infra-add-title">{tr("System hinzufügen")}</h2>
       <div className="infra-sheet-body">
         <p className="muted">{tr("Adresse und Zugang genügen. Lumen lernt das System lesend kennen und ändert nichts.")}</p>
-        <label>{tr("Zugriff")}<select value={via} disabled={!!access} onChange={e => setVia(e.target.value as "ssh" | "mcp")}>
-          {allowed && <option value="ssh">SSH</option>}<option value="mcp">{tr("MCP: vorhandene Remote-MCP-Verbindung")}</option></select></label>
-        {!allowed && <p className="muted infra-sources">{tr("Systeme über SSH richtet die Serververwaltung im Browser ein.")}</p>}
-        {via === "mcp" && !connections.length ? <p>{tr("Keine freie Verbindung. Lege zuerst unter Einstellungen → Dienstzugänge eine Remote-MCP-Verbindung zu dem System an.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></p> : <>
+        <label>{tr("Zugriff")}<select value={via} disabled={!!access} onChange={e => { setVia(e.target.value as Way); setError(""); }}>
+          {person && <option value="ssh">SSH</option>}{person && <option value="api">{tr("Web-Schnittstelle: vorhandener Dienstzugang")}</option>}
+          <option value="mcp">{tr("MCP: vorhandene Remote-MCP-Verbindung")}</option></select></label>
+        {!person && <p className="muted infra-sources">{tr("Systeme über SSH oder Web-Schnittstelle trägst du im Browser ein.")}</p>}
+        {missing ? <p>{tr(via === "mcp" ? "Keine freie Verbindung. Lege zuerst unter Einstellungen → Dienstzugänge eine Remote-MCP-Verbindung zu dem System an."
+          : "Kein freier Dienstzugang. Lege zuerst unter Einstellungen → Dienstzugänge einen Dienstzugang zur Web-Schnittstelle des Systems an: Ziel, Zugangswert und mindestens einen lesenden Aufruf.")} {settings}</p> : <>
           {via === "mcp" && <label>{tr("Verbindung")}<select value={connection} onChange={e => setConnection(e.target.value)}>
             {connections.map(row => <option key={row.id} value={row.id}>{row.title} · {row.origin}</option>)}</select></label>}
+          {via === "api" && <label>{tr("Dienstzugang")}<select value={service} onChange={e => setService(e.target.value)}>
+            {services.map(row => <option key={row.id} value={row.id}>{row.title} · {row.origin}</option>)}</select></label>}
           <label>{tr("Name")}<input value={name} maxLength={80} required onChange={e => setName(e.target.value)}/></label>
           {via === "ssh" && <div className="infra-fields">
             <label>{tr("Adresse")}<input value={hostname} maxLength={253} required disabled={!!access} placeholder="speicher-04.intern.example" onChange={e => setHostname(e.target.value)}/></label>
@@ -431,7 +457,14 @@ function AddSystem({ connections, intro, ssh: allowed, close, added }: { connect
             <label>{tr("Standort")}<input value={location} maxLength={80} onChange={e => setLocation(e.target.value)}/></label>
           </div>
           {via === "mcp" && <p className="muted infra-sources">{tr("Lumen nutzt deine Verbindung. Zugangsdaten gibst du hier nicht ein, und Lumen sieht sie nie.")}</p>}
-          {via === "ssh" && !access && <p className="muted infra-sources">{tr("Im nächsten Schritt erzeugt Lumen einen eigenen Schlüssel für dieses System und liest dessen Host-Schlüssel. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt für den Anfang.")}</p>}
+          {via === "ssh" && !access && <p className="muted infra-sources">{tr("Im nächsten Schritt erzeugt Lumen einen eigenen Schlüssel für dieses System und liest dessen Host-Schlüssel. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt für den Anfang.")}
+            {!admin && <> {tr("Adresse und Port müssen von der Serververwaltung freigegeben sein (Einstellungen → Dienstzugänge → Erlaubte Dienstziele, als ssh://adresse:port).")}</>}</p>}
+          {via === "api" && chosen && <>
+            <p className="muted infra-sources">{tr("Lumen ruft die Web-Schnittstelle über deinen Dienstzugang auf: festes Ziel, von der Serververwaltung freigegeben. Zugangsdaten gibst du hier nicht ein, und Lumen sieht sie nie.")}
+              {!chosen.usable && <> {tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} {settings}</>}</p>
+            {chosen.intro ? first(chosen.intro, "Mit dem Hinzufügen gibst du diese lesenden Aufrufe frei; du hast sie im Dienstzugang festgelegt. Lumen liest dazu die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“ in Notes.")
+              : <p className="muted infra-sources">{tr("Beim Hinzufügen ruft Lumen das System nicht auf. Es liest die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“ in Notes; erst deine Freigabe erlaubt den ersten Aufruf.")}</p>}
+          </>}
           {access && <>
             <h3>{tr("Öffentlicher Schlüssel von Lumen")}</h3>
             <code className="infra-cmd">{access.public_key}</code>
@@ -440,16 +473,14 @@ function AddSystem({ connections, intro, ssh: allowed, close, added }: { connect
             <h3>{tr("Host-Schlüssel des Systems")}</h3>
             <code className="infra-cmd">{access.fingerprint}</code>
             <p className="muted infra-sources">{tr("Vergleiche ihn mit dem System. Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
-            <h3>{tr("Erste Anleitung")}: {intro.title.replace(/^Anleitung: /, "")}</h3>
-            <ol className="infra-steps">{intro.commands.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code><span className="infra-kind">{tr("liest nur")}</span></li>)}</ol>
-            <p className="muted infra-sources">{tr("Mit dem Hinzufügen gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“ in Notes.")}</p>
+            {first(intro, "Mit dem Hinzufügen gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“ in Notes.")}
           </>}
         </>}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && <p className="error" role="alert" ref={node => node?.scrollIntoView({ block: "nearest" })}>{error}</p>}
       </div>
       <footer>{access && <button type="button" className="secondary" disabled={busy} onClick={drop}>{tr("Adresse ändern")}</button>}
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
-        {(via === "ssh" || connections.length > 0) && <button className="primary" disabled={busy || !ready}>{tr(via === "mcp" ? "Eintragen" : access ? "Verbinden und kennenlernen" : "Zugang anlegen")}</button>}</footer>
+        {!missing && <button className="primary" disabled={busy || !ready}>{tr(via === "mcp" ? "Eintragen" : via === "api" ? "Hinzufügen und kennenlernen" : access ? "Verbinden und kennenlernen" : "Zugang anlegen")}</button>}</footer>
     </form>
   </dialog>;
 }

@@ -130,12 +130,20 @@ pub(crate) async fn change(
         ));
     }
     if method == Method::POST {
-        crate::service_config::endpoint(
-            &body.origin,
-            &body.origin,
-            matches!(body.purpose, Purpose::Service) && body.allow_plaintext,
-        )
-        .await?;
+        // An SSH target of the Infrastructure app stands beside the HTTPS service targets and is
+        // held to the same network boundary.
+        if let Some((host, port)) = crate::service_config::ssh_target(&body.origin)
+            .filter(|_| matches!(body.purpose, Purpose::Service) && !body.allow_plaintext)
+        {
+            crate::service_config::addresses(host, port).await?;
+        } else {
+            crate::service_config::endpoint(
+                &body.origin,
+                &body.origin,
+                matches!(body.purpose, Purpose::Service) && body.allow_plaintext,
+            )
+            .await?;
+        }
     }
     // Recheck the administrator after DNS, without holding account locks during resolution.
     let mut tx = admin(&db, &headers, &method).await?;

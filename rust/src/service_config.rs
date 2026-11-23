@@ -212,6 +212,35 @@ pub(crate) async fn approved(
     Ok(())
 }
 
+/// The approved-target name of an SSH destination, `ssh://host:port`: SSH targets stand in the
+/// same list as the HTTPS service targets. `None` unless it is exactly a host name or address
+/// (IPv6 in brackets) and a port.
+pub(crate) fn ssh_target(origin: &str) -> Option<(&str, u16)> {
+    let (host, port) = origin.strip_prefix("ssh://")?.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok().filter(|port| *port > 0)?;
+    let bare = match host.strip_prefix('[') {
+        Some(rest) => rest.strip_suffix(']').filter(|inner| inner.contains(':'))?,
+        None => host,
+    };
+    let named = !bare.is_empty()
+        && bare.len() <= 253
+        && bare.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && bare
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | ':' | '-'))
+        && bare.contains(':') == host.starts_with('[');
+    (named && origin == ssh_origin(bare, port)).then_some((bare, port))
+}
+
+/// How an SSH destination is written in the list of approved targets.
+pub(crate) fn ssh_origin(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("ssh://[{host}]:{port}")
+    } else {
+        format!("ssh://{host}:{port}")
+    }
+}
+
 pub(crate) async fn allowed(
     tx: &mut crate::access::RequestTransaction,
 ) -> Result<std::collections::HashSet<String>, ApiError> {
@@ -399,6 +428,38 @@ mod tests {
             "fd00::1",
         ] {
             assert!(permitted_ip(value.parse().unwrap()), "{value}");
+        }
+    }
+
+    #[test]
+    fn ssh_targets_are_a_host_and_a_port_and_nothing_else() {
+        assert_eq!(
+            ssh_target("ssh://speicher-04.intern.example:22"),
+            Some(("speicher-04.intern.example", 22))
+        );
+        assert_eq!(
+            ssh_target("ssh://192.168.120.30:2222"),
+            Some(("192.168.120.30", 2222))
+        );
+        assert_eq!(ssh_target("ssh://[fd00::1]:22"), Some(("fd00::1", 22)));
+        assert_eq!(ssh_origin("fd00::1", 22), "ssh://[fd00::1]:22");
+        for wrong in [
+            "ssh://host",
+            "ssh://host:0",
+            "ssh://host:022",
+            "ssh://host:70000",
+            "ssh://user@host:22",
+            "ssh://host:22/path",
+            "ssh://Host:22",
+            "ssh://-oProxyCommand=x:22",
+            "ssh://fd00::1:22",
+            "ssh://[host]:22",
+            "ssh://:22",
+            "ssh://a b:22",
+            "https://host:22",
+            "ssh://host:22 ",
+        ] {
+            assert_eq!(ssh_target(wrong), None, "{wrong}");
         }
     }
 

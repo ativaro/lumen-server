@@ -50,6 +50,15 @@ fn scan(host: &str, port: u64) -> Outcome<String> {
     })
 }
 
+/// An IP address as the API passes it after its own resolution and check.
+fn checked(address: &Value) -> Outcome<String> {
+    address
+        .as_str()
+        .and_then(|address| address.parse::<std::net::IpAddr>().ok())
+        .map(|address| address.to_string())
+        .ok_or_else(|| value("Ungültige Zieladresse."))
+}
+
 fn public(stored: &Value) -> Value {
     json!({"id":stored["id"],"hostname":stored["hostname"],"port":stored["port"],"user":stored["user"],
         "fingerprint":stored["fingerprint"],"public_key":stored["public_key"]})
@@ -81,8 +90,8 @@ impl Registry {
     /// accesses that are not in `keep` (never entered as a system) are removed first.
     pub(crate) fn access_create(&self, request: &Value) -> Outcome<Value> {
         let complete = request.as_object().is_some_and(|fields| {
-            fields.len() == 5
-                && ["owner", "hostname", "port", "user", "keep"]
+            fields.len() == 6
+                && ["owner", "hostname", "port", "user", "keep", "address"]
                     .iter()
                     .all(|name| fields.contains_key(*name))
         });
@@ -105,8 +114,9 @@ impl Registry {
         if all.len() >= 200 {
             return Err(value("Maximal 200 SSH-Zugänge."));
         }
+        // The caller resolved and checked the address; the key is read from exactly that one.
         let host = scan(
-            request["hostname"].as_str().unwrap_or_default(),
+            &checked(&request["address"])?,
             request["port"].as_u64().unwrap_or_default(),
         )?;
         let (public_key, private) = keypair(&SystemRandom::new())?;
@@ -134,8 +144,15 @@ impl Registry {
     /// Run one command line on the system. It is the remote account's shell that reads the line;
     /// nothing is interpreted here. A changed host key, a refused key or a slow system ends the
     /// call with `failure`; output beyond the bound is cut off.
-    pub(crate) fn access_run(&self, owner: &str, identity: &str, command: &str) -> Outcome<Value> {
+    pub(crate) fn access_run(
+        &self,
+        owner: &str,
+        identity: &str,
+        address: &Value,
+        command: &str,
+    ) -> Outcome<Value> {
         let stored = self.access(owner, identity)?;
+        let address = checked(address)?;
         // Nothing that SSH itself could read as one of its options.
         if command.is_empty()
             || command.starts_with('-')
@@ -145,7 +162,10 @@ impl Registry {
             return Err(value("Ungültiger Befehl."));
         }
         let (reader, writer) = std::io::pipe()?;
+        // The connection goes to the address the caller just resolved and checked; the pinned
+        // host key stays bound to the access by its alias.
         let mut child = Command::new("ssh")
+            .arg(format!("-oHostName={address}"))
             .args(arguments(&self.target(&stored)?))
             .arg(command)
             .env_clear()

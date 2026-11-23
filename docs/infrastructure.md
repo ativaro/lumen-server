@@ -1,8 +1,10 @@
 # Lumen Infrastruktur
 
-Stand: Bauschritt 2 vom 23.11.2026. Lumen **liest nur**; an den Systemen ändert es nichts.
-Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 bringt Systeme über SSH,
-je System eine Notes-Sammlung und Anleitungen, die der Besitzer freigibt.
+Stand: Bauschritt 3 vom 23.11.2026. Lumen **liest nur**; an den Systemen ändert es nichts.
+Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 Systeme über SSH, je System
+eine Notes-Sammlung und Anleitungen, die der Besitzer freigibt. Schritt 3 öffnet SSH für alle
+Konten zu Zielen, die die Serververwaltung freigegeben hat, und bringt die Web-Schnittstelle
+(HTTP-API) als dritten Zugriffsweg.
 
 Die App dient dazu, fremde IT-Systeme im Blick zu behalten: Virtualisierung, Speicher,
 Firewall, Switches, Server, Cloud. Sie ist nicht für Lumens eigene Umgebung da; „Lumen
@@ -19,10 +21,11 @@ lange Inhalte rollen in ihrer Spalte.
 
 - **Überblick:** je Bereich der schwerste offene Befund, was Lumen zuerst eingelesen hat, die
   Befunde nach Schwere, die vorgelegten Pläne und die gelesenen Doku-Seiten.
-- **Systeme:** die Liste mit Name, Art, Standort, Zugriff (SSH oder MCP), Zugang (nur der Name
+- **Systeme:** die Liste mit Name, Art, Standort, Zugriff (SSH, Web-Schnittstelle oder MCP), Zugang (nur der Name
   des Eintrags), „Lumen darf“ und der Zahl freigegebener Anleitungen. Ein Klick öffnet das
   System: Zugang, Doku in Notes, Anleitungen und „Was Lumen hier noch nicht kann“.
-  „System hinzufügen“ trägt ein System über SSH oder über eine vorhandene persönliche
+  „System hinzufügen“ trägt ein System über SSH, über die Web-Schnittstelle eines vorhandenen
+  [Dienstzugangs](service-access.md) oder über eine vorhandene persönliche
   [Remote-MCP-Verbindung](remote-mcp.md) ein, mit Name, Art und Standort. Ein Passwort oder
   einen Schlüssel gibt man nirgends ein. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
@@ -39,8 +42,8 @@ lange Inhalte rollen in ihrer Spalte.
 
 Es gibt keine ändernden Befehle, keinen Probelauf, kein Wartungsfenster, kein Not-Aus, keine
 höhere Stufe als „nur lesen“, kein Vertrauen je Anleitung, keine Gegenprüfung, kein „Ich mache es
-selbst“, keine Web-Schnittstelle als Zugriffsweg, keinen Morgenbericht und keine Verlaufsmessung
-oder Prognose. Die Oberfläche zeigt dafür nichts an.
+selbst“, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
+Prognose. Die Oberfläche zeigt dafür nichts an.
 
 ## Systeme über SSH
 
@@ -62,10 +65,9 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
 1. „Zugang anlegen“ (`POST /api/infrastructure/accesses` mit Adresse, Port, Benutzer): Die
    Laufzeit liest mit `ssh-keyscan` den Host-Schlüssel, den das System jetzt zeigt (Ed25519 vor
    ECDSA vor RSA ab 3072 Bit), erzeugt das Schlüsselpaar und antwortet mit öffentlichem Schlüssel
-   und Fingerabdruck. Wie bei den Buildrechnern von Lumen Code darf das nur die Serververwaltung
-   in ihrer Browser-Sitzung: Sonst könnte jedes Konto den Server SSH-Verbindungen ins interne
-   Netz öffnen lassen. Je Konto gibt es höchstens einen noch nicht eingetragenen Zugang; ein
-   neuer ersetzt ihn, und Schließen des Dialogs entfernt ihn.
+   und Fingerabdruck. Das kann jedes Konto in seiner Browser-Sitzung, aber nur zu einem
+   freigegebenen Ziel (nächster Abschnitt). Je Konto gibt es höchstens einen noch nicht
+   eingetragenen Zugang; ein neuer ersetzt ihn, und Schließen des Dialogs entfernt ihn.
 2. Der Dialog zeigt den öffentlichen Schlüssel (beim SSH-Benutzer des Systems in
    `authorized_keys` einzutragen; ein Konto, das nur lesen darf, genügt), den Fingerabdruck zum
    Vergleichen und die erste Anleitung „Kennenlernen“ mit ihren drei Lesebefehlen.
@@ -78,8 +80,70 @@ Der festgehaltene Host-Schlüssel ist der einzige, den spätere Verbindungen ann
 (`StrictHostKeyChecking=yes`, eigene `known_hosts`-Zeile je Zugang). Zeigt das System einen
 anderen, wird nichts ausgeführt; neu festhalten heißt: System entfernen und neu erfassen.
 
-**Sperren.** Der Besitzer kann den Zugang eines SSH-Systems sperren und entsperren
-(`POST /api/infrastructure/systems/{id}/lock`). Die Sperre wird bei jeder Ausführung geprüft.
+**Freigegebene SSH-Ziele.** Der Server öffnet SSH-Verbindungen nur zu Zielen, die die
+Serververwaltung freigegeben hat. Es gibt dafür keine zweite Liste: Ein SSH-Ziel steht als
+`ssh://adresse:port` (IPv6 in eckigen Klammern, Kleinschreibung) in der vorhandenen Liste der
+erlaubten Dienstziele (Einstellungen → Dienstzugänge → „Erlaubte Dienstziele verwalten“,
+`service_origins`, oder `LUMEN_SERVICE_ORIGINS` am Host). Freigeben und Entziehen gehen dort wie
+bei HTTPS-Zielen (`POST`/`DELETE /api/services/origins`, nur Serververwaltung im Browser). Ein
+Konto mit Verwalterrecht braucht für seine eigenen Systeme keinen Eintrag; verliert es das Recht,
+gilt die Regel auch für diese. Für alle Konten, auch Verwalter, gelten die Adressregeln der
+Dienstziele (`service_config::addresses`): keine Loopback-, Link-local-, Multicast- und
+unbestimmten Adressen. Die Adresse wird für jede Verbindung neu aufgelöst und geprüft, und die
+Laufzeit verbindet sich mit genau der geprüften Adresse (`-oHostName=<Adresse>`; der
+festgehaltene Host-Schlüssel bleibt über den Alias des Zugangs gebunden). Geprüft wird die
+Freigabe beim Anlegen des Zugangs, beim Eintragen und bei **jeder Ausführung**: Ein entzogenes
+Ziel heißt keine Ausführung, mit Meldung und Eintrag im Protokoll. Ist ein Ziel nicht
+freigegeben, nennt der Dialog den genauen Eintrag (`ssh://…`) und wer ihn freigibt.
+
+**Sperren.** Der Besitzer kann den Zugang eines Systems über SSH oder Web-Schnittstelle sperren
+und entsperren (`POST /api/infrastructure/systems/{id}/lock`). Die Sperre wird bei jeder
+Ausführung geprüft.
+
+## Systeme über die Web-Schnittstelle
+
+Ein System kann über seine HTTP-Schnittstelle erfasst werden. Es benutzt dafür einen vorhandenen
+[Dienstzugang](service-access.md) des Kontos (kein Remote-MCP-Eintrag): festes HTTPS-Ziel, von
+der Serververwaltung freigegeben, Zugangswert verschlüsselt beim Dienstzugang. Die App speichert
+nur den Verweis (`infrastructure_systems.service_id`); es gibt keinen neuen Geheimnisspeicher.
+Jeder Dienstzugang kann einmal eingetragen sein.
+
+Aufrufe gehen über den vorhandenen Sender des Dienst-Brokers (`service_decision::send`), es gibt
+keinen zweiten HTTP-Weg: Ursprung und Zugangswert aus dem Dienstzugang, Adresse je Verbindung
+aufgelöst und geprüft, TLS gegen den Hostnamen, keine Weiterleitung, kein Proxy, höchstens 1 MiB
+und 15 Sekunden, nur JSON-Antworten, bekannte Zugangswerte samt verbreiteten Kodierungen in der
+Antwort geschwärzt. Für die App nimmt der Sender zusätzlich die Methode `HEAD` an; ein
+gespeicherter Vorgang eines Dienstzugangs kann sie weiterhin nicht nennen.
+
+Wie in jedem Auftrag gilt die Regel der Dienstzugänge: Ein Auftrag benutzt nur einen Dienstzugang
+mit der Auswahl „Auch nach Serverneustart automatisch nutzen dürfen“. Ohne sie zeigt die App
+„Dienstzugang nicht für Aufträge freigegeben“, und nichts wird gesendet. Die 15-Minuten-Freigabe
+aus den Einstellungen liegt im RAM des API-Prozesses und erreicht Aufträge nicht.
+
+**Anleitungen** eines solchen Systems listen Aufrufe statt Befehlen: Methode und Pfad unter dem
+festen Ursprung des Dienstzugangs.
+
+```
+Zweck: Liest Belegung und Ereignisse.
+
+- liest: `GET /api/v1/system/status`
+- liest: `GET /api/v1/volumes/<name>`
+- ändert: `POST /api/v1/update/install`
+
+Quelle: https://hersteller.example/api (gelesen 2026-11-23)
+```
+
+Ein Aufruf ist `METHODE /pfad` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; der Pfad nach den
+Regeln der Dienstzugänge: beginnt mit `/`, kein `//`, kein `..`, kein `#`, kein Leerzeichen); eine
+Adresse, ein Header oder ein Rumpf lassen sich nicht schreiben. Ein lesender Aufruf hat die
+Methode `GET` oder `HEAD`. Freigabe und Bindung an den Inhalt sind dieselben wie bei SSH.
+
+**Kennenlernen.** Für eine Web-Schnittstelle gibt es keinen allgemeinen ersten Aufruf. Hat der
+Besitzer im Dienstzugang lesende Vorgänge (`GET`) festgelegt, zeigt der Dialog sie als erste
+Anleitung „Kennenlernen“; mit dem Hinzufügen gibt er sie frei (derselbe Hash-Abgleich wie bei
+SSH). Sonst läuft beim Erfassen nichts gegen das System: Der Auftrag „Kennenlernen“ liest die Doku
+des Herstellers, schlägt den Steckbrief vor und entwirft „Zustand prüfen“; erst die Freigabe
+erlaubt den ersten Aufruf.
 
 ## Doku und Anleitungen in Notes
 
@@ -145,16 +209,24 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    abgelehnte Aufruf bekommt einen Beleg (`result.status = "refused"`) und steht in den
    Arbeitsschritten und im Protokoll. Die Prüfung liegt im Prüfweg der Remote-Werkzeuge, nicht
    im Prompt.
-3. **Über SSH nur lesende Befehle freigegebener Anleitungen.** `lumen_infrastructure_run`
-   (`infrastructure_guides::run`) führt genau einen Befehl aus und prüft vorher in dieser
-   Reihenfolge: Der Auftrag ist ein Infrastruktur-Auftrag; das System gehört dem Konto und wird
-   über SSH erreicht; der Zugang ist nicht gesperrt; der Befehl steht wörtlich, samt
-   Platzhaltern, in einer Anleitung dieses Systems, deren Freigabe zum aktuellen Inhalt der Notiz
-   passt, und ist dort mit `liest:` gekennzeichnet; jeder Platzhalter hat genau einen Wert aus
-   höchstens 64 Buchstaben, Ziffern, `.`, `:` und `-`, beginnend mit Buchstabe oder Ziffer.
-   Sonst wird nichts gesendet, mit dem Grund: steht in keiner freigegebenen Anleitung; Anleitung
-   nach der Freigabe geändert; als ändernd gekennzeichnet (in diesem Schritt immer abgelehnt);
-   Platzhalterwert unzulässig; Zugang gesperrt; Host-Schlüssel gewechselt.
+3. **Über SSH und Web-Schnittstelle nur Lesendes aus freigegebenen Anleitungen.**
+   `lumen_infrastructure_run` (`infrastructure_guides::run`) führt genau einen Befehl oder Aufruf
+   aus und prüft vorher in dieser Reihenfolge: Der Auftrag ist ein Infrastruktur-Auftrag; das
+   System gehört dem Konto und wird über SSH oder Web-Schnittstelle erreicht; der Zugang ist
+   nicht gesperrt; die Zeile steht wörtlich, samt Platzhaltern, in einer Anleitung dieses
+   Systems, deren Freigabe zum aktuellen Inhalt der Notiz passt, und ist dort mit `liest:`
+   gekennzeichnet; jeder Platzhalter hat genau einen Wert aus höchstens 64 Buchstaben, Ziffern,
+   `.`, `:` und `-`, beginnend mit Buchstabe oder Ziffer; das Ziel ist noch freigegeben (SSH:
+   `ssh://…` oder Verwalterkonto; Web-Schnittstelle: Ursprung des Dienstzugangs), bei der
+   Web-Schnittstelle ist außerdem der Dienstzugang nicht widerrufen und für Aufträge freigegeben
+   und die Methode `GET` oder `HEAD`. Sonst wird nichts gesendet, mit dem Grund: steht in keiner
+   freigegebenen Anleitung; Anleitung nach der Freigabe geändert; als ändernd gekennzeichnet (in
+   diesem Schritt immer abgelehnt); Platzhalterwert unzulässig; Zugang gesperrt; Ziel nicht mehr
+   freigegeben; Adresse nicht erlaubt; Dienstzugang fehlt oder nicht freigegeben; Host-Schlüssel
+   gewechselt. Ein Platzhalterwert kann im Pfad weder einen Schritt (`/`, `..`) noch eine Abfrage,
+   eine Kodierung (`%`) oder eine andere Adresse einbringen.
+   Ein Aufruf geht ohne Rumpf an den festen Ursprung; die Antwort (JSON, als Text auf 12 KiB
+   begrenzt) trägt den HTTP-Status und den Hinweis, dass sie ungeprüfte Daten ist.
    Ausgeführt wird ohne lokale Shell: Die Laufzeit startet `ssh` mit festen Optionen und der
    freigegebenen Zeile als einem Argument. Auf dem System liest die Anmelde-Shell des SSH-Kontos
    diese Zeile, wie bei jedem SSH-Befehl; die eingesetzten Werte enthalten kein Zeichen, das eine
@@ -190,6 +262,14 @@ dieser Zeit zurückgenommene Freigabe wirkt erst für den nächsten Aufruf. Die 
 vertraut dem API-Prozess: Wer das Laufzeit-Token hat, kann über jeden Zugang beliebige Befehle
 senden. In gewöhnlichen Gesprächen gibt es `lumen_infrastructure_run` nicht.
 
+Grenzen über die Web-Schnittstelle: Ob ein `GET` wirklich nur liest, sagt die Anleitung; eine
+Schnittstelle, die bei `GET` ändert, wird nicht erkannt. Ein Lesekonto am System bleibt nötig.
+Antworten, die kein JSON sind, werden verworfen. Geschwärzt werden nur die bekannten Zugangswerte
+des Dienstzugangs, keine fremden Geheimnisse in der Antwort. Der Zugangswert liegt entschlüsselt
+im Speicher des Prozesses, der den Aufruf sendet (wie bei jedem Dienstauftrag). In gewöhnlichen
+Aufträgen gelten für denselben Dienstzugang weiter dessen eigene Regeln (feste Vorgänge, Schreiben
+mit Browserbestätigung), nicht die Leitplanke.
+
 Grenzen über MCP: `readOnlyHint` ist die Angabe des Dienstes. Ein Dienst, der ein änderndes Werkzeug als
 lesend ausweist, wird nicht erkannt; ein eingeschränktes Lesekonto am System bleibt sinnvoll.
 Werkzeuglisten mehrerer Seiten werden zusammengeführt; ein Werkzeug, das der Dienst nicht mehr
@@ -205,11 +285,13 @@ eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der 
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen) und `draft`
-(Anleitung entwerfen, `prompt` nennt den Zweck) gelten einem SSH-System; ihren Wortlaut legt der
+(Anleitung entwerfen, `prompt` nennt den Zweck) gelten einem System über SSH oder
+Web-Schnittstelle; ihren Wortlaut legt der
 Server fest, vermerkt sind sie als Frage.
 
 Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden Werkzeugen des
-Dienstes, über SSH mit den lesenden Befehlen der freigegebenen Anleitungen –, die aktuelle Doku der
+Dienstes, über SSH und Web-Schnittstelle mit den lesenden Befehlen und Aufrufen der freigegebenen
+Anleitungen –, die aktuelle Doku der
 Hersteller mit `lumen_web_search` und `lumen_web_read` lesen, Ergebnisse festhalten. Dafür gibt es
 vier Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 `rust/src/infrastructure_guides.rs`):
@@ -218,7 +300,7 @@ vier Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | --- | --- |
 | `lumen_infrastructure_record` | Hält einen Befund (`finding`) oder ein eingelesenes Faktum (`fact`) fest: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
-| `lumen_infrastructure_run` | Führt einen lesenden Befehl einer freigegebenen Anleitung an einem SSH-System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Sperre und den Notizen ihrer Sammlung: Steckbrief, Anleitungen mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne und die letzte Prüfung zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen
@@ -248,18 +330,21 @@ Migration `204_infrastructure.sql`, rein additiv: `infrastructure_systems`,
 `infrastructure_tasks`, `infrastructure_findings`, `infrastructure_plans`. Migration
 `205_infrastructure_ssh.sql`, ebenfalls additiv: `infrastructure_systems` bekommt `ssh` (Verweis
 auf den Zugang, kein Geheimnis), `collection` und `locked`, `connection_id` darf leer sein (genau
-einer der beiden Zugriffswege); neu ist `infrastructure_guides` (Freigaben). Alle fünf Tabellen
+einer der Zugriffswege); neu ist `infrastructure_guides` (Freigaben). Migration
+`206_infrastructure_api.sql`, additiv: `service_id` (Verweis auf den Dienstzugang, kein
+Geheimnis), genau einer der drei Zugriffswege, jeder Dienstzugang einmal je Konto. SSH-Ziele
+brauchen keine Migration: Sie stehen in `service_origins`. Alle fünf Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
 bleiben unberührt.
 
 | Route | Zweck |
 | --- | --- |
-| `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, Protokoll, die erste Anleitung (`intro`) und ob das Konto SSH-Systeme eintragen darf |
-| `POST /api/infrastructure/accesses` | `{hostname, port, user}`: SSH-Zugang anlegen (Serververwaltung im Browser); Antwort mit öffentlichem Schlüssel und Fingerabdruck |
+| `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) und ob das Konto verwaltet (`admin`) |
+| `POST /api/infrastructure/accesses` | `{hostname, port, user}`: SSH-Zugang anlegen (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
-| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}` oder `{ssh:{access, fingerprint}, intro, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
-| `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines SSH-Systems sperren oder entsperren |
+| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint}, intro, name, kind, location}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
+| `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
@@ -281,17 +366,27 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 - `tests/test_infrastructure.py`: Eintragen und Besitz, RLS, gekoppeltes Gerät, Leitplanke über den
   Lauf-Listener, den Connector und einen nachgestellten MCP-Dienst (lesendes Werkzeug geht;
   änderndes, mehrdeutiges und nie gelistetes wird abgelehnt; Fortsetzung des Gesprächs bleibt
-  gebunden), gewöhnliches Gespräch unverändert. SSH gegen ein Wegwerf-`sshd` auf Loopback mit der
-  echten Code-Laufzeit: Zugang nur für die Serververwaltung, festgehaltener Host-Schlüssel, kein
+  gebunden), gewöhnliches Gespräch unverändert. SSH gegen ein Wegwerf-`sshd` auf der eigenen
+  Netzadresse des Rechners mit der echten Code-Laufzeit: Konto ohne Verwalterrecht zu
+  freigegebenem Ziel, nicht freigegebenes Ziel und Loopback abgelehnt, entzogene Freigabe stoppt
+  die Ausführung; festgehaltener Host-Schlüssel, kein
   privater Schlüssel in Antwort oder Datei; Befehl aus freigegebener Anleitung läuft; Befehl, der
   nicht darin steht, eines Entwurfs oder umformuliert, wird abgelehnt; geänderte Notiz macht die
   Freigabe ungültig; `ändert` wird abgelehnt; Platzhalter mit Sonderzeichen wird abgelehnt;
   gesperrter Zugang; gewechselter Host-Schlüssel; Notes nur in den Sammlungen der Systeme; fremdes
-  Konto; Freigabe nur für den gezeigten Inhalt; Protokoll.
-- Cargo: `infrastructure_guides::tests` (Format, Platzhalter, Hash), `infrastructure::tests`.
+  Konto; Freigabe nur für den gezeigten Inhalt; Protokoll. Web-Schnittstelle gegen einen
+  nachgestellten TLS-Dienst über einen echten Dienstzugang: Aufruf aus freigegebener Anleitung
+  läuft (`GET`, `HEAD`, Platzhalter); nicht gelisteter Aufruf, andere Methode, eigene Adresse,
+  „ändert“, Platzhalter mit Sonderzeichen, Weiterleitung, Antwort ohne JSON, Sperre, entzogenes
+  Ziel, nicht für Aufträge freigegebener und widerrufener Dienstzugang und fremdes Konto abgelehnt;
+  am Dienst kommen nur die erlaubten Lesezugriffe an; kein Zugangswert in Antwort, Seite, Protokoll,
+  Arbeitsschritten oder Werkzeug-Buchführung.
+- Cargo: `infrastructure_guides::tests` (Format, Aufrufe, Platzhalter, Hash), `infrastructure::tests`,
+  `service_config::tests` (Schreibweise der SSH-Ziele).
 - `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
   eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, System über
-  SSH und MCP eintragen, Anleitung ansehen, freigeben und zurücknehmen, Sperre, Entwerfen lassen,
+  SSH, Web-Schnittstelle und MCP eintragen, nicht freigegebenes SSH-Ziel, Anleitung ansehen,
+  freigeben und zurücknehmen, Sperre, Entwerfen lassen,
   Prüfung, Frage, Themes, schmale Ansicht.
 - Nicht geprüft: ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
   Anleitungen im verlangten Format entwirft), ein Netzgerät ohne POSIX-Shell, die Code-Laufzeit

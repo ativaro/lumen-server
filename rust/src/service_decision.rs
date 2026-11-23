@@ -271,13 +271,16 @@ pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiE
         .ok_or_else(denied)?;
     let method = op["method"]
         .as_str()
-        .filter(|v| matches!(*v, "GET" | "POST" | "PATCH" | "PUT" | "DELETE"))
+        .filter(|v| matches!(*v, "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE"))
         .ok_or_else(invalid)?;
     let path = op["path"].as_str().ok_or_else(invalid)?;
     if path.len() > 500 || !crate::service_access::valid_path(path) {
         return Err(invalid());
     }
-    if method == "GET" && call["body"] != json!({}) {
+    // A read carries no body. HEAD comes only from an approved guide of the Infrastructure app;
+    // a saved operation cannot name it.
+    let read = matches!(method, "GET" | "HEAD");
+    if read && call["body"] != json!({}) {
         return Err(invalid());
     }
     let origin = cfg["origin"].as_str().ok_or_else(invalid)?;
@@ -313,7 +316,7 @@ pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiE
             )
             .header(header, auth)
             .header("Accept", "application/json");
-        if method != "GET" {
+        if !read {
             request = request
                 .header("Content-Type", "application/json")
                 .body(call["body"].to_string());
