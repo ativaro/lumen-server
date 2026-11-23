@@ -755,7 +755,7 @@ async (page, screenshot) => {
   for (let n = 1; n <= 120; n++) state.objects.push(part(n, "compute", n <= 100 ? "Virtuelle Maschinen" : "Container", (n <= 100 ? "vm-" : "ct-") + String(n).padStart(3, "0"),
     n === 7 ? {state: "important", note: "<b>startet</b> immer neu", detail: "Debian 12"} : {detail: n % 2 ? "Debian 12" : "Windows Server 2022"}));
   for (let n = 1; n <= 12; n++) state.objects.push(part(200 + n, "network", "Access Points", "ap-" + String(n).padStart(2, "0"), n === 3 ? {state: "notice", note: "alte Firmware"} : {}));
-  for (let n = 1; n <= 4; n++) state.objects.push(part(300 + n, "services", "Datenbanken", "db-" + n, {detail: "PostgreSQL 16.4"}));
+  for (let n = 1; n <= 4; n++) state.objects.push(part(300 + n, "services", "Datenbanken", "db-" + n, {detail: "PostgreSQL 16.4", depends_on: n === 1 ? ["vm-007", "virt-hauptsitz", "nicht-im-bestand"] : ["vm-007"]}));
   // Days on which something ends: one already past, one soon, one far away.
   const noon = new Date(); noon.setHours(12, 0, 0, 0);
   const day = offset => new Date(noon.getTime() + offset * 86400e3).toLocaleDateString("sv");
@@ -784,7 +784,17 @@ async (page, screenshot) => {
   await shelf.locator("tbody tr").first().click();
   const single = await sheet.innerText();
   assert(await box() === guideBox && single.includes("vm-007") && single.includes("Gelesen über: virt-hauptsitz") && single.includes("Stand: Debian 12") && single.includes("keinen eigenen Zugang"), "A part says through which system it is read: " + single);
+  // What needs this part, and what it needs: both lead on to the other part or to the system.
+  assert(single.includes("Wird gebraucht von 4 Teilen") && single.includes("db-1") && single.includes("betrifft das diese Teile"), "A part says what needs it");
   await shot("bestand-teil");
+  await sheet.getByRole("button", {name: "db-1"}).click();
+  const needing = await sheet.innerText();
+  assert(needing.includes("db-1") && needing.includes("Braucht") && needing.includes("nicht-im-bestand") && await sheet.getByRole("button", {name: "vm-007"}).count() === 1
+    && await sheet.getByRole("button", {name: "virt-hauptsitz", exact: true}).count() === 1 && await sheet.getByRole("button", {name: "nicht-im-bestand"}).count() === 0 && await box() === guideBox,
+    "What a part needs is linked where the inventory or the systems know it: " + needing);
+  await shot("bestand-braucht");
+  await sheet.getByRole("button", {name: "vm-007"}).click();
+  assert((await sheet.innerText()).includes("vm-007") && (await sheet.innerText()).includes("Wird gebraucht von 4 Teilen"), "The link leads back to the part");
   await sheet.getByRole("button", {name: "System öffnen"}).click();
   await view.getByRole("heading", {name: "virt-hauptsitz"}).waitFor();
   assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter"), "The system shows what was read through it");

@@ -176,3 +176,4 @@ a.infra-row:hover { background: var(--soft); }
 .infra-find input:not([type]) { flex: 1; min-width: 200px; height: 36px; padding: 6px 12px; }
 .infra-find label { display: flex; flex: none; flex-direction: row; align-items: center; gap: 6px; font-size: 12px; }
 .infra-find input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.infra-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }

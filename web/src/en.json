@@ -3832,7 +3832,7 @@
   "Öffnet einen Entwurf. Du sendest selbst.": "Opens a draft. You choose when to send.",
   "Für dieses Dateiformat ist kein Lumen-Text verfügbar.": "No Lumen text source is available for this format.",
   "Dateiformat wird geprüft …": "Checking file format…",
-  "Teilen": "Share",
+  "Teilen": "parts",
   "Die Kontextdatei ist nicht mehr freigegeben.": "The context file is no longer shared with you.",
   "Die Dateiversion stimmt nicht überein.": "The file version no longer matches.",
   "Der Eintrag kehrt in die Sammlung zurück. Automatische Starts bleiben pausiert.": "The entry returns to your collection. Automatic starts remain paused.",
@@ -6590,5 +6590,9 @@
   "Ja – alle": "Yes – all",
   "nacheinander": "one after the other",
   "Lumen prüft bei allen Systemen auf „mit Ja ändern“, was ansteht, und schlägt je System einen Plan vor. Du gibst ein Ja für den ganzen Lauf.": "Lumen checks what is due on every system set to “change with yes” and proposes one plan per system. You give one yes for the whole run.",
-  "Alle Systeme patchen · nacheinander": "Patch all systems · one after the other"
+  "Alle Systeme patchen · nacheinander": "Patch all systems · one after the other",
+  "Braucht": "Needs",
+  "Wird gebraucht von": "Needed by",
+  "1 Teil": "1 part",
+  "Fällt dieses Teil aus oder wird es geändert, betrifft das diese Teile.": "If this part fails or is changed, these parts are affected."
 }

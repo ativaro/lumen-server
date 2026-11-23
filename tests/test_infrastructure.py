@@ -772,7 +772,7 @@ def test_a_full_listing_removes_the_parts_a_system_no_longer_lists(monkeypatch, 
     owner, _ = account()
     enter(owner, connect(owner, peer["origin"])).raise_for_status()
     system = owner.get("/api/infrastructure").json()["systems"][0]
-    part = lambda name: dict(name=name, kind="Container", area="compute")  # noqa: E731
+    part = lambda name, **more: dict(name=name, kind="Container", area="compute", **more)  # noqa: E731
 
     def listing(items, **more):
         seen = {}
@@ -787,7 +787,23 @@ def test_a_full_listing_removes_the_parts_a_system_no_longer_lists(monkeypatch, 
         assert task["state"] == "completed", task["error"]
         return seen["result"], [row["name"] for row in owner.get("/api/infrastructure").json()["objects"]]
 
-    assert listing([part("proxy"), part("wiki"), part("git")]) == ({"recorded": 3, "removed": 0}, ["git", "proxy", "wiki"])
+    assert listing([part("proxy"), part("wiki", depends_on=["proxy", "daten-02"]), part("git", depends_on=["proxy"])]) == ({"recorded": 3, "removed": 0}, ["git", "proxy", "wiki"])
+    # What a part needs is kept with it; a search of the reading tool gives both directions.
+    assert [row["depends_on"] for row in owner.get("/api/infrastructure").json()["objects"]] == [["proxy"], [], ["proxy", "daten-02"]]
+    found = {}
+
+    def look(task, context, check, progress):
+        found["parts"] = value(call(task["_native"], "lumen_infrastructure_read", dict(search="prox"), 20))["parts"]
+        found["none"] = value(call(task["_native"], "lumen_infrastructure_read", {}, 21))
+        found["many"] = call(task["_native"], "lumen_infrastructure_inventory", dict(system_id=system["id"], items=[part("x", depends_on=["n"] * 11)]), 22)
+        check()
+        return "Gesucht."
+
+    monkeypatch.setattr(native_worker, "respond", look)
+    step, task = run(start(owner, "ask", prompt="Was hängt am Proxy?").json()["id"])
+    assert task["state"] == "completed", task["error"]
+    proxy, = found["parts"]
+    assert (proxy["name"], proxy["depends_on"], proxy["needed_by"]) == ("proxy", [], ["git", "wiki"]) and "parts" not in found["none"] and found["many"]["isError"]
     # A batch that is not the end of a full listing removes nothing; the end of one removes what was not listed.
     assert listing([part("chat")]) == ({"recorded": 1, "removed": 0}, ["chat", "git", "proxy", "wiki"])
     assert listing([part("proxy"), part("chat")], complete=True) == ({"recorded": 2, "removed": 2}, ["chat", "proxy"])

@@ -258,6 +258,14 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen An
 - `lumen_infrastructure_read` nennt den Bestand als Zahlen je System, Bereich und Art
   (`inventory`), nicht jedes Teil. Befunde, Fakten und Pläne gibt es in denselben neun Bereichen.
 - Entfernen eines Systems entfernt seine Teile.
+- **Zusammenhänge.** Ein Teil kann nennen, was es zum Arbeiten braucht (`depends_on`, bis zehn
+  Namen anderer Teile oder Systeme, wie der Bestand sie nennt): der Host einer virtuellen
+  Maschine, der Datenträger, der Switch. Die Ansicht eines Teils zeigt „Braucht“ und, aus den
+  Angaben der anderen Teile berechnet, „Wird gebraucht von“; ein Name führt zum Teil oder System,
+  wenn der Bestand ihn kennt. Lumen bekommt Teile mit `lumen_infrastructure_read` und `search`
+  (Name, Art, Stand oder Standort enthält den Text; höchstens 50), je Teil mit `depends_on` und
+  `needed_by`, und kann so sagen, was eine Änderung betrifft. Die Namen werden nicht geprüft und
+  nicht aufgelöst gespeichert: Ein Name, den der Bestand nicht kennt, bleibt reiner Text.
 - **Fristen.** Ein Teil und ein Befund oder Faktum können einen Tag tragen, an dem etwas endet
   (`due`, `JJJJ-MM-TT`): ein Zertifikat läuft ab, eine Domain oder Lizenz läuft aus, Garantie oder
   Pflege des Herstellers endet. Der Reiter „Fristen“ erscheint, sobald es solche Tage gibt, und
@@ -614,7 +622,7 @@ brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
 Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
-`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `213_infrastructure_series.sql`, additiv: `series` je Vorschlag. Migration `212_infrastructure_deadlines.sql`, additiv: `due` an Teilen und Befunden. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
+`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `214_infrastructure_depends.sql`, additiv: `depends_on` je Teil. Migration `213_infrastructure_series.sql`, additiv: `series` je Vorschlag. Migration `212_infrastructure_deadlines.sql`, additiv: `due` an Teilen und Befunden. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
 neun Bereiche für Befunde und Pläne; was als `member` festgehalten war, wird in die neue Tabelle
 übernommen, danach entfallen die Art `member` und die Spalte `member_group`. Migration `210_infrastructure_plan_runs.sql`, additiv: `steps` je Vorschlag; vorhandene Vorschläge
 werden zu Plänen mit einem Schritt. Migration
@@ -710,7 +718,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Bestand: Teile in Stapeln festgehalten und aktualisiert, fremdes System und unbekannter Bereich
   abgelehnt, das Lese-Werkzeug bekommt Zahlen statt Teile, eine vollständige Liste entfernt, was
   nicht mehr genannt wird, Entfernen des Systems entfernt seine Teile; Tag an Teil und Faktum,
-  Fristen für das Lese-Werkzeug. Quellen: System als Quelle
+  Fristen für das Lese-Werkzeug; was ein Teil braucht, Suche des Lese-Werkzeugs mit beiden
+  Richtungen, mehr als zehn Namen abgelehnt. Quellen: System als Quelle
   eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen.
 - Cargo: `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
   `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
@@ -724,7 +733,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Bestand mit 136
   Teilen (Reiter je Bereich mit Zahl, Arten aus den Daten, Nachladen, Suche, „Nur Auffälliges“,
-  Teil mit seinem System, alles als reiner Text), Fristen nach Datum mit Abgelaufenem und Nahem,
+  Teil mit seinem System, alles als reiner Text), „Braucht“ und „Wird gebraucht von“ mit Sprung zum Teil oder System, Fristen nach Datum mit
+  Abgelaufenem und Nahem,
   Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei

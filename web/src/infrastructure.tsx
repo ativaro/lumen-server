@@ -46,7 +46,9 @@ type Area = "compute" | "storage" | "network" | "services" | "security" | "backu
 type Tab = "overview" | "systems" | "inventory" | "deadlines" | Area | "plans" | "guard";
 // A part of the environment Lumen read through a system: a virtual machine, a switch, a volume, a certificate.
 // Its kind is the vendor's own word; the page groups by it and knows none.
-type Thing = { id: string; system_id: string; area: Area; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string; due?: string | null };
+type Thing = { id: string; system_id: string; area: Area; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string; due?: string | null;
+  // What the part needs to work: names of other parts or systems, as the inventory names them.
+  depends_on?: string[] };
 // A day on which something ends: of a part (a certificate, a domain) or of a record (the end of support for a version).
 type Deadline = { due: string; what: string; name: string; system_id: string | null; note: string; thing?: string };
 const days = (due: string) => Math.round((new Date(due + "T00:00:00").getTime() - new Date(new Date().toDateString()).getTime()) / 86400e3);
@@ -459,7 +461,10 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
-    {looked && <ThingView thing={looked} system={system(looked.system_id)} close={() => setLooking("")}
+    {looked && <ThingView key={looked.id} thing={looked} system={system(looked.system_id)} close={() => setLooking("")}
+      needs={(looked.depends_on ?? []).map(name => ({ name, thing: objects.find(row => row.name === name)?.id, system: systems.find(row => row.name === name)?.id }))}
+      needed={objects.filter(row => row.depends_on?.includes(looked.name))}
+      open={setLooking} showSystem={id => { setLooking(""); setTab("systems"); setOpened(id); }}
       show={() => { setLooking(""); setTab("systems"); setOpened(looked.system_id); }}/>}
     {drafting && viewed && <DraftGuide close={() => setDrafting(false)} start={purpose => { setDrafting(false); void start("draft", purpose, viewed); }}/>}
   </div>;
@@ -490,7 +495,8 @@ function Inventory({ rows, systems, wide, open }: { rows: Thing[]; systems: Syst
 }
 
 /** One part of the inventory: what it is, through which system Lumen reads it, and what was read. */
-function ThingView({ thing, system, close, show }: { thing: Thing; system?: System; close: () => void; show: () => void }) {
+function ThingView({ thing, system, needs, needed, close, show, open, showSystem }: { thing: Thing; system?: System; needs: { name: string; thing?: string; system?: string }[]; needed: Thing[];
+  close: () => void; show: () => void; open: (id: string) => void; showSystem: (id: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null), [kind, text] = thingStates[thing.state];
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-thing-title" onClose={close}>
@@ -504,6 +510,12 @@ function ThingView({ thing, system, close, show }: { thing: Thing; system?: Syst
           <li className="infra-row"><div><strong>{tr("Stand")}: {thing.detail || "–"}</strong><small>{tr("zuletzt eingelesen")} {when(thing.seen)}</small></div></li>
           {thing.due && <li className="infra-row"><div><strong>{tr("Frist")}: {new Date(thing.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</strong>
             <small>{days(thing.due) < 0 ? `${tr("seit")} ${-days(thing.due)} ${tr("Tagen abgelaufen")}` : `${tr("in")} ${days(thing.due)} ${tr("Tagen")}`}</small></div></li>}
+          {needs.length > 0 && <li className="infra-row"><div><strong>{tr("Braucht")}</strong>
+            <small className="infra-links">{needs.map(row => row.thing ? <button key={row.name} type="button" className="infra-inline" onClick={() => open(row.thing!)}>{row.name}</button>
+              : row.system ? <button key={row.name} type="button" className="infra-inline" onClick={() => showSystem(row.system!)}>{row.name}</button> : <span key={row.name}>{row.name}</span>)}</small></div></li>}
+          {needed.length > 0 && <li className="infra-row"><div><strong>{tr("Wird gebraucht von")} {needed.length === 1 ? tr("1 Teil") : `${needed.length} ${tr("Teilen")}`}</strong>
+            <small className="infra-links">{needed.slice(0, 12).map(row => <button key={row.id} type="button" className="infra-inline" onClick={() => open(row.id)}>{row.name}</button>)}{needed.length > 12 && <span>…</span>}</small>
+            <small>{tr("Fällt dieses Teil aus oder wird es geändert, betrifft das diese Teile.")}</small></div></li>}
         </ul>
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
