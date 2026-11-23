@@ -11,7 +11,9 @@ async page=>{
   if(row.overflow||row.all!==11||new Set(row.visible.map(v=>v.width)).size!==1||row.visible.some(v=>v.height!==44))throw Error(JSON.stringify(row));
   if(width>=1440&&!row.visible.some(v=>v.text==='Inbox'))throw Error('Inbox not promoted');
   // Ten equal buttons fit at 2560px; the eleventh app waits in "Alle Apps" until it is the open one.
-  if(width===2560&&row.hidden.join()!=='Infrastruktur')throw Error('Apps hidden despite sufficient space');
+  if(width===2560&&row.hidden.join()!=='Sicherungen')throw Error('Apps hidden despite sufficient space');
+  // Infrastruktur follows Code & Automation: from 1920px on it is in the bar without being the open app.
+  if(width>=1920&&!row.visible.some(v=>v.text==='Infrastruktur'))throw Error('Infrastruktur not in the bar');
   results.push(row);
  }
  await page.getByLabel('Fensterbreite').selectOption('390');

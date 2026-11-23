@@ -9,12 +9,12 @@ export const serverApps = [
   ["note", "Notes", "wissen"],
   ["projects", "Projekte", "workbench"],
   ["code", "Code & Automation", "code"],
+  ["infrastructure", "Infrastruktur", "server"],
   ["media", "Audio Studio", "meetings"],
   ["files", "Drive", "drive"],
   ["photos", "Photos", "photos"],
   ["vault", "Vault", "vault"],
   ["backups", "Sicherungen", "backups"],
-  ["infrastructure", "Infrastruktur", "server"],
 ] as const;
 
 export function AppNavigation({ items, active, select, catalog, children }: {

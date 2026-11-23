@@ -11,7 +11,9 @@ ein Zustand bedeutet, entscheidet das Modell; gebaut sind nur Regeln und Werkzeu
 
 ## Bedienung
 
-Die App steht in der App-Navigation des Servers (`?app=infrastructure`). Kopf, Bereiche und
+Die App steht in der App-Navigation des Servers direkt hinter „Code & Automation“
+(`?app=infrastructure`); ab 1920 Pixel Fensterbreite ist sie in der Leiste zu sehen, darunter
+unter „Alle Apps“ oder solange sie die geöffnete App ist. Kopf, Bereiche und
 die beiden Spalten haben feste Maße: Ein Bereichswechsel tauscht den Inhalt der linken Spalte,
 lange Inhalte rollen in ihrer Spalte.
 
