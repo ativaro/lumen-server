@@ -539,6 +539,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_changes::approve),
         )
         .route(
+            "/api/infrastructure/proposals/{id}/approve-series",
+            axum::routing::post(crate::infrastructure_changes::approve_series),
+        )
+        .route(
             "/api/infrastructure/proposals/{id}/decline",
             axum::routing::post(crate::infrastructure_changes::decline),
         )

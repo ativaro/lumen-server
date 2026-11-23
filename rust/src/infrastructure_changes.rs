@@ -59,6 +59,10 @@ const BUSY: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Auf diesem System läuft gerade eine Änderung. Warte, bis sie beendet ist.",
 );
+const TWICE: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "In diesem Lauf wartet für dieses System schon ein Plan. Ein Lauf hat je System einen Plan.",
+);
 const NO_CHANGE: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Plan braucht mindestens eine ändernde Zeile. Lesende Zeilen führst du mit lumen_infrastructure_run aus. Nichts wurde vorgeschlagen.",
 );
@@ -87,6 +91,10 @@ struct Propose {
     /// … a plan: lines in the order they run.
     #[serde(default)]
     steps: Vec<Line>,
+    /// The same short key for the plans of several systems that are to run one after the other
+    /// after one yes.
+    #[serde(default)]
+    series: String,
     reason: String,
 }
 
@@ -154,6 +162,10 @@ pub(crate) async fn expire(tx: &mut RequestTransaction) -> Result<(), ApiError> 
     sqlx::query("UPDATE infrastructure_proposals SET state='uncertain',finished=now(),detail='Die Ausführung hat sich nicht zurückgemeldet. Ob der Befehl lief, ist unklar: Prüfe das System.' WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '12 minutes'")
         .execute(tx.connection())
         .await?;
+    // A plan of a run that never got its turn (the API was restarted) was not sent.
+    sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail='Nicht ausgeführt: Der Lauf wurde unterbrochen, bevor dieser Plan an der Reihe war.' WHERE user_id=lumen_uid() AND state='executing' AND started IS NULL AND decided<now()-interval '4 hours'")
+        .execute(tx.connection())
+        .await?;
     Ok(())
 }
 
@@ -168,7 +180,7 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
 /// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
 /// only: a proposal past its time counts as expired here even before `expire` wrote it down.
 pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600)) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600)) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'series',series,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -201,9 +213,20 @@ pub(crate) async fn propose(
     if single != body.steps.is_empty()
         || body.steps.len() > 12
         || !single && !body.values.is_empty()
+        || body.series.len() > 40
+        || !body
+            .series
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
         return Err(invalid());
     }
+    // A series belongs to the task that proposes it.
+    let series = if body.series.is_empty() {
+        String::new()
+    } else {
+        format!("{task}:{}", body.series)
+    };
     let asked = if single {
         vec![Line {
             command: body.command.clone(),
@@ -246,8 +269,19 @@ pub(crate) async fn propose(
     if open >= 5 {
         return Err(CROWDED);
     }
+    if !series.is_empty() {
+        let twice: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE user_id=lumen_uid() AND series=$1 AND system_id=$2 AND state='pending' AND id<>$3)")
+            .bind(&series)
+            .bind(body.system_id)
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+        if twice {
+            return Err(TWICE);
+        }
+    }
     let lines: Vec<Value> = steps.iter().map(|step| step["line"].clone()).collect();
-    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
+    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(id) DO NOTHING")
         .bind(id)
         .bind(body.system_id)
         .bind(task)
@@ -259,6 +293,7 @@ pub(crate) async fn propose(
         .bind(&resolved.line)
         .bind(reason)
         .bind(SqlJson(&steps))
+        .bind(&series)
         .execute(tx.connection())
         .await?
         .rows_affected();
@@ -413,7 +448,7 @@ pub(crate) async fn approve(
         .and_then(|id| id.parse().ok())
         .ok_or_else(invalid)?;
     tokio::spawn(async move {
-        if let Err(error) = execute(&db, owner, system, id, &name, steps, reach).await {
+        if let Err(error) = execute(&db, owner, system, id, &name, steps, reach, false).await {
             eprintln!(
                 "{}",
                 json!({"event":"infrastructure.change.unsettled","proposal":id,"status":error.0.as_u16()})
@@ -475,6 +510,7 @@ async fn mark(
 /// The steps of an approved proposal, one after the other, over the way the yes settled. Before
 /// each further step the guard is asked again: emergency stop, lock, level and the content of
 /// the guide. The first step that does not end well ends the run; what follows is not sent.
+#[allow(clippy::too_many_arguments)]
 async fn execute(
     db: &Database,
     owner: Uuid,
@@ -483,7 +519,9 @@ async fn execute(
     name: &str,
     steps: Vec<Checked>,
     reach: Reach,
-) -> Result<(), ApiError> {
+    // In a run over several systems: a later plan, whose first step asks the guard again too.
+    later: bool,
+) -> Result<&'static str, ApiError> {
     let total = steps.len();
     let mut end = (
         "completed",
@@ -503,7 +541,7 @@ async fn execute(
                 format!("Schritt {} von {total}: {detail}", index + 1)
             }
         };
-        if index > 0 {
+        if index > 0 || later {
             let mut tx = db.mcp_actor(owner).await?;
             let still = if stopped(&mut tx).await? {
                 Err(STOPPED)
@@ -584,7 +622,118 @@ async fn execute(
             end.1 = detail;
         }
     }
-    finish(db, owner, id, name, end, result, total, report).await
+    let ended = end.0;
+    finish(db, owner, id, name, end, result, total, report).await?;
+    Ok(ended)
+}
+
+/// `POST /api/infrastructure/proposals/{id}/approve-series`: one yes for the plans Lumen proposed
+/// as one run over several systems. Every open plan of the run is checked like a single one; if
+/// the guard refuses one, nothing runs. Then the plans run one after the other in the order they
+/// were proposed. A plan that does not end well ends the run: the following ones are not sent.
+pub(crate) async fn approve_series(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    guides::person(&tx)?;
+    expire(&mut tx).await?;
+    let asked = pending(&mut tx, id).await?;
+    let series = asked["series"]
+        .as_str()
+        .filter(|series| !series.is_empty())
+        .ok_or_else(invalid)?
+        .to_owned();
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM infrastructure_proposals p WHERE user_id=lumen_uid() AND series=$1 AND state='pending' AND expires>clock_timestamp() ORDER BY created,id FOR UPDATE")
+        .bind(&series)
+        .fetch_all(tx.connection())
+        .await?;
+    let mut run = Vec::new();
+    for SqlJson(row) in &rows {
+        let ids = row["id"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .zip(
+                row["system_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<Uuid>().ok()),
+            );
+        let (proposal, system) = ids.ok_or_else(invalid)?;
+        match recheck(&mut tx, row).await {
+            Ok((steps, reach)) => run.push((proposal, system, steps, reach)),
+            // A reason of the guard closes that plan for good, and the run does not start.
+            Err(error) if error.0.is_client_error() => {
+                sqlx::query("UPDATE infrastructure_proposals SET state='expired',detail=left($2,500) WHERE id=$1")
+                    .bind(proposal)
+                    .bind(error.1)
+                    .execute(tx.connection())
+                    .await?;
+                settle(&mut tx, &[json!(proposal)]).await?;
+                tx.commit().await?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let ids: Vec<Uuid> = run.iter().map(|plan| plan.0).collect();
+    let systems: Vec<Uuid> = run.iter().map(|plan| plan.1).collect();
+    let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE system_id=ANY($1) AND state='executing')")
+        .bind(&systems)
+        .fetch_one(tx.connection())
+        .await?;
+    if running {
+        return Err(BUSY);
+    }
+    let (owner, name) = (tx.session.id, tx.session.name.clone());
+    // All are taken at once; only the first has begun. The others wait for their turn.
+    sqlx::query("UPDATE infrastructure_proposals SET state='executing',decided_by=lumen_uid(),decided_name=left($2,200),decided=now(),started=CASE WHEN id=$3 THEN now() END WHERE id=ANY($1)")
+        .bind(&ids)
+        .bind(&name)
+        .bind(ids[0])
+        .execute(tx.connection())
+        .await?;
+    let notices: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
+    settle(&mut tx, &notices).await?;
+    tx.commit().await?;
+    let plans = ids.len();
+    tokio::spawn(async move {
+        let mut waiting = ids.clone();
+        for (index, (proposal, system, steps, reach)) in run.into_iter().enumerate() {
+            waiting.retain(|id| *id != proposal);
+            let turn = async {
+                if index > 0 {
+                    let mut tx = db.mcp_actor(owner).await?;
+                    sqlx::query("UPDATE infrastructure_proposals SET started=now() WHERE id=$1 AND state='executing'")
+                        .bind(proposal)
+                        .execute(tx.connection())
+                        .await?;
+                    tx.commit().await?;
+                }
+                execute(&db, owner, system, proposal, &name, steps, reach, index > 0).await
+            };
+            let ended = turn.await;
+            if !matches!(ended, Ok("completed")) {
+                let left = async {
+                    let mut tx = db.mcp_actor(owner).await?;
+                    sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail='Nicht ausgeführt: Ein früherer Plan dieses Laufs endete nicht gut.' WHERE id=ANY($1) AND state='executing' AND started IS NULL")
+                        .bind(&waiting)
+                        .execute(tx.connection())
+                        .await?;
+                    tx.commit().await?;
+                    Ok::<(), ApiError>(())
+                };
+                if left.await.is_err() || ended.is_err() {
+                    eprintln!(
+                        "{}",
+                        json!({"event":"infrastructure.change.unsettled","proposal":proposal})
+                    );
+                }
+                break;
+            }
+        }
+    });
+    Ok(Json(json!({"plans":plans,"state":"executing"})))
 }
 
 /// What the run brought, kept with the proposal and written into the change log.

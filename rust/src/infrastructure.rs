@@ -63,7 +63,7 @@ You look after the user's foreign IT systems listed below. Lumen reads them. A s
 - A system with via \"mcp\" is reached only through the tools of its connected service; they carry the prefix given as \"tools\". The server accepts only tools the service itself declares read-only (MCP annotation readOnlyHint) and refuses every other call.
 - A system with via \"ssh\" is reached only with lumen_infrastructure_run. It runs exactly one command line that stands word for word in a guide the user approved for this system and that the guide marks as reading. lumen_infrastructure_read lists for each system its notes: the approved guides with their commands, drafts and guides changed since their approval. A placeholder such as <host> takes its value in \"values\": a short name of letters, digits, dot, colon and dash. Every other command is refused and logged.
 - A system with via \"api\" is reached the same way, over its web interface: lumen_infrastructure_run with one call such as \"GET /api/v1/status\" that stands word for word in an approved guide as reading. Only GET and HEAD are sent, to the fixed address of the user's service access; you never give an address, a header, a body or a credential, and you never see one.
-- A system with level \"confirm\" may be changed with the user's yes: propose with lumen_infrastructure_propose either one line that an approved guide of the system marks as changing (command), or a plan (steps): up to twelve lines of approved guides in the order they are to run, reading lines for the check before, the way back if the guide has one, the change, and reading lines for the check afterwards. Give a value for each placeholder and a short reason for the user. The call executes nothing. The user sees every exact line in the app and says yes once for the whole plan; the server then runs the steps in order and stops at the first that does not end well. A proposal expires after 15 minutes. lumen_infrastructure_read shows what became of your proposals. A system with level \"read\" is never changed, and you never ask the user to raise a level.
+- A system with level \"confirm\" may be changed with the user's yes: propose with lumen_infrastructure_propose either one line that an approved guide of the system marks as changing (command), or a plan (steps): up to twelve lines of approved guides in the order they are to run, reading lines for the check before, the way back if the guide has one, the change, and reading lines for the check afterwards. Give a value for each placeholder and a short reason for the user. The call executes nothing. The user sees every exact line in the app and says yes once for the whole plan; the server then runs the steps in order and stops at the first that does not end well. To change several systems in one run, propose one plan per system and give all of them the same short series; the user then says yes once for the run, the plans run one after the other, and a plan that does not end well ends the run. A proposal expires after 15 minutes. lumen_infrastructure_read shows what became of your proposals. A system with level \"read\" is never changed, and you never ask the user to raise a level.
 - Do not work around a refusal, do not rephrase a command to get it through, and never say that something was changed unless lumen_infrastructure_read shows your proposal as completed.
 - Read the actual current state with those tools. Before you judge a version, an update, a security notice or an end of support, find and read the vendor's current documentation with lumen_web_search and lumen_web_read. Your own memory of versions, commands and upgrade paths is not a source.
 - Each system has a Notes collection, given as \"collection\". Its note \"Steckbrief\" says what the system is; propose what you established about it with lumen_notes_propose_edit. Read notes of these collections with lumen_notes_read.
@@ -1048,12 +1048,11 @@ pub(crate) async fn start(
         "draft" => body.parent_id.is_none() && plain(prompt, 120, true) && !prompt.contains('\n'),
         _ => false,
     };
+    // `patch` is about one system or, without one, about all that may be changed.
     if !valid
-        || body.system_id.is_some()
-            != matches!(
-                body.kind.as_str(),
-                "learn" | "draft" | "inventory" | "patch"
-            )
+        || body.kind != "patch"
+            && body.system_id.is_some()
+                != matches!(body.kind.as_str(), "learn" | "draft" | "inventory")
     {
         return Err(invalid());
     }
@@ -1124,6 +1123,8 @@ pub(crate) async fn start(
                 "Entwirf für das System „{name}“ eine Anleitung „{prompt}“: Lies die aktuelle Doku des Herstellers und lege die Anleitung als Entwurf in der Sammlung des Systems an. Sie gilt erst, wenn ich sie freigebe."
             )
         }
+    } else if body.kind == "patch" {
+        "Patche alle Systeme, die auf „mit Ja ändern“ stehen. Lies bei jedem den aktuellen Stand mit den lesenden Zeilen seiner freigegebenen Anleitungen und prüfe in der aktuellen Doku der Hersteller, welche Updates anstehen. Schlage je System, bei dem etwas ansteht und für das es eine freigegebene Anleitung mit den nötigen ändernden Zeilen gibt, einen Plan vor (Vorprüfung, wenn vorhanden Rückweg, Änderung, Nachprüfung) und gib allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Für ein System ohne solche Anleitung entwirf „Update einspielen“ und sag mir, was auf meine Freigabe wartet. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird.".to_owned()
     } else if check {
         CHECK.to_owned()
     } else {

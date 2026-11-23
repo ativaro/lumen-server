@@ -81,7 +81,7 @@ async (page, screenshot) => {
   systems[0].level = "confirm";
   // What Lumen proposed: one line of an approved guide each, with its reason as the data it is.
   const proposed = (n, name, state_, extra = {}) => ({id: id("a", n), system_id: id("1", 1), guide: "Anleitung: Dienste neu starten", line: "systemctl restart " + name, reason: n === 1 ? hostile : "Der Dienst antwortet seit 10 Minuten nicht.",
-    state: state_, detail: "", decided_name: "", decided: null, finished: null, result: null, created: earlier, expires: new Date(Date.now() + 600e3).toISOString(),
+    state: state_, detail: "", decided_name: "", decided: null, finished: null, result: null, created: earlier, expires: new Date(Date.now() + 600e3).toISOString(), series: "", queued: false,
     steps: [{kind: "changes", line: "systemctl restart " + name, guide: "Anleitung: Dienste neu starten", state: "waiting"}], ...extra});
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
@@ -134,6 +134,14 @@ async (page, screenshot) => {
       state.services.push({id: input.id, title: input.title, origin: input.origin, usable: true,
         intro: {title: "Anleitung: Kennenlernen", hash: "e".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /"}]}});
       return send({id: input.id});
+    }
+    // One yes for a run: every open plan of the series is taken, the later ones wait for their turn.
+    const whole = /^\/infrastructure\/proposals\/([^/]+)\/approve-series$/.exec(path);
+    if (whole && method === "POST") {
+      const series = proposals.find(item => item.id === whole[1]).series, taken = proposals.filter(item => item.series === series && item.state === "pending");
+      assert(series && JSON.stringify(input) === "{}", "The yes for a run names one of its plans and carries nothing else");
+      taken.forEach((row, index) => Object.assign(row, {state: "executing", queued: index > 0, polls: -index, decided_name: "Infra QA", decided: now}));
+      return send({plans: taken.length, state: "executing"});
     }
     const decision = /^\/infrastructure\/proposals\/([^/]+)\/(approve|decline)$/.exec(path);
     if (decision && method === "POST") {
@@ -447,6 +455,22 @@ async (page, screenshot) => {
   assert((await sheet.locator(".infra-steps li").allInnerTexts()).every(text => text.startsWith("✓")) && (await sheet.innerText()).includes("<i>0</i> Einheiten fehlgeschlagen")
     && await page.evaluate(() => !document.querySelector(".infra-dialog i")) && await box() === guideBox, "After the yes every step shows its outcome, output as plain text");
   await shot("plan-ausgefuehrt");
+  await sheet.getByRole("button", {name: "Schließen"}).click();
+  await sheet.waitFor({state: "detached"});
+  // A run over several systems: one plan per system with the same series, one yes for all, one after the other.
+  for (const [n, sys] of [[60, 1], [61, 2]]) proposals.unshift(proposed(n, "lauf-" + sys, "pending", {system_id: id("1", sys), series: "t:lauf", guide: "Anleitung: Update einspielen", line: "apt-get -y dist-upgrade",
+    reason: "Sicherheits-Updates für beide Hosts.", steps: [["changes", "apt-get -y dist-upgrade"], ["reads", "systemctl --failed"]].map(([kind, line]) => ({kind, line, guide: "Anleitung: Update einspielen", state: "waiting"}))}));
+  await page.reload();
+  await page.locator(".infra-row").filter({hasText: "apt-get -y dist-upgrade"}).first().click();
+  const series = await sheet.innerText();
+  for (const part of ["Teil eines Laufs über 2 Systeme", "virt-hauptsitz", "virt-aussen", "2 Schritte", "Die folgenden Systeme werden nicht angefasst"])
+    assert(series.includes(part), "The preview of a run shows: " + part);
+  assert(await box() === guideBox && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Nur dieses System,Ja – alle 2 nacheinander"), "One yes for the run, or only this system");
+  await shot("lauf-vorschau");
+  await sheet.getByRole("button", {name: "Ja – alle 2 nacheinander"}).click();
+  await until(() => calls.at(-1).path === "/infrastructure/proposals/" + id("a", 61) + "/approve-series" || calls.at(-1).path === "/infrastructure/proposals/" + id("a", 60) + "/approve-series", "The yes names the run by one of its plans");
+  await sheet.locator(".infra-status.ok").waitFor();
+  await until(() => proposals.filter(row => row.series === "t:lauf").every(row => row.state === "completed"), "Both plans of the run end");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
   await tab("Systeme").click();

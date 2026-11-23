@@ -6580,5 +6580,15 @@
   "Tagen abgelaufen": "days expired",
   "heute": "today",
   "Tagen": "days",
-  "Frist": "Deadline"
+  "Frist": "Deadline",
+  "Patche alle Systeme, nacheinander": "Patch all systems, one after the other",
+  "Teil eines Laufs über": "Part of a run over",
+  "1 Schritt": "1 step",
+  "Mit einem Ja für den Lauf laufen die Pläne in dieser Reihenfolge, einer nach dem anderen. Endet einer nicht gut, hält der Server an: Die folgenden Systeme werden nicht angefasst. Jeden Plan kannst du vorher einzeln ansehen.": "With one yes for the run the plans run in this order, one after the other. If one does not end well, the server stops: the following systems are not touched. You can look at each plan beforehand.",
+  "Wartet, bis die Pläne davor fertig sind": "Waiting until the plans before it are done",
+  "Nur dieses System": "Only this system",
+  "Ja – alle": "Yes – all",
+  "nacheinander": "one after the other",
+  "Lumen prüft bei allen Systemen auf „mit Ja ändern“, was ansteht, und schlägt je System einen Plan vor. Du gibst ein Ja für den ganzen Lauf.": "Lumen checks what is due on every system set to “change with yes” and proposes one plan per system. You give one yes for the whole run.",
+  "Alle Systeme patchen · nacheinander": "Patch all systems · one after the other"
 }

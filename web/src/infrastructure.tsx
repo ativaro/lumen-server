@@ -25,6 +25,8 @@ type System = { id: string; name: string; kind: string; location: string; connec
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
   result: { ended: number | null; output: string; truncated: boolean; logged?: boolean } | null;
+  // Plans of several systems with the same series run one after the other after one yes; `queued` waits for its turn.
+  series: string; queued: boolean;
   // A plan has several steps that run in order after one yes; a single line is a plan of one step.
   steps: { kind: "reads" | "changes"; line: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string }[] };
 const stepMarks = { waiting: "…", running: "●", completed: "✓", failed: "✕", uncertain: "?", skipped: "–" } as const;
@@ -158,6 +160,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     try { await fn(); } catch (e) { if (alive.current) setError((e as Error).message); } finally { if (alive.current) setBusy(false); }
   }
   // `learn` and `draft` are about one SSH system; the server words the request.
+  // `patch` without a system is about every system that may be changed.
   const start = (kind: "check" | "ask" | "learn" | "draft" | "inventory" | "patch", text = "", about?: { id: string; name: string }) => run(async () => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}),
       ...(kind === "draft" ? { prompt: text.trim() } : {}),
@@ -166,7 +169,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     setTask(next); setPrompt(""); setSide(true);
     setAsked(kind === "check" ? tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
       : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
-      : kind === "patch" ? `${tr("Patche das System")}: ${about!.name}`
+      : kind === "patch" ? about ? `${tr("Patche das System")}: ${about.name}` : tr("Patche alle Systeme, nacheinander")
       : kind === "draft" ? `${tr("Entwirf eine Anleitung")}: ${text.trim()}` : text.trim());
     void load();
   });
@@ -329,6 +332,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       <p className="muted infra-note">{tr("Ein Klick auf ein System zeigt Zugang, Doku und Anleitungen. Jedes neue System startet mit „nur lesen“.")}</p></>;
   }
   else if (tab === "plans") content = <>
+    {systems.filter(row => row.level === "confirm").length > 1 && <div className="infra-bar"><p className="muted">{tr("Lumen prüft bei allen Systemen auf „mit Ja ändern“, was ansteht, und schlägt je System einen Plan vor. Du gibst ein Ja für den ganzen Lauf.")}</p>
+      <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch")}>{tr("Alle Systeme patchen · nacheinander")}</button></div>}
     <h2>{tr("Vorgelegte Pläne")}</h2>
     {plans.length ? <ul className="infra-rows">{plans.map(row => <li key={row.id}><button className="infra-row" aria-current={row.id === selected ? "true" : undefined} onClick={() => setSelected(row.id)}>
       <Status kind={risks[row.risk][0]}>{tr(risks[row.risk][1])}</Status>
@@ -449,6 +454,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       adopt={(next, asked) => { setTask(next); setPrompt(""); setAsked(asked); }}
       close={id => { setAdding(false); if (id) { setTab("systems"); setOpened(id); } void load(); }}/>}
     {decided && <ChangeView proposal={decided} system={system(decided.system_id)} stopped={state.stopped} busy={busy} close={() => setDeciding("")}
+      run={decided.series ? state.proposals.filter(row => row.series === decided.series && row.state === "pending").reverse().map(row => ({ id: row.id, name: system(row.system_id)?.name ?? "", line: row.line, steps: row.steps.length })) : []}
       decide={answer => run(async () => { await api(`/infrastructure/proposals/${decided.id}/${answer}`, {}); await load(); }).finally(() => void load())}/>}
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
@@ -535,8 +541,8 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
 }
 
 /** One proposed change: the exact line, where it comes from and Lumen's reason as the statement it is. The owner's yes runs it once. */
-function ChangeView({ proposal, system, stopped, busy, close, decide }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
-  decide: (answer: "approve" | "decline") => void }) {
+function ChangeView({ proposal, system, stopped, busy, close, run, decide }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
+  run: { id: string; name: string; line: string; steps: number }[]; decide: (answer: "approve" | "approve-series" | "decline") => void }) {
   const dialog = useRef<HTMLDialogElement>(null), open = proposal.state === "pending", [kind, text] = proposalStates[proposal.state], plan = proposal.steps.length > 1;
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-change-title" onClose={close}>
@@ -550,6 +556,13 @@ function ChangeView({ proposal, system, stopped, busy, close, decide }: { propos
             {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}</div>
           <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}</ol>
           : <ol className="infra-steps"><li><code className="infra-cmd">{proposal.line}</code><span className="infra-kind changes">{tr("ändert · braucht dein Ja")}</span></li></ol>}
+        {open && run.length > 1 && <>
+          <h3>{tr("Teil eines Laufs über")} {run.length} {tr("Systeme")}</h3>
+          <ol className="infra-steps">{run.map((row, index) => <li key={row.id}><span aria-hidden="true">{index + 1}</span>
+            <div><strong>{row.name}</strong><code className="infra-cmd">{row.line}</code></div>
+            <span className="infra-kind">{row.steps === 1 ? tr("1 Schritt") : `${row.steps} ${tr("Schritte")}`}</span></li>)}</ol>
+          <p className="infra-sources">{tr("Mit einem Ja für den Lauf laufen die Pläne in dieser Reihenfolge, einer nach dem anderen. Endet einer nicht gut, hält der Server an: Die folgenden Systeme werden nicht angefasst. Jeden Plan kannst du vorher einzeln ansehen.")}</p>
+        </>}
         <h3>{tr("Begründung von Lumen")}</h3>
         <p className="infra-text">{proposal.reason}</p>
         <p className="infra-sources">{tr(plan ? "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht."
@@ -557,14 +570,15 @@ function ChangeView({ proposal, system, stopped, busy, close, decide }: { propos
         {open ? <p className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
           : `${tr(plan ? "Dein Ja gilt einmal für genau diesen Plan. Der Vorschlag verfällt um" : "Dein Ja gilt für genau diese eine Ausführung. Der Vorschlag verfällt um")} ${new Date(proposal.expires).toLocaleTimeString(locale(), { timeStyle: "short" })}.`}</p> : <>
           <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
-          {proposal.state === "executing" && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Wird ausgeführt")} …</p>}
+          {proposal.state === "executing" && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr(proposal.queued ? "Wartet, bis die Pläne davor fertig sind" : "Wird ausgeführt")} …</p>}
           {proposal.result && <>{!plan && <><h3>{tr("Ausgabe (Auszug)")}</h3><code className="infra-cmd">{proposal.result.output || tr("Keine Ausgabe.")}</code></>}
             <p className="infra-sources">{tr(proposal.result.logged === false ? "Der Eintrag ins Änderungsprotokoll in Notes ist nicht gelungen." : "Der Eintrag steht im Änderungsprotokoll in Notes.")}</p></>}
         </>}
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
         {open && <button type="button" className="secondary" disabled={busy} onClick={() => decide("decline")}>{tr("Ablehnen")}</button>}
-        {open && !stopped && <button type="button" className="primary" disabled={busy} onClick={() => decide("approve")}>{tr(plan ? "Ja – Plan ausführen" : "Ausführen")}</button>}</footer>
+        {open && !stopped && <button type="button" className={run.length > 1 ? "secondary" : "primary"} disabled={busy} onClick={() => decide("approve")}>{tr(run.length > 1 ? "Nur dieses System" : plan ? "Ja – Plan ausführen" : "Ausführen")}</button>}
+        {open && !stopped && run.length > 1 && <button type="button" className="primary" disabled={busy} onClick={() => decide("approve-series")}>{tr("Ja – alle")} {run.length} {tr("nacheinander")}</button>}</footer>
     </div>
   </dialog>;
 }

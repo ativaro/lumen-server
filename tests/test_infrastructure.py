@@ -1573,6 +1573,61 @@ def test_a_plan_runs_in_order_after_one_yes_and_stops_at_the_first_step_that_fai
     assert "einmal für den ganzen Plan mit 3 Schritten" in body and f"`touch {place}/eins`" in body and "· liest ·" in body and "fehlgeschlagen, Schritt 2 von 3" in body
 
 
+def test_a_run_over_several_systems_goes_one_after_the_other_after_one_yes(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    place = tmp_path / "lauf"
+    place.mkdir()
+    touch, there = f"touch {place}/<name>", f"test -e {place}/<name>"
+    text = f"Zweck: Patchen.\n\n- ändert: `{touch}`\n- ändert: `false`\n- liest: `{there}`\n"
+    for name in ("eins", "zwei"):
+        _, saved = enter_ssh(owner, target, name=name)
+        assert saved.status_code == 200, saved.text
+    systems = {row["name"]: row for row in owner.get("/api/infrastructure").json()["systems"]}
+    for row in systems.values():
+        note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Update einspielen", body=text, collection=row["collection"], ai_allowed=True)).json()
+        shown = next(item for item in owner.get("/api/infrastructure").json()["systems"] if item["id"] == row["id"])
+        current = next(item for item in shown["notes"] if item["id"] == note["id"])
+        owner.post("/api/infrastructure/guides", json=dict(system_id=row["id"], note_id=note["id"], hash=current["hash"])).raise_for_status()
+        owner.post(f"/api/infrastructure/systems/{row['id']}/level", json={"level": "confirm"}).raise_for_status()
+
+    def propose(plans):
+        """One task in which Lumen proposes a plan per system, each with its series."""
+        seen = {}
+
+        def respond(task, context, check, progress):
+            seen["results"] = [call(task["_native"], "lumen_infrastructure_propose", dict(
+                system_id=systems[name]["id"], reason="Synthetic reason.", series=series,
+                steps=[dict(command=command, **({"values": values} if values else {})) for command, values in steps]), 20 + number)
+                for number, (name, series, steps) in enumerate(plans)]
+            check()
+            return "Vorgeschlagen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        step, task = run(start(owner, "ask", prompt="Patche beide.").json()["id"])
+        assert task["state"] == "completed", task["error"]
+        return seen["results"]
+
+    whole = lambda identity: owner.post(f"/api/infrastructure/proposals/{identity}/approve-series", json={})  # noqa: E731
+    good = lambda name: [(touch, {"name": name}), (there, {"name": name})]  # noqa: E731
+    first, second, twice, alone = propose([("eins", "lauf", good("a")), ("zwei", "lauf", good("b")), ("eins", "lauf", good("c")), ("zwei", "", good("d"))])
+    a, b, d = value(first)["id"], value(second)["id"], value(alone)["id"]
+    assert "je System einen Plan" in refusal(twice)                      # one plan per system in a run
+    assert whole(d).status_code == 422                                   # a plan without a series is no run
+    assert {proposal(owner, a)["series"], proposal(owner, b)["series"]} == {proposal(owner, a)["series"]} != {""} and not list(place.iterdir())
+    # One yes for the run: both plans end, in the order they were proposed.
+    assert whole(b).json() == {"plans": 2, "state": "executing"}
+    done = [settled(owner, a), settled(owner, b)]
+    assert [row["state"] for row in done] == ["completed", "completed"] and (place / "a").stat().st_mtime_ns <= (place / "b").stat().st_mtime_ns
+    assert proposal(owner, d)["state"] == "pending" and whole(a).status_code == 409
+    # A plan that does not end well ends the run: the system after it is not touched.
+    bad, after = (value(result)["id"] for result in propose([("eins", "zweiter-lauf", [(touch, {"name": "e"}), ("false", None)]), ("zwei", "zweiter-lauf", good("f"))]))
+    assert whole(bad).status_code == 200
+    failed, skipped = settled(owner, bad), settled(owner, after)
+    assert failed["state"] == "failed" and (skipped["state"], skipped["detail"]) == ("expired", "Nicht ausgeführt: Ein früherer Plan dieses Laufs endete nicht gut.")
+    assert (place / "e").exists() and not (place / "f").exists() and {step["state"] for step in skipped["steps"]} == {"waiting"}
+
+
 def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, device, rust_server):
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     admin, _ = administrator()
