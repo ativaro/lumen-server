@@ -89,6 +89,24 @@ async (page, screenshot) => {
     if (method !== "GET") calls.push({method, path, input});
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") return send(state);
+    // What answers at an address: the fixture plays the server's look.
+    if (path === "/infrastructure/probe" && method === "POST") {
+      assert(Object.keys(input).join() === "address", "The look is asked with the address alone");
+      const text = input.address.replace(/^https:\/\//, ""), host = text.split("@").pop().split(":")[0], named = Number(text.split(":")[1]) || 0, open = !host.startsWith("nicht-");
+      const listed = host !== "neu-05.intern.example", ssh = ["speicher-04", "verworfen"].includes(host.split(".")[0]);
+      const found = (way, port, on, detail) => ({way, port, origin: way === "ssh" ? `ssh://${host}:${port}` : `https://${host}${port === 443 ? "" : ":" + port}`, approved: open && listed,
+        state: !open ? "unapproved" : on ? "open" : "closed", detail: open && on ? detail : ""});
+      return send({host, user: text.includes("@") ? text.split("@")[0] : null, name: host.split(".")[0],
+        ways: [found("ssh", 22, ssh, "OpenSSH_9.6"), ...(named ? [found("api", named, true, "„Neu 05“")] : []), found("api", 443, !ssh || host.startsWith("speicher"), "nginx · „Verwaltung“")]});
+    }
+    if (path === "/services/origins" && method === "POST") return send({ok: true});
+    if (path === "/services" && method === "POST") {
+      assert(Object.keys(input).sort().join() === "always_on,id,operations,origin,title,token_secret" && input.always_on === true && JSON.stringify(input.operations) === '[{"id":"start","title":"Startseite lesen","method":"GET","path":"/"}]',
+        "A token becomes a service access that tasks may use, with the one reading call the dialog showed");
+      state.services.push({id: input.id, title: input.title, origin: input.origin, usable: true,
+        intro: {title: "Anleitung: Kennenlernen", hash: "e".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /"}]}});
+      return send({id: input.id});
+    }
     if (path === "/infrastructure/accesses" && method === "POST") {
       assert(Object.keys(input).sort().join() === "hostname,port,user", "An access is an address, a port and a user: no password, no key");
       if (input.hostname === "nicht-freigegeben.intern.example") return send({detail: "Dieses SSH-Ziel ist nicht freigegeben. Die Serververwaltung gibt es unter Einstellungen → Dienstzugänge → Erlaubte Dienstziele als „ssh://nicht-freigegeben.intern.example:22“ frei."}, 403);
@@ -105,9 +123,10 @@ async (page, screenshot) => {
       assert(free && Object.keys(input).sort().join() === (free.intro ? "intro,kind,location,name,service_id" : "kind,location,name,service_id") && (!free.intro || input.intro === free.intro.hash),
         "A system over a web interface is a service access with name, kind and location, and the first guide if one was shown");
       state.services.splice(state.services.indexOf(free), 1);
-      systems.push({...called(40, input.name, input.kind, input.location, free.intro ? [guide(401, "Kennenlernen", "approved", free.intro.purpose, [["reads", "GET /api/v1/system/status"]])] : [], free.usable),
-        id: id("1", 40), service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
-      return send({id: id("1", 40)});
+      const n = free.id === id("6", 40) ? 40 : 45;
+      systems.push({...called(n, input.name, input.kind, input.location, free.intro ? [guide(n * 10 + 1, "Kennenlernen", "approved", free.intro.purpose, free.intro.commands.map(line => [line.kind, line.command]))] : [], free.usable),
+        id: id("1", n), service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
+      return send({id: id("1", n)});
     }
     if (path === "/infrastructure/systems" && method === "POST") {
       const free = state.connections.find(row => row.id === input.connection_id);
@@ -133,7 +152,8 @@ async (page, screenshot) => {
     if (removed && method === "DELETE") { const rows = removed[1] === "plans" ? plans : removed[1] === "systems" ? systems : []; rows.splice(rows.findIndex(row => row.id === removed[2]), 1); return send({ok: true}); }
     // A task: the fixture plays the engine, the page only shows what the server reports.
     if (path === "/infrastructure/tasks" && method === "POST") {
-      const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.kind === "check"};
+      const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.kind === "check",
+        learns: input.kind === "learn" ? input.system_id : null};
       tasks.set(task.id, task);
       if (task.check) state.last_check = {task_id: task.id, state: "running", started: now, checked: earlier};
       return send(task);
@@ -146,6 +166,9 @@ async (page, screenshot) => {
       if (++row.polls >= 2) {
         Object.assign(row, {state: "completed", revision: 2, result: row.check ? "Fertig. 9 Systeme gelesen, 4 Befunde, davon 1 wichtig. Geändert habe ich nichts." : "Zwei Dinge: „daten-02“ ist zu 86 % voll, und das Zurückspielen wurde seit 47 Tagen nicht getestet."});
         if (row.check) state.last_check = {task_id: row.id, state: "completed", started: now, checked: new Date().toISOString()};
+        // Getting to know a system leaves a drafted guide in its collection.
+        const met = systems.find(item => item.id === row.learns);
+        if (met) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
       }
       return send(row);
     }
@@ -294,79 +317,109 @@ async (page, screenshot) => {
   await view.locator("table").waitFor();
   await still(frame, "Back at the list every frame is where it was");
 
-  // Part 5b: a system over SSH. Lumen makes the key; the owner sees the public key, the host key and the first guide.
+  // Part 5b: one dialog. The address, what answers there, the access, getting to know the system.
+  const step = name => sheet.getByRole("heading", {name}).waitFor();
+  const ready = async name => { for (let n = 0; n < 200 && !(await sheet.getByRole("button", {name}).isEnabled()); n++) await page.waitForTimeout(50); assert(await sheet.getByRole("button", {name}).isEnabled(), name + " becomes possible"); };
   await view.getByRole("button", {name: "System hinzufügen"}).click();
-  assert(await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && (await sheet.innerText()).includes("Ein Passwort gibst du nirgends ein"), "No way for a secret");
-  assert(await sheet.getByLabel("Zugriff").inputValue() === "ssh" && await sheet.getByLabel("Port").inputValue() === "22", "SSH is offered with its usual port");
+  assert(await sheet.locator("input").count() === 1 && (await sheet.innerText()).includes("Es meldet sich nirgends an") && await sheet.getByRole("button", {name: "Nachsehen"}).isDisabled(), "The dialog starts with one field: the address");
   const addBox = await box();
-  await shot("system-hinzufuegen");
-  await sheet.getByLabel("Name").fill("speicher-04");
-  await sheet.getByLabel("Adresse").fill("speicher-04.intern.example");
-  await sheet.getByLabel("Benutzer").fill("lumen-lesen");
+  await shot("hinzufuegen-1-adresse");
+  await sheet.getByLabel("Adresse").fill("lumen-lesen@speicher-04.intern.example");
+  await sheet.getByLabel("Adresse").press("Enter");
+  await step("Lumen hat nachgesehen");
+  assert(JSON.stringify(calls.at(-1)) === JSON.stringify({method: "POST", path: "/infrastructure/probe", input: {address: "lumen-lesen@speicher-04.intern.example"}}), "The server looks at the address as entered");
+  const seen = await sheet.innerText();
+  assert(seen.includes("22 SSH antwortet") && seen.includes("OpenSSH_9.6") && seen.includes("443 Web-Schnittstelle antwortet") && await sheet.getByLabel("Name").inputValue() === "speicher-04"
+    && await sheet.getByRole("radio").count() === 2 && await sheet.getByRole("radio").first().isChecked() && await box() === addBox, "What answers is listed, a name is proposed and the first way is chosen; the frame stays");
   await sheet.getByLabel("Art").selectOption("storage");
   await sheet.getByLabel("Standort").fill("Hauptsitz");
-  await sheet.getByRole("button", {name: "Zugang anlegen"}).click();
-  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).waitFor();
-  assert(JSON.stringify(calls.at(-1).input) === JSON.stringify({hostname: "speicher-04.intern.example", port: 22, user: "lumen-lesen"}), "The access is made for the address as entered");
+  await shot("hinzufuegen-2-nachgesehen");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  assert(await sheet.getByLabel("Benutzer auf dem System").inputValue() === "lumen-lesen" && await sheet.getByRole("checkbox").count() === 0
+    && await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && (await sheet.innerText()).includes("Ein Passwort gibst du nirgends ein"), "Over SSH no secret is entered, and who does not administer approves no target");
+  await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
+  await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).waitFor();
+  assert(JSON.stringify(calls.at(-1).input) === JSON.stringify({hostname: "speicher-04.intern.example", port: 22, user: "lumen-lesen"}), "The access is made for the address the server looked at");
   const made = await sheet.innerText();
   assert(made.includes(key(30)) && made.includes("SHA256:SyntheticFingerprint30") && made.includes("uname -a") && made.includes("cat /etc/os-release") && made.includes("show version")
-    && made.includes("Mit dem Hinzufügen gibst du diese drei Lesebefehle frei") && !made.includes("PRIVATE"), "The dialog shows the public key, the host key and the first guide");
-  assert(await box() === addBox && await sheet.getByLabel("Adresse").isDisabled(), "The second step keeps the dialog's frame and the address");
-  await shot("system-hinzufuegen-kennenlernen");
-  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
-  await view.getByRole("heading", {name: "speicher-04"}).waitFor();
+    && made.includes("gibst du diese drei Lesebefehle frei") && !made.includes("PRIVATE") && await box() === addBox, "The dialog shows the public key, the host key and the first guide in the same frame");
+  await shot("hinzufuegen-3-zugang");
+  await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
+  await step("Lumen lernt das System kennen");
   await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 30) && !("prompt" in call.input)), "Getting to know the system is a task of the app about this system");
-  await side.locator(".answer").waitFor();
+  assert(await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).isDisabled() && await box() === addBox, "Nothing is approved before Lumen is done");
+  await ready("Passt so – hinzufügen");
+  const drafted30 = await sheet.innerText();
+  assert(drafted30.includes("Anleitung: Zustand prüfen") && drafted30.includes("df -h") && drafted30.includes("Steckbrief") && await box() === addBox, "The drafted guide is shown as the server read it");
+  await shot("hinzufuegen-4-kennenlernen");
+  await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).click();
+  await sheet.waitFor({state: "detached"});
+  await view.getByRole("heading", {name: "speicher-04"}).waitFor();
+  assert(calls.at(-1).path === "/infrastructure/guides" && calls.at(-1).input.system_id === id("1", 30) && calls.at(-1).input.hash.length === 64, "„Passt so“ approves the drafted guide for the shown content");
   assert(!calls.some(call => call.method === "DELETE" && call.path.startsWith("/infrastructure/accesses/")), "An entered access is kept");
-  assert((await view.innerText()).includes("Alle Anleitungen sind freigegeben.") && (await view.innerText()).includes("Kennenlernen"), "The first guide is approved with the system");
+  await view.getByText("Alle Anleitungen sind freigegeben.").waitFor();
   await still(frame, "Adding a system keeps every frame");
   await view.getByRole("button", {name: "Alle Systeme"}).click();
 
   // Closing the dialog after the access was made drops the unused access.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
-  await sheet.getByLabel("Name").fill("verworfen");
   await sheet.getByLabel("Adresse").fill("verworfen.intern.example");
-  await sheet.getByLabel("Benutzer").fill("lumen-lesen");
-  await sheet.getByRole("button", {name: "Zugang anlegen"}).click();
-  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).waitFor();
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await sheet.getByLabel("Benutzer auf dem System").fill("lumen-lesen");
+  await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
+  await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).waitFor();
   await sheet.getByRole("button", {name: "Abbrechen"}).click();
   await sheet.waitFor({state: "detached"});
   assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === "/infrastructure/accesses/infra-" + "0".repeat(22) + "30", "An access that was not entered is removed again");
 
-  // An SSH target the administration has not approved: the dialog says what is missing and who approves it.
+  // A target the administration has not approved: the server does not look there, and the dialog names the entries.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
-  assert((await sheet.innerText()).includes("Adresse und Port müssen von der Serververwaltung freigegeben sein"), "Who is no administrator is told who approves a target");
-  await sheet.getByLabel("Name").fill("fremd");
   await sheet.getByLabel("Adresse").fill("nicht-freigegeben.intern.example");
-  await sheet.getByLabel("Benutzer").fill("lumen-lesen");
-  await sheet.getByRole("button", {name: "Zugang anlegen"}).click();
-  await sheet.locator(".error").waitFor();
-  assert((await sheet.locator(".error").innerText()).includes("ssh://nicht-freigegeben.intern.example:22") && await box() === addBox
-    && await sheet.getByRole("button", {name: "Zugang anlegen"}).isEnabled(), "A target that is not approved is named, and the dialog stays as it is");
-  await shot("system-hinzufuegen-nicht-freigegeben");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  const refused = await sheet.innerText();
+  assert(refused.includes("ssh://nicht-freigegeben.intern.example:22") && refused.includes("https://nicht-freigegeben.intern.example") && refused.includes("ist nicht freigegeben") && refused.includes("Serververwaltung")
+    && await sheet.getByRole("button", {name: "Weiter"}).isDisabled() && await sheet.getByRole("button", {name: "Einträge kopieren"}).count() === 1 && await box() === addBox, "Targets that are not approved are named, and there is no next step");
+  await shot("hinzufuegen-nicht-freigegeben");
+  await sheet.getByRole("button", {name: "Zurück"}).click();
 
-  // Part 5c: a system over its web interface uses a stored service access; nothing secret is entered here.
-  await sheet.getByLabel("Zugriff").selectOption("api");
-  assert(await sheet.getByLabel("Zugriff").locator("option").allInnerTexts().then(texts => texts.join("|") === "SSH|Web-Schnittstelle: vorhandener Dienstzugang|MCP: vorhandene Remote-MCP-Verbindung"), "Three ways to reach a system");
-  const offered = await sheet.innerText();
-  assert(await box() === addBox && await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && offered.includes("Zugangsdaten gibst du hier nicht ein")
-    && offered.includes("GET /api/v1/system/status") && offered.includes("Mit dem Hinzufügen gibst du diese lesenden Aufrufe frei") && !(await sheet.locator(".error").count()), "The service access's reading call is shown as the first guide");
-  await shot("system-hinzufuegen-web");
-  await sheet.locator("select").nth(1).selectOption(id("6", 41));
+  // Part 5c: a web interface with a stored service access; nothing secret is entered for it.
+  await sheet.getByLabel("Adresse").fill("wlan.intern.example");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
   const bare = await sheet.innerText();
   assert(bare.includes("Beim Hinzufügen ruft Lumen das System nicht auf") && bare.includes("Auch nach Serverneustart automatisch nutzen dürfen") && !bare.includes("Erste Anleitung") && await box() === addBox,
     "Without a reading call nothing is approved, and a service access that tasks cannot use says so");
-  await sheet.locator("select").nth(1).selectOption(id("6", 40));
-  await sheet.getByLabel("Name").fill("fw-02");
+  await sheet.getByRole("button", {name: "Zurück"}).click();
+  await sheet.getByRole("button", {name: "Zurück"}).click();
+  await sheet.getByLabel("Adresse").fill("https://fw-02.intern.example");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  assert((await sheet.innerText()).includes("22 SSH antwortet nicht") && await sheet.getByRole("radio").count() === 1, "Only what answers can be chosen");
   await sheet.getByLabel("Art").selectOption("firewall");
   await sheet.getByLabel("Standort").fill("Hauptsitz");
-  await sheet.getByRole("button", {name: "Hinzufügen und kennenlernen"}).click();
-  await view.getByRole("heading", {name: "fw-02"}).waitFor();
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  const offered = await sheet.innerText();
+  assert(await box() === addBox && await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && await sheet.getByLabel("Dienstzugang").inputValue() === id("6", 40)
+    && offered.includes("GET /api/v1/system/status") && offered.includes("gibst du diese lesenden Aufrufe frei") && !(await sheet.locator(".error").count()), "The stored service access for this target is offered, with its reading call as the first guide");
+  await shot("hinzufuegen-web");
+  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
+  await step("Lumen lernt das System kennen");
   assert(JSON.stringify(calls.find(call => call.input?.service_id).input) === JSON.stringify({name: "fw-02", kind: "firewall", location: "Hauptsitz", service_id: id("6", 40), intro: "d".repeat(64)}), "The system is entered with the service access and the shown guide");
   await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 40)), "Getting to know it is a task about this system");
+  await ready("Passt so – hinzufügen");
+  await sheet.getByRole("button", {name: "Später ansehen"}).click();
+  await sheet.waitFor({state: "detached"});
+  await view.getByRole("heading", {name: "fw-02"}).waitFor();
   await side.locator(".answer").waitFor();
   const web = await view.innerText();
-  for (const part of ["Web-Schnittstelle", "https://fw-02.intern.example", "Dienstzugang: „Lesekonto Firewall“", "Und nur mit lesenden Aufrufen aus freigegebenen Anleitungen.", "Kennenlernen", "Sperren", "Alle Anleitungen sind freigegeben."])
+  for (const part of ["Web-Schnittstelle", "https://fw-02.intern.example", "Dienstzugang: „Lesekonto Firewall“", "Und nur mit lesenden Aufrufen aus freigegebenen Anleitungen.", "Kennenlernen", "Sperren", "1 Anleitung wartet auf deine Freigabe."])
     assert(web.includes(part), "The view of a system over a web interface shows: " + part);
   assert(!web.includes("Host-Schlüssel") && !web.includes("Schlüssel von Lumen"), "A web interface has no SSH key");
   await still(frame, "A system over a web interface keeps every frame");
@@ -381,11 +434,41 @@ async (page, screenshot) => {
   await sheet.waitFor({state: "detached"});
   await view.getByRole("button", {name: "Alle Systeme"}).click();
 
+  // A web interface entered with a token: the administrator approves the target in the same dialog, and the token becomes a service access.
+  state.admin = true;
+  await page.reload();
+  await tab("Systeme").click();
+  await view.getByRole("button", {name: "System hinzufügen"}).click();
+  await sheet.getByLabel("Adresse").fill("neu-05.intern.example:8443");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  await sheet.getByRole("radio").first().check();
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  const fresh = await sheet.innerText();
+  assert(await sheet.getByRole("checkbox").isChecked() && fresh.includes("Ziel freigeben") && fresh.includes("https://neu-05.intern.example:8443") && fresh.includes("GET /") && fresh.includes("zeigt ihn danach nie wieder an")
+    && await sheet.locator("input[type=password]").count() === 1 && await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).isDisabled() && await box() === addBox, "The administrator approves the target here; the token goes into one password field");
+  await sheet.getByLabel("Zugangstoken einfügen").fill("synthetic-token-123");
+  await shot("hinzufuegen-web-token");
+  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
+  await step("Lumen lernt das System kennen");
+  const sent = calls.slice(calls.findLastIndex(call => call.path === "/services/origins"));
+  assert(JSON.stringify(sent[0].input) === '{"origin":"https://neu-05.intern.example:8443"}' && sent[1].path === "/services" && sent[1].input.token_secret === "synthetic-token-123" && sent[1].input.origin === "https://neu-05.intern.example:8443"
+    && sent[2].path === "/infrastructure/systems" && sent[2].input.service_id === sent[1].input.id && sent[2].input.intro === "e".repeat(64), "Target, service access and system are made in this order, and the system approves the shown call");
+  assert(!(await page.locator("body").innerText()).includes("synthetic-token-123") && await sheet.locator("input").count() === 0, "The token is not shown again");
+  await ready("Passt so – hinzufügen");
+  await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).click();
+  await sheet.waitFor({state: "detached"});
+  await view.getByRole("heading", {name: "neu-05"}).waitFor();
+  state.admin = false;
+  await view.getByRole("button", {name: "Alle Systeme"}).click();
+
   // Part 5d: a system over an existing connection; no credential is entered here.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   const dialog = sheet;
-  await dialog.getByLabel("Zugriff").selectOption("mcp");
+  await dialog.getByRole("button", {name: "Remote-MCP-Verbindung eintragen"}).click();
   assert(await box() === addBox && await dialog.locator("input[type=password], input[type=url]").count() === 0 && (await dialog.innerText()).includes("Zugangsdaten gibst du hier nicht ein"), "No way for credentials");
+  await dialog.getByLabel("Art").selectOption("virtualization");
   await dialog.getByLabel("Name").fill("virt-lager");
   await dialog.getByLabel("Standort").fill("Lager");
   await dialog.getByRole("button", {name: "Eintragen"}).click();
@@ -449,7 +532,7 @@ async (page, screenshot) => {
   await still(frame, "The empty page has the same frames");
   await shot("leer");
   await view.getByRole("button", {name: "System hinzufügen"}).click();
-  assert(await dialog.getByLabel("Zugriff").locator("option").count() === 1 && (await dialog.innerText()).includes("Systeme über SSH oder Web-Schnittstelle trägst du im Browser ein"), "Outside a browser session only MCP is offered");
+  assert(await dialog.getByRole("button", {name: "Nachsehen"}).count() === 0 && await dialog.getByRole("button", {name: "Zurück"}).count() === 0 && (await dialog.innerText()).includes("Systeme über SSH oder Web-Schnittstelle trägst du im Browser ein"), "Outside a browser session only MCP is offered");
   assert(await tab("Systeme").getAttribute("aria-pressed") === "true" && (await dialog.innerText()).includes("Keine freie Verbindung")
     && await dialog.getByRole("link", {name: "Dienstzugänge öffnen"}).getAttribute("href") === "/?app=settings&section=connections"
     && await dialog.getByRole("button", {name: "Eintragen"}).count() === 0, "Without a free connection the dialog leads to the service connections");

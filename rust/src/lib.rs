@@ -95,6 +95,7 @@ pub mod file_write;
 mod inbox_accounts;
 mod infrastructure;
 mod infrastructure_guides;
+mod infrastructure_probe;
 // inbox-calendar
 mod inbox_attachment_upload;
 mod inbox_attachments;

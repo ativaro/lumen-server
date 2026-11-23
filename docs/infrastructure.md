@@ -1,6 +1,7 @@
 # Lumen Infrastruktur
 
-Stand: Bauschritt 3 vom 23.11.2026. Lumen **liest nur**; an den Systemen ändert es nichts.
+Stand: Bauschritt 3 vom 23.11.2026, dazu der Dialog „System hinzufügen“ in einem Zug (23.11.2026).
+Lumen **liest nur**; an den Systemen ändert es nichts.
 Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 Systeme über SSH, je System
 eine Notes-Sammlung und Anleitungen, die der Besitzer freigibt. Schritt 3 öffnet SSH für alle
 Konten zu Zielen, die die Serververwaltung freigegeben hat, und bringt die Web-Schnittstelle
@@ -24,10 +25,13 @@ lange Inhalte rollen in ihrer Spalte.
 - **Systeme:** die Liste mit Name, Art, Standort, Zugriff (SSH, Web-Schnittstelle oder MCP), Zugang (nur der Name
   des Eintrags), „Lumen darf“ und der Zahl freigegebener Anleitungen. Ein Klick öffnet das
   System: Zugang, Doku in Notes, Anleitungen und „Was Lumen hier noch nicht kann“.
-  „System hinzufügen“ trägt ein System über SSH, über die Web-Schnittstelle eines vorhandenen
-  [Dienstzugangs](service-access.md) oder über eine vorhandene persönliche
-  [Remote-MCP-Verbindung](remote-mcp.md) ein, mit Name, Art und Standort. Ein Passwort oder
-  einen Schlüssel gibt man nirgends ein. Höchstens 50 Systeme, jeder Name einmal. Entfernen
+  „System hinzufügen“ ist ein Dialog mit fester Größe: Adresse eingeben, Lumen sieht nach, was
+  dort antwortet (nächster Abschnitt), Zugang, Kennenlernen. Er trägt ein System über SSH oder
+  über seine Web-Schnittstelle ein; eine vorhandene persönliche
+  [Remote-MCP-Verbindung](remote-mcp.md) ist der zweite Eingang. Name (vorgeschlagen aus der
+  Adresse), Art und Standort lassen sich anpassen. Ein Passwort gibt man nirgends ein; für eine
+  Web-Schnittstelle fügt man den Token eines Lesekontos ein oder wählt einen vorhandenen
+  [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
   die Notizen bleiben.
 - **Compute, Storage, Netzwerk:** Befunde und eingelesene Fakten des Bereichs mit System,
@@ -44,6 +48,36 @@ Es gibt keine ändernden Befehle, keinen Probelauf, kein Wartungsfenster, kein N
 höhere Stufe als „nur lesen“, kein Vertrauen je Anleitung, keine Gegenprüfung, kein „Ich mache es
 selbst“, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
 Prognose. Die Oberfläche zeigt dafür nichts an.
+
+## Nachsehen, was an einer Adresse antwortet
+
+`POST /api/infrastructure/probe` mit `{address}` (`rust/src/infrastructure_probe.rs`) ist der erste
+Schritt des Dialogs. Der Server öffnet dabei Verbindungen, deshalb gilt dieselbe Grenze wie für
+jedes Ziel:
+
+- nur eine Person im Browser, höchstens zehn Anfragen je Minute und Konto;
+- die Eingabe ist ein Name oder eine Adresse, wahlweise mit `https://`, `ssh://`, `benutzer@`,
+  Port und Pfad (der Pfad wird verworfen). Daraus entstehen höchstens vier feste Ziele: SSH auf
+  22, HTTPS auf 443 und beide auf einem genannten Port;
+- ein Konto ohne Verwalterrecht erreicht nur Ziele, die in den erlaubten Dienstzielen stehen
+  (`ssh://adresse:port`, `https://adresse[:port]`); ein anderes Ziel wird als „nicht freigegeben“
+  genannt, ohne Namensauflösung und ohne Verbindung. Ein Verwalter erreicht jedes Ziel;
+- für alle gelten die Adressregeln der Dienstziele (kein Loopback, Link-local, Multicast,
+  unbestimmt); verbunden wird mit genau der geprüften Adresse;
+- über SSH wird nur die Begrüßung des Servers gelesen und nichts gesendet; über HTTPS geht ein
+  `GET /` ohne Zugangswert, ohne Weiterleitung und ohne Proxy, TLS gegen den Hostnamen, vier
+  Sekunden, höchstens 64 KiB. Keine Anmeldung.
+
+Die Antwort nennt je Ziel `open`, `closed`, `untrusted` (dort antwortet etwas ohne HTTPS mit
+gültigem Zertifikat) oder `unapproved`, ob das Ziel in der Liste steht, und als kurzen reinen Text
+(80 Zeichen) die Software aus der SSH-Begrüßung beziehungsweise `Server`-Kopfzeile und Seitentitel.
+Dazu einen Namensvorschlag (erster Teil des Hostnamens) und den Benutzer aus der Eingabe. Der Code
+kennt keinen Hersteller: Die Art wählt der Benutzer im Dialog.
+
+Ist ein Ziel für einen Verwalter noch nicht freigegeben, gibt er es im Schritt „Zugang“ mit frei
+(`POST /api/services/origins`, derselbe Weg wie in den Einstellungen). Über SSH ist der Haken
+freiwillig, über die Web-Schnittstelle nötig. Wer nicht verwaltet, sieht die fehlenden Einträge zum
+Kopieren und den Hinweis auf die Serververwaltung.
 
 ## Systeme über SSH
 
@@ -62,7 +96,7 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
 
 **Erfassen** (`rust/src/coderun/access.rs`, `rust/src/infrastructure.rs`):
 
-1. „Zugang anlegen“ (`POST /api/infrastructure/accesses` mit Adresse, Port, Benutzer): Die
+1. „Schlüssel erzeugen“ im Schritt „Zugang“ (`POST /api/infrastructure/accesses` mit Adresse, Port, Benutzer): Die
    Laufzeit liest mit `ssh-keyscan` den Host-Schlüssel, den das System jetzt zeigt (Ed25519 vor
    ECDSA vor RSA ab 3072 Bit), erzeugt das Schlüsselpaar und antwortet mit öffentlichem Schlüssel
    und Fingerabdruck. Das kann jedes Konto in seiner Browser-Sitzung, aber nur zu einem
@@ -71,10 +105,15 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
 2. Der Dialog zeigt den öffentlichen Schlüssel (beim SSH-Benutzer des Systems in
    `authorized_keys` einzutragen; ein Konto, das nur lesen darf, genügt), den Fingerabdruck zum
    Vergleichen und die erste Anleitung „Kennenlernen“ mit ihren drei Lesebefehlen.
-3. „Verbinden und kennenlernen“ (`POST /api/infrastructure/systems` mit `ssh.access`,
+3. „Eingetragen – verbinden“ (`POST /api/infrastructure/systems` mit `ssh.access`,
    `ssh.fingerprint`, `intro`): Der Server trägt das System nur ein, wenn der bestätigte
    Fingerabdruck der festgehaltene ist und der Hash der gezeigten Anleitung dem festen Text
-   entspricht. Danach startet die App den Auftrag „Kennenlernen“.
+   entspricht. Danach startet der Dialog den Auftrag „Kennenlernen“ und zeigt dessen
+   Arbeitsschritte.
+4. Ist der Auftrag fertig, zeigt der Dialog die entworfenen Anleitungen, wie der Server sie aus
+   den Notizen liest. „Passt so – hinzufügen“ gibt sie für genau diesen Inhalt frei
+   (`POST /api/infrastructure/guides`); „Später ansehen“ schließt ohne Freigabe. Das System ist
+   seit Schritt 3 eingetragen; der Steckbrief bleibt ein Vorschlag in Notes.
 
 Der festgehaltene Host-Schlüssel ist der einzige, den spätere Verbindungen annehmen
 (`StrictHostKeyChecking=yes`, eigene `known_hosts`-Zeile je Zugang). Zeigt das System einen
@@ -107,6 +146,14 @@ Ein System kann über seine HTTP-Schnittstelle erfasst werden. Es benutzt dafür
 der Serververwaltung freigegeben, Zugangswert verschlüsselt beim Dienstzugang. Die App speichert
 nur den Verweis (`infrastructure_systems.service_id`); es gibt keinen neuen Geheimnisspeicher.
 Jeder Dienstzugang kann einmal eingetragen sein.
+
+Im Dialog wählt man einen vorhandenen Dienstzugang zu genau dem gefundenen Ziel oder fügt einen
+Token ein. Aus dem Token legt der Browser über die vorhandene Route `POST /api/services` einen
+Dienstzugang an: Titel ist der Name des Systems, Bearer-Token, „Auch nach Serverneustart
+automatisch nutzen dürfen“ gesetzt, ein lesender Vorgang `GET /` (die Seite, die das Nachsehen
+schon gelesen hat). Dieser Vorgang ist die erste Anleitung des Systems. Andere Anmeldearten
+(API-Schlüssel in eigener Kopfzeile, Token-Paar) richtet man weiter unter Einstellungen →
+Dienstzugänge ein.
 
 Aufrufe gehen über den vorhandenen Sender des Dienst-Brokers (`service_decision::send`), es gibt
 keinen zweiten HTTP-Weg: Ursprung und Zugangswert aus dem Dienstzugang, Adresse je Verbindung
@@ -341,6 +388,7 @@ bleiben unberührt.
 | Route | Zweck |
 | --- | --- |
 | `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) und ob das Konto verwaltet (`admin`) |
+| `POST /api/infrastructure/probe` | `{address}`: nachsehen, was dort über SSH und HTTPS antwortet (Browser; freigegebene Ziele oder Verwalter); 400 für keine oder eine nicht erlaubte Adresse, 429 über zehn Anfragen je Minute |
 | `POST /api/infrastructure/accesses` | `{hostname, port, user}`: SSH-Zugang anlegen (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
 | `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint}, intro, name, kind, location}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
@@ -381,13 +429,21 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Ziel, nicht für Aufträge freigegebener und widerrufener Dienstzugang und fremdes Konto abgelehnt;
   am Dienst kommen nur die erlaubten Lesezugriffe an; kein Zugangswert in Antwort, Seite, Protokoll,
   Arbeitsschritten oder Werkzeug-Buchführung.
-- Cargo: `infrastructure_guides::tests` (Format, Aufrufe, Platzhalter, Hash), `infrastructure::tests`,
+  Nachsehen: ohne Freigabe keine Verbindung (am nachgestellten Dienst kommt nichts an); der
+  Verwalter sieht SSH-Begrüßung und Web-Antwort, gesendet wird ein `GET /` ohne Zugangswert;
+  ein Dienst ohne gültiges HTTPS gilt nicht als Web-Schnittstelle; freigegebenes Ziel für jedes
+  Konto; Loopback, Link-local und unbestimmte Adressen sowie Eingaben, die keine Adresse sind,
+  abgelehnt; Drossel; ein Dienstzugang mit dem einen Vorgang `GET /` ergibt die erste Anleitung.
+- Cargo: `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
+  `infrastructure_guides::tests` (Format, Aufrufe, Platzhalter, Hash), `infrastructure::tests`,
   `service_config::tests` (Schreibweise der SSH-Ziele).
 - `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
-  eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, System über
-  SSH, Web-Schnittstelle und MCP eintragen, nicht freigegebenes SSH-Ziel, Anleitung ansehen,
+  eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
+  „System hinzufügen“ in seinen Schritten (SSH, Web-Schnittstelle mit vorhandenem Dienstzugang
+  und mit Token samt Zielfreigabe durch den Verwalter, MCP, nicht freigegebenes Ziel, verworfener
+  Zugang, „Passt so“ und „Später ansehen“), Anleitung ansehen,
   freigeben und zurücknehmen, Sperre, Entwerfen lassen,
   Prüfung, Frage, Themes, schmale Ansicht.
-- Nicht geprüft: ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
+- Nicht geprüft: das Nachsehen gegen ein echtes Gerät und aus dem Cluster heraus, ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
   Anleitungen im verlangten Format entwirft), ein Netzgerät ohne POSIX-Shell, die Code-Laufzeit
   im Container. Wie die Engine eine Ablehnung dem Modell zeigt, ist nur am Protokoll belegt.

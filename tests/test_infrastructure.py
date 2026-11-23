@@ -833,6 +833,50 @@ def enter_api(client, service, name="speicher-04"):
         service_id=service["id"], name=name, kind="storage", location="Hauptsitz", **({"intro": free["intro"]["hash"]} if free["intro"] else {})))
 
 
+PROBE = "/api/infrastructure/probe"
+
+
+def test_the_look_at_an_address_reaches_only_approved_targets_and_logs_in_nowhere(target, device):
+    admin, _ = administrator()
+    owner, _ = account()
+    ssh, web = f"{target.host}:{target.port}", device.origin
+    look = lambda client, address: client.post(PROBE, json=dict(address=address))  # noqa: E731
+    # Who does not administer gets no connection to a target the administration has not approved.
+    seen = look(owner, ssh).json()
+    assert {row["state"] for row in seen["ways"]} == {"unapproved"} and not any(row["detail"] or row["approved"] for row in seen["ways"])
+    assert look(owner, web).json()["ways"][0] == dict(way="api", port=int(web.rsplit(":", 1)[1]), origin=web, approved=False, state="unapproved", detail="")
+    assert device.requests == []
+    # The administrator sees what answers: the SSH greeting, read without sending anything, and one GET / without a credential.
+    seen = look(admin, "lumen-lesen@" + ssh).json()
+    first = seen["ways"][0]
+    assert (seen["host"], seen["user"], seen["name"]) == (target.host, "lumen-lesen", target.host)
+    assert (first["way"], first["port"], first["origin"], first["approved"], first["state"]) == ("ssh", target.port, target.origin, False, "open")
+    assert first["detail"].startswith("OpenSSH"), first
+    first = look(admin, web + "/some/path?x=1").json()["ways"][0]
+    assert (first["way"], first["origin"], first["state"]) == ("api", web, "open") and "BaseHTTP" in first["detail"], first
+    assert device.requests == [("GET", "/", None)]
+    # Something that listens without HTTPS and a valid certificate is no web interface Lumen can use.
+    assert look(admin, f"https://{ssh}").json()["ways"][0]["state"] == "untrusted"
+    # A target the administration approved is open to every account.
+    assert admin.post(ORIGINS, json={"origin": target.origin}).status_code == 200
+    first = look(owner, ssh).json()["ways"][0]
+    assert (first["state"], first["approved"]) == ("open", True)
+    # Never the server itself, a link-local or an unspecified address, for nobody; and only an address.
+    for unsafe in ("127.0.0.1", "localhost", "169.254.169.254", "0.0.0.0", "[::1]:22"):
+        assert look(admin, unsafe).status_code == 400, unsafe
+    for wrong in ("", "a b", "ftp://host.example", "host.example:0", "user name@host.example"):
+        assert look(admin, wrong).status_code == 400, wrong
+    assert admin.post(PROBE, json=dict(address=ssh, port=22)).status_code == 422
+    # At most ten looks a minute per account.
+    other, _ = account()
+    assert [look(other, "host.example").status_code for _ in range(11)] == [200] * 10 + [429]
+    # A token entered in the dialog becomes a service access with the one reading call the look already made.
+    assert admin.post(ORIGINS, json={"origin": web}).status_code == 200
+    service = service_access(admin, device, operations=[dict(id="start", title="Startseite lesen", method="GET", path="/")])
+    free, saved = enter_api(admin, service)
+    assert saved.status_code == 200 and [row["command"] for row in free["intro"]["commands"]] == ["GET /"], saved.text
+
+
 def test_a_system_over_a_web_interface_is_called_only_as_an_approved_guide_reads(monkeypatch, device, rust_server):
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     admin, _ = administrator()
