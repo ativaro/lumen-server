@@ -125,6 +125,21 @@ und als „nicht gesendet“ gezeigt. Jeder Schritt zeigt seinen Ausgang, sobald
 Nachprüfung bestanden ist, entscheidet allein ihr Exit-Code beziehungsweise HTTP-Status; der Server
 deutet keine Ausgabe. Das Änderungsprotokoll nennt das eine Ja und jeden Schritt.
 
+**Lauf über mehrere Systeme.** Pläne für mehrere Systeme, die nacheinander laufen sollen, tragen
+dieselbe `series` (ein kurzer Schlüssel des Auftrags, der sie vorschlägt; je Lauf ein Plan je
+System). Die Vorschau eines solchen Plans zeigt die Systeme des Laufs in ihrer Reihenfolge;
+„Ja – alle n nacheinander“ (`POST /api/infrastructure/proposals/{id}/approve-series`, nur im
+Browser) gilt einmal für alle offenen Pläne des Laufs, „Nur dieses System“ wie bisher für einen.
+Beim Ja wird jeder Plan wie ein einzelner geprüft; lehnt die Schranke einen ab, läuft keiner.
+Dann laufen die Pläne in der Reihenfolge ihres Vorschlags, immer nur einer; vor dem ersten Schritt
+jedes späteren fragt der Server die Schranke erneut. Endet ein Plan nicht mit Erfolg, endet der
+Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein früherer Plan dieses Laufs
+endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Pläne davor fertig sind“;
+bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
+„Alle Systeme patchen · nacheinander“ (Reiter „Patches & Upgrades“, ab zwei Systemen auf „mit Ja
+ändern“) startet den Auftrag `patch` ohne System: Lumen schlägt je System einen Plan mit derselben
+`series` vor.
+
 **Patchen auf Kommando.** „Patchen“ in der Ansicht eines Systems auf Stufe „mit Ja ändern“ (oder
 die Bitte an Lumen) startet den Auftrag `patch` zu diesem System (fester Wortlaut): Stand lesen,
 Doku des Herstellers prüfen, dann einen Plan vorschlagen (Vorprüfung, Rückweg, Änderung,
@@ -599,7 +614,7 @@ brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
 Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
-`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `212_infrastructure_deadlines.sql`, additiv: `due` an Teilen und Befunden. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
+`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `213_infrastructure_series.sql`, additiv: `series` je Vorschlag. Migration `212_infrastructure_deadlines.sql`, additiv: `due` an Teilen und Befunden. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
 neun Bereiche für Befunde und Pläne; was als `member` festgehalten war, wird in die neue Tabelle
 übernommen, danach entfallen die Art `member` und die Spalte `member_group`. Migration `210_infrastructure_plan_runs.sql`, additiv: `steps` je Vorschlag; vorhandene Vorschläge
 werden zu Plänen mit einem Schritt. Migration
@@ -623,6 +638,7 @@ bleiben unberührt.
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
 | `POST /api/infrastructure/proposals/{id}/approve` | das Ja des Besitzers für genau diesen Vorschlag (Browser); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
+| `POST /api/infrastructure/proposals/{id}/approve-series` | ein Ja für alle offenen Pläne desselben Laufs (Browser); sie laufen nacheinander |
 | `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |
 | `POST /api/infrastructure/stop` | `{stopped}`: Not-Aus des Kontos (Browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
@@ -688,7 +704,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Plan: Schritte in Reihenfolge nach einem Ja; Plan ohne ändernde Zeile und mit mehr als zwölf
   Schritten abgelehnt; erster fehlgeschlagener Schritt beendet den Lauf, der folgende wird nicht
   gesendet; während des Laufs geänderte Anleitung hält ihn an; Änderungsprotokoll nennt das eine
-  Ja und jeden Schritt.
+  Ja und jeden Schritt. Lauf über zwei Systeme: Reihenfolge nach einem Ja, zweiter Plan je System
+  im selben Lauf und Plan ohne Lauf abgelehnt, ein fehlgeschlagener Plan lässt das nächste System
+  unberührt.
   Bestand: Teile in Stapeln festgehalten und aktualisiert, fremdes System und unbekannter Bereich
   abgelehnt, das Lese-Werkzeug bekommt Zahlen statt Teile, eine vollständige Liste entfernt, was
   nicht mehr genannt wird, Entfernen des Systems entfernt seine Teile; Tag an Teil und Faktum,
@@ -709,7 +727,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Teil mit seinem System, alles als reiner Text), Fristen nach Datum mit Abgelaufenem und Nahem,
   Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
-  Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Stufe,
+  Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
+  Systeme mit einem Ja für alle, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
