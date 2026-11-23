@@ -241,6 +241,32 @@ pub(crate) fn ssh_origin(host: &str, port: u16) -> String {
     }
 }
 
+/// A network the administration lets the Infrastructure app search, `scan://a.b.c.d/length`: an
+/// IPv4 network of at most 256 addresses, written with its network address, in which every
+/// address is one a service target may have. It stands in the same list as the service targets.
+pub(crate) fn scan_range(origin: &str) -> Option<Vec<std::net::Ipv4Addr>> {
+    let (network, length) = origin.strip_prefix("scan://")?.split_once('/')?;
+    let length = length
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (24..=32).contains(n))?;
+    let first = u32::from(network.parse::<std::net::Ipv4Addr>().ok()?);
+    let size = 1u32 << (32 - length);
+    if first % size != 0 || origin != format!("scan://{network}/{length}") {
+        return None;
+    }
+    let all: Vec<_> = (first..=first + (size - 1))
+        .map(std::net::Ipv4Addr::from)
+        .collect();
+    all.iter()
+        .all(|address| permitted_ip((*address).into()))
+        // A network's own address and its broadcast address are no devices.
+        .then(|| match all.len() {
+            1 | 2 => all,
+            n => all[1..n - 1].to_vec(),
+        })
+}
+
 pub(crate) async fn allowed(
     tx: &mut crate::access::RequestTransaction,
 ) -> Result<std::collections::HashSet<String>, ApiError> {
@@ -428,6 +454,38 @@ mod tests {
             "fd00::1",
         ] {
             assert!(permitted_ip(value.parse().unwrap()), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_scan_range_is_a_small_network_of_permitted_addresses() {
+        let devices = |origin| scan_range(origin).map(|all| all.len());
+        assert_eq!(devices("scan://192.168.110.0/24"), Some(254));
+        assert_eq!(devices("scan://10.1.2.64/26"), Some(62));
+        assert_eq!(devices("scan://192.168.110.20/32"), Some(1));
+        assert_eq!(devices("scan://192.168.110.20/31"), Some(2));
+        assert_eq!(
+            scan_range("scan://192.168.110.8/30"),
+            Some(vec![
+                "192.168.110.9".parse().unwrap(),
+                "192.168.110.10".parse().unwrap()
+            ])
+        );
+        for wrong in [
+            "scan://192.168.0.0/16",
+            "scan://192.168.110.1/24",
+            "scan://127.0.0.0/24",
+            "scan://169.254.1.0/24",
+            "scan://0.0.0.0/24",
+            "scan://224.0.0.0/24",
+            "scan://192.168.010.0/24",
+            "scan://192.168.110.0/024",
+            "scan://192.168.110.0/33",
+            "scan://192.168.110.0",
+            "scan://fd00::/120",
+            "192.168.110.0/24",
+        ] {
+            assert_eq!(scan_range(wrong), None, "{wrong}");
         }
     }
 

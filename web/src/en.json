@@ -6516,5 +6516,20 @@
   "Das steht jetzt unter der Quelle in der Liste. Bei jeder Zustandsprüfung liest Lumen es neu ein.": "This now stands beneath the source in the list. Lumen reads it in again at every check.",
   "Zum Einlesen braucht Lumen eine Anleitung, die auflistet, was darunter liegt. Mit „Freigeben und einlesen“ gibst du sie für genau diesen Inhalt frei.": "To read in, Lumen needs a guide that lists what lies beneath. With “Approve and read in” you approve it for exactly this content.",
   "Lumen hat darunter nichts festgehalten. Im System kannst du es später neu einlesen lassen.": "Lumen recorded nothing beneath it. In the system you can have it read in again later.",
-  "Freigeben und einlesen": "Approve and read in"
+  "Freigeben und einlesen": "Approve and read in",
+  "noch": "left",
+  "ohne gültiges Zertifikat": "without a valid certificate",
+  "Netz durchsuchen": "Search a network",
+  "Anderen Bereich erlauben …": "Allow another range …",
+  "Neuer Bereich": "New range",
+  "Damit erlaubst du als Verwalter, dass Lumen in diesem Netz sucht (höchstens 256 Adressen). Der Bereich steht danach bei den erlaubten Dienstzielen und lässt sich dort wieder entfernen.": "As an administrator you thereby allow Lumen to search this network (at most 256 addresses). The range then stands with the approved service targets and can be removed there again.",
+  "Lumen fragt nur, welche Adressen antworten und auf welchem Weg: SSH auf 22, Web-Schnittstelle auf 443. Es meldet sich nirgends an.": "Lumen only asks which addresses answer and how: SSH on 22, web interface on 443. It logs in nowhere.",
+  "Adressen antworten": "addresses answer",
+  "Jedes ausgewählte Gerät braucht danach noch einen Zugang; Lumen fragt je Gerät einmal danach.": "Each selected device then still needs an access; Lumen asks for it once per device.",
+  "In diesem Bereich hat nichts geantwortet.": "Nothing answered in this range.",
+  "Sucht …": "Searching …",
+  "Ausgewählte hinzufügen": "Add selected",
+  "Erlauben und suchen": "Allow and search",
+  "Lumen sucht in einem Bereich, den du erlaubst, und zeigt eine Liste zum Ankreuzen.": "Lumen searches a range you allow and shows a list to tick.",
+  "Nur für Verwalter: Die Serververwaltung legt fest, wo Lumen suchen darf.": "Administrators only: the server administration decides where Lumen may search."
 }

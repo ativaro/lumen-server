@@ -85,7 +85,7 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, stopped: false, intro, can_add_ssh: true, admin: false, connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
+  const state = {access: "read_only", systems, findings, plans, log, proposals, stopped: false, intro, can_add_ssh: true, admin: false, ranges: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
     services: [{id: id("6", 40), title: "Lesekonto Firewall", origin: "https://fw-02.intern.example", usable: true,
       intro: {title: "Anleitung: Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
       {id: id("6", 41), title: "Konto WLAN", origin: "https://wlan.intern.example", usable: false, intro: null}],
@@ -108,13 +108,21 @@ async (page, screenshot) => {
     if (path === "/infrastructure/probe" && method === "POST") {
       assert(Object.keys(input).join() === "address", "The look is asked with the address alone");
       const text = input.address.replace(/^https:\/\//, ""), host = text.split("@").pop().split(":")[0], named = Number(text.split(":")[1]) || 0, open = !host.startsWith("nicht-");
-      const listed = host !== "neu-05.intern.example", ssh = ["speicher-04", "verworfen"].includes(host.split(".")[0]);
+      const listed = host !== "neu-05.intern.example", device = host.startsWith("192.168.110."), ssh = device || ["speicher-04", "verworfen"].includes(host.split(".")[0]);
       const found = (way, port, on, detail) => ({way, port, origin: way === "ssh" ? `ssh://${host}:${port}` : `https://${host}${port === 443 ? "" : ":" + port}`, approved: open && listed,
         state: !open ? "unapproved" : on ? "open" : "closed", detail: open && on ? detail : ""});
-      return send({host, user: text.includes("@") ? text.split("@")[0] : null, name: host.split(".")[0],
+      return send({host, user: text.includes("@") ? text.split("@")[0] : null, name: device ? host : host.split(".")[0],
         ways: [found("ssh", 22, ssh, "OpenSSH_9.6"), ...(named ? [found("api", named, true, "„Neu 05“")] : []), found("api", 443, !ssh || host.startsWith("speicher"), "nginx · „Verwaltung“")]});
     }
-    if (path === "/services/origins" && method === "POST") return send({ok: true});
+    if (path === "/services/origins" && method === "POST") { if (input.origin.startsWith("scan://")) state.ranges.push(input.origin.slice(7)); return send({ok: true}); }
+    // A search of an allowed network: which addresses answer, and how.
+    if (path === "/infrastructure/scan" && method === "POST") {
+      assert(Object.keys(input).join() === "range" && state.ranges.includes(input.range), "A search names an allowed range and nothing else");
+      return send({range: input.range, asked: 254, found: input.range !== "192.168.110.0/24" ? [] : [
+        {address: "192.168.110.1", ways: [{way: "api", port: 443, state: "untrusted", detail: ""}]},
+        {address: "192.168.110.20", ways: [{way: "ssh", port: 22, state: "open", detail: "OpenSSH_9.6"}]},
+        {address: "192.168.110.31", ways: [{way: "ssh", port: 22, state: "open", detail: "<b>dropbear</b>"}, {way: "api", port: 443, state: "untrusted", detail: ""}]}]});
+    }
     if (path === "/services" && method === "POST") {
       assert(Object.keys(input).sort().join() === "always_on,id,operations,origin,title,token_secret" && input.always_on === true && JSON.stringify(input.operations) === '[{"id":"start","title":"Startseite lesen","method":"GET","path":"/"}]',
         "A token becomes a service access that tasks may use, with the one reading call the dialog showed");
@@ -144,8 +152,9 @@ async (page, screenshot) => {
     if (path === "/infrastructure/systems" && method === "POST" && input.ssh) {
       assert(Object.keys(input).sort().join() === "intro,kind,location,name,ssh" && input.intro === intro.hash && input.ssh.fingerprint === "SHA256:SyntheticFingerprint30",
         "An SSH system is entered with the access, the fingerprint and the first guide that were shown");
-      systems.push({...reached(30, input.name, input.kind, input.location, "lumen-lesen", [learned(301)]), id: id("1", 30)});
-      return send({id: id("1", 30)});
+      const n = systems.some(row => row.id === id("1", 30)) ? 60 + entered++ : 30;
+      systems.push({...reached(n, input.name, input.kind, input.location, "lumen-lesen", [learned(n * 10 + 1)]), id: id("1", n)});
+      return send({id: id("1", n)});
     }
     if (path === "/infrastructure/systems" && method === "POST" && input.service_id) {
       const free = state.services.find(row => row.id === input.service_id);
@@ -419,6 +428,7 @@ async (page, screenshot) => {
   const ready = async name => { for (let n = 0; n < 200 && !(await sheet.getByRole("button", {name}).isEnabled()); n++) await page.waitForTimeout(50); assert(await sheet.getByRole("button", {name}).isEnabled(), name + " becomes possible"); };
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   assert(await sheet.locator("input").count() === 1 && (await sheet.innerText()).includes("Es meldet sich nirgends an") && await sheet.getByRole("button", {name: "Nachsehen"}).isDisabled(), "The dialog starts with one field: the address");
+  assert(await sheet.getByRole("button", {name: /^Netz durchsuchen/}).isDisabled() && (await sheet.innerText()).includes("Nur für Verwalter"), "Searching a network is for the administration only");
   const addBox = await box();
   await shot("hinzufuegen-1-adresse");
   await sheet.getByLabel("Adresse").fill("lumen-lesen@speicher-04.intern.example");
@@ -604,6 +614,44 @@ async (page, screenshot) => {
   const child = await view.locator("tr.infra-child").allInnerTexts();
   assert(child.length === 2 && child[0].includes("4 Knoten") && child[0].includes("über die Quelle") && (await view.locator("table").innerText()).includes("Virtualisierung · Quelle"), "The list shows the source and, beneath it, what was read in");
   await shot("quelle-liste");
+
+  // Searching a network: only the administration, only in a range it allowed; what answers is a list to tick,
+  // and each ticked device goes through the same steps as a single address.
+  state.admin = true; state.ranges.push("192.168.110.0/24");
+  await page.reload();
+  await tab("Systeme").click();
+  await view.getByRole("button", {name: "System hinzufügen"}).click();
+  await sheet.getByRole("button", {name: /^Netz durchsuchen/}).click();
+  await step("Netz durchsuchen");
+  assert(await sheet.locator("select").inputValue() === "192.168.110.0/24" && (await sheet.innerText()).includes("Es meldet sich nirgends an") && await box() === addBox, "The allowed range is offered, in the same frame");
+  await sheet.locator("select").selectOption("");
+  await sheet.getByLabel("Neuer Bereich").fill("10.20.30.0/24");
+  await sheet.getByRole("button", {name: "Erlauben und suchen"}).click();
+  await sheet.getByText("In diesem Bereich hat nichts geantwortet.").waitFor();
+  assert(JSON.stringify(calls.slice(-2).map(call => [call.path, call.input])) === '[["/services/origins",{"origin":"scan://10.20.30.0/24"}],["/infrastructure/scan",{"range":"10.20.30.0/24"}]]', "An administrator allows a new range by name, then it is searched");
+  await sheet.locator("select").selectOption("192.168.110.0/24");
+  await sheet.getByRole("button", {name: "Suchen", exact: true}).click();
+  await sheet.getByText("3 von 254 Adressen antworten").waitFor();
+  const ticks = sheet.getByRole("checkbox");
+  assert(await ticks.count() === 3 && !(await ticks.nth(0).isChecked()) && await ticks.nth(1).isChecked() && await ticks.nth(2).isChecked() && (await sheet.innerText()).includes("<b>dropbear</b>")
+    && (await sheet.innerText()).includes("ohne gültiges Zertifikat") && await page.evaluate(() => !window.__infraInjected) && await box() === addBox, "What answers is a list to tick, as plain text; a device Lumen cannot use yet is not ticked");
+  await shot("netz-durchsuchen");
+  await sheet.getByRole("button", {name: "Ausgewählte hinzufügen"}).click();
+  await step("Lumen hat nachgesehen");
+  assert(await sheet.getByLabel("Name").inputValue() === "192.168.110.20" && await sheet.getByRole("button", {name: "Überspringen · noch 1"}).count() === 1, "The first ticked device is looked at; the other waits");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await sheet.getByLabel("Benutzer auf dem System").fill("lumen-lesen");
+  await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
+  await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
+  await step("Lumen lernt das System kennen");
+  await ready("Passt so – hinzufügen");
+  await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).click();
+  await step("Lumen hat nachgesehen");
+  assert(await sheet.getByLabel("Name").inputValue() === "192.168.110.31" && await sheet.getByRole("button", {name: /^Überspringen/}).count() === 0 && calls.at(-1).input.address === "192.168.110.31", "After the first device the dialog goes on with the next one");
+  await sheet.getByRole("button", {name: "Abbrechen"}).click();
+  await sheet.waitFor({state: "detached"});
+  state.admin = false; state.ranges.length = 0;
+  await view.getByRole("button", {name: "Alle Systeme"}).click();
 
   // Part 5d: a system over an existing connection; no credential is entered here.
   await view.getByRole("button", {name: "System hinzufügen"}).click();

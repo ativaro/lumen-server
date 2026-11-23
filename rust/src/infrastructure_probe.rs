@@ -6,17 +6,22 @@
 //! request (SSH and HTTPS on their usual ports and on a port the address names), no login, no
 //! credential, nothing sent over SSH, one `GET /` without redirect over HTTPS. What comes back is
 //! a few short facts as plain text. Nothing here knows a vendor.
+//!
+//! `POST /api/infrastructure/scan` asks the same two questions of every address of a network:
+//! only for an administrator, only in a network the administration allowed by name
+//! (`scan://network/length`, at most 256 addresses), twice a minute.
 use crate::{
     access::{Database, Scope},
     api::{ApiError, invalid},
     infrastructure_guides as guides,
-    service_config::{addresses, allowed, ssh_origin, ssh_target},
+    service_config::{addresses, allowed, scan_range, ssh_origin, ssh_target},
 };
 use axum::{
     Json,
     extract::{Request, State},
     http::{Method, StatusCode},
 };
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -213,11 +218,12 @@ async fn https(host: &str, port: u16, address: SocketAddr) -> Option<Result<Stri
     Some(timeout(WAIT, work).await.unwrap_or(Err(())))
 }
 
-/// At most ten requests a minute per account.
-fn throttled(account: Uuid) -> bool {
+type Seen = Mutex<Option<HashMap<Uuid, (Instant, u32)>>>;
+
+/// At most `limit` requests a minute per account.
+fn throttled(seen: &Seen, account: Uuid, limit: u32) -> bool {
     // counted in this process; a shared counter if the API ever runs as several pods.
-    static SEEN: Mutex<Option<HashMap<Uuid, (Instant, u32)>>> = Mutex::new(None);
-    let Ok(mut seen) = SEEN.lock() else {
+    let Ok(mut seen) = seen.lock() else {
         return true;
     };
     let seen = seen.get_or_insert_with(HashMap::new);
@@ -225,8 +231,13 @@ fn throttled(account: Uuid) -> bool {
     seen.retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(60));
     let entry = seen.entry(account).or_insert((now, 0));
     entry.1 += 1;
-    entry.1 > 10
+    entry.1 > limit
 }
+
+const BUSY: ApiError = ApiError(
+    StatusCode::TOO_MANY_REQUESTS,
+    "Zu viele Anfragen. Bitte warte eine Minute.",
+);
 
 pub(crate) async fn probe(
     State(db): State<Database>,
@@ -252,11 +263,9 @@ pub(crate) async fn probe(
     let (admin, account) = (tx.session.admin, tx.session.id);
     let listed = allowed(&mut tx).await?;
     tx.commit().await?;
-    if throttled(account) {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Zu viele Anfragen. Bitte warte eine Minute.",
-        ));
+    static LOOKS: Seen = Mutex::new(None);
+    if throttled(&LOOKS, account, 10) {
+        return Err(BUSY);
     }
     let mut ways = Vec::new();
     for (way, port) in target.ways {
@@ -296,6 +305,94 @@ pub(crate) async fn probe(
     };
     Ok(Json(
         json!({"host":target.host,"user":target.user,"name":name,"ways":ways}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Range {
+    range: String,
+}
+
+/// What answers at one address of a searched network: the SSH greeting on 22 and one `GET /` on
+/// 443, as in a look. `None` when nothing answers within a moment.
+async fn device(address: std::net::Ipv4Addr) -> Option<Value> {
+    const MOMENT: Duration = Duration::from_millis(1500);
+    let at = |port| SocketAddr::from((address, port));
+    let name = address.to_string();
+    let mut ways = Vec::new();
+    if let Some(software) = timeout(MOMENT, ssh(at(22))).await.ok().flatten() {
+        ways.push(json!({"way":"ssh","port":22,"state":"open","detail":software}));
+    }
+    if timeout(MOMENT, TcpStream::connect(at(443)))
+        .await
+        .is_ok_and(|open| open.is_ok())
+    {
+        let (state, detail) = match timeout(WAIT, https(&name, 443, at(443))).await {
+            Ok(Some(Ok(facts))) => ("open", facts),
+            _ => ("untrusted", String::new()),
+        };
+        ways.push(json!({"way":"api","port":443,"state":state,"detail":detail}));
+    }
+    (!ways.is_empty()).then(|| json!({"address":name,"ways":ways}))
+}
+
+/// `POST /api/infrastructure/scan`: which addresses of a network answer over SSH or HTTPS.
+pub(crate) async fn scan(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        4096,
+        Some(Scope::Area("services")),
+        "services",
+    )
+    .await?;
+    let body: Range = serde_json::from_value(value).map_err(|_| invalid())?;
+    let origin = format!("scan://{}", body.range.trim());
+    let devices = scan_range(&origin).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "Das ist kein Bereich, den Lumen durchsuchen kann. Schreibe ihn als Netzadresse mit Länge, zum Beispiel 192.168.110.0/24 (höchstens 256 Adressen).",
+    ))?;
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let (admin, account) = (tx.session.admin, tx.session.id);
+    let listed = allowed(&mut tx).await?.contains(&origin);
+    tx.commit().await?;
+    if !admin {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Nur für die Serververwaltung.",
+        ));
+    }
+    if !listed {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Bereich ist nicht erlaubt. Die Serververwaltung erlaubt ihn ausdrücklich, bevor Lumen dort sucht.",
+        ));
+    }
+    static SCANS: Seen = Mutex::new(None);
+    if throttled(&SCANS, account, 2) {
+        return Err(BUSY);
+    }
+    let asked = devices.len();
+    let mut found: Vec<Value> = futures_util::stream::iter(devices)
+        .map(device)
+        .buffer_unordered(48)
+        .filter_map(|answer| async move { answer })
+        .collect()
+        .await;
+    found.sort_by_key(|row| {
+        row["address"]
+            .as_str()
+            .and_then(|address| address.parse::<std::net::Ipv4Addr>().ok())
+    });
+    Ok(Json(
+        json!({"range":body.range.trim(),"asked":asked,"found":found}),
     ))
 }
 

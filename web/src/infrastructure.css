@@ -164,3 +164,5 @@ a.infra-row:hover { background: var(--soft); }
 }
 .infra-child th { padding-left: 32px; font-weight: 400; }
 .infra-child td { color: var(--muted); }
+.infra-door:disabled { opacity: .55; }
+.infra-dialog footer .infra-queue { margin-right: auto; }

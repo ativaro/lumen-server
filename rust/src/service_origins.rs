@@ -136,6 +136,11 @@ pub(crate) async fn change(
             .filter(|_| matches!(body.purpose, Purpose::Service) && !body.allow_plaintext)
         {
             crate::service_config::addresses(host, port).await?;
+        } else if matches!(body.purpose, Purpose::Service)
+            && !body.allow_plaintext
+            && crate::service_config::scan_range(&body.origin).is_some()
+        {
+            // A network the Infrastructure app may search: checked as written, nothing to resolve.
         } else {
             crate::service_config::endpoint(
                 &body.origin,

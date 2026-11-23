@@ -257,7 +257,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Anleitung: Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[],
-                         proposals=[], stopped=False)
+                         proposals=[], stopped=False, ranges=[])
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
     # and so does a repeated run.
@@ -952,6 +952,36 @@ def test_the_look_at_an_address_reaches_only_approved_targets_and_logs_in_nowher
     service = service_access(admin, device, operations=[dict(id="start", title="Startseite lesen", method="GET", path="/")])
     free, saved = enter_api(admin, service)
     assert saved.status_code == 200 and [row["command"] for row in free["intro"]["commands"]] == ["GET /"], saved.text
+
+
+def test_a_search_runs_only_for_the_administration_in_a_network_it_allowed():
+    admin, _ = administrator()
+    owner, _ = account()
+    network, scan = local_address() + "/32", "/api/infrastructure/scan"
+    # Only the administration allows a network, and only a small one of addresses a target may have.
+    assert owner.post(ORIGINS, json={"origin": "scan://" + network}).status_code == 403
+    for wrong in ("scan://127.0.0.0/24", "scan://169.254.169.0/24", "scan://10.0.0.0/16", "scan://10.0.0.1/24", "scan://10.0.0.0"):
+        assert admin.post(ORIGINS, json={"origin": wrong}).status_code == 400, wrong
+    # Nothing is searched in a network that is not allowed, and never for an account that does not administer.
+    assert admin.post(scan, json=dict(range=network)).status_code == 403
+    assert admin.post(ORIGINS, json={"origin": "scan://" + network}).status_code == 200
+    assert owner.post(scan, json=dict(range=network)).status_code == 403
+    assert admin.get("/api/infrastructure").json()["ranges"] == [network] and owner.get("/api/infrastructure").json()["ranges"] == []
+    for wrong in ("10.0.0.0/8", "nirgends", "10.0.0.0/24"):
+        assert admin.post(scan, json=dict(range=wrong)).status_code in (400, 403), wrong
+    assert admin.post(scan, json=dict(range=network, ports=[80])).status_code == 422
+    # The answer names the one address of the network if something answers there, and nothing else.
+    found = admin.post(scan, json=dict(range=network))
+    assert found.status_code == 200, found.text
+    found = found.json()
+    assert (found["range"], found["asked"]) == (network, 1) and all(row["address"] == local_address() for row in found["found"])
+    assert all(way["way"] in ("ssh", "api") and way["port"] in (22, 443) for row in found["found"] for way in row["ways"])
+    # Twice a minute per account.
+    assert [admin.post(scan, json=dict(range=network)).status_code for _ in range(2)] == [200, 429]
+    # A network the administration removed is searched no more.
+    other, _ = administrator()
+    assert other.request("DELETE", ORIGINS, json={"origin": "scan://" + network}).status_code == 200
+    assert other.post(scan, json=dict(range=network)).status_code == 403
 
 
 def test_a_system_over_a_web_interface_is_called_only_as_an_approved_guide_reads(monkeypatch, device, rust_server):

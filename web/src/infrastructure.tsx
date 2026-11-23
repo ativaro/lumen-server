@@ -35,7 +35,7 @@ type Plan = { id: string; area: Area; title: string; summary: string; duration: 
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
 type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
   system_id: string | null; command: string | null; error: string | null };
-type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; proposals: Proposal[]; stopped: boolean;
+type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; proposals: Proposal[]; stopped: boolean;
   last_check: { task_id: string; state: string; started: string; checked: string | null } | null };
 type Area = "compute" | "storage" | "network";
 type Tab = "overview" | "systems" | Area | "plans" | "guard";
@@ -491,6 +491,8 @@ function DraftGuide({ close, start }: { close: () => void; start: (purpose: stri
 
 type Found = { way: "ssh" | "api"; port: number; origin: string; approved: boolean; state: "open" | "closed" | "untrusted" | "unapproved"; detail: string };
 type Probe = { host: string; user: string | null; name: string; ways: Found[] };
+// What answered in a searched network; each device then goes through the same steps as a single address.
+type Scan = { range: string; asked: number; found: { address: string; ways: Pick<Found, "way" | "port" | "state" | "detail">[] }[] };
 // The first call of a web interface entered with a token: the page the look already read.
 const startCall = { id: "start", title: "Startseite lesen", method: "GET", path: "/" };
 
@@ -501,7 +503,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef("");
   const [step, setStep] = useState(0), [mcp, setMcp] = useState(!state.can_add_ssh), [address, setAddress] = useState(""), [found, setFound] = useState<Probe | null>(null),
     [picked, setPicked] = useState(-1), [name, setName] = useState(""), [kind, setKind] = useState("server"), [location, setLocation] = useState(""),
-    [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [source, setSource] = useState(false), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
+    [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [source, setSource] = useState(false),
+    [scanning, setScanning] = useState(false), [range, setRange] = useState(state.ranges[0] ?? ""), [fresh, setFresh] = useState(""), [seen, setSeen] = useState<Scan | null>(null),
+    [chosen, setChosen] = useState<string[]>([]), [queue, setQueue] = useState<string[]>([]), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
     [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -526,14 +530,31 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     setBusy(true); setError("");
     try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  const look = () => act(async () => {
-    const next = await api<Probe>("/infrastructure/probe", { address: address.trim() });
+  const look = (where = address) => act(async () => {
+    const next = await api<Probe>("/infrastructure/probe", { address: where.trim() });
     setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(row => row.state === "open")); setCopied(false); setStep(1);
+  });
+  // One system is done: the dialog closes, or goes on with the next device of a search.
+  const leave = (id?: string) => {
+    if (!queue.length) { dialog.current?.close(id); return; }
+    unused.current = ""; learning.current = ""; setAccess(null); setToken(""); setService(""); setSource(false); setError("");
+    setQueue(queue.slice(1)); setAddress(queue[0]); setStep(0);
+    void look(queue[0]);
+  };
+  const search = () => act(async () => {
+    let where = range;
+    if (!where) {
+      where = fresh.trim();
+      await api("/services/origins", { origin: "scan://" + where });
+      await reload(); setRange(where); setFresh("");
+    }
+    const next = await api<Scan>("/infrastructure/scan", { range: where });
+    setSeen(next); setChosen(next.found.filter(row => row.ways.some(item => item.state === "open")).map(row => row.address));
   });
   const enter = (body: object) => act(async () => {
     const saved = await api<{ id: string }>("/infrastructure/systems", { name: name.trim(), kind, location: location.trim(), ...(source && !mcp ? { source: true } : {}), ...body });
     unused.current = ""; setEntered(saved.id);
-    if (!canCreate || mcp) { await reload(); dialog.current?.close(saved.id); return; }
+    if (!canCreate || mcp) { await reload(); leave(saved.id); return; }
     // Getting to know the system is an ordinary Lumen request; its steps show here and in the Lumen column.
     const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: saved.id });
     learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${name.trim()}`); setStep(3); await reload();
@@ -567,12 +588,13 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       learning.current = next.id; adopt(next, `${tr("Lies ein, was darunter liegt")}: ${name.trim()}`); setStep(4); await reload();
       return;
     }
-    await reload(); dialog.current?.close(entered);
+    await reload(); leave(entered);
   });
   const back = () => { setError(""); drop(); if (step === 2) setStep(1); else { setStep(0); setMcp(!state.can_add_ssh); } };
   const head = (title: string, at = 0) => <div className="infra-bar"><h2 id="infra-add-title">{tr(title)}</h2>
     {at > 0 && <span className="infra-dots" role="img" aria-label={`${tr("Schritt")} ${at} ${tr("von")} ${source ? 4 : 3}`}>{(source ? [1, 2, 3, 4] : [1, 2, 3]).map(index => <i key={index} className={index <= at ? "on" : ""}/>)}</span>}</div>;
-  const cancel = <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>;
+  const cancel = <>{queue.length > 0 && <button type="button" className="secondary infra-queue" disabled={busy} onClick={() => { drop(); leave(entered || undefined); }}>{tr("Überspringen")} · {tr("noch")} {queue.length}</button>}
+    <button type="button" className="secondary" onClick={() => dialog.current?.close(entered || undefined)}>{tr("Abbrechen")}</button></>;
   const goBack = <button type="button" className="secondary" disabled={busy} onClick={back}>{tr("Zurück")}</button>;
   const failed = error && <p className="error" role="alert" ref={node => node?.scrollIntoView({ block: "nearest" })}>{error}</p>;
   const answer = (row: Found) => {
@@ -595,8 +617,27 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       {!state.can_add_ssh && <p className="muted infra-sources">{tr("Systeme über SSH oder Web-Schnittstelle trägst du im Browser ein.")}</p>}
       {failed}</div></>;
     footer = <>{state.can_add_ssh && goBack}{cancel}{state.connections.length > 0 && <button className="primary" disabled={busy || !name.trim() || !connection}>{tr("Eintragen")}</button>}</>;
+  } else if (scanning && step === 0) {
+    const way = (item: Scan["found"][number]["ways"][number]) => (item.way === "ssh" ? "SSH" : tr("Web-Schnittstelle"))
+      + (item.state === "untrusted" ? ` (${tr("ohne gültiges Zertifikat")})` : "") + (item.detail ? ` · ${item.detail}` : "");
+    submit = seen && chosen.length ? () => { setQueue(chosen.slice(1)); setScanning(false); setSeen(null); setAddress(chosen[0]); void look(chosen[0]); } : search;
+    body = <>{head("Netz durchsuchen")}<div className="infra-sheet-body">
+      <label>{tr("Bereich")}<select value={range} onChange={e => { setRange(e.target.value); setSeen(null); setError(""); }}>
+        {state.ranges.map(row => <option key={row} value={row}>{row}</option>)}<option value="">{tr("Anderen Bereich erlauben …")}</option></select></label>
+      {!range && <><label>{tr("Neuer Bereich")}<input value={fresh} maxLength={18} required autoFocus spellCheck={false} placeholder="192.168.110.0/24" onChange={e => setFresh(e.target.value)}/></label>
+        <p className="muted infra-sources">{tr("Damit erlaubst du als Verwalter, dass Lumen in diesem Netz sucht (höchstens 256 Adressen). Der Bereich steht danach bei den erlaubten Dienstzielen und lässt sich dort wieder entfernen.")}</p></>}
+      <p className="muted infra-sources">{tr("Lumen fragt nur, welche Adressen antworten und auf welchem Weg: SSH auf 22, Web-Schnittstelle auf 443. Es meldet sich nirgends an.")}</p>
+      {seen && (seen.found.length ? <fieldset className="infra-ways"><legend>{seen.found.length} {tr("von")} {seen.asked} {tr("Adressen antworten")}</legend>
+        {seen.found.map(row => <label key={row.address} className="infra-opt">
+          <input type="checkbox" checked={chosen.includes(row.address)} onChange={e => setChosen(e.target.checked ? [...chosen, row.address] : chosen.filter(item => item !== row.address))}/>
+          <span>{row.address}<small>{row.ways.map(way).join(" · ")}</small></span></label>)}
+        <p className="muted infra-sources">{tr("Jedes ausgewählte Gerät braucht danach noch einen Zugang; Lumen fragt je Gerät einmal danach.")}</p></fieldset>
+        : <p>{tr("In diesem Bereich hat nichts geantwortet.")}</p>)}
+      {failed}</div></>;
+    footer = <><button type="button" className="secondary" disabled={busy} onClick={() => { setError(""); setScanning(false); setSeen(null); }}>{tr("Zurück")}</button>{cancel}
+      <button className="primary" disabled={busy || (seen ? !chosen.length : !range && !fresh.trim())}>{tr(busy ? "Sucht …" : seen ? "Ausgewählte hinzufügen" : range ? "Suchen" : "Erlauben und suchen")}</button></>;
   } else if (step === 0) {
-    submit = look;
+    submit = () => look();
     body = <>{head(source ? "Quelle verbinden" : "System hinzufügen")}<div className="infra-sheet-body">
       <p className="muted">{tr(source ? "Gib die Adresse der Quelle an: ein Cluster, eine Virtualisierung oder ein Cloud-Konto. Ein Lesezugang genügt; was darunter liegt, erscheint in der Liste."
         : "Gib an, was du hast. Lumen sieht lesend nach, was dort antwortet, und ändert nichts.")}</p>
@@ -608,6 +649,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       {!source && <><h3>{tr("Oder viele auf einmal")}</h3>
       <button type="button" className="infra-door" onClick={() => { setError(""); setSource(true); }}><span><strong>{tr("Quelle verbinden")}</strong>
         <small>{tr("Ein Cluster, eine Virtualisierung oder ein Cloud-Konto. Ein Lesezugang, und alles darunter erscheint.")}</small></span><span aria-hidden="true">→</span></button>
+      <button type="button" className="infra-door" disabled={!state.admin} onClick={() => { setError(""); setScanning(true); }}><span><strong>{tr("Netz durchsuchen")}</strong>
+        <small>{tr(state.admin ? "Lumen sucht in einem Bereich, den du erlaubst, und zeigt eine Liste zum Ankreuzen." : "Nur für Verwalter: Die Serververwaltung legt fest, wo Lumen suchen darf.")}</small></span><span aria-hidden="true">→</span></button>
       <button type="button" className="infra-door" onClick={() => { setError(""); setMcp(true); }}><span><strong>{tr("Remote-MCP-Verbindung eintragen")}</strong>
         <small>{tr("Ein System, das du schon unter Einstellungen → Dienstzugänge als Remote-MCP-Verbindung angelegt hast.")}</small></span><span aria-hidden="true">→</span></button></>}
     </div></>;
@@ -701,7 +744,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
             : "Lumen hat keine neue Anleitung entworfen. Du kannst sie später beim System entwerfen lassen.")}</p>
         </>}
         {failed}</div></>;
-      footer = <><button type="button" className="secondary" onClick={() => dialog.current?.close(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
+      footer = <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
         {(!done || drafts.length > 0 || source) && <button className="primary" disabled={busy || !done}>{tr(source ? "Passt so – einlesen" : "Passt so – hinzufügen")}</button>}</>;
     } else {
       // A source: what lies beneath it, as Lumen recorded it; or the guide it still needs for that.
@@ -719,7 +762,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           <p className="muted infra-sources">{tr("Lumen hat darunter nichts festgehalten. Im System kannst du es später neu einlesen lassen.")}</p>
         </>)}
         {failed}</div></>;
-      footer = <><button type="button" className="secondary" onClick={() => dialog.current?.close(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
+      footer = <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
         {(!done || drafts.length > 0 || parts.length > 0) && <button className="primary" disabled={busy || !done}>{tr(drafts.length ? "Freigeben und einlesen" : "Fertig")}</button>}</>;
     }
   }

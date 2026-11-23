@@ -148,6 +148,28 @@ Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Leitplanken sag
 möglich. Eine bereits gesendete Ausführung holt der Not-Aus nicht zurück: Sie läuft bis zu ihrem
 Ende oder Zeitlimit.
 
+## Netz durchsuchen
+
+`POST /api/infrastructure/scan` mit `{range}` (`rust/src/infrastructure_probe.rs`) stellt jeder
+Adresse eines Netzes dieselben zwei Fragen wie das Nachsehen: SSH-Begrüßung auf 22 und ein `GET /`
+auf 443, ohne Anmeldung. Die Grenzen:
+
+- nur ein Verwalter in einer Browser-Sitzung, höchstens zwei Suchen je Minute und Konto;
+- nur in einem Bereich, den die Serververwaltung ausdrücklich erlaubt hat. Er steht als
+  `scan://netzadresse/länge` in der vorhandenen Liste der erlaubten Dienstziele (keine zweite
+  Liste) und lässt sich dort wieder entfernen; im Dialog erlaubt ein Verwalter einen neuen Bereich
+  mit „Erlauben und suchen“ (`POST /api/services/origins`). Ein Bereich ist ein IPv4-Netz mit
+  höchstens 256 Adressen (Länge 24 bis 32), mit seiner Netzadresse geschrieben, in dem jede
+  Adresse eine ist, die ein Dienstziel haben darf (kein Loopback, Link-local, Multicast);
+- je Adresse 1,5 Sekunden, höchstens 48 Verbindungen zugleich; Netz- und Broadcast-Adresse werden
+  nicht gefragt.
+
+Die Antwort nennt nur Adressen, an denen etwas antwortet, mit Weg und kurzem reinem Text wie beim
+Nachsehen. Der Dialog zeigt sie als Liste zum Ankreuzen; angekreuzt ist vor, was Lumen über einen
+der Wege benutzen kann. Jedes ausgewählte Gerät durchläuft danach nacheinander dieselben Schritte
+wie eine einzelne Adresse (Nachsehen, Zugang, Kennenlernen); „Überspringen“ lässt eines aus. Ein
+Gerät ohne Zugang wird nicht eingetragen. Die Art je Gerät schätzt Lumen nicht ein.
+
 ## Quellen
 
 Ein System über SSH oder Web-Schnittstelle kann eine **Quelle** sein (`infrastructure_systems.source`):
@@ -514,8 +536,9 @@ bleiben unberührt.
 
 | Route | Zweck |
 | --- | --- |
-| `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) und ob das Konto verwaltet (`admin`) |
+| `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) ob das Konto verwaltet (`admin`) und für Verwalter die erlaubten Suchbereiche (`ranges`) |
 | `POST /api/infrastructure/probe` | `{address}`: nachsehen, was dort über SSH und HTTPS antwortet (Browser; freigegebene Ziele oder Verwalter); 400 für keine oder eine nicht erlaubte Adresse, 429 über zehn Anfragen je Minute |
+| `POST /api/infrastructure/scan` | `{range}`: welche Adressen eines erlaubten Bereichs über SSH oder HTTPS antworten (nur Verwalter im Browser); 403 für einen nicht erlaubten Bereich, 429 über zwei Suchen je Minute |
 | `POST /api/infrastructure/accesses` | `{hostname, port, user, group?}`: SSH-Zugang anlegen, mit `group` (Standort) mit dem Schlüssel dieser Gruppe (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
 | `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
@@ -575,23 +598,28 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Anleitung,
   eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
+  Netzsuche: nur Verwalter, nur in einem erlaubten Bereich; zu große, falsch geschriebene und
+  nicht erlaubte Netze (Loopback, Link-local) abgelehnt; Drossel; entfernter Bereich wird nicht
+  mehr durchsucht.
   Quellen: Bestand als `member` mit Gruppe festgehalten, ohne System oder mit Gruppe an einem
   Befund abgelehnt; System als Quelle eingetragen (nicht über MCP); Wortlaut von Kennenlernen und
   Einlesen.
 - Cargo: `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
+  `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
   `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash),
-  `infrastructure::tests`, `service_config::tests` (Schreibweise der SSH-Ziele).
+  `infrastructure::tests`.
 - `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
   eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
   „System hinzufügen“ in seinen Schritten (SSH mit eigenem und mit Gruppenschlüssel,
   Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
-  Verwalter, Quelle mit Einlesen, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
+  Verwalter, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
   dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.
-- Nicht geprüft: das Nachsehen gegen ein echtes Gerät und aus dem Cluster heraus, ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
+- Nicht geprüft: eine Netzsuche in einem echten Netz (der Servertest fragt nur die eigene Adresse
+  des Rechners), das Nachsehen gegen ein echtes Gerät und aus dem Cluster heraus, ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
   Anleitungen im verlangten Format entwirft), ein Netzgerät ohne POSIX-Shell, die Code-Laufzeit
   im Container. Wie die Engine eine Ablehnung dem Modell zeigt, ist nur am Protokoll belegt.

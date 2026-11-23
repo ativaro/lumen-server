@@ -451,6 +451,17 @@ pub(crate) async fn page(
     // Entering a system over SSH or a web interface approves a guide: a person in the browser.
     value["can_add_ssh"] = json!(guides::person(&tx).is_ok());
     value["admin"] = json!(tx.session.admin);
+    // The networks the administration allowed to be searched, for an administrator.
+    let ranges: Vec<String> = if tx.session.admin {
+        crate::service_config::allowed(&mut tx)
+            .await?
+            .iter()
+            .filter_map(|origin| origin.strip_prefix("scan://").map(str::to_owned))
+            .collect()
+    } else {
+        vec![]
+    };
+    value["ranges"] = json!(ranges);
     value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused' OR coalesce(c.error,'') LIKE 'Leitplanke Infrastruktur:%','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id','system_id',CASE WHEN c.name='lumen_infrastructure_run' THEN c.arguments->>'system_id' END,'command',CASE WHEN c.name='lumen_infrastructure_run' THEN left(c.arguments->>'command',500) END,'error',CASE WHEN c.name='lumen_infrastructure_run' THEN c.error END) FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
     tx.commit().await?;
     Ok(Json(value))
