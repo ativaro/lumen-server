@@ -735,6 +735,49 @@ def test_any_account_enters_an_ssh_system_to_a_target_the_administration_approve
 SECRET = "synthetic-device-secret-4711"
 
 
+def test_one_key_serves_the_group_of_ssh_systems_at_a_location(target):
+    owner, user = administrator()
+    address = dict(hostname=target.host, port=target.port, user=target.user)
+    intro = owner.get("/api/infrastructure").json()["intro"]["hash"]
+
+    def enter(access, name, location, **ssh):
+        return owner.post("/api/infrastructure/systems", json=dict(
+            ssh=dict(access=access["id"], fingerprint=access["fingerprint"], **ssh), intro=intro, name=name, kind="server", location=location))
+
+    # The first system of a group gets a new key; the entry says that it is the group's.
+    first = owner.post("/api/infrastructure/accesses", json={**address, "group": "Hauptsitz"}).json()
+    assert enter(first, "eins", "", group=True).status_code == 422, "a group is a location"
+    assert enter(first, "eins", "Hauptsitz", group=True).status_code == 200
+    # The next one there uses the same key under its own access: nothing new to install.
+    second = owner.post("/api/infrastructure/accesses", json={**address, "group": "Hauptsitz"}).json()
+    assert second["id"] != first["id"] and second["public_key"] == first["public_key"] and set(second) == set(first)
+    # What the entry says about the key is what the registry holds.
+    for wrong in (dict(), dict(group=False)):
+        refused = enter(second, "zwei", "Hauptsitz", **wrong)
+        assert refused.status_code == 409 and "Gruppe" in refused.json()["detail"], refused.text
+    assert enter(second, "zwei", "Lager", group=True).status_code == 409, "the key of one group is not the key of another"
+    assert enter(second, "zwei", "Hauptsitz", group=True).status_code == 200
+    one, two = owner.get("/api/infrastructure").json()["systems"]
+    assert (one["ssh"]["group"], two["ssh"]["group"], two["ssh"]["public_key"]) == ("Hauptsitz", "Hauptsitz", one["ssh"]["public_key"])
+    stored = [json.loads(path.read_text()) for path in sorted((target.root / ".ssh-targets").glob("infra-*.json"))]
+    assert len(stored) == 2 and stored[0]["secret"] == stored[1]["secret"] and all("PRIVATE KEY" not in json.dumps(row) for row in stored)
+    # A key of its own is another key; another account never gets the group's. (Few looks at the host key: a
+    # recent sshd holds back a source that keeps connecting without logging in.)
+    single = owner.post("/api/infrastructure/accesses", json=address).json()
+    assert single["public_key"] != first["public_key"]
+    assert enter(single, "drei", "Hauptsitz", group=True).status_code == 409 and enter(single, "drei", "Hauptsitz").status_code == 200
+    stranger, _ = administrator()
+    foreign = stranger.post("/api/infrastructure/accesses", json={**address, "group": "Hauptsitz"}).json()
+    assert foreign["public_key"] != first["public_key"], foreign
+    for bad in ("", "a\nb", "x" * 81):
+        assert owner.post("/api/infrastructure/accesses", json={**address, "group": bad}).status_code == 422, bad
+    # Removing one system of the group leaves the key with the other.
+    assert owner.delete("/api/infrastructure/systems/" + one["id"]).status_code == 200
+    kept = json.loads((target.root / ".ssh-targets" / (second["id"] + ".json")).read_text())
+    assert kept["secret"] == stored[0]["secret"] and not (target.root / ".ssh-targets" / (first["id"] + ".json")).exists()
+    assert owner.get("/api/infrastructure").json()["systems"][0]["ssh"]["public_key"] == first["public_key"]
+
+
 @pytest.fixture
 def device(tmp_path, monkeypatch):
     """A synthetic TLS web interface on this machine's own address, trusted through a throw-away authority."""

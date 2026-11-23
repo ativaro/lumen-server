@@ -6406,7 +6406,6 @@
   "Einträge kopieren": "Copy entries",
   "Gib an, was du hast. Lumen sieht lesend nach, was dort antwortet, und ändert nichts.": "Tell Lumen what you have. It looks, read only, at what answers there and changes nothing.",
   "Kennenlernen": "Getting to know",
-  "Lumen erzeugt einen eigenen Schlüssel für dieses System und liest dessen Host-Schlüssel. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt.": "Lumen creates a key of its own for this system and reads its host key. You enter a password nowhere. An account that may only read is enough.",
   "Lumen fragt nur, ob dort SSH oder eine Web-Schnittstelle antwortet. Es meldet sich nirgends an.": "Lumen only asks whether SSH or a web interface answers there. It logs in nowhere.",
   "Lumen hat keine neue Anleitung entworfen. Du kannst sie später beim System entwerfen lassen.": "Lumen has not drafted a new guide. You can have one drafted later in the system.",
   "Lumen hat nachgesehen": "Lumen has looked",
@@ -6435,5 +6434,18 @@
   "antwortet nicht": "does not answer",
   "antwortet, aber ohne gültiges HTTPS-Zertifikat": "answers, but without a valid HTTPS certificate",
   "in ~/.ssh/authorized_keys des Benutzers": "into ~/.ssh/authorized_keys of the user",
-  "ist nicht freigegeben": "is not approved"
+  "ist nicht freigegeben": "is not approved",
+  "Lumen benutzt einen eigenen Schlüssel und liest den Host-Schlüssel des Systems. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt.": "Lumen uses a key of its own and reads the system’s host key. You enter a password nowhere. An account that may only read is enough.",
+  "Schlüssel der Gruppe": "Key of the group",
+  "Alle SSH-Systeme dieser Gruppe benutzen denselben Schlüssel.": "All SSH systems of this group use the same key.",
+  "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Schlüssel der Gruppe bleibt bei ihren anderen Systemen, die Notizen bleiben in Notes.": "Remove this system with its findings, plans and approvals from Infrastructure? The group’s key stays with its other systems, the notes stay in Notes.",
+  "Schlüssel nur für dieses System": "Key for this system only",
+  "Am sichersten. Bei jedem weiteren System trägst du einen neuen ein.": "Safest. For every further system you install a new one.",
+  "Schlüssel für die Gruppe": "Key for the group",
+  "Die Gruppe hat schon einen Schlüssel. Ist er auf diesem System eingetragen, brauchst du dort nichts weiter zu tun.": "The group already has a key. If it is installed on this system, there is nothing more to do there.",
+  "Einmal verteilen, dann brauchen weitere Systeme der Gruppe keinen neuen Schlüssel. Wer ihn hat, erreicht die ganze Gruppe.": "Distribute it once, then further systems of the group need no new key. Whoever holds it reaches the whole group.",
+  "Mit einem Standort im Schritt davor kannst du einen Schlüssel für alle Systeme dort verwenden.": "With a location in the previous step you can use one key for all systems there.",
+  "auf dem System eintragen": "install on the system",
+  "Steht er dort schon, ist nichts zu tun.": "If it is already there, nothing needs to be done.",
+  "Schlüssel anzeigen": "Show key"
 }

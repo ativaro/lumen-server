@@ -16,8 +16,10 @@ type Command = { kind: "reads" | "changes"; command: string };
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
   purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string };
 type Access = { id: string; hostname: string; port: number; user: string; fingerprint: string; public_key: string };
+// One key can serve the group of SSH systems at one location; `group` names that location.
+type Reach = Omit<Access, "id"> & { access: string; group?: string | null };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
-  reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: (Omit<Access, "id"> & { access: string }) | null;
+  reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
   collection: string; locked: boolean; approved: number; notes: Note[] };
 type Intro = { title: string; hash: string; purpose: string; commands: Command[] };
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
@@ -57,6 +59,7 @@ const rules = [
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
 const ways: Record<Way, string> = { ssh: "SSH", api: "Web-Schnittstelle", mcp: "MCP" };
+const keyName = (ssh: Reach) => ssh.public_key.split(" ").pop();
 const noteLink = (id: string) => "/?app=note&note=" + encodeURIComponent(id);
 // Requests to the model, not behaviour of this page.
 const questions = ["Was braucht gerade meine Aufmerksamkeit?", "Welche Updates stehen an und was betrifft mich?", "Was hat sich seit der letzten Prüfung geändert?"];
@@ -203,8 +206,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
               <li className="infra-row"><div><strong>{tr(ways[shown.via])}</strong>
                 <small>{tr("So erreicht Lumen das System.")}{ssh ? ` ${ssh.user}@${ssh.hostname}:${ssh.port}` : " " + ((shown.service ?? shown.connection)?.origin ?? "")}</small></div></li>
               {ssh ? <>
-                <li className="infra-row"><div><strong>{tr("Schlüssel von Lumen")}: „lumen-{ssh.access}“</strong>
-                  <small>{tr("Lumen benutzt den Zugang, sieht den Schlüssel aber nie.")} {open}</small></div>{lock}</li>
+                <li className="infra-row"><div><strong>{ssh.group ? `${tr("Schlüssel der Gruppe")} „${ssh.group}“` : tr("Schlüssel von Lumen")}: „{keyName(ssh)}“</strong>
+                  <small>{ssh.group && tr("Alle SSH-Systeme dieser Gruppe benutzen denselben Schlüssel.") + " "}{tr("Lumen benutzt den Zugang, sieht den Schlüssel aber nie.")} {open}</small></div>{lock}</li>
                 <li className="infra-row"><div><strong>{tr("Host-Schlüssel")}: {ssh.fingerprint}</strong>
                   <small>{tr("Beim Erfassen festgehalten. Zeigt das System später einen anderen, führt Lumen nichts aus.")}</small></div></li>
               </> : <li className="infra-row"><div><strong>{tr("Dienstzugang")}: „{(shown.service ?? shown.connection)?.title ?? ""}“</strong>
@@ -234,7 +237,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
                 {tr("Der Server lässt nur die lesenden zu.")}</p></>}
             <h2>{tr("Was Lumen hier noch nicht kann")}</h2>
             <p className="muted">{!guided ? "" : waiting ? (waiting === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${waiting} ${tr("Anleitungen warten auf deine Freigabe.")}`) : guides.length ? tr("Alle Anleitungen sind freigegeben.") : ""} {tr("Ändern kann Lumen hier nichts: Ändernde Befehle, Aufrufe und Werkzeuge lehnt der Server ab.")}</p>
-            <p><button className="secondary" disabled={busy} onClick={() => { if (confirm(tr(ssh ? "Dieses System mit seinen Befunden, Plänen, Freigaben und dem Schlüssel aus der Infrastruktur entfernen? Die Notizen bleiben in Notes." : guided ? "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Dienstzugang und die Notizen bleiben." : "Dieses System mit seinen Befunden und Plänen aus der Infrastruktur entfernen? Die Verbindung selbst bleibt."))) void run(async () => { await api("/infrastructure/systems/" + shown.id, undefined, "DELETE"); setOpened(""); await load(); }); }}>{tr("System entfernen")}</button></p>
+            <p><button className="secondary" disabled={busy} onClick={() => { if (confirm(tr(ssh?.group ? "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Schlüssel der Gruppe bleibt bei ihren anderen Systemen, die Notizen bleiben in Notes."
+              : ssh ? "Dieses System mit seinen Befunden, Plänen, Freigaben und dem Schlüssel aus der Infrastruktur entfernen? Die Notizen bleiben in Notes." : guided ? "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Dienstzugang und die Notizen bleiben." : "Dieses System mit seinen Befunden und Plänen aus der Infrastruktur entfernen? Die Verbindung selbst bleibt."))) void run(async () => { await api("/infrastructure/systems/" + shown.id, undefined, "DELETE"); setOpened(""); await load(); }); }}>{tr("System entfernen")}</button></p>
           </section>
         </div></>;
     } else content = <>
@@ -246,7 +250,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           const [kind, text] = health(row), guides = guidesOf(row);
           return <tr key={row.id} className="infra-click" onClick={() => { setOpened(row.id); if (view.current) view.current.scrollTop = 0; }}>
             <th scope="row"><button className="infra-name">{row.name}</button></th><td>{tr(kinds[row.kind] ?? row.kind)}</td><td>{row.location}</td>
-            <td>{tr(ways[row.via])}</td><td>{row.ssh ? `${tr("Schlüssel von Lumen")} · ${row.ssh.user}` : (row.service ?? row.connection)?.title ?? ""}</td>
+            <td>{tr(ways[row.via])}</td><td>{row.ssh ? `${row.ssh.group ? `${tr("Schlüssel der Gruppe")} „${row.ssh.group}“` : tr("Schlüssel von Lumen")} · ${row.ssh.user}` : (row.service ?? row.connection)?.title ?? ""}</td>
             <td>{tr("nur lesen")}</td><td>{row.via === "mcp" ? "–" : `${row.approved} ${tr("von")} ${guides.length}`}</td><td><Status kind={kind}>{text}</Status></td></tr>;
         })}</tbody></table>}
       <p className="muted infra-note">{tr("Ein Klick auf ein System zeigt Zugang, Doku und Anleitungen. Jedes neue System startet mit „nur lesen“.")}</p></>;
@@ -411,7 +415,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef("");
   const [step, setStep] = useState(0), [mcp, setMcp] = useState(!state.can_add_ssh), [address, setAddress] = useState(""), [found, setFound] = useState<Probe | null>(null),
     [picked, setPicked] = useState(-1), [name, setName] = useState(""), [kind, setKind] = useState("server"), [location, setLocation] = useState(""),
-    [user, setUser] = useState(""), [share, setShare] = useState(true), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
+    [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
     [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -419,6 +423,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
   const way = found?.ways[picked], matching = way?.way === "api" ? state.services.filter(row => row.origin === way.origin) : [];
   const stored = matching.find(row => row.id === service), approve = !!way && state.admin && !way.approved;
+  // The group of a location has a key as soon as one of its SSH systems was entered with it.
+  const place = location.trim(), group = grouped && !!place, known = state.systems.some(row => row.ssh?.group === place);
   const system = state.systems.find(row => row.id === entered), learned = task?.id === learning.current ? task : null;
   const drafts = system && learned && terminal(learned.state) ? guidesOf(system).filter(note => note.state !== "approved" && !note.problem) : [];
   const copy = (text: string) => { void navigator.clipboard?.writeText(text); setCopied(true); };
@@ -451,10 +457,10 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     const target = async () => { if (approve && share) await api("/services/origins", { origin: way.origin }); };
     if (way.way === "ssh" && !access) return act(async () => {
       await target();
-      const made = await api<Access>("/infrastructure/accesses", { hostname: found!.host, port: way.port, user: user.trim() });
+      const made = await api<Access>("/infrastructure/accesses", { hostname: found!.host, port: way.port, user: user.trim(), ...(group ? { group: place } : {}) });
       unused.current = made.id; setAccess(made); setCopied(false);
     });
-    if (access) return enter({ ssh: { access: access.id, fingerprint: access.fingerprint }, intro: state.intro.hash });
+    if (access) return enter({ ssh: { access: access.id, fingerprint: access.fingerprint, ...(group ? { group: true } : {}) }, intro: state.intro.hash });
     return act(async () => {
       let id = service;
       if (!stored) {
@@ -539,13 +545,20 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
             : "Du bist Verwalter: Die Freigabe passiert hier mit, nicht erst in den Einstellungen. Ohne sie erreicht Lumen die Web-Schnittstelle nicht.")}</small></span></label>}
       {ssh && !access && <>
         <label>{tr("Benutzer auf dem System")}<input value={user} maxLength={64} required autoFocus autoCapitalize="none" spellCheck={false} onChange={e => setUser(e.target.value)}/></label>
-        <p className="muted infra-sources">{tr("Lumen erzeugt einen eigenen Schlüssel für dieses System und liest dessen Host-Schlüssel. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt.")}</p>
+        <p className="muted infra-sources">{tr("Lumen benutzt einen eigenen Schlüssel und liest den Host-Schlüssel des Systems. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt.")}</p>
+        {place ? <fieldset className="infra-ways"><legend>{tr("Schlüssel")}</legend>
+          <label className="infra-opt"><input type="radio" name="key" checked={!grouped} onChange={() => setGrouped(false)}/>
+            <span>{tr("Schlüssel nur für dieses System")}<small>{tr("Am sichersten. Bei jedem weiteren System trägst du einen neuen ein.")}</small></span></label>
+          <label className="infra-opt"><input type="radio" name="key" checked={grouped} onChange={() => setGrouped(true)}/>
+            <span>{tr("Schlüssel für die Gruppe")} „{place}“<small>{tr(known ? "Die Gruppe hat schon einen Schlüssel. Ist er auf diesem System eingetragen, brauchst du dort nichts weiter zu tun."
+              : "Einmal verteilen, dann brauchen weitere Systeme der Gruppe keinen neuen Schlüssel. Wer ihn hat, erreicht die ganze Gruppe.")}</small></span></label></fieldset>
+          : <p className="muted infra-sources">{tr("Mit einem Standort im Schritt davor kannst du einen Schlüssel für alle Systeme dort verwenden.")}</p>}
       </>}
       {access && <>
-        <h3>{tr("Lumens Schlüssel auf dem System eintragen")}</h3>
+        <h3>{group ? `${tr("Schlüssel der Gruppe")} „${place}“ ${tr("auf dem System eintragen")}` : tr("Lumens Schlüssel auf dem System eintragen")}</h3>
         <code className="infra-cmd">{access.public_key}</code>
         <p className="muted infra-sources"><button type="button" className="infra-inline" onClick={() => copy(access.public_key)}>{tr(copied ? "Kopiert" : "Zeile kopieren")}</button>
-          {" "}{tr("in ~/.ssh/authorized_keys des Benutzers")} {access.user}. {tr("Den privaten Schlüssel behält der Server; Lumen und du seht ihn nie.")}</p>
+          {" "}{tr("in ~/.ssh/authorized_keys des Benutzers")} {access.user}. {group && known && tr("Steht er dort schon, ist nichts zu tun.") + " "}{tr("Den privaten Schlüssel behält der Server; Lumen und du seht ihn nie.")}</p>
         <h3>{tr("Host-Schlüssel des Systems")}</h3>
         <code className="infra-cmd">{access.fingerprint}</code>
         <p className="muted infra-sources">{tr("Vergleiche ihn mit dem System. Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
@@ -570,7 +583,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       </>}
       {failed}</div></>;
     footer = <>{goBack}{cancel}<button className="primary" disabled={busy || (ssh ? !access && !user.trim() : !stored && (token.length < 8 || approve && !share))}>
-      {tr(!ssh ? "Verbinden und kennenlernen" : access ? "Eingetragen – verbinden" : "Schlüssel erzeugen")}</button></>;
+      {tr(!ssh ? "Verbinden und kennenlernen" : access ? "Eingetragen – verbinden" : group && known ? "Schlüssel anzeigen" : "Schlüssel erzeugen")}</button></>;
   } else {
     const done = !!learned && terminal(learned.state), profile = system?.notes.find(note => note.kind === "profile");
     submit = finish;

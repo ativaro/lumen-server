@@ -86,14 +86,17 @@ impl Registry {
         Ok(stored)
     }
 
-    /// A new access for `owner`: a fresh key and the host key the system shows now. The owner's
-    /// accesses that are not in `keep` (never entered as a system) are removed first.
+    /// A new access for `owner`: the host key the system shows now and a fresh key, or the key of
+    /// the owner's access `like` (one key for a group of systems). The owner's accesses that are
+    /// not in `keep` (never entered as a system) are removed first.
     pub(crate) fn access_create(&self, request: &Value) -> Outcome<Value> {
         let complete = request.as_object().is_some_and(|fields| {
-            fields.len() == 6
-                && ["owner", "hostname", "port", "user", "keep", "address"]
-                    .iter()
-                    .all(|name| fields.contains_key(*name))
+            fields.len() == 7
+                && [
+                    "owner", "hostname", "port", "user", "keep", "address", "like",
+                ]
+                .iter()
+                .all(|name| fields.contains_key(*name))
         });
         let owner = request["owner"]
             .as_str()
@@ -119,12 +122,24 @@ impl Registry {
             &checked(&request["address"])?,
             request["port"].as_u64().unwrap_or_default(),
         )?;
-        let (public_key, private) = keypair(&SystemRandom::new())?;
         let identity = format!("{KIND}{}", &Uuid::new_v4().simple().to_string()[..24]);
+        let (public_key, secret) = match &request["like"] {
+            Value::Null => {
+                let (public_key, private) = keypair(&SystemRandom::new())?;
+                (
+                    json!(format!("{public_key} lumen-{identity}")),
+                    json!(self.cipher()?.encrypt(private.as_bytes())),
+                )
+            }
+            // The same key as another access of this owner; it stays inside the registry.
+            like => {
+                let shared = self.access(&owner, like.as_str().unwrap_or_default())?;
+                (shared["public_key"].clone(), shared["secret"].clone())
+            }
+        };
         let stored = json!({"id":identity,"owner":owner,"hostname":request["hostname"],"port":request["port"],
             "user":request["user"],"fingerprint":fingerprint(&host),"host_key":host,
-            "public_key":format!("{public_key} lumen-{identity}"),
-            "secret":self.cipher()?.encrypt(private.as_bytes())});
+            "public_key":public_key,"secret":secret});
         self.save(&stored)?;
         Ok(public(&stored))
     }

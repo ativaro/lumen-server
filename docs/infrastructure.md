@@ -115,6 +115,21 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
    (`POST /api/infrastructure/guides`); „Später ansehen“ schließt ohne Freigabe. Das System ist
    seit Schritt 3 eingetragen; der Steckbrief bleibt ein Vorschlag in Notes.
 
+**Ein Schlüssel für eine Gruppe.** Standard ist ein eigener Schlüssel je System. Hat das System
+einen Standort, bietet der Dialog daneben „Schlüssel für die Gruppe „<Standort>““ an: Die Gruppe
+sind die SSH-Systeme des Kontos an diesem Standort, die mit dieser Wahl eingetragen wurden
+(`infrastructure_systems.ssh.group`). Das erste System der Gruppe bekommt einen neuen Schlüssel;
+jedes weitere bekommt einen eigenen Zugang mit eigenem festgehaltenem Host-Schlüssel, aber
+demselben Schlüsselpaar (`POST /api/infrastructure/accesses` mit `group`; die Laufzeit kopiert
+den verschlüsselten Schlüssel des vorhandenen Zugangs desselben Kontos, er verlässt sie dabei
+nicht). Ist der öffentliche Schlüssel auf einem weiteren System schon eingetragen, ist dort
+nichts zu tun. Beim Eintragen prüft der Server, dass die Angabe zum Schlüssel stimmt: Ein
+Gruppenschlüssel ist der Schlüssel genau dieser Gruppe, ein eigener Schlüssel gehört zu keinem
+anderen System (sonst 409). Ein anderes Konto bekommt den Schlüssel nie. Entfernen eines Systems
+löscht nur dessen Zugang; der Schlüssel bleibt bei den übrigen Systemen der Gruppe. Folge der
+Wahl: Wer den Schlüssel benutzen kann, erreicht alle Systeme der Gruppe; die Sperre gilt weiter
+je System.
+
 Der festgehaltene Host-Schlüssel ist der einzige, den spätere Verbindungen annehmen
 (`StrictHostKeyChecking=yes`, eigene `known_hosts`-Zeile je Zugang). Zeigt das System einen
 anderen, wird nichts ausgeführt; neu festhalten heißt: System entfernen und neu erfassen.
@@ -389,9 +404,9 @@ bleiben unberührt.
 | --- | --- |
 | `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) und ob das Konto verwaltet (`admin`) |
 | `POST /api/infrastructure/probe` | `{address}`: nachsehen, was dort über SSH und HTTPS antwortet (Browser; freigegebene Ziele oder Verwalter); 400 für keine oder eine nicht erlaubte Adresse, 429 über zehn Anfragen je Minute |
-| `POST /api/infrastructure/accesses` | `{hostname, port, user}`: SSH-Zugang anlegen (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
+| `POST /api/infrastructure/accesses` | `{hostname, port, user, group?}`: SSH-Zugang anlegen, mit `group` (Standort) mit dem Schlüssel dieser Gruppe (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
-| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint}, intro, name, kind, location}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
+| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
@@ -422,7 +437,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   nicht darin steht, eines Entwurfs oder umformuliert, wird abgelehnt; geänderte Notiz macht die
   Freigabe ungültig; `ändert` wird abgelehnt; Platzhalter mit Sonderzeichen wird abgelehnt;
   gesperrter Zugang; gewechselter Host-Schlüssel; Notes nur in den Sammlungen der Systeme; fremdes
-  Konto; Freigabe nur für den gezeigten Inhalt; Protokoll. Web-Schnittstelle gegen einen
+  Konto; Freigabe nur für den gezeigten Inhalt; Protokoll. Gruppenschlüssel: zweites System der
+  Gruppe mit demselben Schlüssel unter eigenem Zugang, falsche Angabe zum Schlüssel und fremde
+  Gruppe abgelehnt, anderes Konto bekommt einen anderen Schlüssel, Entfernen lässt den Schlüssel
+  bei den übrigen. Web-Schnittstelle gegen einen
   nachgestellten TLS-Dienst über einen echten Dienstzugang: Aufruf aus freigegebener Anleitung
   läuft (`GET`, `HEAD`, Platzhalter); nicht gelisteter Aufruf, andere Methode, eigene Adresse,
   „ändert“, Platzhalter mit Sonderzeichen, Weiterleitung, Antwort ohne JSON, Sperre, entzogenes
@@ -444,6 +462,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Zugang, „Passt so“ und „Später ansehen“), Anleitung ansehen,
   freigeben und zurücknehmen, Sperre, Entwerfen lassen,
   Prüfung, Frage, Themes, schmale Ansicht.
+- Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
+  anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
+  dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.
 - Nicht geprüft: das Nachsehen gegen ein echtes Gerät und aus dem Cluster heraus, ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
   Anleitungen im verlangten Format entwirft), ein Netzgerät ohne POSIX-Shell, die Code-Laufzeit
   im Container. Wie die Engine eine Ablehnung dem Modell zeigt, ist nur am Protokoll belegt.

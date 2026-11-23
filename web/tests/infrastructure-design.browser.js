@@ -45,6 +45,8 @@ async (page, screenshot) => {
     reached(5, "sicherung-03", "storage", "Außenstelle", "sicherung-lesen", [learned(51)]),
     system(6, "fw-01", "firewall", "Hauptsitz", 7, 11), reached(7, "sw-kern-01", "switch", "Hauptsitz", "netz-lesen", [learned(71)]), system(8, "messwerte", "server", "Hauptsitz", 15, 0),
     system(9, "cloud-konto", "cloud", "", null, null)];
+  // One key for the group of a location: sicherung-03 carries the key of „Außenstelle“.
+  systems[4].ssh.group = "Außenstelle";
   let sequence = 0;
   const finding = (kind, area, severity, title, text, sys, sources = []) => ({id: id("3", ++sequence), kind, area, severity, title, text, system_id: sys ? id("1", sys) : null, sources, created: earlier});
   const findings = [
@@ -108,7 +110,7 @@ async (page, screenshot) => {
       return send({id: input.id});
     }
     if (path === "/infrastructure/accesses" && method === "POST") {
-      assert(Object.keys(input).sort().join() === "hostname,port,user", "An access is an address, a port and a user: no password, no key");
+      assert(["hostname,port,user", "group,hostname,port,user"].includes(Object.keys(input).sort().join()), "An access is an address, a port, a user and at most the group whose key it uses: no password, no key");
       if (input.hostname === "nicht-freigegeben.intern.example") return send({detail: "Dieses SSH-Ziel ist nicht freigegeben. Die Serververwaltung gibt es unter Einstellungen → Dienstzugänge → Erlaubte Dienstziele als „ssh://nicht-freigegeben.intern.example:22“ frei."}, 403);
       return send({id: "infra-" + "0".repeat(22) + "30", hostname: input.hostname, port: input.port, user: input.user, fingerprint: "SHA256:SyntheticFingerprint30", public_key: key(30)});
     }
@@ -336,6 +338,7 @@ async (page, screenshot) => {
   await shot("hinzufuegen-2-nachgesehen");
   await sheet.getByRole("button", {name: "Weiter"}).click();
   await step("Zugang");
+  assert(await sheet.getByRole("radio").count() === 2 && await sheet.getByRole("radio", {name: /^Schlüssel nur für dieses System/}).isChecked(), "A key of its own is the default; the group of the location is the other choice");
   assert(await sheet.getByLabel("Benutzer auf dem System").inputValue() === "lumen-lesen" && await sheet.getByRole("checkbox").count() === 0
     && await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && (await sheet.innerText()).includes("Ein Passwort gibst du nirgends ein"), "Over SSH no secret is entered, and who does not administer approves no target");
   await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
@@ -362,15 +365,24 @@ async (page, screenshot) => {
   await still(frame, "Adding a system keeps every frame");
   await view.getByRole("button", {name: "Alle Systeme"}).click();
 
-  // Closing the dialog after the access was made drops the unused access.
+  // One key for a group: the location names it. Closing the dialog after the access was made drops the unused access.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   await sheet.getByLabel("Adresse").fill("verworfen.intern.example");
   await sheet.getByRole("button", {name: "Nachsehen"}).click();
   await step("Lumen hat nachgesehen");
   await sheet.getByRole("button", {name: "Weiter"}).click();
+  assert(await sheet.getByRole("radio").count() === 0 && (await sheet.innerText()).includes("Mit einem Standort im Schritt davor"), "Without a location there is no group to choose");
+  await sheet.getByRole("button", {name: "Zurück"}).click();
+  await sheet.getByLabel("Standort").fill("Außenstelle");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
   await sheet.getByLabel("Benutzer auf dem System").fill("lumen-lesen");
-  await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
+  await sheet.getByRole("radio", {name: /^Schlüssel für die Gruppe „Außenstelle“/}).check();
+  assert((await sheet.innerText()).includes("Die Gruppe hat schon einen Schlüssel") && await box() === addBox, "A group that has a key says so");
+  await shot("hinzufuegen-gruppe");
+  await sheet.getByRole("button", {name: "Schlüssel anzeigen"}).click();
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).waitFor();
+  assert(JSON.stringify(calls.at(-1).input) === JSON.stringify({hostname: "verworfen.intern.example", port: 22, user: "lumen-lesen", group: "Außenstelle"}), "The access is asked for with the group's key");
+  assert((await sheet.innerText()).includes("Schlüssel der Gruppe „Außenstelle“ auf dem System eintragen") && (await sheet.innerText()).includes("Steht er dort schon, ist nichts zu tun."), "The key shown is the group's");
   await sheet.getByRole("button", {name: "Abbrechen"}).click();
   await sheet.waitFor({state: "detached"});
   assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === "/infrastructure/accesses/infra-" + "0".repeat(22) + "30", "An access that was not entered is removed again");

@@ -95,6 +95,9 @@ struct Ssh {
     access: String,
     /// The host key fingerprint the owner compared with the system.
     fingerprint: String,
+    /// One key for the group of the owner's SSH systems at this system's location.
+    #[serde(default)]
+    group: bool,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +106,21 @@ struct Address {
     hostname: String,
     port: u16,
     user: String,
+    /// The location whose group key the access uses: the key of the owner's systems there, or
+    /// a new one if this is the first.
+    #[serde(default)]
+    group: Option<String>,
+}
+
+/// The access of one of the caller's SSH systems that carry the group key of this location.
+async fn group_access(
+    tx: &mut RequestTransaction,
+    location: &str,
+) -> Result<Option<(String, String)>, ApiError> {
+    Ok(sqlx::query_as("SELECT ssh->>'access',ssh->>'public_key' FROM infrastructure_systems WHERE user_id=lumen_uid() AND ssh->>'group'=$1 ORDER BY created,id LIMIT 1")
+        .bind(location)
+        .fetch_optional(tx.connection())
+        .await?)
 }
 
 #[derive(Deserialize)]
@@ -498,6 +516,13 @@ pub(crate) async fn access_add(
     let keep: Vec<String> = sqlx::query_scalar("SELECT ssh->>'access' FROM infrastructure_systems WHERE user_id=lumen_uid() AND ssh IS NOT NULL")
         .fetch_all(tx.connection())
         .await?;
+    let like = match body.group.as_deref().map(str::trim) {
+        Some(group) if !plain(group, 80, true) || group.contains(['\n', '\t']) => {
+            return Err(invalid());
+        }
+        Some(group) => group_access(&mut tx, group).await?.map(|found| found.0),
+        None => None,
+    };
     let owner = tx.session.id;
     tx.commit().await?;
     // The same network boundary as a service target; the host key is read from the checked address.
@@ -505,7 +530,7 @@ pub(crate) async fn access_add(
     let created = guides::access(
         Method::POST,
         "",
-        json!({"hostname":host,"port":body.port,"user":user,"keep":keep,"address":address}),
+        json!({"hostname":host,"port":body.port,"user":user,"keep":keep,"address":address,"like":like}),
         owner,
     )
     .await?;
@@ -666,6 +691,30 @@ pub(crate) async fn add(
                 "Dieses SSH-Ziel ist nicht mehr freigegeben.",
             ));
         }
+        // A group key is the one key of the owner's systems at this location, and no other
+        // system has it: what the entry says about the key is what the registry holds.
+        let key = access["public_key"].as_str().ok_or_else(invalid)?;
+        let group = if ssh.group {
+            if location.is_empty() {
+                return Err(invalid());
+            }
+            group_access(&mut tx, location).await?
+        } else {
+            None
+        };
+        let fits = match group {
+            Some(found) => found.1 == key,
+            None => !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid() AND ssh->>'public_key'=$1)")
+                .bind(key)
+                .fetch_one(tx.connection())
+                .await?,
+        };
+        if !fits {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Schlüssel passt nicht zur gewählten Gruppe. Bitte den Zugang neu anlegen.",
+            ));
+        }
         Some(access)
     } else if let Some(service) = body.service_id {
         guides::person(&tx)?;
@@ -702,8 +751,14 @@ pub(crate) async fn add(
         .bind(id)
         .bind(body.connection_id)
         .bind(body.service_id)
-        .bind(ssh.as_ref().map(|access| SqlJson(json!({"access":access["id"],"hostname":access["hostname"],"port":access["port"],
-            "user":access["user"],"fingerprint":access["fingerprint"],"public_key":access["public_key"]}))))
+        .bind(ssh.as_ref().map(|access| {
+            let mut reach = json!({"access":access["id"],"hostname":access["hostname"],"port":access["port"],
+                "user":access["user"],"fingerprint":access["fingerprint"],"public_key":access["public_key"]});
+            if body.ssh.as_ref().is_some_and(|ssh| ssh.group) {
+                reach["group"] = json!(location);
+            }
+            SqlJson(reach)
+        }))
         .bind(&collection)
         .bind(name)
         .bind(&body.kind)
