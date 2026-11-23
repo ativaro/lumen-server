@@ -43,3 +43,28 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   localStorage.removeItem(pendingKey);
   return saved;
 }
+
+/** One file of a chosen folder, with the folder names leading to it (the chosen folder first). */
+export type TreeFile = {file: File; folders: string[]};
+
+export const pickedTree = (files: FileList): TreeFile[] =>
+  [...files].map(file => ({file, folders: file.webkitRelativePath.split("/").slice(0, -1)}));
+
+/** Entries must be taken from the drop event synchronously; the browser drops them after the handler returns. */
+export async function droppedTree(entries: FileSystemEntry[]): Promise<TreeFile[]> {
+  const found: TreeFile[] = [];
+  async function walk(entry: FileSystemEntry, folders: string[]) {
+    if (entry.isFile) {
+      found.push({file: await new Promise<File>((ok, fail) => (entry as FileSystemFileEntry).file(ok, fail)), folders});
+      return;
+    }
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    for (;;) { // readEntries answers in batches; an empty batch ends the directory
+      const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail));
+      if (!batch.length) return;
+      for (const child of batch) await walk(child, [...folders, entry.name]);
+    }
+  }
+  for (const entry of entries) await walk(entry, []);
+  return found;
+}

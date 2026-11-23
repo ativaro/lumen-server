@@ -1354,7 +1354,7 @@
   "Datei hochgeladen.": "File uploaded.",
   "Dateien wiederhergestellt.": "files restored.",
   "Dateien in den Papierkorb verschoben.": "files moved to trash.",
-  "Bitte jeweils eine Datei ablegen.": "Please drop one file at a time.",
+  "Bitte jeweils eine Datei oder einen Ordner ablegen.": "Please drop one file or one folder at a time.",
   "Dateiversion hochgeladen": "File version uploaded",
   "Name oder Ordner geändert": "Name or folder changed",
   "In Papierkorb verschoben": "Moved to trash",
@@ -6180,5 +6180,14 @@
   "hat diese Mail bearbeitet.": "handled this mail.",
   "konnte diese Mail nicht bearbeiten.": "could not handle this mail.",
   "bearbeitet diese Mail.": "is handling this mail.",
-  "Verknüpft": "Linked"
+  "Verknüpft": "Linked",
+  "Ordner hochladen": "Upload folder",
+  "Ordner wird hochgeladen …": "Uploading folder …",
+  "Der Ordner enthält keine Dateien.": "The folder contains no files.",
+  "Dateien hochgeladen.": "files uploaded.",
+  "Nicht hochgeladen:": "Not uploaded:",
+  "und weitere": "and more:",
+  "Nach fünf Fehlern in Folge abgebrochen.": "Stopped after five failures in a row.",
+  "Diese Dateien existieren bereits. Als neue Versionen speichern? Die bisherigen Fassungen bleiben erhalten.": "These files already exist. Save as new versions? The previous versions are kept.",
+  "Neue Versionen speichern": "Save new versions"
 }

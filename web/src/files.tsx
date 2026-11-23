@@ -3,10 +3,10 @@ import {Loading} from "./loading";
 import { presentationLink } from "./app-routes";
 import { DriveCopy } from "./drive-copy";
 import { DriveReuse } from "./drive-reuse";
-import { uploadDrive } from "./drive-upload";
+import { droppedTree, pickedTree, uploadDrive, type TreeFile } from "./drive-upload";
 import { AppIcon } from "./app-icon";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
+import { Folder, FolderPlus, FolderUp, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
 import { api, type Profile } from "./api";
 import { tr, locale } from "./i18n";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
@@ -15,7 +15,7 @@ import type { Attachment } from "./context-picker";
 import { sourceCapability, type SourceCapability } from "./context-source";
 import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import { DriveShare, type ShareTarget } from "./drive-share";
-import { Menu as FileMenu, type MenuTarget } from "./menu";
+import { Menu as FileMenu, menuBelow, type MenuTarget } from "./menu";
 import "./files.css";
 
 const PDFWorkshop=lazy(()=>import("./pdf-workshop"));
@@ -25,6 +25,8 @@ type Inventory = {items: FileRow[]; folders: FolderRow[]; next_offset: number | 
 type SearchHit = {id:string;matches:{snippet:string;open_url:string;location:Record<string,string|number>}[]};
 type Preparation = {enabled:boolean;states:{state:string;count:number;bytes:number}[];account_budget:number};
 type Activity = { kind: string; created: string };
+type Replacement = { file: File; previous: FileRow; label: string };
+const canPickFolder = "webkitdirectory" in HTMLInputElement.prototype;
 const imageFile = (f: FileRow) => /^image\/(png|jpeg|webp|gif)$/.test(f.mime);
 const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/json", "text/csv"].includes(f.mime) && f.size <= 60000;
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
@@ -77,8 +79,9 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const [compactInspector, setCompactInspector] = useState(() => matchMedia("(max-width:900px)").matches);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const inspector = useRef<HTMLElement>(null), inspectorDialog = useRef<HTMLDialogElement>(null), inspectorOpener = useRef<HTMLElement | null>(null);
-  const [pending, setPending] = useState<{ file: File; previous: FileRow } | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null), picker = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<Replacement[] | null>(null);
+  const [uploadMenu, setUploadMenu] = useState<MenuTarget | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null), picker = useRef<HTMLInputElement>(null), folderPicker = useRef<HTMLInputElement>(null);
   const sourceSelection = useCallback(() => {}, []);
   const currentFolder = folders.find(f => f.id === scope && !f.trashed);
   const folderRequested = !["all", "recent", "favorites", "trash", "sources", "shared"].includes(scope);
@@ -253,19 +256,73 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       await load();
     }
   }
-  async function upload(file: File, replaces?: string) {
-    const folder = replaces ? pending?.previous.folder_id : currentFolder?.id;
-    if (replaces ? !pending?.previous.can_write : !writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar."));
+  async function upload(file: File, previous?: FileRow) {
+    const folder = previous ? previous.folder_id : currentFolder?.id;
+    if (previous ? !previous.can_write : !writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar."));
     if (!account) throw new Error(tr("Konto wird geladen …"));
-    const saved = await uploadDrive<FileRow>(file, account.user.id, folder ?? null,
-      replaces ? pending?.previous : undefined,
+    const saved = await uploadDrive<FileRow>(file, account.user.id, folder ?? null, previous,
       (done, total) => setNotice(tr("Datei wird übertragen …") + " " + (total ? Math.round(done / total * 100) : 0) + "%")); setPending(null); await load(); setSelected(await api<FileRow>("/files/" + saved.id)); setNotice(tr("Datei hochgeladen."));
+  }
+  async function existing(name: string, folder: string | null) {
+    const matching = await api<FileRow[]>("/files?destination=true&name=" + encodeURIComponent(name) + (folder ? "&folder=" + folder : ""));
+    return matching.find(f => f.folder_id === folder);
   }
   async function receive(file: File) {
     if (!writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar."));
-    const matching = await api<FileRow[]>("/files?destination=true&name=" + encodeURIComponent(file.name) + (currentFolder ? "&folder=" + currentFolder.id : ""));
-    const previous = matching.find(f => f.folder_id === (currentFolder?.id ?? null));
-    if (previous) setPending({ file, previous }); else await upload(file);
+    const previous = await existing(file.name, currentFolder?.id ?? null);
+    if (previous) setPending([{ file, previous, label: file.name }]); else await upload(file);
+  }
+  /** Uploads a folder tree below the open folder, or (with `replace`) the confirmed new versions. One file at a time; a failed file does not stop the rest. */
+  async function uploadMany(tree: TreeFile[], replace?: Replacement[]) {
+    if (!replace && !writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar."));
+    if (!account) throw new Error(tr("Konto wird geladen …"));
+    const total = replace?.length ?? tree.length;
+    if (!total) throw new Error(tr("Der Ordner enthält keine Dateien."));
+    const base = currentFolder?.id ?? null, user = account.user.id;
+    type Place = { id: string | null; fresh: boolean };
+    const places = new Map<string, Promise<Place>>(); // also remembers a refused folder, so its files fail without asking again
+    const place = (names: string[]): Promise<Place> => {
+      if (!names.length) return Promise.resolve({ id: base, fresh: false });
+      const key = names.join("/");
+      let found = places.get(key);
+      if (!found) {
+        found = place(names.slice(0, -1)).then(async parent => {
+          const name = names[names.length - 1].trim();
+          const old = parent.fresh ? undefined : folders.find(f => !f.trashed && f.name === name && (f.parent_id ?? null) === parent.id && (parent.id !== null || !f.shared_with_me));
+          return old ? { id: old.id, fresh: false } : { id: (await api<FolderRow>("/file-folders", { name, parent_id: parent.id })).id, fresh: true };
+        });
+        places.set(key, found);
+      }
+      return found;
+    };
+    const conflicts: Replacement[] = [], failed: string[] = [];
+    let done = 0, streak = 0;
+    for (let index = 0; index < total; index++) {
+      const file = replace ? replace[index].file : tree[index].file;
+      const label = replace ? replace[index].label : [...tree[index].folders, file.name].join("/");
+      const step = (index + 1) + " / " + total + " · " + label;
+      try {
+        let folder = replace ? replace[index].previous.folder_id : null;
+        if (!replace) {
+          setNotice(tr("Ordner wird hochgeladen …") + " " + step);
+          const target = await place(tree[index].folders);
+          const previous = target.fresh ? undefined : await existing(file.name, target.id);
+          if (previous) { conflicts.push({ file, previous, label }); continue; }
+          folder = target.id;
+        }
+        await uploadDrive<FileRow>(file, user, folder, replace?.[index].previous,
+          (sent, size) => setNotice(tr(replace ? "Datei wird übertragen …" : "Ordner wird hochgeladen …") + " " + step + " · " + (size ? Math.round(sent / size * 100) : 100) + "%"));
+        done++; streak = 0;
+      } catch (e) {
+        failed.push(label + ": " + (e as Error).message);
+        // five failures in a row end the run (full storage, lost session); a per-cause rule if that stops too early
+        if (++streak === 5) { failed.push(tr("Nach fünf Fehlern in Folge abgebrochen.")); break; }
+      }
+    }
+    setPending(conflicts.length ? conflicts : null);
+    await load();
+    setNotice(done + " / " + total + " " + tr("Dateien hochgeladen."));
+    if (failed.length) setError(tr("Nicht hochgeladen:") + " " + failed.slice(0, 5).join(" · ") + (failed.length > 5 ? " · " + tr("und weitere") + " " + (failed.length - 5) : ""));
   }
   function show(kind: string, file = selected) {
     if (file) setSelected(file);
@@ -327,20 +384,22 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   return <section className="lf-shell" aria-label="Lumen Drive">
     <header className="lf-header"><div className="lf-brand"><AppIcon name="drive" size={32}/>LUMEN <small>DRIVE</small></div><label className="lf-search"><Search size={17}/><input aria-label={tr("Dateien durchsuchen")} placeholder={tr("Name oder Inhalt suchen …")} value={q} onChange={e => setQ(e.target.value)}/></label><span className="lf-space"><span className="dot"/>{tr("Deine Dateien")}</span></header>
     <div className="lf-layout">
-      <aside className="lf-nav"><button className="primary" disabled={busy || !writable || scope === "sources" || scope === "trash"} onClick={() => picker.current?.click()}><Upload size={17}/>{tr("Hochladen")}</button><input ref={picker} type="file" hidden disabled={busy || !writable} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void run(() => receive(file)); }}/>
+      <aside className="lf-nav"><button className="primary" disabled={busy || !writable || scope === "sources" || scope === "trash"} aria-haspopup={canPickFolder ? "menu" : undefined} onClick={e => canPickFolder ? setUploadMenu(menuBelow("upload", e.currentTarget)) : picker.current?.click()}><Upload size={17}/>{tr("Hochladen")}</button><input ref={picker} type="file" hidden disabled={busy || !writable} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void run(() => receive(file)); }}/>
+        <input ref={element => { folderPicker.current = element; element?.setAttribute("webkitdirectory", ""); }} type="file" multiple hidden disabled={busy || !writable} onChange={e => { const tree = pickedTree(e.target.files!); e.target.value = ""; void run(() => uploadMany(tree)); }}/>
+        {uploadMenu && <FileMenu label={tr("Hochladen")} target={uploadMenu} close={() => setUploadMenu(null)}><button role="menuitem" onClick={() => picker.current?.click()}><Upload size={17}/>{tr("Datei hochladen")}</button><button role="menuitem" onClick={() => folderPicker.current?.click()}><FolderUp size={17}/>{tr("Ordner hochladen")}</button></FileMenu>}
         <nav aria-label={tr("Dateibereiche")}>{[["all", "Meine Dateien", Folder], ["recent", "Zuletzt geändert", Clock], ["favorites", "Favoriten", Star], ["shared", "Mit mir geteilt", Share2], ["trash", "Papierkorb", Trash2], ["sources", "Server-Verzeichnisse", Server]].map(([id, name, Icon]) => { const I = Icon as typeof Folder; return <button key={id as string} className={scope === id ? "active" : ""} onClick={() => changeScope(id as string)}><I size={17}/>{tr(name as string)}{id === "trash" && trashCount!==null && <small>{trashCount}</small>}</button>; })}</nav>
         <div className="lf-navlabel">{tr("ORDNER")}<button aria-label={tr("Neuer Ordner")} disabled={!writable || busy} onClick={() => show("folder")}><FolderPlus size={15}/></button></div>
         <DriveFolders folders={folders.filter(folder => !!folder.shared_with_me === sharedScope)} current={scope} select={changeScope}/>
         {!folders.some(folder => !folder.trashed && !!folder.shared_with_me === sharedScope) && loaded && <p className="lf-small">{tr("Noch keine Ordner.")}</p>}
         <div className="lf-storage"><Server size={16}/>{tr("Belegter Speicher")}<p>{bytes(usage.used)}</p><small>{bytes(usage.files)} {tr("Dateien")} · {bytes(usage.application)} {tr("Anwendungsdaten")}</small><small>{tr("Einschließlich Versionen und Papierkorb.")}</small></div>
       </aside>
-      <div className="lf-main" onDragOver={e => { if (writable && !busy) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (!writable || busy || scope === "trash" || scope === "sources") return; if (e.dataTransfer.files.length !== 1) { setError(tr("Bitte jeweils eine Datei ablegen.")); return; } void run(() => receive(e.dataTransfer.files[0])); }}>
+      <div className="lf-main" onDragOver={e => { if (writable && !busy) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (!writable || busy || scope === "trash" || scope === "sources") return; const entries = [...e.dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(entry => !!entry); if (entries.some(entry => entry.isDirectory)) { void run(async () => uploadMany(await droppedTree(entries))); return; } if (e.dataTransfer.files.length !== 1) { setError(tr("Bitte jeweils eine Datei oder einen Ordner ablegen.")); return; } void run(() => receive(e.dataTransfer.files[0])); }}>
         <div className="lf-eyebrow">{tr("DEINE DATEIEN")}</div>
         <div className="lf-title"><div>{currentFolder && <button className="lf-back" onClick={() => changeScope(currentFolder?.parent_id ?? "all")}><ArrowLeft size={13}/>{folders.find(f => f.id === currentFolder?.parent_id)?.name ?? tr("Alle Dateien")}</button>}<h1>{currentFolder ? folderPath(currentFolder) : title}</h1><p>{scope === "trash" ? tr("Wiederherstellen ist jederzeit möglich. Dateien werden hier nicht endgültig gelöscht.") : tr("Deine Dateien. Gemeinsam nutzbar. Unter deiner Kontrolle.")}</p></div>{currentFolder && <button aria-label={tr("Ordner teilen")} disabled={busy} onClick={()=>setShareTarget({kind:"folder",id:currentFolder.id,name:currentFolder.name})}><Share2 size={16}/></button>}{currentFolder && writable && <><button disabled={busy} onClick={() => show("edit-folder")} aria-label={tr("Ordner bearbeiten")}><Pencil size={16}/></button><button disabled={busy} aria-label={tr("Leeren Ordner in Papierkorb legen")} onClick={() => run(async () => { await api("/file-folders/" + currentFolder.id, {name:currentFolder.name, parent_id:currentFolder.parent_id, revision:currentFolder.revision, trashed:true}, "PATCH"); changeScope(currentFolder.parent_id ?? "all"); await load(); })}><Trash2 size={16}/></button></>}<button className="secondary" aria-label={tr("Aktualisieren")} disabled={busy} onClick={() => run(() => load())}><RefreshCw size={16}/></button></div>
         {error && !modal && <p className="error" role="alert">{error}</p>}{notice && <p className="lf-notice" role="status">{notice}</p>}
         {missingFolder && loaded && <p role="alert">{tr("Dieser Ordner ist nicht mehr verfügbar.")} <button onClick={() => changeScope("all")}>{tr("Alle Dateien")}</button></p>}
         {scope === "sources" ? <Sources onActive={sourceSelection}/> : <>
-          {pending && <div className="lf-conflict" role="region" aria-label={tr("Dateikonflikt")}><strong>{pending.file.name}</strong><p>{tr("Diese Datei existiert bereits. Als neue Version speichern? Die bisherige Fassung bleibt erhalten.")}</p><button className="primary" disabled={busy} onClick={() => run(() => upload(pending.file, pending.previous.id))}>{tr("Neue Version speichern")}</button><button disabled={busy} onClick={() => setPending(null)}>{tr("Abbrechen")}</button></div>}
+          {pending && <div className="lf-conflict" role="region" aria-label={tr("Dateikonflikt")}><strong>{pending.length === 1 ? pending[0].label : pending.length + " " + tr("Dateien")}</strong><p>{tr(pending.length === 1 ? "Diese Datei existiert bereits. Als neue Version speichern? Die bisherige Fassung bleibt erhalten." : "Diese Dateien existieren bereits. Als neue Versionen speichern? Die bisherigen Fassungen bleiben erhalten.")}</p>{pending.length > 1 && <p className="lf-small">{pending.slice(0, 5).map(item => item.label).join(" · ")}{pending.length > 5 && " …"}</p>}<button className="primary" disabled={busy} onClick={() => run(() => pending.length === 1 ? upload(pending[0].file, pending[0].previous) : uploadMany([], pending))}>{tr(pending.length === 1 ? "Neue Version speichern" : "Neue Versionen speichern")}</button><button disabled={busy} onClick={() => setPending(null)}>{tr("Abbrechen")}</button></div>}
           {(scope === "all" || scope === "shared" || currentFolder || scope === "trash") && <div className="lf-folders">{children.map(f => <button disabled={busy || (f.trashed && !f.can_write)} key={f.id} onClick={() => f.trashed ? run(async () => { await api("/file-folders/"+f.id,{name:f.name,parent_id:f.parent_id,revision:f.revision,trashed:false},"PATCH"); await load(); }) : changeScope(f.id)}><Folder size={27}/><strong>{f.name}</strong><small>{f.trashed ? tr("Wiederherstellen") : f.count + " " + tr("Dateien")}</small></button>)}{writable && scope !== "trash" && <button className="lf-newfolder" disabled={busy} onClick={() => show("folder")}><FolderPlus size={27}/><strong>{tr("Neuer Ordner")}</strong><small>{tr("Dateien übersichtlich ablegen")}</small></button>}</div>}
           <details className="lf-search-settings" onToggle={e=>{if(e.currentTarget.open)void preparationStatus();}}><summary>{tr("Inhaltssuche & Vorbereitung")}</summary>
             <p>{tr("Lumen bereitet unterstützte Dokumente lokal vor. Noch offene Dateien sind nicht vollständig durchsuchbar.")}</p>

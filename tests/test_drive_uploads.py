@@ -131,3 +131,35 @@ def test_busy_session_web_csrf_and_crash_cleanup(isolated_database, tmp_path, mo
     assert owner.post("/api/drive/uploads/" + str(uuid4()), json=body).status_code == 200
     with connection() as db:
         assert db.execute("SELECT 1 FROM drive_uploads WHERE id=%s", (pending["id"],)).fetchone() is None
+
+
+def test_folder_upload_takes_one_safe_name_per_step(isolated_database, tmp_path, monkeypatch):
+    """A folder upload sends each folder and file name on its own; a path never passes as a name."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, _ = account()
+
+    def begin(name, folder=None, content=b"x"):
+        body = dict(name=name, size=len(content), sha256=hashlib.sha256(content).hexdigest(), folder=folder)
+        return owner.post("/api/drive/uploads/" + str(uuid4()), json=body)
+
+    top = owner.post("/api/file-folders", json={"name": "Urlaub", "parent_id": None})
+    assert top.status_code == 200, top.text
+    sub = owner.post("/api/file-folders", json={"name": "2026", "parent_id": top.json()["id"]})
+    assert sub.status_code == 200 and sub.json()["parent_id"] == top.json()["id"], sub.text
+    for name in ("..", ".", "", " ", "../Urlaub", "a/b", "/etc", "a\\b", "..\\a", "a\nb"):
+        assert owner.post("/api/file-folders", json={"name": name, "parent_id": sub.json()["id"]}).status_code == 422, name
+        assert begin(name, sub.json()["id"]).status_code == 422, name
+    assert owner.post("/api/file-folders", json={"name": "2026", "parent_id": top.json()["id"]}).status_code == 409
+    assert begin("see.txt", str(uuid4())).status_code == 404
+    started = begin("see.txt", sub.json()["id"])
+    assert started.status_code == 200, started.text
+    key = "/api/drive/uploads/" + started.json()["id"]
+    assert owner.put(key, params={"offset": 0}, content=b"x", headers={"Content-Type": "application/octet-stream"}).status_code == 200
+    saved = owner.post(key + "/finish")
+    assert saved.status_code == 200 and saved.json()["folder_id"] == sub.json()["id"], saved.text
+    again = begin("see.txt", sub.json()["id"], b"y")
+    key = "/api/drive/uploads/" + again.json()["id"]
+    owner.put(key, params={"offset": 0}, content=b"y", headers={"Content-Type": "application/octet-stream"})
+    assert owner.post(key + "/finish").status_code == 409  # an existing name needs the explicit new version
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM file_folders").fetchone()["n"] == 2
