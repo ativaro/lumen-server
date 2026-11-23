@@ -6568,5 +6568,17 @@
   "Dieses Teil hat keinen eigenen Zugang. Lumen liest es über dieses System und ändert es auch nur darüber, mit dessen Anleitungen und dessen Stufe.": "This part has no access of its own. Lumen reads it through this system and changes it only through it, with its guides and its level.",
   "zuletzt eingelesen": "last read",
   "System öffnen": "Open system",
-  "Bestand festhalten": "Record inventory"
+  "Bestand festhalten": "Record inventory",
+  "Fristen": "Deadlines",
+  "Was abläuft": "What runs out",
+  "Tage, an denen etwas endet: Zertifikate, Domains, Lizenzen, Garantie, die Pflege einer Version. Lumen liest sie aus den Systemen und aus der Doku der Hersteller; das nächste steht oben.": "Days on which something ends: certificates, domains, licences, warranty, the support of a version. Lumen reads them from the systems and from the vendors’ documentation; the nearest is at the top.",
+  "In": "In",
+  "Am": "On",
+  "Was": "What",
+  "Betrifft": "Concerns",
+  "seit": "for",
+  "Tagen abgelaufen": "days expired",
+  "heute": "today",
+  "Tagen": "days",
+  "Frist": "Deadline"
 }

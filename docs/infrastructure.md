@@ -243,6 +243,12 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen An
 - `lumen_infrastructure_read` nennt den Bestand als Zahlen je System, Bereich und Art
   (`inventory`), nicht jedes Teil. Befunde, Fakten und Pläne gibt es in denselben neun Bereichen.
 - Entfernen eines Systems entfernt seine Teile.
+- **Fristen.** Ein Teil und ein Befund oder Faktum können einen Tag tragen, an dem etwas endet
+  (`due`, `JJJJ-MM-TT`): ein Zertifikat läuft ab, eine Domain oder Lizenz läuft aus, Garantie oder
+  Pflege des Herstellers endet. Der Reiter „Fristen“ erscheint, sobald es solche Tage gibt, und
+  listet sie nach Datum, Abgelaufenes und die nächsten 30 Tage hervorgehoben; das Lese-Werkzeug
+  nennt die nächsten 40 (`deadlines`). Woher ein Tag stammt, entscheidet das Modell aus dem, was
+  das System oder die Doku des Herstellers sagt; die App rechnet nur die Tage bis dahin.
 
 ## Systeme über SSH
 
@@ -593,7 +599,7 @@ brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
 Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
-`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
+`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `212_infrastructure_deadlines.sql`, additiv: `due` an Teilen und Befunden. Migration `211_infrastructure_objects.sql`: Tabelle `infrastructure_objects` (RLS wie die anderen),
 neun Bereiche für Befunde und Pläne; was als `member` festgehalten war, wird in die neue Tabelle
 übernommen, danach entfallen die Art `member` und die Spalte `member_group`. Migration `210_infrastructure_plan_runs.sql`, additiv: `steps` je Vorschlag; vorhandene Vorschläge
 werden zu Plänen mit einem Schritt. Migration
@@ -685,7 +691,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Ja und jeden Schritt.
   Bestand: Teile in Stapeln festgehalten und aktualisiert, fremdes System und unbekannter Bereich
   abgelehnt, das Lese-Werkzeug bekommt Zahlen statt Teile, eine vollständige Liste entfernt, was
-  nicht mehr genannt wird, Entfernen des Systems entfernt seine Teile. Quellen: System als Quelle
+  nicht mehr genannt wird, Entfernen des Systems entfernt seine Teile; Tag an Teil und Faktum,
+  Fristen für das Lese-Werkzeug. Quellen: System als Quelle
   eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen.
 - Cargo: `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
   `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
@@ -699,7 +706,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Bestand mit 136
   Teilen (Reiter je Bereich mit Zahl, Arten aus den Daten, Nachladen, Suche, „Nur Auffälliges“,
-  Teil mit seinem System, alles als reiner Text), Anleitung ansehen,
+  Teil mit seinem System, alles als reiner Text), Fristen nach Datum mit Abgelaufenem und Nahem,
+  Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.

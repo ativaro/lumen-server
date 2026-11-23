@@ -32,7 +32,7 @@ type Intro = { title: string; hash: string; purpose: string; commands: Command[]
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
 type Way = "ssh" | "api" | "mcp";
 type Service = Connection & { intro: Intro | null };
-type Finding = { id: string; kind: "finding" | "fact"; area: Area; severity: "info" | "notice" | "important"; title: string; text: string;
+type Finding = { id: string; due?: string | null; kind: "finding" | "fact"; area: Area; severity: "info" | "notice" | "important"; title: string; text: string;
   system_id: string | null; sources: Source[]; created: string };
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
@@ -41,10 +41,13 @@ type Entry = { id: string; at: string; name: string; state: string; refused: boo
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
   last_check: { task_id: string; state: string; started: string; checked: string | null } | null };
 type Area = "compute" | "storage" | "network" | "services" | "security" | "backup" | "workplaces" | "environment" | "cloud";
-type Tab = "overview" | "systems" | "inventory" | Area | "plans" | "guard";
+type Tab = "overview" | "systems" | "inventory" | "deadlines" | Area | "plans" | "guard";
 // A part of the environment Lumen read through a system: a virtual machine, a switch, a volume, a certificate.
 // Its kind is the vendor's own word; the page groups by it and knows none.
-type Thing = { id: string; system_id: string; area: Area; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string };
+type Thing = { id: string; system_id: string; area: Area; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string; due?: string | null };
+// A day on which something ends: of a part (a certificate, a domain) or of a record (the end of support for a version).
+type Deadline = { due: string; what: string; name: string; system_id: string | null; note: string; thing?: string };
+const days = (due: string) => Math.round((new Date(due + "T00:00:00").getTime() - new Date(new Date().toDateString()).getTime()) / 86400e3);
 
 // The areas of an IT environment in a fixed order. The first three are always there; another one
 // appears as soon as Lumen recorded something in it.
@@ -174,8 +177,13 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const { systems, findings, plans, objects, last_check: last } = state;
   const count = (id: Area) => objects.filter(row => row.area === id).length;
   const shownAreas = areas.filter(([id], index) => index < 3 || count(id) > 0 || findings.some(row => row.area === id));
+  // What ends when, the nearest first: parts and records that carry a day.
+  const deadlines: Deadline[] = [...objects.filter(row => row.due).map(row => ({ due: row.due!, what: row.kind, name: row.name, system_id: row.system_id, note: row.note, thing: row.id })),
+    ...findings.filter(row => row.due).map(row => ({ due: row.due!, what: tr(row.kind === "finding" ? "Befund" : "Eingelesen"), name: row.title, system_id: row.system_id, note: "" }))]
+    .sort((a, b) => a.due.localeCompare(b.due));
   const tabs: [Tab, string, number][] = [["overview", "Überblick", 0], ["systems", "Systeme", 0], ...(objects.length ? [["inventory", "Bestand", objects.length] as [Tab, string, number]] : []),
-    ...shownAreas.map(([id, label]) => [id, label, count(id)] as [Tab, string, number]), ["plans", "Patches & Upgrades", 0], ["guard", "Leitplanken", 0]];
+    ...shownAreas.map(([id, label]) => [id, label, count(id)] as [Tab, string, number]), ...(deadlines.length ? [["deadlines", "Fristen", deadlines.length] as [Tab, string, number]] : []),
+    ["plans", "Patches & Upgrades", 0], ["guard", "Leitplanken", 0]];
   const looked = objects.find(row => row.id === looking);
   const checked = !!last?.checked, checking = !!last && !terminal(last.state);
   const system = (id: string | null) => systems.find(row => row.id === id);
@@ -373,6 +381,15 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         {row.command && row.error && <small>{tr(row.error)}</small>}</div></li>)}</ul>
         : <p className="muted">{tr("Noch nichts geschehen.")}</p>}
     </section></div>;
+  else if (tab === "deadlines") content = <>
+    <h2>{tr("Was abläuft")}</h2>
+    <p className="muted infra-lead">{tr("Tage, an denen etwas endet: Zertifikate, Domains, Lizenzen, Garantie, die Pflege einer Version. Lumen liest sie aus den Systemen und aus der Doku der Hersteller; das nächste steht oben.")}</p>
+    <table className="infra-table wide"><thead><tr><th>{tr("In")}</th><th>{tr("Am")}</th><th>{tr("Was")}</th><th>{tr("Betrifft")}</th><th>{tr("System")}</th><th>{tr("Hinweis")}</th></tr></thead>
+      <tbody>{deadlines.map((row, index) => { const left = days(row.due);
+        return <tr key={index} className={row.thing ? "infra-click" : undefined} onClick={row.thing ? () => setLooking(row.thing!) : undefined}>
+          <td><Status kind={left < 0 ? "bad" : left <= 30 ? "warn" : "info"}>{left < 0 ? `${tr("seit")} ${-left} ${tr("Tagen abgelaufen")}` : left === 0 ? tr("heute") : `${left} ${tr("Tagen")}`}</Status></td>
+          <td>{new Date(row.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</td><td>{row.what}</td>
+          <th scope="row">{row.thing ? <button className="infra-name">{row.name}</button> : row.name}</th><td>{system(row.system_id)?.name ?? ""}</td><td>{row.note}</td></tr>; })}</tbody></table></>;
   else if (tab === "inventory") content = <Inventory key={tab} rows={objects} systems={systems} wide open={setLooking}/>;
   else {
     const facts = findings.filter(row => row.area === tab && row.kind === "fact"), open = found.filter(row => row.area === tab), things = objects.filter(row => row.area === tab);
@@ -479,6 +496,8 @@ function ThingView({ thing, system, close, show }: { thing: Thing; system?: Syst
           <li className="infra-row"><div><strong>{tr("Gelesen über")}: {system?.name ?? ""}</strong>
             <small>{tr("Dieses Teil hat keinen eigenen Zugang. Lumen liest es über dieses System und ändert es auch nur darüber, mit dessen Anleitungen und dessen Stufe.")}</small></div></li>
           <li className="infra-row"><div><strong>{tr("Stand")}: {thing.detail || "–"}</strong><small>{tr("zuletzt eingelesen")} {when(thing.seen)}</small></div></li>
+          {thing.due && <li className="infra-row"><div><strong>{tr("Frist")}: {new Date(thing.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</strong>
+            <small>{days(thing.due) < 0 ? `${tr("seit")} ${-days(thing.due)} ${tr("Tagen abgelaufen")}` : `${tr("in")} ${days(thing.due)} ${tr("Tagen")}`}</small></div></li>}
         </ul>
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>

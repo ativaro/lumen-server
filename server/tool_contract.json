@@ -3407,7 +3407,7 @@
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Record the parts of the environment a system of the Infrastructure app lists: servers, virtual machines, containers, volumes, switches, access points, networks, databases, applications, accounts, certificates, backup jobs, workstations, cloud accounts and the like. Only inside a conversation of that app. Up to 100 parts per call; call again for more. system_id is the system you read them through. Each part has its name, its kind in the vendor's own word (the app groups by it), the area, in detail one short fact such as the version, the site if known, and a state other than ok (notice or important) only together with a short note saying why. A part is known by system, kind and name: recording it again updates it. Send complete: true with the last batch of a full listing of that system; parts recorded earlier that this conversation did not list are then removed. Record only what the system itself listed. Text is shown to the user as plain text.",
+      "description": "Record the parts of the environment a system of the Infrastructure app lists: servers, virtual machines, containers, volumes, switches, access points, networks, databases, applications, accounts, certificates, backup jobs, workstations, cloud accounts and the like. Only inside a conversation of that app. Up to 100 parts per call; call again for more. system_id is the system you read them through. Each part has its name, its kind in the vendor's own word (the app groups by it), the area, in detail one short fact such as the version, the site if known, and a state other than ok (notice or important) only together with a short note saying why. due is the day (YYYY-MM-DD) on which something about the part ends: a certificate expires, a domain or licence runs out, warranty or the vendor's support ends; the app lists these days. A part is known by system, kind and name: recording it again updates it. Send complete: true with the last batch of a full listing of that system; parts recorded earlier that this conversation did not list are then removed. Record only what the system itself listed. Text is shown to the user as plain text.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
@@ -3478,6 +3478,10 @@
                 "note": {
                   "type": "string",
                   "maxLength": 200
+                },
+                "due": {
+                  "type": "string",
+                  "format": "date"
                 }
               }
             }
@@ -3495,7 +3499,7 @@
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Record what you established about a system of the Infrastructure app. Only inside a conversation of that app. kind \"fact\" is something you read (devices, versions, capacity, certificates); kind \"finding\" is something that needs the user. severity is info, notice or important. Give the system_id when it concerns one system. sources are only pages read with lumen_web_read in this conversation; the server adds when each was read and refuses a page that was not read. Text is shown to the user as plain text. With system_kind you say once what the system turned out to be (virtualization, storage, firewall, switch, server or cloud); it needs the system_id and replaces the kind the user chose as a first guess.",
+      "description": "Record what you established about a system of the Infrastructure app. Only inside a conversation of that app. kind \"fact\" is something you read (devices, versions, capacity, certificates); kind \"finding\" is something that needs the user. severity is info, notice or important. Give the system_id when it concerns one system. sources are only pages read with lumen_web_read in this conversation; the server adds when each was read and refuses a page that was not read. Text is shown to the user as plain text. With system_kind you say once what the system turned out to be (virtualization, storage, firewall, switch, server or cloud); it needs the system_id and replaces the kind the user chose as a first guess. due is the day (YYYY-MM-DD) on which what you record ends, such as the end of support for a version.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
@@ -3586,6 +3590,10 @@
               "server",
               "cloud"
             ]
+          },
+          "due": {
+            "type": "string",
+            "format": "date"
           }
         }
       }

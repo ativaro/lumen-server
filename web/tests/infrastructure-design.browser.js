@@ -732,10 +732,15 @@ async (page, screenshot) => {
     n === 7 ? {state: "important", note: "<b>startet</b> immer neu", detail: "Debian 12"} : {detail: n % 2 ? "Debian 12" : "Windows Server 2022"}));
   for (let n = 1; n <= 12; n++) state.objects.push(part(200 + n, "network", "Access Points", "ap-" + String(n).padStart(2, "0"), n === 3 ? {state: "notice", note: "alte Firmware"} : {}));
   for (let n = 1; n <= 4; n++) state.objects.push(part(300 + n, "services", "Datenbanken", "db-" + n, {detail: "PostgreSQL 16.4"}));
+  // Days on which something ends: one already past, one soon, one far away.
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);
+  const day = offset => new Date(noon.getTime() + offset * 86400e3).toLocaleDateString("sv");
+  state.objects.push(part(400, "security", "Zertifikate", "portal.beispiel.example", {due: day(12), note: "Erneuerung gescheitert"}), part(401, "security", "Zertifikate", "alt.beispiel.example", {due: day(-3)}),
+    part(402, "cloud", "Domains", "beispiel.example", {due: day(200)}));
   await page.reload();
   await tab("Bestand").waitFor();
   const labels = (await page.locator(".infra-tabs button").allInnerTexts()).map(text => text.replace(/\s+/g, " "));
-  assert(labels.join("|") === "Überblick|Systeme|Bestand 136|Compute 120|Storage|Netzwerk 12|Dienste 4|Patches & Upgrades|Leitplanken", "Areas appear with what was read, each with its number: " + labels.join("|"));
+  assert(labels.join("|") === "Überblick|Systeme|Bestand 139|Compute 120|Storage|Netzwerk 12|Dienste 4|Zugänge & Sicherheit 2|Cloud 1|Fristen 3|Patches & Upgrades|Leitplanken", "Areas appear with what was read, each with its number: " + labels.join("|"));
   assert((await view.locator(".infra-tile").allInnerTexts()).some(text => text.includes("100 Virtuelle Maschinen · 20 Container") && text.includes("120 im Bestand · 1 auffällig")), "The overview counts what each area holds");
   await tab("Compute").click();
   const shelf = view.locator(".infra-stock");
@@ -760,8 +765,18 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "virt-hauptsitz"}).waitFor();
   assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter"), "The system shows what was read through it");
   await tab("Bestand").click();
-  assert(await view.locator(".infra-stock tbody tr").count() === 50 && (await view.locator(".infra-stock thead").innerText()).includes("Bereich") && (await view.locator(".infra-stock").innerText()).includes("50 von 136 angezeigt"), "The whole inventory in one list, with the area of each part");
+  assert(await view.locator(".infra-stock tbody tr").count() === 50 && (await view.locator(".infra-stock thead").innerText()).includes("Bereich") && (await view.locator(".infra-stock").innerText()).includes("50 von 139 angezeigt"), "The whole inventory in one list, with the area of each part");
   await shot("bestand-alles");
+  await tab("Fristen").click();
+  const due = await view.locator("tbody tr").allInnerTexts();
+  assert(due.length === 3 && due[0].includes("seit 3 Tagen abgelaufen") && due[0].includes("alt.beispiel.example") && due[1].includes("12 Tagen") && due[1].includes("Erneuerung gescheitert")
+    && due[2].includes("200 Tagen") && due[2].includes("Domains"), "What ends is listed by its day, the nearest first: " + due.join(" / "));
+  assert(await view.locator(".infra-status.bad").count() === 1 && await view.locator(".infra-status.warn").count() === 1, "Past and near days stand out, not by colour alone");
+  await shot("fristen");
+  await view.locator("tbody tr").nth(1).click();
+  assert((await sheet.innerText()).includes("portal.beispiel.example") && (await sheet.innerText()).includes("Frist:"), "A day leads to its part");
+  await sheet.getByRole("button", {name: "Schließen"}).click();
+  await sheet.waitFor({state: "detached"});
   state.objects.length = 0; state.objects.push(...kept);
   await page.reload();
 
