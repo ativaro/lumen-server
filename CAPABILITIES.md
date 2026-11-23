@@ -34,7 +34,7 @@ wird hieraus nicht abgeleitet.
 | Geräte | Desktop und Mobile, Rechteverwaltung, Trennen/verwaiste Bestände und gezielte Datenfreigaben | Verbinden kopiert nicht automatisch alle Daten. [Geräte](docs/device-disconnection.md) |
 | Diagnose / Wake-on-LAN | Freigegebene feste Diagnose- und Verwaltungsaktionen, Versand durch ein eigenes Gerät | Kein heimlicher Vollzugriff auf lokale Programme oder beliebige Befehle. [Verwaltung](docs/device-management.md) |
 | MCP / Dienste | Gerätegebundene MCP-Werkzeuge und geprüfte delegierte Dienstaktionen | Kein allgemeiner OAuth-MCP-Verzeichnisdienst. [MCP](docs/remote-mcp.md), [Dienste](docs/service-access.md) |
-| Infrastruktur | Fremde IT-Systeme über vorhandene Remote-MCP-Verbindungen: Zustandsprüfung, Befunde, eingelesene Fakten und Upgrade-Pläne | Bauschritt 1 liest nur: kein Ausführen, keine Freigabe, keine regelmäßige Prüfung, keine Anbindung ohne MCP. [Infrastruktur](docs/infrastructure.md) |
+| Infrastruktur | Fremde IT-Systeme über vorhandene Remote-MCP-Verbindungen oder SSH: Zustandsprüfung, Befunde, eingelesene Fakten, Upgrade-Pläne; je System eine Notes-Sammlung mit Steckbrief und Anleitungen, die der Besitzer freigibt | Bauschritt 2 liest nur: über SSH nur lesende Befehle freigegebener Anleitungen, keine ändernden Befehle, keine regelmäßige Prüfung, SSH-Systeme trägt die Serververwaltung ein. [Infrastruktur](docs/infrastructure.md) |
 
 ## Daten- und Ausführungsmodell
 

@@ -195,6 +195,8 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_drive_pdf_export" => ("pdf-export", 420),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
+        // One command on a system: the runtime cuts it off after 30 seconds.
+        "lumen_infrastructure_run" => ("tool", 50),
         "lumen_media_script" => ("tool", 45),
         _ if name.starts_with("lumen_browser_")
             || name.starts_with("lumen_code_process_")
@@ -444,7 +446,7 @@ impl Tools {
         if self.infrastructure && !crate::infrastructure::TOOLS.contains(&name) {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "In der Infrastruktur-App liest Lumen nur und hält fest, was es gefunden hat.",
+                "In der Infrastruktur-App liest Lumen die Systeme, hält fest, was es gefunden hat, und entwirft Notizen in ihren Sammlungen.",
             ));
         }
         if !self.infrastructure && crate::infrastructure::RECORDING.contains(&name) {

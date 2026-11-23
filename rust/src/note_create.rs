@@ -50,6 +50,7 @@ pub(crate) async fn create(
     let collection = collection
         .map(str::to_owned)
         .unwrap_or_else(|| args.collection.unwrap_or_default());
+    crate::infrastructure_guides::note_scope(call, Some(&collection), None).await?;
     let body = Write::parse(
         json!({"operation_id":operation,"kind":"note","title":args.title,"body":args.body,"collection":collection,"ai_allowed":true}),
         true,

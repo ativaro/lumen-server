@@ -607,7 +607,8 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_household_entries" | "lumen_household_save" => ("household", false, &["household"]),
         "lumen_infrastructure_read"
         | "lumen_infrastructure_record"
-        | "lumen_infrastructure_plan" => ("services", true, &["services"]),
+        | "lumen_infrastructure_plan"
+        | "lumen_infrastructure_run" => ("services", true, &["services"]),
         _ => return Err(crate::api::invalid()),
     })
 }

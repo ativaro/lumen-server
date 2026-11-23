@@ -1,0 +1,225 @@
+//! SSH accesses of the Infrastructure app. They live in the registry of the build machines: the
+//! key is made here, stored encrypted and used only from a sealed RAM file; nothing but the public
+//! key leaves. The host key the system showed when the access was made is the only one accepted
+//! afterwards. A call runs one command, bounded in time and output. Never a project's target.
+use super::{
+    Outcome,
+    targets::{Registry, address, arguments, fingerprint, host_key, keypair, value},
+};
+use ring::rand::SystemRandom;
+use serde_json::{Value, json};
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const KIND: &str = "infra-";
+const SECONDS: u64 = 30;
+const OUTPUT: usize = 12 * 1024;
+const DENIED: &str = "Dieser SSH-Zugang gehört nicht zu deinem Konto.";
+
+/// The strongest host key the system offers right now, in canonical form.
+fn scan(host: &str, port: u64) -> Outcome<String> {
+    let output = Command::new("ssh-keyscan")
+        .args(["-T", "5", "-p", &port.to_string(), "-t"])
+        .args(["ed25519,ecdsa,rsa", "--", host])
+        .env_clear()
+        .env("PATH", "/bin:/usr/bin")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    let mut keys = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_ascii_whitespace().skip(1);
+            host_key(&format!("{} {}", words.next()?, words.next()?))
+        })
+        .collect::<Vec<_>>();
+    keys.sort_by_key(|key| match key.split(' ').next() {
+        Some("ssh-ed25519") => 0,
+        Some("ssh-rsa") => 2,
+        _ => 1,
+    });
+    keys.into_iter().next().ok_or_else(|| {
+        value(
+            "Das System hat keinen brauchbaren SSH-Host-Schlüssel gezeigt. Prüfe Adresse und Port.",
+        )
+    })
+}
+
+fn public(stored: &Value) -> Value {
+    json!({"id":stored["id"],"hostname":stored["hostname"],"port":stored["port"],"user":stored["user"],
+        "fingerprint":stored["fingerprint"],"public_key":stored["public_key"]})
+}
+
+impl Registry {
+    fn accesses(&self) -> Outcome<Vec<Value>> {
+        std::fs::read_dir(self.directory()?)?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let identity = name.strip_suffix(".json")?;
+                identity
+                    .starts_with(KIND)
+                    .then(|| self.entry(KIND, identity))
+            })
+            .collect()
+    }
+
+    fn access(&self, owner: &str, identity: &str) -> Outcome<Value> {
+        let stored = self.entry(KIND, identity)?;
+        if stored["owner"] != owner {
+            return Err(value(DENIED));
+        }
+        Ok(stored)
+    }
+
+    /// A new access for `owner`: a fresh key and the host key the system shows now. The owner's
+    /// accesses that are not in `keep` (never entered as a system) are removed first.
+    pub(crate) fn access_create(&self, request: &Value) -> Outcome<Value> {
+        let complete = request.as_object().is_some_and(|fields| {
+            fields.len() == 5
+                && ["owner", "hostname", "port", "user", "keep"]
+                    .iter()
+                    .all(|name| fields.contains_key(*name))
+        });
+        let owner = request["owner"]
+            .as_str()
+            .and_then(|owner| Uuid::parse_str(owner).ok())
+            .filter(|_| complete)
+            .ok_or_else(|| value("Ungültiger SSH-Zugang."))?
+            .to_string();
+        let keep = request["keep"]
+            .as_array()
+            .ok_or_else(|| value("Ungültiger SSH-Zugang."))?;
+        address(request)?;
+        let all = self.accesses()?;
+        for stored in &all {
+            if stored["owner"] == owner && !keep.contains(&stored["id"]) {
+                self.access_remove(&owner, stored["id"].as_str().unwrap_or_default())?;
+            }
+        }
+        if all.len() >= 200 {
+            return Err(value("Maximal 200 SSH-Zugänge."));
+        }
+        let host = scan(
+            request["hostname"].as_str().unwrap_or_default(),
+            request["port"].as_u64().unwrap_or_default(),
+        )?;
+        let (public_key, private) = keypair(&SystemRandom::new())?;
+        let identity = format!("{KIND}{}", &Uuid::new_v4().simple().to_string()[..24]);
+        let stored = json!({"id":identity,"owner":owner,"hostname":request["hostname"],"port":request["port"],
+            "user":request["user"],"fingerprint":fingerprint(&host),"host_key":host,
+            "public_key":format!("{public_key} lumen-{identity}"),
+            "secret":self.cipher()?.encrypt(private.as_bytes())});
+        self.save(&stored)?;
+        Ok(public(&stored))
+    }
+
+    /// What an access is, for its owner: where it goes, the pinned fingerprint, the public key.
+    pub(crate) fn access_read(&self, owner: &str, identity: &str) -> Outcome<Value> {
+        self.access(owner, identity).map(|stored| public(&stored))
+    }
+
+    pub(crate) fn access_remove(&self, owner: &str, identity: &str) -> Outcome<()> {
+        self.access(owner, identity)?;
+        std::fs::remove_file(self.directory()?.join(format!("{identity}.json")))?;
+        self.forget(identity);
+        Ok(())
+    }
+
+    /// Run one command line on the system. It is the remote account's shell that reads the line;
+    /// nothing is interpreted here. A changed host key, a refused key or a slow system ends the
+    /// call with `failure`; output beyond the bound is cut off.
+    pub(crate) fn access_run(&self, owner: &str, identity: &str, command: &str) -> Outcome<Value> {
+        let stored = self.access(owner, identity)?;
+        // Nothing that SSH itself could read as one of its options.
+        if command.is_empty()
+            || command.starts_with('-')
+            || command.len() > 1000
+            || command.chars().any(char::is_control)
+        {
+            return Err(value("Ungültiger Befehl."));
+        }
+        let (reader, writer) = std::io::pipe()?;
+        let mut child = Command::new("ssh")
+            .args(arguments(&self.target(&stored)?))
+            .arg(command)
+            .env_clear()
+            .envs([
+                ("PATH", "/bin:/usr/bin"),
+                ("HOME", "/nonexistent"),
+                ("LC_ALL", "C"),
+            ])
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone()?)
+            .stderr(writer)
+            .spawn()?;
+        let (parts, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut buffer = [0u8; 4096];
+            while let Ok(size @ 1..) = reader.read(&mut buffer) {
+                if parts.send(buffer[..size].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(SECONDS);
+        let (mut output, mut truncated, mut slow) = (Vec::new(), false, false);
+        while !truncated && !slow {
+            match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(part) => {
+                    output.extend(part);
+                    truncated = output.len() > OUTPUT;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => slow = true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        // The pipe closed: the command ended. Anything else is cut off here.
+        let status = if truncated || slow {
+            None
+        } else {
+            loop {
+                match child.try_wait()? {
+                    Some(status) => break status.code(),
+                    None if Instant::now() > deadline => {
+                        slow = true;
+                        break None;
+                    }
+                    None => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        };
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if slow {
+            return Ok(json!({"failure":"slow"}));
+        }
+        output.truncate(OUTPUT);
+        let text: String = String::from_utf8_lossy(&output)
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        if status == Some(255) {
+            // SSH itself failed: nothing ran. The reason is a word; the caller owns the texts.
+            let failure = if text.contains("Host key verification failed")
+                || text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+            {
+                "host_key"
+            } else if text.contains("Permission denied") {
+                "denied"
+            } else {
+                "unreachable"
+            };
+            return Ok(json!({"failure":failure}));
+        }
+        Ok(json!({"exit_code":status,"output":text,"truncated":truncated}))
+    }
+}

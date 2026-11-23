@@ -34,44 +34,47 @@ fn detail(status: StatusCode, detail: &str) -> Response {
         .into_response()
 }
 
-async fn runtime(
+/// One JSON request to the code runtime and its answer as it came: the status and the body.
+pub(crate) async fn exchange(
     method: Method,
     path: &str,
     value: Option<&Value>,
-) -> Result<Value, Box<Response>> {
+    seconds: u64,
+) -> Result<(StatusCode, Option<Value>), ApiError> {
+    const DOWN: ApiError = ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Die Code-Laufzeit ist nicht erreichbar.",
+    );
     let token = crate::code_preview::runtime_token();
     if token.len() < 32 {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.",
-        )
-        .into_response()
-        .into());
+        ));
     }
-    let unreachable = || {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Die Code-Laufzeit ist nicht erreichbar.",
-        )
-        .into_response()
-        .into()
-    };
     let mut request = crate::code_preview::runtime_client()
-        .request(
-            method,
-            crate::code_preview::runtime_url(&format!("/ssh-targets{path}")),
-        )
-        .timeout(Duration::from_secs(25))
+        .request(method, crate::code_preview::runtime_url(path))
+        .timeout(Duration::from_secs(seconds))
         .bearer_auth(token);
     if let Some(value) = value {
         request = request
             .header("content-type", "application/json")
             .body(value.to_string());
     }
-    let response = request.send().await.map_err(|_| unreachable())?;
+    let response = request.send().await.map_err(|_| DOWN)?;
     let status = response.status();
-    let body = response.bytes().await.map_err(|_| unreachable())?;
-    let value: Option<Value> = serde_json::from_slice(&body).ok();
+    let body = response.bytes().await.map_err(|_| DOWN)?;
+    Ok((status, serde_json::from_slice(&body).ok()))
+}
+
+async fn runtime(
+    method: Method,
+    path: &str,
+    value: Option<&Value>,
+) -> Result<Value, Box<Response>> {
+    let (status, value) = exchange(method, &format!("/ssh-targets{path}"), value, 25)
+        .await
+        .map_err(|error| Box::new(error.into_response()))?;
     if !status.is_success() {
         let text = value
             .as_ref()
@@ -79,7 +82,14 @@ async fn runtime(
             .unwrap_or("Der Buildrechner konnte nicht verwaltet werden.");
         return Err(detail(status, text).into());
     }
-    value.ok_or_else(unreachable)
+    value.ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Code-Laufzeit ist nicht erreichbar.",
+        )
+        .into_response()
+        .into()
+    })
 }
 
 async fn operator(

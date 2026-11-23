@@ -75,7 +75,7 @@ case $1 in d???--[-S]--[-T]*) echo private;; esac
 fi
 "#;
 
-fn value(detail: &str) -> Failure {
+pub(super) fn value(detail: &str) -> Failure {
     Failure::value(detail)
 }
 
@@ -141,6 +141,40 @@ pub(crate) fn arguments(target: &Value) -> Vec<String> {
     .to_vec()
 }
 
+/// Where an SSH connection goes: a host name or address without URL, the port and the account.
+pub(super) fn address(target: &Value) -> Outcome<()> {
+    let text = |name: &str| target[name].as_str();
+    if !text("hostname").is_some_and(|host| {
+        matches(
+            host,
+            |c| c.is_ascii_alphanumeric(),
+            |c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-'),
+            252,
+        )
+    }) {
+        return Err(value(
+            "Bitte einen Hostnamen oder eine IP-Adresse ohne URL angeben.",
+        ));
+    }
+    if !text("user").is_some_and(|user| {
+        matches(
+            user,
+            |c| c.is_ascii_lowercase() || c == '_',
+            |c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-'),
+            63,
+        )
+    }) {
+        return Err(value("Ungültiger SSH-Benutzer."));
+    }
+    if !target["port"]
+        .as_u64()
+        .is_some_and(|port| (1..=65535).contains(&port))
+    {
+        return Err(value("Ungültiger SSH-Port."));
+    }
+    Ok(())
+}
+
 fn field<'a>(blob: &mut &'a [u8]) -> Option<&'a [u8]> {
     let size = u32::from_be_bytes(blob.get(..4)?.try_into().ok()?) as usize;
     let value = blob.get(4..4 + size)?;
@@ -149,7 +183,7 @@ fn field<'a>(blob: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// The canonical `type base64` form of an independently checked host key.
-fn host_key(text: &str) -> Option<String> {
+pub(super) fn host_key(text: &str) -> Option<String> {
     let mut words = text.split_ascii_whitespace();
     let (kind, encoded) = (words.next()?, words.next()?);
     let blob = STANDARD.decode(encoded).ok()?;
@@ -179,13 +213,24 @@ fn host_key(text: &str) -> Option<String> {
         .then(|| format!("{kind} {}", STANDARD.encode(&blob)))
 }
 
+/// The SHA256 fingerprint of a canonical host key, as `ssh-keygen -l` prints it.
+pub(super) fn fingerprint(host_key: &str) -> String {
+    let blob = STANDARD
+        .decode(host_key.split(' ').nth(1).unwrap_or_default())
+        .unwrap_or_default();
+    format!(
+        "SHA256:{}",
+        STANDARD.encode(Sha256::digest(blob)).trim_end_matches('=')
+    )
+}
+
 fn string(output: &mut Vec<u8>, value: &[u8]) {
     output.extend((value.len() as u32).to_be_bytes());
     output.extend(value);
 }
 
 /// A new Ed25519 key: its OpenSSH public key text and its unencrypted OpenSSH private key file.
-fn keypair(random: &SystemRandom) -> Outcome<(String, String)> {
+pub(super) fn keypair(random: &SystemRandom) -> Outcome<(String, String)> {
     let unavailable = |_| value("Der interne Schlüsselschutz ist nicht verfügbar.");
     let document = Ed25519KeyPair::generate_pkcs8(random).map_err(unavailable)?;
     let pair = Ed25519KeyPair::from_pkcs8(document.as_ref())
@@ -302,7 +347,7 @@ impl Registry {
         )
     }
 
-    fn directory(&self) -> Outcome<PathBuf> {
+    pub(super) fn directory(&self) -> Outcome<PathBuf> {
         let unavailable = || value("Das geschützte SSH-Verzeichnis ist nicht verfügbar.");
         let root = self
             .root
@@ -324,7 +369,7 @@ impl Registry {
         Ok(root)
     }
 
-    fn cipher(&self) -> Outcome<fernet::Fernet> {
+    pub(super) fn cipher(&self) -> Outcome<fernet::Fernet> {
         let unavailable = || value("Der interne Schlüsselschutz ist nicht verfügbar.");
         if self.token.len() < 32 {
             return Err(unavailable());
@@ -335,7 +380,12 @@ impl Registry {
     }
 
     pub(crate) fn read(&self, identity: &str) -> Outcome<Value> {
-        let named = identity.strip_prefix("build-").is_some_and(|rest| {
+        self.entry("build-", identity)
+    }
+
+    /// One stored entry of the kind its name begins with: a build machine or a system access.
+    pub(super) fn entry(&self, kind: &str, identity: &str) -> Outcome<Value> {
+        let named = identity.strip_prefix(kind).is_some_and(|rest| {
             rest.len() == 24 && rest.bytes().all(|b| matches!(b, b'a'..=b'f' | b'0'..=b'9'))
         });
         if !named {
@@ -355,7 +405,7 @@ impl Registry {
         serde_json::from_str(&text).map_err(|_| value("Ungültige Zielkonfiguration."))
     }
 
-    fn save(&self, target: &Value) -> Outcome<()> {
+    pub(super) fn save(&self, target: &Value) -> Outcome<()> {
         let directory = self.directory()?;
         let identity = target["id"].as_str().unwrap_or_default();
         let temporary = directory.join(format!("{identity}.{}", Uuid::new_v4().simple()));
@@ -418,34 +468,7 @@ impl Registry {
         {
             return Err(value("Ungültiger Anzeigename."));
         }
-        if !text("hostname").is_some_and(|host| {
-            matches(
-                host,
-                |c| c.is_ascii_alphanumeric(),
-                |c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-'),
-                252,
-            )
-        }) {
-            return Err(value(
-                "Bitte einen Hostnamen oder eine IP-Adresse ohne URL angeben.",
-            ));
-        }
-        if !text("user").is_some_and(|user| {
-            matches(
-                user,
-                |c| c.is_ascii_lowercase() || c == '_',
-                |c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-'),
-                63,
-            )
-        }) {
-            return Err(value("Ungültiger SSH-Benutzer."));
-        }
-        if !target["port"]
-            .as_u64()
-            .is_some_and(|port| (1..=65535).contains(&port))
-        {
-            return Err(value("Ungültiger SSH-Port."));
-        }
+        address(target)?;
         if !text("root").is_some_and(|root| {
             root.chars().count() <= 1024
                 && root.starts_with('/')
@@ -461,9 +484,6 @@ impl Registry {
             })?;
         let (public_key, private) = keypair(&SystemRandom::new())?;
         let identity = format!("build-{}", &Uuid::new_v4().simple().to_string()[..24]);
-        let blob = STANDARD
-            .decode(host.split(' ').nth(1).unwrap_or_default())
-            .unwrap_or_default();
         let mut result = target.clone();
         for (name, field) in [
             ("id", json!(identity)),
@@ -471,13 +491,7 @@ impl Registry {
             ("host_key", json!(host)),
             ("enabled", json!(false)),
             ("revision", json!(1)),
-            (
-                "fingerprint",
-                json!(format!(
-                    "SHA256:{}",
-                    STANDARD.encode(Sha256::digest(blob)).trim_end_matches('=')
-                )),
-            ),
+            ("fingerprint", json!(fingerprint(&host))),
             (
                 "public_key",
                 json!(format!("{public_key} lumen-{identity}")),
@@ -495,7 +509,7 @@ impl Registry {
     }
 
     /// The SSH settings of one stored target; its key and host key live in sealed RAM files.
-    fn target(&self, stored: &Value) -> Outcome<Value> {
+    pub(super) fn target(&self, stored: &Value) -> Outcome<Value> {
         let key = (
             stored["id"].as_str().unwrap_or_default().to_owned(),
             stored["revision"].as_i64().unwrap_or_default(),
@@ -535,7 +549,7 @@ impl Registry {
         Ok(settings)
     }
 
-    fn forget(&self, identity: &str) {
+    pub(super) fn forget(&self, identity: &str) {
         self.handles
             .lock()
             .expect("ssh handles")

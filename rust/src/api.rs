@@ -511,6 +511,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::infrastructure::remove_system),
         )
         .route(
+            "/api/infrastructure/systems/{id}/lock",
+            axum::routing::post(crate::infrastructure::lock),
+        )
+        .route(
+            "/api/infrastructure/accesses",
+            axum::routing::post(crate::infrastructure::access_add),
+        )
+        .route(
+            "/api/infrastructure/accesses/{id}",
+            axum::routing::delete(crate::infrastructure::access_remove),
+        )
+        .route(
+            "/api/infrastructure/guides",
+            axum::routing::post(crate::infrastructure_guides::approve),
+        )
+        .route(
+            "/api/infrastructure/guides/{id}",
+            axum::routing::delete(crate::infrastructure_guides::withdraw),
+        )
+        .route(
             "/api/infrastructure/plans/{id}",
             axum::routing::delete(crate::infrastructure::remove_plan),
         )

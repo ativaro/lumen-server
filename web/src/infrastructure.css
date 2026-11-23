@@ -81,6 +81,19 @@ button.infra-row:hover, .infra-row[aria-current] { background: var(--soft); }
 .infra-table tbody th { font-weight: 600; }
 .infra-table tbody th small { display: block; font-weight: 400; }
 .infra-table td:has(> .infra-icon) { width: 48px; padding-block: 4px; }
+/* A system's row opens its view; the name is the control a keyboard reaches. */
+.infra-click { cursor: pointer; }
+.infra-click:hover { background: var(--soft); }
+.infra-name { padding: 0; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.infra-meta { margin-left: auto; font-size: 14px; }
+.infra-bar > .infra-status { margin-right: auto; }
+a.infra-row { color: inherit; text-decoration: none; }
+a.infra-row:hover { background: var(--soft); }
+.infra-row > .secondary { align-self: center; }
+.infra-lead { margin: 0 0 4px; font-size: 12px !important; line-height: 18px !important; }
+/* A command is shown as the plain line it is. */
+.infra-cmd { display: block; flex: 1; min-width: 0; padding: 4px 8px; font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); border-radius: 6px; }
+.infra-inline { display: inline; min-height: 0; padding: 0; color: var(--accent); font-size: inherit; text-decoration: underline; }
 
 .infra-card { margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); }
 .infra-steps { margin: 8px 0; padding: 0; list-style: none; }
@@ -93,13 +106,25 @@ button.infra-row:hover, .infra-row[aria-current] { background: var(--soft); }
 .infra-rules { display: flex; flex-direction: column; gap: 8px; margin: 0; padding-left: 20px; }
 .infra-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; max-width: 62ch; padding: 24px 0; }
 
-.infra-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+/* Dialogs keep one size: the steps of adding a system and the states of a guide change the content
+   of the scrolling middle, never the frame or the place of the buttons. */
+.infra-dialog { width: min(640px, calc(100vw - 32px)); height: min(640px, calc(100dvh - 32px)); padding: 24px; overflow: hidden; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.infra-dialog.small { height: auto; }
 .infra-dialog::backdrop { background: #0008; }
-.infra-dialog form { display: flex; flex-direction: column; gap: 12px; }
+.infra-dialog form, .infra-sheet { display: flex; flex-direction: column; gap: 12px; }
+.infra-sheet { height: 100%; min-height: 0; }
+.infra-sheet-body { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; padding-right: 4px; overflow-y: auto; scrollbar-gutter: stable; }
+.infra-sheet-body > * { flex: none; margin: 0; }
 .infra-dialog h2 { margin: 0; font-size: 20px; }
-.infra-dialog label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
-.infra-dialog :is(input, select) { height: 40px; padding: 7px 12px; }
-.infra-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.infra-dialog h3 { margin: 4px 0 -4px; }
+.infra-dialog label { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 14px; }
+.infra-dialog :is(input, select) { width: 100%; height: 40px; padding: 7px 12px; }
+.infra-fields { display: grid; grid-template-columns: minmax(0, 1fr) 88px minmax(0, 160px); gap: 12px; }
+.infra-fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.infra-dialog .infra-steps { margin: 0; }
+.infra-dialog .infra-steps li > .infra-cmd { width: auto; color: var(--text); text-align: left; }
+.infra-dialog footer { display: flex; flex: none; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.infra-dialog footer a.secondary { margin-right: auto; text-decoration: none; }
 
 /* Narrow windows: the Lumen column becomes a sheet opened by its button. */
 @media (max-width: 1180px) {
@@ -113,5 +138,6 @@ button.infra-row:hover, .infra-row[aria-current] { background: var(--soft); }
 @media (max-width: 760px) {
   .infra-head { flex-wrap: wrap; height: auto; }
   .infra-head h1 { flex-basis: 100%; }
-  .infra-table.wide { min-width: 640px; }
+  .infra-table.wide { min-width: 760px; }
+  .infra-fields, .infra-fields.two { grid-template-columns: minmax(0, 1fr); }
 }

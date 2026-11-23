@@ -224,6 +224,13 @@ pub(crate) async fn execute_with(
         };
         return result.map(|value| (value, limit));
     }
+    if call.name == "lumen_infrastructure_run" {
+        // The guard decides and ends the transaction before the system is contacted.
+        call.workflow(database).await?;
+        return crate::infrastructure_guides::run(call)
+            .await
+            .map(|value| (value, limit));
+    }
     if matches!(
         call.name.as_str(),
         "lumen_inbox_accounts"
