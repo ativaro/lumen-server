@@ -148,6 +148,32 @@ Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Leitplanken sag
 möglich. Eine bereits gesendete Ausführung holt der Not-Aus nicht zurück: Sie läuft bis zu ihrem
 Ende oder Zeitlimit.
 
+## Quellen
+
+Ein System über SSH oder Web-Schnittstelle kann eine **Quelle** sein (`infrastructure_systems.source`):
+ein Cluster, eine Virtualisierung, ein Cloud-Konto – etwas, unter dem weitere Systeme liegen. Der
+Dialog hat dafür den Eingang „Quelle verbinden“ und im Schritt nach dem Nachsehen den Haken „Das
+ist eine Quelle“; sonst ist der Ablauf derselbe (ein Lesezugang). Der Code kennt keinen Hersteller
+und keine Schnittstelle einer Quelle: Was darunter liegt, liest das Modell mit den lesenden Zeilen
+freigegebener Anleitungen und hält es fest.
+
+- **Kennenlernen** einer Quelle entwirft zusätzlich die Anleitung „Bestand lesen“ (die lesenden
+  Zeilen, die auflisten, was darunter liegt). „Passt so – einlesen“ gibt die Entwürfe frei.
+- **Einlesen** ist der Auftrag `inventory` zu einem System (fester Wortlaut, vermerkt als Frage):
+  Lumen führt die lesenden Zeilen aus und hält jedes Teil mit `lumen_infrastructure_record` als
+  `kind:"member"` fest: Name als Titel, die Quelle als `system_id`, Bereich, in `group` die Art in
+  einem Wort des Herstellers (höchstens 40 Zeichen), eine kurze Zeile Text. Listet keine
+  freigegebene Anleitung den Bestand auf, entwirft Lumen „Bestand lesen“; der Dialog zeigt den
+  Entwurf mit „Freigeben und einlesen“.
+- **Anzeige:** In der Liste stehen unter der Quelle je Gruppe eine Zeile („4 Knoten · über die
+  Quelle“), in der Ansicht des Systems der Abschnitt „Darunter“ mit „Neu einlesen“. Der Bestand
+  ist kein eigenes System: Er hat keinen eigenen Zugang, gelesen wird er über die Quelle.
+- **Aktualität:** Der Bestand gilt wie Fakten und Befunde: Eine abgeschlossene Zustandsprüfung
+  ersetzt ihn; ihr Auftragstext sagt, dass der Bestand jeder Quelle neu einzulesen ist. Je Auftrag
+  höchstens 200 Einträge, angezeigt werden höchstens 400 Einträge aller Arten.
+
+Eine Inventarliste als Datei und das Erkennen einer Quelle durch Lumen beim Nachsehen gibt es nicht.
+
 ## Systeme über SSH
 
 **Von wo und mit welchem Schlüssel.** Die SSH-Verbindung geht von der Code-Laufzeit aus
@@ -422,11 +448,12 @@ eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der 
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft", prompt?, parent_id?, system_id?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"inventory", prompt?, parent_id?, system_id?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen) und `draft`
-(Anleitung entwerfen, `prompt` nennt den Zweck) gelten einem System über SSH oder
+(Anleitung entwerfen, `prompt` nennt den Zweck) und `inventory` (Bestand einer Quelle einlesen)
+gelten einem System über SSH oder
 Web-Schnittstelle; ihren Wortlaut legt der
 Server fest, vermerkt sind sie als Frage.
 
@@ -439,7 +466,7 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 
 | Werkzeug | Wirkung |
 | --- | --- |
-| `lumen_infrastructure_record` | Hält einen Befund (`finding`) oder ein eingelesenes Faktum (`fact`) fest: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_record` | Hält einen Befund (`finding`), ein eingelesenes Faktum (`fact`) oder ein Teil unter einer Quelle (`member`, mit `group` und `system_id`) fest: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile einer freigegebenen Anleitung vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
@@ -478,6 +505,8 @@ Geheimnis), genau einer der drei Zugriffswege, jeder Dienstzugang einmal je Kont
 brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
+Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
+`infrastructure_findings` die Art `member` und die Spalte `member_group`.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -489,7 +518,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/probe` | `{address}`: nachsehen, was dort über SSH und HTTPS antwortet (Browser; freigegebene Ziele oder Verwalter); 400 für keine oder eine nicht erlaubte Adresse, 429 über zehn Anfragen je Minute |
 | `POST /api/infrastructure/accesses` | `{hostname, port, user, group?}`: SSH-Zugang anlegen, mit `group` (Standort) mit dem Schlüssel dieser Gruppe (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
-| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
+| `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
@@ -499,7 +528,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
-| `POST /api/infrastructure/tasks` | Zustandsprüfung oder Frage |
+| `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Anleitung entwerfen oder Bestand einlesen |
 
 Alle Routen verlangen den Bereich `services`, das Anlegen eines Auftrags zusätzlich die
 gewöhnliche Auftragszulassung. Die Antworten enthalten Titel und Ursprung einer Verbindung, nie
@@ -539,15 +568,6 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   ein Dienst ohne gültiges HTTPS gilt nicht als Web-Schnittstelle; freigegebenes Ziel für jedes
   Konto; Loopback, Link-local und unbestimmte Adressen sowie Eingaben, die keine Adresse sind,
   abgelehnt; Drossel; ein Dienstzugang mit dem einen Vorgang `GET /` ergibt die erste Anleitung.
-- Cargo: `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
-  `infrastructure_guides::tests` (Format, Aufrufe, Platzhalter, Hash), `infrastructure::tests`,
-  `service_config::tests` (Schreibweise der SSH-Ziele).
-- `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
-  eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
-  „System hinzufügen“ in seinen Schritten (SSH, Web-Schnittstelle mit vorhandenem Dienstzugang
-  und mit Token samt Zielfreigabe durch den Verwalter, MCP, nicht freigegebenes Ziel, verworfener
-  Zugang, „Passt so“ und „Später ansehen“), Anleitung ansehen,
-  freigeben und zurücknehmen, Sperre, Entwerfen lassen,
   Ändern: Vorschlag führt nichts aus; Stufe „nur lesen“ nimmt keinen Vorschlag an; Ausführung nur
   nach Ja im Browser, einmal; Ja eines fremden Kontos und eines gekoppelten Geräts abgelehnt, kein
   Werkzeug zum Zustimmen; verfallen, abgelehnt; geänderte Anleitung, entzogenes Ziel, Sperre, Stufe
@@ -555,14 +575,20 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Anleitung,
   eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
-- Cargo: `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash), `infrastructure::tests`,
-  `service_config::tests` (Schreibweise der SSH-Ziele).
+  Quellen: Bestand als `member` mit Gruppe festgehalten, ohne System oder mit Gruppe an einem
+  Befund abgelehnt; System als Quelle eingetragen (nicht über MCP); Wortlaut von Kennenlernen und
+  Einlesen.
+- Cargo: `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
+  `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash),
+  `infrastructure::tests`, `service_config::tests` (Schreibweise der SSH-Ziele).
 - `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
-  eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, System über
-  SSH, Web-Schnittstelle und MCP eintragen, nicht freigegebenes SSH-Ziel, Anleitung ansehen,
+  eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
+  „System hinzufügen“ in seinen Schritten (SSH mit eigenem und mit Gruppenschlüssel,
+  Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
+  Verwalter, Quelle mit Einlesen, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
+  und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Stufe,
-  Not-Aus, Sperre, Entwerfen lassen,
-  Prüfung, Frage, Themes, schmale Ansicht.
+  Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
   dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.

@@ -90,7 +90,7 @@ async (page, screenshot) => {
       intro: {title: "Anleitung: Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
       {id: id("6", 41), title: "Konto WLAN", origin: "https://wlan.intern.example", usable: false, intro: null}],
     last_check: {task_id: id("7", 0), state: "completed", started: earlier, checked: earlier}};
-  const calls = [], tasks = new Map();
+  const calls = [], tasks = new Map(); let entered = 0;
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method();
@@ -149,12 +149,12 @@ async (page, screenshot) => {
     }
     if (path === "/infrastructure/systems" && method === "POST" && input.service_id) {
       const free = state.services.find(row => row.id === input.service_id);
-      assert(free && Object.keys(input).sort().join() === (free.intro ? "intro,kind,location,name,service_id" : "kind,location,name,service_id") && (!free.intro || input.intro === free.intro.hash),
+      assert(free && Object.keys(input).filter(key => key !== "source").sort().join() === (free.intro ? "intro,kind,location,name,service_id" : "kind,location,name,service_id") && (!free.intro || input.intro === free.intro.hash),
         "A system over a web interface is a service access with name, kind and location, and the first guide if one was shown");
       state.services.splice(state.services.indexOf(free), 1);
-      const n = free.id === id("6", 40) ? 40 : 45;
+      const n = free.id === id("6", 40) ? 40 : 45 + entered++;
       systems.push({...called(n, input.name, input.kind, input.location, free.intro ? [guide(n * 10 + 1, "Kennenlernen", "approved", free.intro.purpose, free.intro.commands.map(line => [line.kind, line.command]))] : [], free.usable),
-        id: id("1", n), service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
+        id: id("1", n), source: input.source === true, service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
       return send({id: id("1", n)});
     }
     if (path === "/infrastructure/systems" && method === "POST") {
@@ -182,7 +182,7 @@ async (page, screenshot) => {
     // A task: the fixture plays the engine, the page only shows what the server reports.
     if (path === "/infrastructure/tasks" && method === "POST") {
       const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.kind === "check",
-        learns: input.kind === "learn" ? input.system_id : null};
+        learns: input.kind === "learn" ? input.system_id : null, reads: input.kind === "inventory" ? input.system_id : null};
       tasks.set(task.id, task);
       if (task.check) state.last_check = {task_id: task.id, state: "running", started: now, checked: earlier};
       return send(task);
@@ -195,6 +195,9 @@ async (page, screenshot) => {
       if (++row.polls >= 2) {
         Object.assign(row, {state: "completed", revision: 2, result: row.check ? "Fertig. 9 Systeme gelesen, 4 Befunde, davon 1 wichtig. Geändert habe ich nichts." : "Zwei Dinge: „daten-02“ ist zu 86 % voll, und das Zurückspielen wurde seit 47 Tagen nicht getestet."});
         if (row.check) state.last_check = {task_id: row.id, state: "completed", started: now, checked: new Date().toISOString()};
+        // Reading in a source records what lies beneath it.
+        if (row.reads) for (const [group, area, names] of [["Knoten", "compute", ["knoten-01", "knoten-02", "knoten-03", "knoten-04"]], ["Speicher", "storage", ["schnell-01", "<b>daten</b>-02"]]])
+          for (const title of names) findings.push({id: id("3", ++sequence), kind: "member", group, area, severity: "info", title, text: "", system_id: row.reads, sources: [], created: now});
         // Getting to know a system leaves a drafted guide in its collection.
         const met = systems.find(item => item.id === row.learns);
         if (met) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
@@ -566,6 +569,41 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "neu-05"}).waitFor();
   state.admin = false;
   await view.getByRole("button", {name: "Alle Systeme"}).click();
+
+  // A source: one read access, and what lies beneath it appears under it.
+  await view.getByRole("button", {name: "System hinzufügen"}).click();
+  await sheet.getByRole("button", {name: "Quelle verbinden"}).click();
+  await step("Quelle verbinden");
+  assert((await sheet.innerText()).includes("was darunter liegt, erscheint in der Liste") && await sheet.getByRole("button", {name: "Remote-MCP-Verbindung eintragen"}).count() === 0 && await box() === addBox, "The source is the same dialog with its own first words");
+  await sheet.getByLabel("Adresse").fill("https://cluster.intern.example:6443");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  assert(await sheet.getByRole("checkbox", {name: /^Das ist eine Quelle/}).isChecked() && await sheet.locator(".infra-dots i").count() === 4, "A source is marked as one and has a fourth step");
+  await sheet.getByLabel("Art").selectOption("virtualization");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  await sheet.getByLabel("Zugangstoken einfügen").fill("synthetic-token-456");
+  await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
+  await step("Lumen lernt das System kennen");
+  assert(calls.findLast(call => call.path === "/infrastructure/systems").input.source === true, "The system is entered as a source");
+  await ready("Passt so – einlesen");
+  await sheet.getByRole("button", {name: "Passt so – einlesen"}).click();
+  await step("Lumen liest ein");
+  await until(() => calls.some(call => call.input?.kind === "inventory" && call.input.system_id === calls.findLast(item => item.input?.kind === "learn").input.system_id), "Reading in is a task of the app about the source");
+  await ready("Fertig");
+  const stock = await sheet.innerText();
+  assert(stock.includes("4 Knoten") && stock.includes("knoten-01, knoten-02") && stock.includes("2 Speicher") && stock.includes("<b>daten</b>-02") && await page.evaluate(() => !window.__infraInjected) && await box() === addBox,
+    "What lies beneath is listed by its kind, as plain text, in the same frame");
+  await shot("quelle-eingelesen");
+  await sheet.getByRole("button", {name: "Fertig"}).click();
+  await sheet.waitFor({state: "detached"});
+  await view.getByRole("heading", {name: "cluster", exact: true}).waitFor();
+  const below = await view.innerText();
+  assert(below.includes("Darunter") && below.includes("4 Knoten") && await view.getByRole("button", {name: "Neu einlesen"}).count() === 1, "The system shows what lies beneath it and can read it in again");
+  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  const child = await view.locator("tr.infra-child").allInnerTexts();
+  assert(child.length === 2 && child[0].includes("4 Knoten") && child[0].includes("über die Quelle") && (await view.locator("table").innerText()).includes("Virtualisierung · Quelle"), "The list shows the source and, beneath it, what was read in");
+  await shot("quelle-liste");
 
   // Part 5d: a system over an existing connection; no credential is entered here.
   await view.getByRole("button", {name: "System hinzufügen"}).click();

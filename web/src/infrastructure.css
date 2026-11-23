@@ -162,3 +162,5 @@ a.infra-row:hover { background: var(--soft); }
   .infra-table.wide { min-width: 760px; }
   .infra-fields { grid-template-columns: minmax(0, 1fr); }
 }
+.infra-child th { padding-left: 32px; font-weight: 400; }
+.infra-child td { color: var(--muted); }

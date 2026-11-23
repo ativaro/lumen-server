@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { Answer } from "./answer";
@@ -20,7 +20,7 @@ type Access = { id: string; hostname: string; port: number; user: string; finger
 type Reach = Omit<Access, "id"> & { access: string; group?: string | null };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
   reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
-  collection: string; locked: boolean; level: "read" | "confirm"; approved: number; notes: Note[] };
+  collection: string; locked: boolean; level: "read" | "confirm"; source: boolean; approved: number; notes: Note[] };
 // What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly this line.
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
@@ -29,7 +29,7 @@ type Intro = { title: string; hash: string; purpose: string; commands: Command[]
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
 type Way = "ssh" | "api" | "mcp";
 type Service = Connection & { intro: Intro | null };
-type Finding = { id: string; kind: "finding" | "fact"; area: Area; severity: "info" | "notice" | "important"; title: string; text: string;
+type Finding = { id: string; kind: "finding" | "fact" | "member"; group?: string; area: Area; severity: "info" | "notice" | "important"; title: string; text: string;
   system_id: string | null; sources: Source[]; created: string };
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
@@ -66,6 +66,9 @@ const rules = [
 ];
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
+/** What Lumen read beneath a source, by kind of thing: the group and the names in it. */
+const beneath = (findings: Finding[], id: string) => [...findings.filter(row => row.kind === "member" && row.system_id === id)
+  .reduce((groups, row) => groups.set(row.group ?? "", [...(groups.get(row.group ?? "") ?? []), row.title]), new Map<string, string[]>())];
 const proposalStates: Record<Proposal["state"], [keyof typeof symbols, string]> = { pending: ["warn", "wartet auf dein Ja"], executing: ["info", "wird ausgeführt"],
   completed: ["ok", "ausgeführt"], failed: ["bad", "fehlgeschlagen"], uncertain: ["bad", "Ausgang unklar"], declined: ["info", "abgelehnt"], expired: ["info", "verfallen"] };
 const ways: Record<Way, string> = { ssh: "SSH", api: "Web-Schnittstelle", mcp: "MCP" };
@@ -141,13 +144,14 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     try { await fn(); } catch (e) { if (alive.current) setError((e as Error).message); } finally { if (alive.current) setBusy(false); }
   }
   // `learn` and `draft` are about one SSH system; the server words the request.
-  const start = (kind: "check" | "ask" | "learn" | "draft", text = "", about?: { id: string; name: string }) => run(async () => {
+  const start = (kind: "check" | "ask" | "learn" | "draft" | "inventory", text = "", about?: { id: string; name: string }) => run(async () => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}),
       ...(kind === "draft" ? { prompt: text.trim() } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
     setTask(next); setPrompt(""); setSide(true);
     setAsked(kind === "check" ? tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
+      : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
       : kind === "draft" ? `${tr("Entwirf eine Anleitung")}: ${text.trim()}` : text.trim());
     void load();
   });
@@ -216,7 +220,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     const shown = systems.find(row => row.id === opened);
     if (shown) {
       const [kind, text] = health(shown), guides = guidesOf(shown), waiting = guides.length - shown.approved, ssh = shown.ssh, guided = shown.via !== "mcp";
-      const collection = shown.collection.replace("/", " / ");
+      const collection = shown.collection.replace("/", " / "), parts = beneath(findings, shown.id);
       const lock = <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/lock`, { locked: !shown.locked }); await load(); })}>{tr(shown.locked ? "Entsperren" : "Sperren")}</button>;
       const open = tr(shown.locked ? "Der Zugang ist gesperrt: Lumen erreicht dieses System gerade nicht." : "Der Zugang ist offen.");
       content = <>
@@ -251,6 +255,13 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             {shown.notes.some(note => note.kind !== "guide") ? <ul className="infra-rows">{shown.notes.filter(note => note.kind !== "guide").map(note => <li key={note.id}>
               <a className="infra-row" href={noteLink(note.id)}><div><strong>{note.title}</strong><small>{tr("Sammlung")} „{collection}“</small></div><small>{tr("Ansehen")}</small></a></li>)}</ul>
               : <p className="muted">{tr("In der Sammlung dieses Systems liegt noch keine Notiz.")}</p>}
+            {(shown.source || parts.length > 0) && <>
+              <div className="infra-bar"><h2>{tr("Darunter")}</h2>
+                <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button></div>
+              {parts.length ? <ul className="infra-rows">{parts.map(([group, names]) => <li key={group} className="infra-row"><div><strong>{names.length} {group}</strong>
+                <small className="infra-text">{names.join(", ")}</small></div></li>)}</ul>
+                : <p className="muted">{tr("Noch nichts eingelesen. Lumen liest ein, was unter dieser Quelle liegt, sobald eine freigegebene Anleitung es auflistet.")}</p>}
+            </>}
           </section>
           <section>
             {guided ? <>
@@ -279,10 +290,12 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         <th>{tr("Zugang")}</th><th>{tr("Lumen darf")}</th><th>{tr("Anleitungen")}</th><th>{tr("Zustand")}</th></tr></thead>
         <tbody>{systems.map(row => {
           const [kind, text] = health(row), guides = guidesOf(row);
-          return <tr key={row.id} className="infra-click" onClick={() => { setOpened(row.id); if (view.current) view.current.scrollTop = 0; }}>
-            <th scope="row"><button className="infra-name">{row.name}</button></th><td>{tr(kinds[row.kind] ?? row.kind)}</td><td>{row.location}</td>
+          return <Fragment key={row.id}><tr className="infra-click" onClick={() => { setOpened(row.id); if (view.current) view.current.scrollTop = 0; }}>
+            <th scope="row"><button className="infra-name">{row.name}</button></th><td>{tr(kinds[row.kind] ?? row.kind)}{row.source && ` · ${tr("Quelle")}`}</td><td>{row.location}</td>
             <td>{tr(ways[row.via])}</td><td>{row.ssh ? `${row.ssh.group ? `${tr("Schlüssel der Gruppe")} „${row.ssh.group}“` : tr("Schlüssel von Lumen")} · ${row.ssh.user}` : (row.service ?? row.connection)?.title ?? ""}</td>
-            <td>{tr(row.level === "confirm" ? "mit Ja ändern" : "nur lesen")}</td><td>{row.via === "mcp" ? "–" : `${row.approved} ${tr("von")} ${guides.length}`}</td><td><Status kind={kind}>{text}</Status></td></tr>;
+            <td>{tr(row.level === "confirm" ? "mit Ja ändern" : "nur lesen")}</td><td>{row.via === "mcp" ? "–" : `${row.approved} ${tr("von")} ${guides.length}`}</td><td><Status kind={kind}>{text}</Status></td></tr>
+            {beneath(findings, row.id).map(([group, names]) => <tr key={group} className="infra-child"><th scope="row">{names.length} {group}</th>
+              <td colSpan={7}>{tr("über die Quelle")} · {names.slice(0, 8).join(", ")}{names.length > 8 && " …"}</td></tr>)}</Fragment>;
         })}</tbody></table>}
       <p className="muted infra-note">{tr("Ein Klick auf ein System zeigt Zugang, Doku und Anleitungen. Jedes neue System startet mit „nur lesen“.")}</p></>;
   }
@@ -393,7 +406,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       </aside>
     </div>
     {adding && <AddSystem state={state} canCreate={canCreate} task={task} reload={load}
-      adopt={(next, name) => { setTask(next); setPrompt(""); setAsked(`${tr("Lerne das System kennen")}: ${name}`); }}
+      adopt={(next, asked) => { setTask(next); setPrompt(""); setAsked(asked); }}
       close={id => { setAdding(false); if (id) { setTab("systems"); setOpened(id); } void load(); }}/>}
     {decided && <ChangeView proposal={decided} system={system(decided.system_id)} stopped={state.stopped} busy={busy} close={() => setDeciding("")}
       decide={answer => run(async () => { await api(`/infrastructure/proposals/${decided.id}/${answer}`, {}); await load(); }).finally(() => void load())}/>}
@@ -484,11 +497,11 @@ const startCall = { id: "start", title: "Startseite lesen", method: "GET", path:
 /** Add a system in one dialog: the address, what answers there, the access, getting to know it.
  *  The server looks and decides what may be reached; a remote MCP connection is the other way in. */
 function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: State; canCreate: boolean; task: Task | null;
-  reload: () => Promise<State | undefined>; adopt: (task: Task, name: string) => void; close: (id?: string) => void }) {
+  reload: () => Promise<State | undefined>; adopt: (task: Task, asked: string) => void; close: (id?: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef("");
   const [step, setStep] = useState(0), [mcp, setMcp] = useState(!state.can_add_ssh), [address, setAddress] = useState(""), [found, setFound] = useState<Probe | null>(null),
     [picked, setPicked] = useState(-1), [name, setName] = useState(""), [kind, setKind] = useState("server"), [location, setLocation] = useState(""),
-    [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
+    [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [source, setSource] = useState(false), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
     [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -518,12 +531,12 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(row => row.state === "open")); setCopied(false); setStep(1);
   });
   const enter = (body: object) => act(async () => {
-    const saved = await api<{ id: string }>("/infrastructure/systems", { name: name.trim(), kind, location: location.trim(), ...body });
+    const saved = await api<{ id: string }>("/infrastructure/systems", { name: name.trim(), kind, location: location.trim(), ...(source && !mcp ? { source: true } : {}), ...body });
     unused.current = ""; setEntered(saved.id);
     if (!canCreate || mcp) { await reload(); dialog.current?.close(saved.id); return; }
     // Getting to know the system is an ordinary Lumen request; its steps show here and in the Lumen column.
     const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: saved.id });
-    learning.current = next.id; adopt(next, name.trim()); setStep(3); await reload();
+    learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${name.trim()}`); setStep(3); await reload();
   });
   const connect = () => {
     if (!way) return;
@@ -548,11 +561,17 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   };
   const finish = () => act(async () => {
     for (const note of drafts) await api("/infrastructure/guides", { system_id: entered, note_id: note.id, hash: note.hash });
+    // A source is read in once its guides hold; after that only when a guide was just approved for it.
+    if (source && canCreate && (step === 3 || drafts.length > 0)) {
+      const next = await api<Task>("/infrastructure/tasks", { kind: "inventory", idempotency_key: crypto.randomUUID(), system_id: entered });
+      learning.current = next.id; adopt(next, `${tr("Lies ein, was darunter liegt")}: ${name.trim()}`); setStep(4); await reload();
+      return;
+    }
     await reload(); dialog.current?.close(entered);
   });
   const back = () => { setError(""); drop(); if (step === 2) setStep(1); else { setStep(0); setMcp(!state.can_add_ssh); } };
   const head = (title: string, at = 0) => <div className="infra-bar"><h2 id="infra-add-title">{tr(title)}</h2>
-    {at > 0 && <span className="infra-dots" role="img" aria-label={`${tr("Schritt")} ${at} ${tr("von")} 3`}>{[1, 2, 3].map(index => <i key={index} className={index <= at ? "on" : ""}/>)}</span>}</div>;
+    {at > 0 && <span className="infra-dots" role="img" aria-label={`${tr("Schritt")} ${at} ${tr("von")} ${source ? 4 : 3}`}>{(source ? [1, 2, 3, 4] : [1, 2, 3]).map(index => <i key={index} className={index <= at ? "on" : ""}/>)}</span>}</div>;
   const cancel = <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>;
   const goBack = <button type="button" className="secondary" disabled={busy} onClick={back}>{tr("Zurück")}</button>;
   const failed = error && <p className="error" role="alert" ref={node => node?.scrollIntoView({ block: "nearest" })}>{error}</p>;
@@ -578,18 +597,21 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     footer = <>{state.can_add_ssh && goBack}{cancel}{state.connections.length > 0 && <button className="primary" disabled={busy || !name.trim() || !connection}>{tr("Eintragen")}</button>}</>;
   } else if (step === 0) {
     submit = look;
-    body = <>{head("System hinzufügen")}<div className="infra-sheet-body">
-      <p className="muted">{tr("Gib an, was du hast. Lumen sieht lesend nach, was dort antwortet, und ändert nichts.")}</p>
+    body = <>{head(source ? "Quelle verbinden" : "System hinzufügen")}<div className="infra-sheet-body">
+      <p className="muted">{tr(source ? "Gib die Adresse der Quelle an: ein Cluster, eine Virtualisierung oder ein Cloud-Konto. Ein Lesezugang genügt; was darunter liegt, erscheint in der Liste."
+        : "Gib an, was du hast. Lumen sieht lesend nach, was dort antwortet, und ändert nichts.")}</p>
       <div className="infra-big"><input value={address} maxLength={300} autoFocus autoCapitalize="none" spellCheck={false} aria-label={tr("Adresse")}
         placeholder={tr("Adresse, Name oder Link einfügen …")} onChange={e => setAddress(e.target.value)}/>
         <button className="primary" disabled={busy || !address.trim()}>{tr(busy ? "Sieht nach …" : "Nachsehen")}</button></div>
       <p className="muted infra-sources">{tr("Lumen fragt nur, ob dort SSH oder eine Web-Schnittstelle antwortet. Es meldet sich nirgends an.")}</p>
       {failed}
-      <h3>{tr("Oder")}</h3>
+      {!source && <><h3>{tr("Oder viele auf einmal")}</h3>
+      <button type="button" className="infra-door" onClick={() => { setError(""); setSource(true); }}><span><strong>{tr("Quelle verbinden")}</strong>
+        <small>{tr("Ein Cluster, eine Virtualisierung oder ein Cloud-Konto. Ein Lesezugang, und alles darunter erscheint.")}</small></span><span aria-hidden="true">→</span></button>
       <button type="button" className="infra-door" onClick={() => { setError(""); setMcp(true); }}><span><strong>{tr("Remote-MCP-Verbindung eintragen")}</strong>
-        <small>{tr("Ein System, das du schon unter Einstellungen → Dienstzugänge als Remote-MCP-Verbindung angelegt hast.")}</small></span><span aria-hidden="true">→</span></button>
+        <small>{tr("Ein System, das du schon unter Einstellungen → Dienstzugänge als Remote-MCP-Verbindung angelegt hast.")}</small></span><span aria-hidden="true">→</span></button></>}
     </div></>;
-    footer = cancel;
+    footer = <>{source && <button type="button" className="secondary" disabled={busy} onClick={() => { setError(""); setSource(false); }}>{tr("Zurück")}</button>}{cancel}</>;
   } else if (step === 1 && found) {
     const closed = found.ways.filter(row => row.state === "unapproved");
     submit = () => { setError(""); setService(found.ways[picked]?.way === "api" ? state.services.find(row => row.origin === found.ways[picked].origin)?.id ?? "" : ""); setStep(2); };
@@ -603,6 +625,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         <fieldset className="infra-ways"><legend>{tr("Zugriff")}</legend>{found.ways.map((row, index) => row.state === "open" && <label key={row.origin} className="infra-opt">
           <input type="radio" name="way" checked={picked === index} onChange={() => setPicked(index)}/>
           <span>{tr(ways[row.way])}{row.port !== (row.way === "ssh" ? 22 : 443) && ` · Port ${row.port}`}</span></label>)}</fieldset>
+        <label className="infra-opt"><input type="checkbox" checked={source} onChange={e => setSource(e.target.checked)}/>
+          <span>{tr("Das ist eine Quelle")}<small>{tr("Darunter liegen weitere Systeme, zum Beispiel Knoten, Dienste oder Speicher. Lumen liest sie mit ein.")}</small></span></label>
         <p className="muted infra-sources">{tr("Name, Art und Standort kannst du anpassen.")}</p>
       </>}
       {failed}</div></>;
@@ -658,24 +682,46 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     footer = <>{goBack}{cancel}<button className="primary" disabled={busy || (ssh ? !access && !user.trim() : !stored && (token.length < 8 || approve && !share))}>
       {tr(!ssh ? "Verbinden und kennenlernen" : access ? "Eingetragen – verbinden" : group && known ? "Schlüssel anzeigen" : "Schlüssel erzeugen")}</button></>;
   } else {
-    const done = !!learned && terminal(learned.state), profile = system?.notes.find(note => note.kind === "profile");
+    const done = !!learned && terminal(learned.state), profile = system?.notes.find(note => note.kind === "profile"), parts = beneath(state.findings, entered);
+    const progress = learned ? <><ToolActivity task={learned}/>
+      {!done && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
+      {learned.error && <p className="error" role="alert">{tr(learned.error)}</p>}</>
+      : <p role="status" className="muted">{tr("Lädt")} …</p>;
+    const drafted = drafts.map(note => <div key={note.id} className="infra-card"><strong>{tr("Anleitung")}: {note.name}</strong>
+      <p className="infra-text">{note.purpose}</p>{lines(note.commands ?? [])}</div>);
     submit = finish;
-    body = <>{head("Lumen lernt das System kennen", 3)}<div className="infra-sheet-body">
-      {learned ? <><ToolActivity task={learned}/>
-        {!done && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
-        {learned.error && <p className="error" role="alert">{tr(learned.error)}</p>}</>
-        : <p role="status" className="muted">{tr("Lädt")} …</p>}
-      {done && <>
-        {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>
-          <small>{tr("Was Lumen herausgefunden hat, schlägt es dort als Änderung vor.")}</small></p>}
-        {drafts.map(note => <div key={note.id} className="infra-card"><strong>{tr("Anleitung")}: {note.name}</strong>
-          <p className="infra-text">{note.purpose}</p>{lines(note.commands ?? [])}</div>)}
-        <p className="muted infra-sources">{tr(drafts.length ? "Mit „Passt so“ gibst du diese Anleitung für genau diesen Inhalt frei; ändern kannst du sie später in Notes."
-          : "Lumen hat keine neue Anleitung entworfen. Du kannst sie später beim System entwerfen lassen.")}</p>
-      </>}
-      {failed}</div></>;
-    footer = <><button type="button" className="secondary" onClick={() => dialog.current?.close(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
-      {(!done || drafts.length > 0) && <button className="primary" disabled={busy || !done}>{tr("Passt so – hinzufügen")}</button>}</>;
+    if (step === 3) {
+      body = <>{head("Lumen lernt das System kennen", 3)}<div className="infra-sheet-body">
+        {progress}
+        {done && <>
+          {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>
+            <small>{tr("Was Lumen herausgefunden hat, schlägt es dort als Änderung vor.")}</small></p>}
+          {drafted}
+          <p className="muted infra-sources">{tr(drafts.length ? "Mit „Passt so“ gibst du diese Anleitung für genau diesen Inhalt frei; ändern kannst du sie später in Notes."
+            : "Lumen hat keine neue Anleitung entworfen. Du kannst sie später beim System entwerfen lassen.")}</p>
+        </>}
+        {failed}</div></>;
+      footer = <><button type="button" className="secondary" onClick={() => dialog.current?.close(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
+        {(!done || drafts.length > 0 || source) && <button className="primary" disabled={busy || !done}>{tr(source ? "Passt so – einlesen" : "Passt so – hinzufügen")}</button>}</>;
+    } else {
+      // A source: what lies beneath it, as Lumen recorded it; or the guide it still needs for that.
+      body = <>{head("Lumen liest ein", 4)}<div className="infra-sheet-body">
+        {progress}
+        {done && (parts.length ? <>
+          <ul className="infra-rows">{parts.map(([group, names]) => <li key={group} className="infra-row"><div><strong>{names.length} {group}</strong>
+            <small className="infra-text">{names.join(", ")}</small></div></li>)}</ul>
+          <p className="muted infra-sources">{tr("Das steht jetzt unter der Quelle in der Liste. Bei jeder Zustandsprüfung liest Lumen es neu ein.")}</p>
+        </> : drafts.length ? <>
+          {drafted}
+          <p className="muted infra-sources">{tr("Zum Einlesen braucht Lumen eine Anleitung, die auflistet, was darunter liegt. Mit „Freigeben und einlesen“ gibst du sie für genau diesen Inhalt frei.")}</p>
+        </> : <>
+          {learned?.result && <Answer text={learned.result}/>}
+          <p className="muted infra-sources">{tr("Lumen hat darunter nichts festgehalten. Im System kannst du es später neu einlesen lassen.")}</p>
+        </>)}
+        {failed}</div></>;
+      footer = <><button type="button" className="secondary" onClick={() => dialog.current?.close(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
+        {(!done || drafts.length > 0 || parts.length > 0) && <button className="primary" disabled={busy || !done}>{tr(drafts.length ? "Freigeben und einlesen" : "Fertig")}</button>}</>;
+    }
   }
   return <dialog ref={dialog} className="infra-dialog add" aria-labelledby="infra-add-title" onClose={() => { drop(); close(dialog.current?.returnValue || entered || undefined); }}>
     <form className="infra-sheet" onSubmit={e => { e.preventDefault(); void submit(); }}>{body}<footer>{footer}</footer></form>

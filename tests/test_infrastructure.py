@@ -185,6 +185,11 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
         seen["sourced"] = value(call(native, "lumen_infrastructure_record",
                                      {**record, "kind": "fact", "title": "Version 8.0.4 ist aktuell",
                                       "sources": [dict(title="Release notes", url="https://vendor.example/notes")]}, 17))
+        # What lies beneath a system is recorded as members: one named thing each, with its kind in a word.
+        member = dict(kind="member", area="compute", title="knoten-01", text="läuft", system_id=system["id"], group="Knoten")
+        seen["member"] = value(call(native, "lumen_infrastructure_record", member, 18))
+        seen["loose"] = [call(native, "lumen_infrastructure_record", wrong, 19 + n) for n, wrong in enumerate((
+            {k: v for k, v in member.items() if k != "system_id"}, {**record, "group": "Knoten"}))]
         plan = dict(area="compute", title="Virtualisierung 8.0.2 → 8.0.4", summary="Behebt zwei Lücken.", duration="40 Minuten",
                     risk="low", rollback="Sicherung aus Schritt 2 zurückspielen.", system_id=system["id"],
                     steps=[dict(kind="reads", title="Vorprüfung", text="Alle Hosts gesund."), dict(kind="changes", title="Aktualisieren")])
@@ -229,7 +234,9 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert seen["unread"]["isError"] and seen["foreign"]["isError"] and seen["invalid"]["isError"]
     assert [row["title"] for row in seen["state"]["plans"]] == ["Virtualisierung 8.0.2 → 8.0.4"]
     page = owner.get("/api/infrastructure").json()
-    finding, fact, sourced = page["findings"]
+    finding, fact, sourced, member = page["findings"]
+    assert seen["member"]["recorded"] and all(row["isError"] for row in seen["loose"])
+    assert (member["kind"], member["title"], member["group"], member["system_id"]) == ("member", "knoten-01", "Knoten", system["id"]) and fact["group"] == ""
     source, = sourced["sources"]
     assert (source["title"], source["url"]) == ("Release notes", "https://vendor.example/notes") and source["read"][:2] == "20"
     assert seen["sourced"]["recorded"]
@@ -735,6 +742,25 @@ def test_any_account_enters_an_ssh_system_to_a_target_the_administration_approve
 
 
 SECRET = "synthetic-device-secret-4711"
+
+
+def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
+    owner, _ = administrator()
+    intro = owner.get("/api/infrastructure").json()["intro"]["hash"]
+    access = owner.post("/api/infrastructure/accesses", json=dict(hostname=target.host, port=target.port, user=target.user)).json()
+    body = dict(ssh=dict(access=access["id"], fingerprint=access["fingerprint"]), intro=intro, name="cluster-hauptsitz", kind="virtualization", location="")
+    # A source is a system reached over SSH or a web interface; a remote MCP connection is none.
+    assert owner.post("/api/infrastructure/systems", json=dict(connection_id=str(uuid4()), name="x", kind="server", source=True)).status_code == 422
+    assert owner.post("/api/infrastructure/systems", json={**body, "source": True}).status_code == 200
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    assert system["source"] is True
+    # Getting to know a source also drafts the guide that lists what lies beneath it; reading it in is a task about this system.
+    learn = start(owner, "learn", system_id=system["id"])
+    assert learn.status_code == 200 and "Anleitung „Bestand lesen“" in learn.json()["prompt"], learn.text
+    read = start(owner, "inventory", system_id=system["id"])
+    assert read.status_code == 200 and "unter dem System „cluster-hauptsitz“" in read.json()["prompt"], read.text
+    assert start(owner, "inventory").status_code == 422 and start(owner, "inventory", system_id=str(uuid4())).status_code == 404
+    assert start(owner, "inventory", system_id=system["id"], prompt="anders").status_code == 422
 
 
 def test_one_key_serves_the_group_of_ssh_systems_at_a_location(target):
