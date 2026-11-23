@@ -507,7 +507,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     [scanning, setScanning] = useState(false), [range, setRange] = useState(state.ranges[0] ?? ""), [fresh, setFresh] = useState(""), [seen, setSeen] = useState<Scan | null>(null),
     [chosen, setChosen] = useState<string[]>([]), [queue, setQueue] = useState<string[]>([]), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
-    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false);
+    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false), [asked, setAsked] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
@@ -532,7 +532,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   }
   const look = (where = address) => act(async () => {
     const next = await api<Probe>("/infrastructure/probe", { address: where.trim() });
-    setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(row => row.state === "open")); setCopied(false); setStep(1);
+    setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(row => row.state === "open")); setCopied(false); setAsked(false); setStep(1);
   });
   // One system is done: the dialog closes, or goes on with the next device of a search.
   const leave = (id?: string) => {
@@ -662,7 +662,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       <ol className="infra-steps">{found.ways.map(row => { const [mark, text, detail] = answer(row);
         return <li key={row.origin}><span aria-hidden="true">{mark}</span><div><strong>{text}</strong>{detail && <small className="infra-text"> · {detail}</small>}</div></li>; })}</ol>
       {closed.length > 0 && <p className="muted infra-sources">{tr("Die Serververwaltung gibt Ziele unter Einstellungen → Dienstzugänge → Erlaubte Dienstziele frei. Erst danach sieht Lumen dort nach.")}
-        {" "}<button type="button" className="infra-inline" onClick={() => copy(closed.map(row => row.origin).join("\n"))}>{tr(copied ? "Kopiert" : closed.length === 1 ? "Eintrag kopieren" : "Einträge kopieren")}</button></p>}
+        {" "}<button type="button" className="infra-inline" onClick={() => copy(closed.map(row => row.origin).join("\n"))}>{tr(copied ? "Kopiert" : closed.length === 1 ? "Eintrag kopieren" : "Einträge kopieren")}</button>
+        {" "}<button type="button" className="infra-inline" disabled={busy || asked} onClick={() => void act(async () => { await api("/infrastructure/requests", { origins: closed.map(row => row.origin) }); setAsked(true); })}>{tr(asked ? "Angefragt" : "Freigabe anfragen")}</button>
+        {asked && <> {tr("Die Serververwaltung hat eine Meldung bekommen. Sieh danach noch einmal nach.")}</>}</p>}
       {picked < 0 ? <p>{tr(closed.length ? "Solange kein Ziel freigegeben ist, kann Lumen dieses System nicht erfassen." : "Dort antwortet weder SSH noch eine Web-Schnittstelle, die Lumen benutzen kann. Prüfe die Adresse, oder nenne den Port mit, zum Beispiel adresse:8006.")}</p> : <>
         {fields}
         <fieldset className="infra-ways"><legend>{tr("Zugriff")}</legend>{found.ways.map((row, index) => row.state === "open" && <label key={row.origin} className="infra-opt">
@@ -670,7 +672,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           <span>{tr(ways[row.way])}{row.port !== (row.way === "ssh" ? 22 : 443) && ` · Port ${row.port}`}</span></label>)}</fieldset>
         <label className="infra-opt"><input type="checkbox" checked={source} onChange={e => setSource(e.target.checked)}/>
           <span>{tr("Das ist eine Quelle")}<small>{tr("Darunter liegen weitere Systeme, zum Beispiel Knoten, Dienste oder Speicher. Lumen liest sie mit ein.")}</small></span></label>
-        <p className="muted infra-sources">{tr("Name, Art und Standort kannst du anpassen.")}</p>
+        <p className="muted infra-sources">{tr("Name, Art und Standort kannst du anpassen. Die Art prüft Lumen beim Kennenlernen und hält fest, was es erkennt.")}</p>
       </>}
       {failed}</div></>;
     footer = <>{goBack}{cancel}<button className="primary" disabled={busy || picked < 0 || !name.trim()}>{tr("Weiter")}</button></>;
@@ -737,6 +739,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       body = <>{head("Lumen lernt das System kennen", 3)}<div className="infra-sheet-body">
         {progress}
         {done && <>
+          {system && <p className="infra-card"><strong>{tr("Art")}: {tr(kinds[system.kind] ?? system.kind)}</strong>
+            <small>{tr("So führt Lumen das System nach dem Kennenlernen.")}</small></p>}
           {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>
             <small>{tr("Was Lumen herausgefunden hat, schlägt es dort als Änderung vor.")}</small></p>}
           {drafted}

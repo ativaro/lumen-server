@@ -3374,7 +3374,7 @@
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Record what you established about a system of the Infrastructure app. Only inside a conversation of that app. kind \"fact\" is something you read (devices, versions, capacity, certificates); kind \"finding\" is something that needs the user; kind \"member\" is one thing that lies beneath a source system (a node, a virtual machine, a service, a volume, an account): its name as title, the system_id of the source, and in group what kind of thing it is in the vendor's own word. severity is info, notice or important. Give the system_id when it concerns one system. sources are only pages read with lumen_web_read in this conversation; the server adds when each was read and refuses a page that was not read. Text is shown to the user as plain text.",
+      "description": "Record what you established about a system of the Infrastructure app. Only inside a conversation of that app. kind \"fact\" is something you read (devices, versions, capacity, certificates); kind \"finding\" is something that needs the user; kind \"member\" is one thing that lies beneath a source system (a node, a virtual machine, a service, a volume, an account): its name as title, the system_id of the source, and in group what kind of thing it is in the vendor's own word. severity is info, notice or important. Give the system_id when it concerns one system. sources are only pages read with lumen_web_read in this conversation; the server adds when each was read and refuses a page that was not read. Text is shown to the user as plain text. With system_kind you say once what the system turned out to be (virtualization, storage, firewall, switch, server or cloud); it needs the system_id and replaces the kind the user chose as a first guess.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
@@ -3454,6 +3454,17 @@
             "type": "string",
             "maxLength": 40,
             "default": ""
+          },
+          "system_kind": {
+            "type": "string",
+            "enum": [
+              "virtualization",
+              "storage",
+              "firewall",
+              "switch",
+              "server",
+              "cloud"
+            ]
           }
         }
       }

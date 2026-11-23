@@ -75,12 +75,19 @@ Die Antwort nennt je Ziel `open`, `closed`, `untrusted` (dort antwortet etwas oh
 gültigem Zertifikat) oder `unapproved`, ob das Ziel in der Liste steht, und als kurzen reinen Text
 (80 Zeichen) die Software aus der SSH-Begrüßung beziehungsweise `Server`-Kopfzeile und Seitentitel.
 Dazu einen Namensvorschlag (erster Teil des Hostnamens) und den Benutzer aus der Eingabe. Der Code
-kennt keinen Hersteller: Die Art wählt der Benutzer im Dialog.
+kennt keinen Hersteller: Die Art wählt der Benutzer im Dialog als erste Annahme. Beim Kennenlernen
+hält das Modell fest, was es erkennt (`lumen_infrastructure_record` mit `system_kind`); das ersetzt
+die Annahme, und der Dialog zeigt die Art danach an.
 
 Ist ein Ziel für einen Verwalter noch nicht freigegeben, gibt er es im Schritt „Zugang“ mit frei
 (`POST /api/services/origins`, derselbe Weg wie in den Einstellungen). Über SSH ist der Haken
 freiwillig, über die Web-Schnittstelle nötig. Wer nicht verwaltet, sieht die fehlenden Einträge zum
-Kopieren und den Hinweis auf die Serververwaltung.
+Kopieren und kann sie mit „Freigabe anfragen“ bei der Serververwaltung anfragen
+(`POST /api/infrastructure/requests` mit `{origins}`, höchstens vier, geschrieben wie vom Nachsehen
+genannt; fünf Anfragen je Minute und Konto). Der Server legt dafür bei jedem Verwalter eine Meldung
+mit festem Wortlaut an („Braucht dich“), die den Namen des Kontos und die Ziele nennt; sie führt in
+die Einstellungen. Freigegeben oder geöffnet wird dadurch nichts. Die Meldung erledigt sich nicht
+von selbst, wenn das Ziel freigegeben ist.
 
 ## Ändern mit Ja
 
@@ -488,7 +495,7 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 
 | Werkzeug | Wirkung |
 | --- | --- |
-| `lumen_infrastructure_record` | Hält einen Befund (`finding`), ein eingelesenes Faktum (`fact`) oder ein Teil unter einer Quelle (`member`, mit `group` und `system_id`) fest: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_record` | Hält einen Befund (`finding`), ein eingelesenes Faktum (`fact`) oder ein Teil unter einer Quelle (`member`, mit `group` und `system_id`) fest, mit `system_kind` einmal auch die erkannte Art des Systems: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile einer freigegebenen Anleitung vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
@@ -538,6 +545,7 @@ bleiben unberührt.
 | --- | --- |
 | `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) ob das Konto verwaltet (`admin`) und für Verwalter die erlaubten Suchbereiche (`ranges`) |
 | `POST /api/infrastructure/probe` | `{address}`: nachsehen, was dort über SSH und HTTPS antwortet (Browser; freigegebene Ziele oder Verwalter); 400 für keine oder eine nicht erlaubte Adresse, 429 über zehn Anfragen je Minute |
+| `POST /api/infrastructure/requests` | `{origins}`: die Serververwaltung um die Freigabe von Zielen bitten (Browser); Antwort mit der Zahl benachrichtigter Verwalter |
 | `POST /api/infrastructure/scan` | `{range}`: welche Adressen eines erlaubten Bereichs über SSH oder HTTPS antworten (nur Verwalter im Browser); 403 für einen nicht erlaubten Bereich, 429 über zwei Suchen je Minute |
 | `POST /api/infrastructure/accesses` | `{hostname, port, user, group?}`: SSH-Zugang anlegen, mit `group` (Standort) mit dem Schlüssel dieser Gruppe (jedes Konto im Browser, Ziel freigegeben); Antwort mit öffentlichem Schlüssel und Fingerabdruck; 403 nennt das fehlende `ssh://…` |
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
@@ -598,6 +606,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Anleitung,
   eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
+  Freigabe anfragen: Meldung beim Verwalter mit den Zielen, keine beim Anfragenden, nichts wird
+  dadurch freigegeben, falsch geschriebene Ziele abgelehnt, Drossel. Erkannte Art ersetzt die
+  gewählte.
   Netzsuche: nur Verwalter, nur in einem erlaubten Bereich; zu große, falsch geschriebene und
   nicht erlaubte Netze (Loopback, Link-local) abgelehnt; Drossel; entfernter Bereich wird nicht
   mehr durchsucht.

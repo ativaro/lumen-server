@@ -114,6 +114,7 @@ async (page, screenshot) => {
       return send({host, user: text.includes("@") ? text.split("@")[0] : null, name: device ? host : host.split(".")[0],
         ways: [found("ssh", 22, ssh, "OpenSSH_9.6"), ...(named ? [found("api", named, true, "„Neu 05“")] : []), found("api", 443, !ssh || host.startsWith("speicher"), "nginx · „Verwaltung“")]});
     }
+    if (path === "/infrastructure/requests" && method === "POST") return send({asked: 1});
     if (path === "/services/origins" && method === "POST") { if (input.origin.startsWith("scan://")) state.ranges.push(input.origin.slice(7)); return send({ok: true}); }
     // A search of an allowed network: which addresses answer, and how.
     if (path === "/infrastructure/scan" && method === "POST") {
@@ -209,6 +210,8 @@ async (page, screenshot) => {
           for (const title of names) findings.push({id: id("3", ++sequence), kind: "member", group, area, severity: "info", title, text: "", system_id: row.reads, sources: [], created: now});
         // Getting to know a system leaves a drafted guide in its collection.
         const met = systems.find(item => item.id === row.learns);
+        // Getting to know a system also settles what kind of system it is.
+        if (met?.kind === "server") met.kind = "storage";
         if (met) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
       }
       return send(row);
@@ -500,6 +503,10 @@ async (page, screenshot) => {
   const refused = await sheet.innerText();
   assert(refused.includes("ssh://nicht-freigegeben.intern.example:22") && refused.includes("https://nicht-freigegeben.intern.example") && refused.includes("ist nicht freigegeben") && refused.includes("Serververwaltung")
     && await sheet.getByRole("button", {name: "Weiter"}).isDisabled() && await sheet.getByRole("button", {name: "Einträge kopieren"}).count() === 1 && await box() === addBox, "Targets that are not approved are named, and there is no next step");
+  await sheet.getByRole("button", {name: "Freigabe anfragen"}).click();
+  await sheet.getByRole("button", {name: "Angefragt"}).waitFor();
+  assert(JSON.stringify(calls.at(-1)) === JSON.stringify({method: "POST", path: "/infrastructure/requests", input: {origins: ["ssh://nicht-freigegeben.intern.example:22", "https://nicht-freigegeben.intern.example"]}})
+    && await sheet.getByRole("button", {name: "Angefragt"}).isDisabled() && (await sheet.innerText()).includes("Die Serververwaltung hat eine Meldung bekommen") && await box() === addBox, "The administration is asked once for exactly the targets that are missing");
   await shot("hinzufuegen-nicht-freigegeben");
   await sheet.getByRole("button", {name: "Zurück"}).click();
 
@@ -645,6 +652,7 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
   await step("Lumen lernt das System kennen");
   await ready("Passt so – hinzufügen");
+  assert((await sheet.innerText()).includes("Art: Speichersystem"), "What Lumen recognised the system to be is shown");
   await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).click();
   await step("Lumen hat nachgesehen");
   assert(await sheet.getByLabel("Name").inputValue() === "192.168.110.31" && await sheet.getByRole("button", {name: /^Überspringen/}).count() === 0 && calls.at(-1).input.address === "192.168.110.31", "After the first device the dialog goes on with the next one");

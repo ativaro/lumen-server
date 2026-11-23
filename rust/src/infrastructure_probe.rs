@@ -10,6 +10,9 @@
 //! `POST /api/infrastructure/scan` asks the same two questions of every address of a network:
 //! only for an administrator, only in a network the administration allowed by name
 //! (`scan://network/length`, at most 256 addresses), twice a minute.
+//!
+//! `POST /api/infrastructure/requests` lets an account that does not administer ask for the
+//! targets a look named as not approved: the server tells every administrator in fixed words.
 use crate::{
     access::{Database, Scope},
     api::{ApiError, invalid},
@@ -306,6 +309,93 @@ pub(crate) async fn probe(
     Ok(Json(
         json!({"host":target.host,"user":target.user,"name":name,"ways":ways}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wanted {
+    origins: Vec<String>,
+}
+
+/// `POST /api/infrastructure/requests`: ask the administration to approve targets. Nothing is
+/// approved or opened by this; each administrator gets one notice that names the targets as the
+/// look named them and who asks.
+pub(crate) async fn request(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        4096,
+        Some(Scope::Area("services")),
+        "services",
+    )
+    .await?;
+    let body: Wanted = serde_json::from_value(value).map_err(|_| invalid())?;
+    // Targets as a look writes them: `ssh://host:port` or the origin of a web interface.
+    let written = |origin: &String| {
+        ssh_target(origin).is_some()
+            || origin.len() <= 300 && crate::service_config::url(origin, origin, false).is_ok()
+    };
+    if !(1..=4).contains(&body.origins.len()) || !body.origins.iter().all(written) {
+        return Err(invalid());
+    }
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let (account, name) = (tx.session.id, short(&tx.session.name));
+    let listed = allowed(&mut tx).await?;
+    let missing: Vec<&str> = body
+        .origins
+        .iter()
+        .filter(|origin| !listed.contains(*origin))
+        .map(String::as_str)
+        .collect();
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let admins: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE admin AND active ORDER BY id LIMIT 20")
+            .fetch_all(tx.connection())
+            .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    if missing.is_empty() {
+        return Ok(Json(json!({"asked":0})));
+    }
+    static REQUESTS: Seen = Mutex::new(None);
+    if throttled(&REQUESTS, account, 5) {
+        return Err(BUSY);
+    }
+    let text = format!(
+        "{name} möchte in der Infrastruktur-App ein System erfassen und bittet um die Freigabe: {}. Freigeben kannst du unter Einstellungen → Dienstzugänge → Erlaubte Dienstziele. Bis dahin öffnet Lumen dorthin keine Verbindung.",
+        missing.join(", ")
+    );
+    let key = format!("infrastructure-target:{account}:{}", missing[0]);
+    for admin in &admins {
+        let mut tx = db.mcp_actor(*admin).await?;
+        let prefs = crate::notification_delivery::settings(&mut tx).await?;
+        crate::notification_delivery::publish(
+            &mut tx,
+            crate::notification_delivery::Notice {
+                task_id: None,
+                title: "Infrastruktur: Freigabe eines Ziels angefragt",
+                body: &text,
+                kind: "decision",
+                key: &key,
+                origin: json!({"kind":"infrastructure","id":account,"item_id":"targets"}),
+                attention: true,
+                proactive: false,
+                visible: jiff::Timestamp::now(),
+            },
+            &prefs,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(Json(json!({"asked":admins.len()})))
 }
 
 #[derive(Deserialize)]

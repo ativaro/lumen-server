@@ -519,6 +519,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_probe::probe),
         )
         .route(
+            "/api/infrastructure/requests",
+            axum::routing::post(crate::infrastructure_probe::request),
+        )
+        .route(
             "/api/infrastructure/scan",
             axum::routing::post(crate::infrastructure_probe::scan),
         )

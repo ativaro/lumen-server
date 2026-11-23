@@ -6404,7 +6404,6 @@
   "Mit „Passt so“ gibst du diese Anleitung für genau diesen Inhalt frei; ändern kannst du sie später in Notes.": "With “Looks good” you approve this guide for exactly this content; you can change it later in Notes.",
   "Mit „Verbinden und kennenlernen“ gibst du diese lesenden Aufrufe frei. Lumen liest dazu die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“.": "With “Connect and get to know” you approve these reading calls. Lumen also reads the vendor’s documentation and drafts a profile and a guide “Check condition”.",
   "Nachsehen": "Look",
-  "Name, Art und Standort kannst du anpassen.": "You can adjust name, kind and location.",
   "Neuen Zugang mit Token anlegen": "Create a new access with a token",
   "Passt so – hinzufügen": "Looks good – add",
   "Remote-MCP-Verbindung eintragen": "Add a remote MCP connection",
@@ -6531,5 +6530,10 @@
   "Ausgewählte hinzufügen": "Add selected",
   "Erlauben und suchen": "Allow and search",
   "Lumen sucht in einem Bereich, den du erlaubst, und zeigt eine Liste zum Ankreuzen.": "Lumen searches a range you allow and shows a list to tick.",
-  "Nur für Verwalter: Die Serververwaltung legt fest, wo Lumen suchen darf.": "Administrators only: the server administration decides where Lumen may search."
+  "Nur für Verwalter: Die Serververwaltung legt fest, wo Lumen suchen darf.": "Administrators only: the server administration decides where Lumen may search.",
+  "Angefragt": "Requested",
+  "Freigabe anfragen": "Request approval",
+  "Die Serververwaltung hat eine Meldung bekommen. Sieh danach noch einmal nach.": "The server administration has received a notice. Look again afterwards.",
+  "Name, Art und Standort kannst du anpassen. Die Art prüft Lumen beim Kennenlernen und hält fest, was es erkennt.": "You can adjust name, kind and location. Lumen checks the kind while getting to know the system and records what it recognises.",
+  "So führt Lumen das System nach dem Kennenlernen.": "This is how Lumen lists the system after getting to know it."
 }
