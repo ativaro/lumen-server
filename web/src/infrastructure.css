@@ -166,3 +166,4 @@ a.infra-row:hover { background: var(--soft); }
 .infra-child td { color: var(--muted); }
 .infra-door:disabled { opacity: .55; }
 .infra-dialog footer .infra-queue { margin-right: auto; }
+.infra-steps .infra-out { margin-top: 4px; color: var(--muted); }

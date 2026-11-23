@@ -610,7 +610,24 @@ pub(crate) async fn resolve(
     })
 }
 
+/// `resolve` for a step of a plan: the line as its guide marks it. `true` for a reading line.
+pub(crate) async fn resolve_step(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    command: &str,
+    values: &Map<String, Value>,
+) -> Result<(Resolved, bool), ApiError> {
+    match resolve(tx, system, command, values, false).await {
+        Ok(resolved) => Ok((resolved, false)),
+        Err(error) if error.1 == READS.1 => {
+            Ok((resolve(tx, system, command, values, true).await?, true))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// How a checked line reaches its system, settled inside the transaction that checked it.
+#[derive(Clone)]
 pub(crate) enum Reach {
     Ssh {
         access: String,

@@ -106,6 +106,26 @@ aus, höchstens fünf offene Vorschläge je System. Ausgeführt wird dabei nicht
 der Anleitung, die Werte und die exakte Zeile, die gesendet würde. `lumen_infrastructure_run` lehnt
 ändernde Zeilen weiterhin ab und verweist aufs Vorschlagen.
 
+**Plan mit einem Ja.** Ein Vorschlag ist eine ändernde Zeile (`command`) oder ein Plan (`steps`):
+bis zu zwölf Zeilen freigegebener Anleitungen in der Reihenfolge, in der sie laufen sollen, lesende
+für Vor- und Nachprüfung, mindestens eine ändernde. Jede Zeile wird beim Vorschlag und beim Ja wie
+eine einzelne geprüft; jeder Vorschlag hält seine Schritte (`infrastructure_proposals.steps`, eine
+einzelne Zeile ist ein Plan mit einem Schritt). Die Vorschau zeigt alle Zeilen; „Ja – Plan
+ausführen“ gilt einmal für genau diesen Plan. Der Server sendet die Schritte nacheinander über
+den Weg, den das Ja festgelegt hat (lesende mit 30 Sekunden, ändernde mit 10 Minuten), und fragt
+vor jedem weiteren Schritt die Schranke erneut: Not-Aus, Sperre, Stufe und der Inhalt der Anleitung
+(die Zielfreigabe gilt für den Lauf). Der erste Schritt, der nicht gut endet (Exit ungleich 0, HTTP
+ohne Erfolg, Ablehnung, unklarer Ausgang), beendet den Lauf; die folgenden werden nicht gesendet
+und als „nicht gesendet“ gezeigt. Jeder Schritt zeigt seinen Ausgang, sobald er feststeht. Ob eine
+Nachprüfung bestanden ist, entscheidet allein ihr Exit-Code beziehungsweise HTTP-Status; der Server
+deutet keine Ausgabe. Das Änderungsprotokoll nennt das eine Ja und jeden Schritt.
+
+**Patchen auf Kommando.** „Patchen“ in der Ansicht eines Systems auf Stufe „mit Ja ändern“ (oder
+die Bitte an Lumen) startet den Auftrag `patch` zu diesem System (fester Wortlaut): Stand lesen,
+Doku des Herstellers prüfen, dann einen Plan vorschlagen (Vorprüfung, Rückweg, Änderung,
+Nachprüfung); fehlt die Anleitung mit den ändernden Zeilen, entwirft Lumen „Update einspielen“,
+und der Besitzer gibt sie frei. Der Code kennt keinen Hersteller und keinen Paketmanager.
+
 **Bescheid.** Der Server legt eine Meldung an („Braucht dich“, Art `decision`, fester Wortlaut,
 Ursprung `infrastructure`; `notification_delivery::publish`). Weder die Zeile noch Lumens
 Begründung stehen in der Meldung. Mit der Entscheidung oder dem Verfall ist sie erledigt.
@@ -494,11 +514,11 @@ eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der 
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"inventory", prompt?, parent_id?, system_id?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"inventory"|"patch", prompt?, parent_id?, system_id?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen) und `draft`
-(Anleitung entwerfen, `prompt` nennt den Zweck) und `inventory` (Bestand einer Quelle einlesen)
+(Anleitung entwerfen, `prompt` nennt den Zweck) `inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
 gelten einem System über SSH oder
 Web-Schnittstelle; ihren Wortlaut legt der
 Server fest, vermerkt sind sie als Frage.
@@ -515,7 +535,7 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | `lumen_infrastructure_record` | Hält einen Befund (`finding`), ein eingelesenes Faktum (`fact`) oder ein Teil unter einer Quelle (`member`, mit `group` und `system_id`) fest, mit `system_kind` einmal auch die erkannte Art des Systems: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile einer freigegebenen Anleitung vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile oder einen Plan (`steps`, bis zu zwölf Zeilen in Reihenfolge) aus freigegebenen Anleitungen vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre und den Notizen ihrer Sammlung: Steckbrief, Anleitungen mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen
@@ -552,7 +572,8 @@ brauchen keine Migration: Sie stehen in `service_origins`. Migration
 `207_infrastructure_changes.sql`, additiv: `level` je System, `infrastructure_settings` (Not-Aus je
 Konto) und `infrastructure_proposals` (Vorschläge; Zustände wie bei Dienstanfragen plus `expired`).
 Migration `208_infrastructure_sources.sql`, additiv: `source` je System, in
-`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration
+`infrastructure_findings` die Art `member` und die Spalte `member_group`. Migration `210_infrastructure_plan_runs.sql`, additiv: `steps` je Vorschlag; vorhandene Vorschläge
+werden zu Plänen mit einem Schritt. Migration
 `209_infrastructure_certificate.sql`, additiv: `pin` je System (Fingerabdruck eines festgehaltenen
 Zertifikats, nur bei Web-Schnittstelle).
 Alle sieben Tabellen
@@ -635,6 +656,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Netzsuche: nur Verwalter, nur in einem erlaubten Bereich; zu große, falsch geschriebene und
   nicht erlaubte Netze (Loopback, Link-local) abgelehnt; Drossel; entfernter Bereich wird nicht
   mehr durchsucht.
+  Plan: Schritte in Reihenfolge nach einem Ja; Plan ohne ändernde Zeile und mit mehr als zwölf
+  Schritten abgelehnt; erster fehlgeschlagener Schritt beendet den Lauf, der folgende wird nicht
+  gesendet; während des Laufs geänderte Anleitung hält ihn an; Änderungsprotokoll nennt das eine
+  Ja und jeden Schritt.
   Quellen: Bestand als `member` mit Gruppe festgehalten, ohne System oder mit Gruppe an einem
   Befund abgelehnt; System als Quelle eingetragen (nicht über MCP); Wortlaut von Kennenlernen und
   Einlesen.
@@ -649,7 +674,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
   Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Anleitung ansehen,
-  freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Stufe,
+  freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
+  Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen

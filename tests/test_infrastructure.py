@@ -1260,15 +1260,18 @@ def test_a_web_interface_without_a_reading_operation_starts_with_no_call(device)
 # --- Changing a system: Lumen proposes, the owner says yes in the browser, once -------------------
 
 def propose_in_task(monkeypatch, client, system, lines, kind="ask"):
-    """One task of the app in which Lumen proposes the given (command, values) and tries what else is given."""
+    """One task of the app in which Lumen proposes the given (command, values) and tries what else is given.
+    A list in place of such a pair is a plan: its pairs are the steps of one proposal."""
     seen = {}
 
     def respond(task, context, check, progress):
         native = task["_native"]
         seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
-        seen["results"] = [call(native, "lumen_infrastructure_propose", dict(system_id=system["id"], command=command, reason="Synthetic reason of the model.",
-                                                                                **({"values": values} if values else {})), 20 + number)
-                           for number, (command, values) in enumerate(lines)]
+        line = lambda command, values: dict(command=command, **({"values": values} if values else {}))  # noqa: E731
+        seen["results"] = [call(native, "lumen_infrastructure_propose", dict(
+            system_id=system["id"], reason="Synthetic reason of the model.",
+            **(dict(steps=[line(*step) for step in entry]) if isinstance(entry, list) else line(*entry))), 20 + number)
+            for number, entry in enumerate(lines)]
         seen["state"] = value(call(native, "lumen_infrastructure_read", {}, 90))
         check()
         return "Vorgeschlagen."
@@ -1465,6 +1468,60 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     states = {row["id"]: row["state"] for row in owner.get("/api/infrastructure").json()["proposals"]}
     assert states[d] == "declined" and states[e] == "expired" and "marker-4" not in body and "marker-5" not in body
     assert "PRIVATE" not in body and "PRIVATE" not in json.dumps(owner.get("/api/infrastructure").json())
+
+
+def test_a_plan_runs_in_order_after_one_yes_and_stops_at_the_first_step_that_fails(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    place = tmp_path / "plan"
+    place.mkdir()
+    look, touch, there = f"ls {place}", f"touch {place}/<name>", f"test -e {place}/<name>"
+    text = f"Zweck: Patchen.\n\n- liest: `{look}`\n- ändert: `{touch}`\n- ändert: `sleep 2`\n- ändert: `false`\n- liest: `{there}`\n"
+    note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Update einspielen", body=text, collection=system["collection"], ai_allowed=True)).json()
+
+    def release():
+        current = guide(owner.get("/api/infrastructure").json(), "Update einspielen")
+        owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=current["id"], hash=current["hash"])).raise_for_status()
+
+    yes = lambda identity: owner.post(f"/api/infrastructure/proposals/{identity}/approve", json={})  # noqa: E731
+    release()
+    owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
+    # A plan is lines of approved guides in order, at least one of them changing, at most twelve.
+    seen = propose_in_task(monkeypatch, owner, system, [
+        [(look, None), (touch, {"name": "eins"}), (there, {"name": "eins"})],
+        [(touch, {"name": "zwei"}), ("false", None), (touch, {"name": "drei"})],
+        [("sleep 2", None), (touch, {"name": "vier"})],
+        [(look, None)], [(touch, {"name": "x"})] * 13])
+    good, bad, slow = (value(result) for result in seen["results"][:3])
+    assert good["steps"] == [look, f"touch {place}/eins", f"test -e {place}/eins"] and good["executed"] is False
+    assert "mindestens eine ändernde Zeile" in refusal(seen["results"][3]) and seen["results"][4]["isError"]
+    shown = proposal(owner, good["id"])
+    assert [step["kind"] for step in shown["steps"]] == ["reads", "changes", "reads"] and {step["state"] for step in shown["steps"]} == {"waiting"}
+    assert not list(place.iterdir())
+    # One yes: the steps run in this order, each with its outcome.
+    assert yes(good["id"]).status_code == 200
+    done = settled(owner, good["id"])
+    assert (done["state"], done["detail"]) == ("completed", "alle 3 Schritte ausgeführt") and [step["state"] for step in done["steps"]] == ["completed"] * 3
+    assert (place / "eins").exists() and yes(good["id"]).status_code == 409
+    # The first step that does not end well ends the run; what follows is not sent.
+    assert yes(bad["id"]).status_code == 200
+    done = settled(owner, bad["id"])
+    assert done["state"] == "failed" and done["detail"].startswith("Schritt 2 von 3: beendet mit 1"), done
+    assert [step["state"] for step in done["steps"]] == ["completed", "failed", "skipped"] and (place / "zwei").exists() and not (place / "drei").exists()
+    # Between the steps the guard is asked again: a guide changed while the run goes on stops it.
+    assert yes(slow["id"]).status_code == 200
+    current = owner.get("/api/documents/" + note["id"]).json()
+    owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], body=text + "\nSpäter ergänzt.\n", revision=current["revision"])).raise_for_status()
+    done = settled(owner, slow["id"])
+    assert done["state"] == "failed" and "Schritt 2 von 2" in done["detail"] and "geändert" in done["detail"], done
+    assert [step["state"] for step in done["steps"]] == ["completed", "failed"] and not (place / "vier").exists()
+    # The change log names the one yes and every step.
+    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["title"] == "Änderungsprotokoll")
+    body = owner.get("/api/documents/" + log["id"]).json()["body"]
+    assert "einmal für den ganzen Plan mit 3 Schritten" in body and f"`touch {place}/eins`" in body and "· liest ·" in body and "fehlgeschlagen, Schritt 2 von 3" in body
 
 
 def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, device, rust_server):

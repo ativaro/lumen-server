@@ -81,7 +81,8 @@ async (page, screenshot) => {
   systems[0].level = "confirm";
   // What Lumen proposed: one line of an approved guide each, with its reason as the data it is.
   const proposed = (n, name, state_, extra = {}) => ({id: id("a", n), system_id: id("1", 1), guide: "Anleitung: Dienste neu starten", line: "systemctl restart " + name, reason: n === 1 ? hostile : "Der Dienst antwortet seit 10 Minuten nicht.",
-    state: state_, detail: "", decided_name: "", decided: null, finished: null, result: null, created: earlier, expires: new Date(Date.now() + 600e3).toISOString(), ...extra});
+    state: state_, detail: "", decided_name: "", decided: null, finished: null, result: null, created: earlier, expires: new Date(Date.now() + 600e3).toISOString(),
+    steps: [{kind: "changes", line: "systemctl restart " + name, guide: "Anleitung: Dienste neu starten", state: "waiting"}], ...extra});
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
@@ -101,7 +102,8 @@ async (page, screenshot) => {
     if (path === "/infrastructure") {
       // An execution the owner started ends a moment later; the page learns it by asking again.
       for (const row of proposals) if (row.state === "executing" && ++row.polls >= 2)
-        Object.assign(row, {state: "completed", detail: "beendet mit 0", finished: now, result: {ended: 0, output: "<i>ok</i> neu gestartet", truncated: false, logged: true}});
+        Object.assign(row, {state: "completed", detail: "beendet mit 0", finished: now, result: {ended: 0, output: "<i>ok</i> neu gestartet", truncated: false, logged: true},
+          steps: row.steps.map(step => ({...step, state: "completed", detail: "beendet mit 0", output: step.kind === "reads" ? "<i>0</i> Einheiten fehlgeschlagen" : ""}))});
       return send(state);
     }
     // What answers at an address: the fixture plays the server's look.
@@ -427,6 +429,26 @@ async (page, screenshot) => {
   await view.getByRole("button", {name: "Alle Systeme"}).click();
   await view.locator("table").waitFor();
   await still(frame, "Back at the list every frame is where it was");
+
+  // A plan: several lines of approved guides in order, one yes for all of them, the outcome of every step.
+  proposals.push(proposed(50, "plan", "pending", {guide: "Anleitung: Update einspielen", line: "apt-get -y dist-upgrade", reason: "Zwei Sicherheits-Updates stehen an.",
+    steps: [["reads", "apt list --upgradable"], ["changes", "apt-get -y dist-upgrade"], ["reads", "systemctl --failed"]].map(([kind, line]) => ({kind, line, guide: "Anleitung: Update einspielen", state: "waiting"}))}));
+  await page.reload();
+  await page.locator(".infra-row").filter({hasText: "apt-get -y dist-upgrade"}).first().click();
+  const planned = await sheet.innerText();
+  for (const part of ["Plan ausführen?", "Schritte in dieser Reihenfolge", "apt list --upgradable", "apt-get -y dist-upgrade", "systemctl --failed", "liest nur", "Dein Ja gilt einmal für genau diesen Plan", "hält der Server an"])
+    assert(planned.includes(part), "The preview of a plan shows: " + part);
+  assert(await sheet.locator(".infra-steps li").count() === 3 && await box() === guideBox
+    && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ja – Plan ausführen"), "Every step is shown before the one yes, in the frame of the other dialogs");
+  await shot("plan-vorschau");
+  await sheet.getByRole("button", {name: "Ja – Plan ausführen"}).click();
+  await sheet.locator(".infra-status.ok").waitFor();
+  assert((await sheet.locator(".infra-steps li").allInnerTexts()).every(text => text.startsWith("✓")) && (await sheet.innerText()).includes("<i>0</i> Einheiten fehlgeschlagen")
+    && await page.evaluate(() => !document.querySelector(".infra-dialog i")) && await box() === guideBox, "After the yes every step shows its outcome, output as plain text");
+  await shot("plan-ausgefuehrt");
+  await sheet.getByRole("button", {name: "Schließen"}).click();
+  await sheet.waitFor({state: "detached"});
+  await tab("Systeme").click();
 
   // Part 5b: one dialog. The address, what answers there, the access, getting to know the system.
   const step = name => sheet.getByRole("heading", {name}).waitFor();

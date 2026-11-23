@@ -5,6 +5,11 @@
 //! expires. Every check of the proposal is made again at the yes. The server, not the model,
 //! tells the owner that a proposal waits and writes the change log into the system's notes.
 //!
+//! A proposal is one changing line or a plan: up to twelve lines of approved guides in the order
+//! they run, reading ones for the checks before and after. One yes holds for the whole plan. The
+//! server sends the steps one after the other, asks the guard again before each, and ends the run
+//! at the first step that does not end well; what follows is not sent.
+//!
 //! The states follow the service calls: `pending` until the owner decides or it expires,
 //! `executing` once, then `completed`, `failed` or `uncertain`. Nothing is executed twice.
 use crate::{
@@ -54,6 +59,9 @@ const BUSY: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Auf diesem System läuft gerade eine Änderung. Warte, bis sie beendet ist.",
 );
+const NO_CHANGE: ApiError = refused(
+    "Leitplanke Infrastruktur: Ein Plan braucht mindestens eine ändernde Zeile. Lesende Zeilen führst du mit lumen_infrastructure_run aus. Nichts wurde vorgeschlagen.",
+);
 const MOVED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Die Anleitung wurde seit dem Vorschlag geändert oder neu freigegeben. Nichts wurde ausgeführt.",
@@ -61,12 +69,33 @@ const MOVED: ApiError = ApiError(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Propose {
-    system_id: Uuid,
+struct Line {
     command: String,
     #[serde(default)]
     values: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Propose {
+    system_id: Uuid,
+    /// One changing line, or …
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    values: Map<String, Value>,
+    /// … a plan: lines in the order they run.
+    #[serde(default)]
+    steps: Vec<Line>,
     reason: String,
+}
+
+/// A step of a proposal as the guard found it at the yes.
+struct Checked {
+    resolved: guides::Resolved,
+    reads: bool,
+    command: String,
+    values: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +168,7 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
 /// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
 /// only: a proposal past its time counts as expired here even before `expire` wrote it down.
 pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'reason',reason,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600)) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -167,10 +196,43 @@ pub(crate) async fn propose(
         return Err(OUTSIDE);
     }
     expire(tx).await?;
-    let resolved = guides::resolve(tx, body.system_id, &body.command, &body.values, false).await?;
-    if resolved.level != "confirm" {
-        return Err(READ_ONLY);
+    // One line as before, or a plan; never both, and a plan has at most twelve steps.
+    let single = !body.command.is_empty();
+    if single != body.steps.is_empty()
+        || body.steps.len() > 12
+        || !single && !body.values.is_empty()
+    {
+        return Err(invalid());
     }
+    let asked = if single {
+        vec![Line {
+            command: body.command.clone(),
+            values: body.values.clone(),
+        }]
+    } else {
+        body.steps
+    };
+    let mut steps = Vec::new();
+    let mut changing = None;
+    for line in &asked {
+        // A single line must be a changing one; in a plan each line is taken as its guide marks it.
+        let (resolved, reads) = if single {
+            let resolved =
+                guides::resolve(tx, body.system_id, &line.command, &line.values, false).await?;
+            (resolved, false)
+        } else {
+            guides::resolve_step(tx, body.system_id, &line.command, &line.values).await?
+        };
+        if resolved.level != "confirm" {
+            return Err(READ_ONLY);
+        }
+        steps.push(json!({"kind":if reads { "reads" } else { "changes" },"command":line.command,"values":line.values,
+            "line":resolved.line,"guide":resolved.guide,"note_id":resolved.note,"hash":resolved.hash,"state":"waiting"}));
+        if !reads && changing.is_none() {
+            changing = Some((resolved, line));
+        }
+    }
+    let (resolved, first) = changing.ok_or(NO_CHANGE)?;
     if stopped(tx).await? {
         return Err(STOPPED);
     }
@@ -184,17 +246,19 @@ pub(crate) async fn propose(
     if open >= 5 {
         return Err(CROWDED);
     }
-    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING")
+    let lines: Vec<Value> = steps.iter().map(|step| step["line"].clone()).collect();
+    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
         .bind(id)
         .bind(body.system_id)
         .bind(task)
         .bind(resolved.note)
         .bind(&resolved.hash)
         .bind(&resolved.guide)
-        .bind(&body.command)
-        .bind(SqlJson(&body.values))
+        .bind(&first.command)
+        .bind(SqlJson(&first.values))
         .bind(&resolved.line)
         .bind(reason)
+        .bind(SqlJson(&steps))
         .execute(tx.connection())
         .await?
         .rows_affected();
@@ -219,7 +283,7 @@ pub(crate) async fn propose(
         .await?;
     }
     Ok(
-        json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"expires_in_minutes":15,
+        json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,"expires_in_minutes":15,
             "note":"Nothing was executed. Only the user can say yes, in the app, for exactly this line. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
     )
 }
@@ -244,12 +308,12 @@ async fn pending(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiErro
     Ok(row)
 }
 
-/// Everything the proposal was checked for, asked again at the yes, plus what only a yes needs:
-/// the content the proposal names is still the approved one and gives the same line.
+/// Everything the proposal was checked for, asked again at the yes for every step, plus what only
+/// a yes needs: the content each step names is still the approved one and gives the same line.
 async fn recheck(
     tx: &mut RequestTransaction,
     row: &Value,
-) -> Result<(guides::Resolved, Reach), ApiError> {
+) -> Result<(Vec<Checked>, Reach), ApiError> {
     if stopped(tx).await? {
         return Err(STOPPED);
     }
@@ -257,22 +321,47 @@ async fn recheck(
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(invalid)?;
-    let (command, values) = row["command"]
-        .as_str()
-        .zip(row["values"].as_object())
+    let steps = row["steps"]
+        .as_array()
+        .filter(|steps| !steps.is_empty())
         .ok_or_else(invalid)?;
-    let resolved = guides::resolve(tx, system, command, values, false).await?;
-    if resolved.level != "confirm" {
-        return Err(READ_ONLY);
+    let mut checked = Vec::new();
+    for step in steps {
+        let (command, values) = step["command"]
+            .as_str()
+            .zip(step["values"].as_object())
+            .ok_or_else(invalid)?;
+        let reads = step["kind"] == "reads";
+        let resolved = guides::resolve(tx, system, command, values, reads).await?;
+        if resolved.level != "confirm" {
+            return Err(READ_ONLY);
+        }
+        if json!(resolved.note) != step["note_id"]
+            || json!(resolved.hash) != step["hash"]
+            || json!(resolved.line) != step["line"]
+        {
+            return Err(MOVED);
+        }
+        checked.push(Checked {
+            resolved,
+            reads,
+            command: command.to_owned(),
+            values: values.clone(),
+        });
     }
-    if json!(resolved.note) != row["note_id"]
-        || json!(resolved.hash) != row["hash"]
-        || json!(resolved.line) != row["line"]
+    // What the proposal shows as its line is the first changing step, word for word.
+    let shown = steps
+        .iter()
+        .find(|step| step["kind"] == "changes")
+        .ok_or_else(invalid)?;
+    if ["command", "values", "line", "note_id", "hash"]
+        .iter()
+        .any(|field| row[*field] != shown[*field])
     {
         return Err(MOVED);
     }
-    let reach = guides::reach(tx, &resolved, true).await?;
-    Ok((resolved, reach))
+    let reach = guides::reach(tx, &checked[0].resolved, true).await?;
+    Ok((checked, reach))
 }
 
 /// `POST /api/infrastructure/proposals/{id}/approve`: the owner's yes, in the browser, for this
@@ -288,7 +377,7 @@ pub(crate) async fn approve(
     guides::person(&tx)?;
     expire(&mut tx).await?;
     let row = pending(&mut tx, id).await?;
-    let (resolved, reach) = match recheck(&mut tx, &row).await {
+    let (steps, reach) = match recheck(&mut tx, &row).await {
         Ok(checked) => checked,
         // A reason of the guard closes the proposal for good; anything else is an error.
         Err(error) if error.0.is_client_error() => {
@@ -319,9 +408,12 @@ pub(crate) async fn approve(
     settle(&mut tx, &[json!(id)]).await?;
     tx.commit().await?;
     // Taken once and committed: from here on the proposal can only end, never run again.
+    let system = row["system_id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
     tokio::spawn(async move {
-        let outcome = guides::send(reach, owner, &resolved.line, SECONDS, true).await;
-        if let Err(error) = finish(&db, owner, id, &name, &resolved, outcome).await {
+        if let Err(error) = execute(&db, owner, system, id, &name, steps, reach).await {
             eprintln!(
                 "{}",
                 json!({"event":"infrastructure.change.unsettled","proposal":id,"status":error.0.as_u16()})
@@ -331,22 +423,15 @@ pub(crate) async fn approve(
     Ok(Json(json!({"id":id,"state":"executing"})))
 }
 
-/// What the execution brought, kept with the proposal and written into the change log.
-async fn finish(
-    db: &Database,
-    owner: Uuid,
-    id: Uuid,
-    name: &str,
-    resolved: &guides::Resolved,
-    outcome: Outcome,
-) -> Result<(), ApiError> {
-    let api = resolved.way == guides::Way::Api;
+/// How one step ended: `completed`, `failed` (it ran and ended with an error, or surely nothing
+/// was sent) or `uncertain`.
+fn outcome_of(outcome: &Outcome, api: bool) -> (&'static str, String) {
     let done = match outcome.ended {
         Some(code) if api => (200..300).contains(&code),
         Some(code) => code == 0,
         None => false,
     };
-    let (state, detail) = match (&outcome.failure, outcome.ended) {
+    match (&outcome.failure, outcome.ended) {
         (None, Some(code)) if done && api => ("completed", format!("HTTP {code}")),
         (None, Some(code)) if done => ("completed", format!("beendet mit {code}")),
         // A call that did not answer with success may have changed something all the same.
@@ -365,40 +450,183 @@ async fn finish(
                     .map_or("Kein Ergebnis.", |failure| failure.1)
             ),
         ),
-    };
-    let excerpt: String = outcome.output.chars().take(EXCERPT).collect();
-    let result = json!({"ended":outcome.ended,"output":excerpt,"truncated":outcome.truncated || excerpt.len() < outcome.output.len()});
+    }
+}
+
+/// What a step became, written down as soon as it is known; the page shows it while the run goes on.
+async fn mark(
+    db: &Database,
+    owner: Uuid,
+    id: Uuid,
+    index: usize,
+    change: Value,
+) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE infrastructure_proposals p SET state=$2,detail=left($3,500),result=$4,finished=now() FROM infrastructure_systems s WHERE p.id=$1 AND p.state='executing' AND s.id=p.system_id RETURNING jsonb_build_object('collection',s.collection,'finished',to_char(p.finished AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'))")
+    sqlx::query("UPDATE infrastructure_proposals SET steps=jsonb_set(steps,ARRAY[$2],(steps->($2::int))||$3),started=now() WHERE id=$1 AND state='executing'")
         .bind(id)
-        .bind(state)
-        .bind(&detail)
-        .bind(SqlJson(&result))
+        .bind(index.to_string())
+        .bind(SqlJson(change))
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The steps of an approved proposal, one after the other, over the way the yes settled. Before
+/// each further step the guard is asked again: emergency stop, lock, level and the content of
+/// the guide. The first step that does not end well ends the run; what follows is not sent.
+async fn execute(
+    db: &Database,
+    owner: Uuid,
+    system: Uuid,
+    id: Uuid,
+    name: &str,
+    steps: Vec<Checked>,
+    reach: Reach,
+) -> Result<(), ApiError> {
+    let total = steps.len();
+    let mut end = (
+        "completed",
+        if total == 1 {
+            String::new()
+        } else {
+            format!("alle {total} Schritte ausgeführt")
+        },
+    );
+    let (mut result, mut report) = (json!(null), Vec::new());
+    for (index, step) in steps.iter().enumerate() {
+        let api = step.resolved.way == guides::Way::Api;
+        let position = |detail: &str| {
+            if total == 1 {
+                detail.to_owned()
+            } else {
+                format!("Schritt {} von {total}: {detail}", index + 1)
+            }
+        };
+        if index > 0 {
+            let mut tx = db.mcp_actor(owner).await?;
+            let still = if stopped(&mut tx).await? {
+                Err(STOPPED)
+            } else {
+                match guides::resolve(&mut tx, system, &step.command, &step.values, step.reads)
+                    .await
+                {
+                    Ok(now) if now.level != "confirm" => Err(READ_ONLY),
+                    Ok(now)
+                        if now.note != step.resolved.note
+                            || now.hash != step.resolved.hash
+                            || now.line != step.resolved.line =>
+                    {
+                        Err(MOVED)
+                    }
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            };
+            tx.commit().await?;
+            if let Err(error) = still {
+                mark(
+                    db,
+                    owner,
+                    id,
+                    index,
+                    json!({"state":"failed","detail":error.1}),
+                )
+                .await?;
+                end = ("failed", position(error.1));
+                break;
+            }
+        }
+        mark(db, owner, id, index, json!({"state":"running"})).await?;
+        let outcome = guides::send(
+            reach.clone(),
+            owner,
+            &step.resolved.line,
+            if step.reads { 30 } else { SECONDS },
+            !step.reads,
+        )
+        .await;
+        let (state, detail) = outcome_of(&outcome, api);
+        let excerpt: String = outcome.output.chars().take(EXCERPT / 2).collect();
+        let truncated = outcome.truncated || excerpt.len() < outcome.output.len();
+        mark(
+            db,
+            owner,
+            id,
+            index,
+            json!({"state":state,"detail":detail,"output":excerpt,"truncated":truncated}),
+        )
+        .await?;
+        result = json!({"ended":outcome.ended,"output":excerpt,"truncated":truncated});
+        report.push(format!(
+            "- Anleitung: „{}“ · {}: `{}` · {} · {}",
+            step.resolved.guide,
+            if api { "Aufruf" } else { "Befehl" },
+            step.resolved.line,
+            if step.reads { "liest" } else { "ändert" },
+            match state {
+                "completed" => format!("ausgeführt, {detail}"),
+                "failed" => format!("fehlgeschlagen, {detail}"),
+                _ => format!("unklar. {detail}"),
+            },
+        ));
+        if !excerpt.trim().is_empty() {
+            report.push(format!(
+                "\n```\n{}\n```\n",
+                excerpt.replace("```", "'''").trim_end()
+            ));
+        }
+        if state != "completed" {
+            end = (state, position(&detail));
+            break;
+        }
+        if total == 1 {
+            end.1 = detail;
+        }
+    }
+    finish(db, owner, id, name, end, result, total, report).await
+}
+
+/// What the run brought, kept with the proposal and written into the change log.
+#[allow(clippy::too_many_arguments)]
+async fn finish(
+    db: &Database,
+    owner: Uuid,
+    id: Uuid,
+    name: &str,
+    (state, detail): (&'static str, String),
+    result: Value,
+    total: usize,
+    report: Vec<String>,
+) -> Result<(), ApiError> {
+    let mut tx = db.mcp_actor(owner).await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('collection',s.collection,'guide',p.guide,'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1 AND p.state='executing'")
+        .bind(id)
         .fetch_optional(tx.connection())
         .await?;
     tx.commit().await?;
     let Some(SqlJson(row)) = row else {
         return Ok(());
     };
-    // The change log is a note of the system's collection, written by the server.
-    let fence = excerpt.replace("```", "'''");
+    // The change log is a note of the system's collection, written by the server, before the
+    // proposal shows its end: what is shown as ended also says whether the entry was written.
+    let guide = row["guide"].as_str().unwrap_or_default();
     let entry = format!(
-        "\n## {} UTC · {}\n\n- Zugestimmt: {} (im Browser)\n- Anleitung: „{}“\n- {}: `{}`\n- Ausgang: {}\n- Ausgabe (Auszug, ungeprüfte Daten des Systems):\n\n```\n{}\n```\n",
+        "\n## {} UTC · {}\n\n- Zugestimmt: {} (im Browser){}\n- Ausgang: {}\n{}\n\nAusgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
         row["finished"].as_str().unwrap_or_default(),
-        resolved
-            .guide
-            .strip_prefix(guides::TITLE)
-            .unwrap_or(&resolved.guide),
+        guide.strip_prefix(guides::TITLE).unwrap_or(guide),
         name.replace(['\n', '`'], " "),
-        resolved.guide,
-        if api { "Aufruf" } else { "Befehl" },
-        resolved.line,
+        if total == 1 {
+            String::new()
+        } else {
+            format!(", einmal für den ganzen Plan mit {total} Schritten")
+        },
         match state {
             "completed" => format!("ausgeführt, {detail}"),
             "failed" => format!("fehlgeschlagen, {detail}"),
             _ => format!("unklar. {detail}"),
         },
-        fence.trim_end(),
+        report.join("\n"),
     );
     let mut tx = db.mcp_actor(owner).await?;
     let logged = log(
@@ -410,10 +638,18 @@ async fn finish(
     if logged.is_ok() {
         tx.commit().await?;
     }
+    let mut result = result;
+    if !result.is_object() {
+        result = json!({});
+    }
+    result["logged"] = json!(logged.is_ok());
+    // Steps the run did not reach are marked as not sent.
     let mut tx = db.mcp_actor(owner).await?;
-    sqlx::query("UPDATE infrastructure_proposals SET result=result||jsonb_build_object('logged',$2::boolean) WHERE id=$1")
+    sqlx::query("UPDATE infrastructure_proposals p SET state=$2,detail=left($3,500),result=$4,finished=now(),steps=(SELECT jsonb_agg(CASE WHEN step->>'state' IN ('waiting','running') THEN step||'{\"state\":\"skipped\"}' ELSE step END) FROM jsonb_array_elements(p.steps) step) WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
-        .bind(logged.is_ok())
+        .bind(state)
+        .bind(&detail)
+        .bind(SqlJson(&result))
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
