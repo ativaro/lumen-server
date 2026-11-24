@@ -353,9 +353,15 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       content = <>
         <p><button className="secondary" onClick={() => setOpened("")}><ArrowLeft size={16}/>{tr("Zurück zum Bestand")}</button></p>
         <div className="infra-bar"><h2>{shown.name}</h2><Status kind={kind}>{text}</Status>
-          <span className="muted infra-meta">{[tr(kinds[shown.kind] ?? shown.kind), shown.location].filter(Boolean).join(" · ")}</span></div>
+          <span className="muted infra-meta">{[tr(kinds[shown.kind] ?? shown.kind), shown.location].filter(Boolean).join(" · ")}</span>
+          {guided && !shown.old && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("learn", "", shown)}>{tr("Neu kennenlernen")}</button>}</div>
         {shown.old && <p className="infra-card">{tr("Dieses System wurde erfasst, bevor es die eine Sammlung „Infrastruktur“ gab. Es hat dort keine Notiz und keine Aufgaben, und Lumen führt an ihm nichts aus. Entferne es und erfasse es neu.")}
           <small>{tr("An den alten Notizen wird dabei nichts verändert; du löschst sie in Notes selbst.")}</small></p>}
+        {/* What the person can do with it, right where it is said: set it up in place, or remove it. */}
+        {shown.old && <p className="infra-bar"><span className="muted">{tr("„Neu einrichten“ behält Zugang und Befunde und legt die Notiz des Systems neu an; die erste Aufgabe gibst du danach wieder frei.")}</span>
+          <button className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/renew`, {}); await load(); })}>{tr("Neu einrichten")}</button>
+          <button className="secondary" disabled={busy} onClick={() => { if (confirm(tr("Dieses System aus der Infrastruktur entfernen? Die Notizen bleiben in Notes.")))
+            void run(async () => { await api("/infrastructure/systems/" + shown.id, undefined, "DELETE"); setOpened(""); await load(); }); }}>{tr("System entfernen")}</button></p>}
         <div className="infra-two">
           <section><h2>{tr("Zugang")}</h2>
             <ul className="infra-rows">

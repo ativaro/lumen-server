@@ -6730,5 +6730,9 @@
   "weitere": "more",
   "Dein Klick auf „Ausführen“ ist das Ja für genau diese Zeile. Der Server sendet sie sofort; auf eine Antwort des Modells wartet dabei niemand.": "Your click on “Run” is the yes for exactly this line. The server sends it at once; nobody waits for an answer of the model.",
   "Die Zeilen dieser Aufgabe sind die Aktionen im Bestand: Du löst sie dort am Baustein aus, jede mit deinem Klick.": "The lines of this task are the actions in the inventory: you start them there at the part, each with your click.",
-  "Eine Aktion im Bestand (Starten, Stoppen, Neu starten) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems. Dein Klick auf „Ausführen“ ist das Ja für genau diese Zeile; Lumen setzt nur den Namen des Bausteins aus dem Bestand ein und liest danach den Betrieb.": "An action in the inventory (start, stop, restart) is a changing line of the system's approved task “Steuern”. Your click on “Run” is the yes for exactly this line; Lumen only fills in the name of the part from the inventory and reads the operation afterwards."
+  "Eine Aktion im Bestand (Starten, Stoppen, Neu starten) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems. Dein Klick auf „Ausführen“ ist das Ja für genau diese Zeile; Lumen setzt nur den Namen des Bausteins aus dem Bestand ein und liest danach den Betrieb.": "An action in the inventory (start, stop, restart) is a changing line of the system's approved task “Steuern”. Your click on “Run” is the yes for exactly this line; Lumen only fills in the name of the part from the inventory and reads the operation afterwards.",
+  "„Neu einrichten“ behält Zugang und Befunde und legt die Notiz des Systems neu an; die erste Aufgabe gibst du danach wieder frei.": "“Set up again” keeps access and findings and makes the system's note anew; you approve the first task again afterwards.",
+  "Neu einrichten": "Set up again",
+  "Dieses System aus der Infrastruktur entfernen? Die Notizen bleiben in Notes.": "Remove this system from Infrastructure? The notes stay in Notes.",
+  "Neu kennenlernen": "Get to know again"
 }

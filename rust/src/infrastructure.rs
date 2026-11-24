@@ -1238,6 +1238,76 @@ pub(crate) async fn add(
     Ok(Json(json!({"id":id})))
 }
 
+/// `POST /api/infrastructure/systems/{id}/renew`: a system entered before the app's one
+/// collection is set up in it, in place: it gets its note there (or takes the one with its name)
+/// and a section in the first task, which waits for the owner's approval like any draft. Its old
+/// approvals pointed at the old notes and go; nothing of the old notes is read or changed.
+pub(crate) async fn renew(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let found: Option<(String, String, String, bool, Option<Uuid>, bool)> = sqlx::query_as("SELECT name,kind,location,ssh IS NOT NULL,service_id,connection_id IS NOT NULL FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() AND collection<>$2 FOR UPDATE")
+        .bind(id)
+        .bind(guides::COLLECTION)
+        .fetch_optional(tx.connection())
+        .await?;
+    let (name, kind, location, ssh, service, mcp) = found.ok_or(NO_SYSTEM)?;
+    if name.contains([',', '#']) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Name enthält ein Komma oder „#“. Entferne das System und erfasse es mit einem anderen Namen neu.",
+        ));
+    }
+    let profile = format!(
+        "## Steckbrief\n\n- Name: {name}\n- Art: {kind}\n- Standort: {}\n- Zugriff: {}\n\nNoch nicht eingelesen. Was Lumen über das System herausfindet, schlägt es hier als Änderung vor.\n\n## Änderungsprotokoll\n\nWas auf deine Zustimmung hin an diesem System ausgeführt wurde, trägt Lumen Server hier ein. Ausgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
+        if location.is_empty() {
+            "–"
+        } else {
+            &location
+        },
+        if ssh {
+            "SSH"
+        } else if service.is_some() {
+            "Web-Schnittstelle"
+        } else {
+            "Remote-MCP-Verbindung"
+        },
+    );
+    let (own, _) = note(&mut tx, guides::COLLECTION, &name, &profile, false).await?;
+    sqlx::query("DELETE FROM infrastructure_guides WHERE system_id=$1 AND user_id=lumen_uid()")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("UPDATE infrastructure_systems SET collection=$2,note_id=$3 WHERE id=$1")
+        .bind(id)
+        .bind(guides::COLLECTION)
+        .bind(own)
+        .execute(tx.connection())
+        .await?;
+    // The first task: the fixed lines over SSH, the reading calls of the service access over a
+    // web interface. It is a draft here; the owner approves it in the app, seeing its lines.
+    let first = if ssh {
+        Some(guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES))
+    } else if let Some(service) = service.filter(|_| !mcp) {
+        match crate::service_access::owned(&mut tx, service).await {
+            Ok((_, cfg)) => guides::api_intro(&cfg),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    if let Some(text) = first {
+        first_task(&mut tx, &name, &text).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+
 /// `POST /api/infrastructure/systems/{id}/lock`: the owner's switch for a system reached over
 /// SSH or a web interface. While it is locked nothing is sent to the system.
 pub(crate) async fn lock(
