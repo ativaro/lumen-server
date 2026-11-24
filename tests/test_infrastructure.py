@@ -285,7 +285,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     stranger, _ = account()
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Anleitung: Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
-    assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[],
+    assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[], templates=empty["templates"],
                          proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[])
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
@@ -846,6 +846,18 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     draft = start(owner, "draft", prompt="Update einspielen", systems=[system["id"]])
     assert draft.status_code == 200 and "Anleitung „Update einspielen“ für: „cluster-hauptsitz“" in draft.json()["prompt"], draft.text
     assert start(owner, "draft", prompt="Update einspielen", system_id=system["id"]).status_code == 422
+    # A ready-made task: the draft carries its goal, whether the guide may change anything and a hint; never a name beside it.
+    templates = {row["id"]: row for row in owner.get("/api/infrastructure").json()["templates"]}
+    assert len(templates) == 17 and templates["morning"] == dict(id="morning", name="Morgenrunde", goal="Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes=False, every="daily")
+    assert {row["every"] for row in templates.values()} == {"daily", "weekly", "monthly", ""} and templates["patch"]["changes"] is True
+    reads = start(owner, "draft", template="morning", systems=[system["id"]])
+    assert reads.status_code == 200, reads.text
+    assert "Anleitung „Morgenrunde“ für: „cluster-hauptsitz“. Ziel: Zeigt Platte" in reads.json()["prompt"] and "Die Anleitung liest nur" in reads.json()["prompt"] and "df -h" in reads.json()["prompt"]
+    changes = start(owner, "draft", template="patch", systems=[system["id"]])
+    assert changes.status_code == 200 and "Nachprüfung dahinter" in changes.json()["prompt"] and "Die Anleitung liest nur" not in changes.json()["prompt"]
+    assert start(owner, "draft", template="morning", prompt="Morgenrunde", systems=[system["id"]]).status_code == 422
+    assert start(owner, "draft", template="gibt-es-nicht", systems=[system["id"]]).status_code == 422
+    assert start(owner, "guide", template="morning", systems=[system["id"]]).status_code == 422
 
 
 def test_a_task_runs_on_a_schedule_as_the_same_request_the_button_starts(target):

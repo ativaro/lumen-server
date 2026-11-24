@@ -55,7 +55,14 @@ klappen auf Wunsch auf.
   Auftrag (`kind:"guide"`), so oft man will: Lesende Zeilen führt Lumen aus, Änderndes schlägt es
   vor und wartet auf das Ja. Aufgaben, die noch nirgends freigegeben sind, stehen darunter unter
   „Wartet auf deine Freigabe“. „Neue Aufgabe“ lässt Lumen eine Anleitung für die gewählten Systeme
-  entwerfen (`kind:"draft"`). **Zeitplan:** Neben „Ausführen“ wählt man „Nur von Hand“, „Täglich um
+  entwerfen (`kind:"draft"`): entweder aus einer **Vorlage** (17 fertige Aufgaben, nach üblichem
+  Rhythmus geordnet: Morgenrunde, Backups gelaufen?, Speicher gesund?, Cluster gesund?, Offene
+  Updates, Zertifikate, Auffälliges im Log, Firmware-Stand, Wachstum, Patchen, Aufräumen, Snapshot
+  vor Änderung, Zertifikat erneuern, Rücksicherung testen, Zugänge prüfen, Offene Ports,
+  Konfiguration sichern) oder frei beschrieben. Eine Vorlage ist nur Name, Ziel, „liest“ oder
+  „ändert“, üblicher Rhythmus und ein Anhalt in Worten (`TEMPLATES` in `infrastructure.rs`); die
+  Zeilen je System findet Lumen beim Entwerfen in der Doku des Herstellers, und sie gelten erst nach
+  der Freigabe. Den Rhythmus setzt man danach selbst. **Zeitplan:** Neben „Ausführen“ wählt man „Nur von Hand“, „Täglich um
   7 Uhr“, „Montags um 7 Uhr“ oder „Am 1. des Monats um 7 Uhr“ (Zeitzone des Browsers). Der Zeitplan
   gilt für die gerade gewählten Systeme; andere Systeme wählen verschiebt ihn, „Nur von Hand“ oder
   kein gewähltes System nimmt ihn weg. Darunter stehen der nächste und der letzte Lauf; „Letzten
@@ -603,7 +610,8 @@ Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur ei
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
 `inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
 gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Anleitung entwerfen)
-und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Anleitung und in `systems` ein
+und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Anleitung (`draft` stattdessen
+auch `template`, die Kennung einer Vorlage aus `templates` der Seite; nie beides) und in `systems` ein
 bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Anleitung dieses Namens für
 jedes davon freigegeben ist (sonst 409); der Auftrag nennt die freigegebenen Zeilen je System
 und dass er nur für diese Systeme gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
@@ -791,7 +799,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
   Systeme mit einem Ja für alle, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Aufgaben (eine je Anleitungsname, Systeme wählen, ausführen,
-  neue Aufgabe für mehrere Systeme, Zeitplan setzen, verschieben, wegnehmen, letzten Lauf ansehen), Prüfung, Frage, Themes, schmale Ansicht.
+  neue Aufgabe für mehrere Systeme frei oder aus einer Vorlage, Zeitplan setzen, verschieben, wegnehmen, letzten Lauf ansehen), Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
   dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.

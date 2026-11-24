@@ -41,7 +41,9 @@ type Plan = { id: string; area: Area; title: string; summary: string; duration: 
 type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
   system_id: string | null; command: string | null; error: string | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
-  last_check: { task_id: string; state: string; started: string; checked: string | null } | null; schedules: Schedule[] };
+  last_check: { task_id: string; state: string; started: string; checked: string | null } | null; schedules: Schedule[]; templates: Template[] };
+// A ready-made task a draft can start from: Lumen finds the lines for each chosen system, the owner approves them.
+type Template = { id: string; name: string; goal: string; changes: boolean; every: keyof typeof rhythms | "" };
 // A task that runs on a schedule: the guide by its name, the systems and the latest run the clock started.
 type Schedule = { id: string; guide: string; systems: string[]; every: keyof typeof rhythms; next_run: string; last: { task_id: string; state: string; started: string } | null };
 // The clock runs a task at seven in the morning: every day, on Mondays or on the first of the month.
@@ -175,9 +177,10 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   // `learn` and `inventory` are about one system; the server words the request.
   // `patch` without a system is about every system that may be changed.
   // `draft` and `guide` name a guide and the systems (`on`) it is drafted for or run on.
-  const start = (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch", text = "", about?: { id: string; name: string }, on: System[] = []) => run(async () => {
+  // A draft from a ready-made task names the template instead of a text.
+  const start = (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch", text = "", about?: { id: string; name: string }, on: System[] = [], template = "") => run(async () => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}),
-      ...(on.length ? { prompt: text.trim(), systems: on.map(row => row.id) } : {}),
+      ...(on.length ? { systems: on.map(row => row.id), ...(template ? { template } : { prompt: text.trim() }) } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
     setTask(next); setPrompt(""); setSide(true); setLooking("");
@@ -506,7 +509,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
-    {drafting && <DraftGuide systems={guided} chosen={drafting} close={() => setDrafting(null)} start={(purpose, on) => { setDrafting(null); void start("draft", purpose, undefined, on); }}/>}
+    {drafting && <DraftGuide systems={guided} chosen={drafting} templates={state.templates} close={() => setDrafting(null)}
+      start={(purpose, on, template) => { setDrafting(null); void start("draft", purpose, undefined, on, template); }}/>}
   </div>;
 }
 
@@ -665,19 +669,28 @@ function Job({ name, rows, disabled, busy, set, run, view, plan, show }: { name:
   </details></li>;
 }
 
-function DraftGuide({ systems, chosen, close, start }: { systems: System[]; chosen: string[]; close: () => void; start: (purpose: string, on: System[]) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null), [purpose, setPurpose] = useState(tr("Zustand prüfen")), [picked, setPicked] = useState(chosen);
-  const on = systems.filter(row => picked.includes(row.id));
+function DraftGuide({ systems, chosen, templates, close, start }: { systems: System[]; chosen: string[]; templates: Template[]; close: () => void; start: (purpose: string, on: System[], template: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null), [purpose, setPurpose] = useState(tr("Zustand prüfen")), [picked, setPicked] = useState(chosen), [from, setFrom] = useState("");
+  const on = systems.filter(row => picked.includes(row.id)), template = templates.find(row => row.id === from), name = template ? template.name : purpose.trim();
+  // The ready-made tasks by how often they usually run; what may change something stands apart.
+  const groups = ([["Täglich", row => !row.changes && row.every === "daily"], ["Wöchentlich", row => !row.changes && row.every === "weekly"],
+    ["Ändert, nur mit deinem Ja", row => row.changes], ["Selten", row => !row.changes && !["daily", "weekly"].includes(row.every)]] as [string, (row: Template) => boolean][])
+    .map(([label, belongs]) => [label, templates.filter(belongs)] as const).filter(([, rows]) => rows.length);
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-draft-title" onClose={close}>
-    <form onSubmit={e => { e.preventDefault(); if (purpose.trim() && on.length) start(purpose, on); }}>
+    <form onSubmit={e => { e.preventDefault(); if (name && on.length) start(name, on, from); }}>
       <h2 id="infra-draft-title">{tr("Anleitung entwerfen lassen")}</h2>
       <p className="muted">{tr("Lumen liest die Doku des Herstellers und legt die Anleitung als Notiz an. Sie gilt erst, wenn du sie freigibst.")}</p>
-      <label>{tr("Wofür soll die Anleitung sein?")}<input value={purpose} maxLength={120} required onChange={e => setPurpose(e.target.value)}/></label>
+      <label>{tr("Vorlage")}<select value={from} onChange={e => setFrom(e.target.value)}>
+        <option value="">{tr("Eigene Aufgabe beschreiben")}</option>
+        {groups.map(([label, rows]) => <optgroup key={label} label={tr(label)}>{rows.map(row => <option key={row.id} value={row.id}>{tr(row.name)}</option>)}</optgroup>)}</select></label>
+      {template ? <p className="infra-card">{tr(template.goal)}<small>{tr(template.changes ? "Ändert etwas: Lumen schlägt vor, ausgeführt wird erst nach deinem Ja." : "Liest nur.")}
+        {template.every && ` ${tr("Üblich")}: ${tr(rhythms[template.every][0])}.`}</small></p>
+        : <label>{tr("Wofür soll die Anleitung sein?")}<input value={purpose} maxLength={120} required onChange={e => setPurpose(e.target.value)}/></label>}
       {systems.length > 1 && <fieldset className="infra-pick"><legend>{tr("Für welche Systeme?")}</legend>
         {systems.map(row => <label key={row.id}><input type="checkbox" checked={picked.includes(row.id)} onChange={e => setPicked(e.target.checked ? [...picked, row.id] : picked.filter(id => id !== row.id))}/>{row.name}</label>)}</fieldset>}
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
-        <button className="primary" disabled={!purpose.trim() || !on.length}>{tr("Entwerfen lassen")}</button></footer>
+        <button className="primary" disabled={!name || !on.length}>{tr("Entwerfen lassen")}</button></footer>
     </form>
   </dialog>;
 }

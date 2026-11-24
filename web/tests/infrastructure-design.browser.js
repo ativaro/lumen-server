@@ -86,7 +86,11 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], stopped: false, intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
+  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], stopped: false,
+    templates: [{id: "morning", name: "Morgenrunde", goal: "Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes: false, every: "daily"},
+      {id: "updates", name: "Offene Updates", goal: "Zeigt anstehende Pakete, Sicherheitsupdates und ob ein Neustart nötig ist.", changes: false, every: "weekly"},
+      {id: "patch", name: "Patchen", goal: "Spielt die anstehenden Updates ein.", changes: true, every: "monthly"},
+      {id: "ports", name: "Offene Ports", goal: "Zeigt, welche Ports von außen erreichbar sind und welcher Dienst dahinter lauscht.", changes: false, every: ""}], intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
     services: [{id: id("6", 40), title: "Lesekonto Firewall", origin: "https://fw-02.intern.example", usable: true,
       intro: {title: "Anleitung: Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
       {id: id("6", 41), title: "Konto WLAN", origin: "https://wlan.intern.example", usable: false, intro: null}],
@@ -514,6 +518,20 @@ async (page, screenshot) => {
   await sheet.getByLabel("sicherung-03").check();
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
   await until(() => calls.at(-1).input?.kind === "draft" && calls.at(-1).input.systems?.join() === [2, 5].map(n => id("1", n)).join() && calls.at(-1).input.prompt === "Sicherungen prüfen", "The draft names the purpose and the chosen systems");
+  await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  // A ready-made task: chosen instead of described. It names what it is for and whether it changes anything; the lines are Lumen's to find.
+  await view.getByRole("button", {name: "Neue Aufgabe"}).click();
+  assert(await sheet.locator("optgroup").evaluateAll(nodes => nodes.map(node => node.label).join("|")) === "Täglich|Wöchentlich|Ändert, nur mit deinem Ja|Selten", "The ready-made tasks stand by their usual rhythm");
+  await sheet.getByLabel("Vorlage").selectOption("patch");
+  assert((await sheet.innerText()).includes("Ändert etwas: Lumen schlägt vor, ausgeführt wird erst nach deinem Ja."), "A changing template says so");
+  await sheet.getByLabel("Vorlage").selectOption("morning");
+  assert((await sheet.innerText()).includes("Zeigt Platte, Speicher, Last") && (await sheet.innerText()).includes("Liest nur. Üblich: täglich.")
+    && await sheet.getByLabel("Wofür soll die Anleitung sein?").count() === 0, "A template says what it is for and how often it usually runs");
+  await sheet.getByLabel("virt-hauptsitz").check();
+  await shot("aufgabe-vorlage");
+  await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
+  await until(() => JSON.stringify(Object.keys(calls.at(-1).input).sort()) === '["idempotency_key","kind","systems","template"]' && calls.at(-1).input.template === "morning"
+    && calls.at(-1).input.systems.join() === id("1", 1), "A draft from a template names the template and the systems, no text");
   await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   await tab("Bestand").click();
   await view.locator("table").waitFor();

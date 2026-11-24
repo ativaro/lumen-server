@@ -157,8 +157,182 @@ struct Start {
     /// The systems a guide is drafted for or run on, by its name in `prompt`.
     #[serde(default)]
     systems: Vec<Uuid>,
+    /// A draft from a ready-made task (`TEMPLATES`) instead of a name in `prompt`.
+    #[serde(default)]
+    template: Option<String>,
     idempotency_key: Uuid,
 }
+
+/// A ready-made task an administrator usually has: its name, what it is for, whether its guide
+/// may change something, how often it usually runs and a few lines as a hint. Nothing here knows
+/// a vendor: the lines for a system are Lumen's to find in that system's documentation when it
+/// drafts the guide, and the owner approves what it found.
+struct Template {
+    id: &'static str,
+    name: &'static str,
+    goal: &'static str,
+    changes: bool,
+    /// The usual rhythm (`daily`, `weekly`, `monthly`) or empty: by hand.
+    every: &'static str,
+    hint: &'static str,
+}
+
+const fn template(
+    id: &'static str,
+    name: &'static str,
+    goal: &'static str,
+    changes: bool,
+    every: &'static str,
+    hint: &'static str,
+) -> Template {
+    Template {
+        id,
+        name,
+        goal,
+        changes,
+        every,
+        hint,
+    }
+}
+
+const TEMPLATES: &[Template] = &[
+    template(
+        "morning",
+        "Morgenrunde",
+        "Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.",
+        false,
+        "daily",
+        "df -h; free -m; uptime; systemctl --failed",
+    ),
+    template(
+        "backups",
+        "Backups gelaufen?",
+        "Zeigt je Sicherung den letzten Lauf mit Dauer, Größe und Fehlern.",
+        false,
+        "daily",
+        "der Auftragsverlauf der Sicherungssoftware",
+    ),
+    template(
+        "storage",
+        "Speicher gesund?",
+        "Zeigt den Zustand der Pools, defekte Platten und SMART-Werte.",
+        false,
+        "daily",
+        "zpool status -x; smartctl -H",
+    ),
+    template(
+        "cluster",
+        "Cluster gesund?",
+        "Zeigt, ob alle Knoten bereit sind, was hängt und was oft neu startet.",
+        false,
+        "daily",
+        "der Zustand der Knoten und der Arbeitslasten",
+    ),
+    template(
+        "updates",
+        "Offene Updates",
+        "Zeigt anstehende Pakete, Sicherheitsupdates und ob ein Neustart nötig ist.",
+        false,
+        "weekly",
+        "die Liste der aktualisierbaren Pakete",
+    ),
+    template(
+        "certificates",
+        "Zertifikate",
+        "Zeigt Zertifikate, die in weniger als 30 Tagen ablaufen.",
+        false,
+        "weekly",
+        "die Ablaufdaten der eingesetzten Zertifikate",
+    ),
+    template(
+        "log",
+        "Auffälliges im Log",
+        "Zeigt die Fehler der Woche und fehlgeschlagene Anmeldungen.",
+        false,
+        "weekly",
+        "die Fehlermeldungen des Systemprotokolls der letzten sieben Tage und fehlgeschlagene Anmeldungen",
+    ),
+    template(
+        "firmware",
+        "Firmware-Stand",
+        "Zeigt die Firmware von Switches, Access Points und Firewalls.",
+        false,
+        "weekly",
+        "die Versionsanzeige des Geräts",
+    ),
+    template(
+        "growth",
+        "Wachstum",
+        "Zeigt, wie voll Speicher und Datenträger sind.",
+        false,
+        "weekly",
+        "die Belegung der Datenträger, Pools und Freigaben",
+    ),
+    template(
+        "patch",
+        "Patchen",
+        "Spielt die anstehenden Updates ein.",
+        true,
+        "monthly",
+        "Paketquellen lesen, Updates einspielen, Dienste und Neustartbedarf prüfen",
+    ),
+    template(
+        "cleanup",
+        "Aufräumen",
+        "Entfernt alte Logs, alte Kernel und ungenutzte Images.",
+        true,
+        "monthly",
+        "Belegung lesen, Altes entfernen, Belegung erneut lesen",
+    ),
+    template(
+        "snapshot",
+        "Snapshot vor Änderung",
+        "Legt vor einer Änderung einen Schnappschuss an.",
+        true,
+        "",
+        "vorhandene Schnappschüsse lesen, einen neuen anlegen",
+    ),
+    template(
+        "renew",
+        "Zertifikat erneuern",
+        "Erneuert ein ablaufendes Zertifikat und lädt den Dienst neu.",
+        true,
+        "",
+        "Ablauf lesen, erneuern, Dienst neu laden, Ablauf erneut lesen",
+    ),
+    template(
+        "restore",
+        "Rücksicherung testen",
+        "Spielt eine Sicherung an einen Prüfort zurück und vergleicht.",
+        true,
+        "monthly",
+        "letzte Sicherung lesen, an einen Prüfort zurückspielen, vergleichen",
+    ),
+    template(
+        "accounts",
+        "Zugänge prüfen",
+        "Zeigt Konten und SSH-Schlüssel und was lange ungenutzt ist.",
+        false,
+        "",
+        "die Konten, ihre letzte Anmeldung und die hinterlegten Schlüssel",
+    ),
+    template(
+        "ports",
+        "Offene Ports",
+        "Zeigt, welche Ports von außen erreichbar sind und welcher Dienst dahinter lauscht.",
+        false,
+        "",
+        "die lauschenden Dienste und ihre Ports",
+    ),
+    template(
+        "config",
+        "Konfiguration sichern",
+        "Liest die laufende Konfiguration aus, damit sie in Notes abgelegt werden kann.",
+        false,
+        "",
+        "die laufende Konfiguration anzeigen",
+    ),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -547,6 +721,11 @@ pub(crate) async fn page(
         vec![]
     };
     value["ranges"] = json!(ranges);
+    // The ready-made tasks a draft can start from.
+    value["templates"] = TEMPLATES
+        .iter()
+        .map(|row| json!({"id":row.id,"name":row.name,"goal":row.goal,"changes":row.changes,"every":row.every}))
+        .collect();
     // The tasks that run on a schedule, each with its latest run.
     value["schedules"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',s.id,'guide',s.guide,'systems',s.systems,'every',s.every,'next_run',s.next_run,'last',(SELECT jsonb_build_object('task_id',t.id,'state',t.state,'started',t.created) FROM tasks t WHERE t.id=s.last_task)) FROM infrastructure_schedules s WHERE s.user_id=lumen_uid() ORDER BY s.guide").await?);
     value["objects"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',id,'system_id',system_id,'area',area,'role',role,'kind',kind,'name',name,'site',site,'detail',detail,'state',state,'note',note,'due',due,'depends_on',depends_on,'seen',seen) FROM infrastructure_objects WHERE user_id=lumen_uid() ORDER BY area,kind,name,id LIMIT 5100").await?);
@@ -1306,6 +1485,18 @@ pub(crate) async fn start(
     // `learn` and `inventory` are questions about one system whose wording the server fixes.
     // `draft` and `guide` name a guide and the systems it is drafted for or run on.
     let named = matches!(body.kind.as_str(), "draft" | "guide");
+    // A draft names its guide or one of the ready-made tasks, never both.
+    let template = match &body.template {
+        Some(id) if body.kind == "draft" && prompt.is_empty() => Some(
+            TEMPLATES
+                .iter()
+                .find(|row| row.id == id)
+                .ok_or_else(invalid)?,
+        ),
+        Some(_) => return Err(invalid()),
+        None => None,
+    };
+    let prompt = template.map_or(prompt, |row| row.name);
     let valid = match body.kind.as_str() {
         "check" | "learn" | "inventory" | "patch" => body.parent_id.is_none() && prompt.is_empty(),
         "ask" => (1..=6000).contains(&prompt.chars().count()),
@@ -1369,8 +1560,20 @@ pub(crate) async fn start(
         if names.len() != body.systems.len() {
             return Err(NO_SYSTEM);
         }
+        // What a ready-made task adds: its goal, whether the guide may change anything, a hint.
+        let aim = template.map_or_else(String::new, |row| {
+            let scope = if row.changes {
+                "Die Anleitung darf ändernde Zeilen enthalten; stelle lesende Zeilen für die Vorprüfung davor und für die Nachprüfung dahinter und nimm, wenn die Doku einen nennt, den Rückweg auf."
+            } else {
+                "Die Anleitung liest nur: keine ändernde Zeile."
+            };
+            format!(
+                " Ziel: {} {scope} Als Anhalt, nicht als Vorgabe: {}. Nimm je System die Befehle oder Aufrufe, die seine Doku für dieses Ziel nennt. Passt die Aufgabe zu einem System nicht, lege dort keine Anleitung an und sag mir das.",
+                row.goal, row.hint
+            )
+        });
         format!(
-            "Entwirf eine Anleitung „{prompt}“ für: „{}“. Lies je System die aktuelle Doku seines Herstellers und lege die Anleitung als Entwurf in der Sammlung dieses Systems an. Sie gilt erst, wenn ich sie freigebe.",
+            "Entwirf eine Anleitung „{prompt}“ für: „{}“.{aim} Lies je System die aktuelle Doku seines Herstellers und lege die Anleitung als Entwurf in der Sammlung dieses Systems an. Sie gilt erst, wenn ich sie freigebe.",
             names.join("“, „")
         )
     } else if let Some(system) = body.system_id {
