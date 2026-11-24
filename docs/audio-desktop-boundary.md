@@ -140,4 +140,8 @@ Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert
   „Verwerfen“ → „Ton gespeichert“, „Wird zu Text“ (mit dem Stand des Auftrags), „Fertig“. Der fertige
   Text wird als Text der Aufnahme gespeichert. Ein Text ohne Zeitmarken oder über 18 000 Zeichen wird
   nicht von allein übernommen.
+- Die Liste `GET /api/media/records` nennt nur Titel, Art, Revision und Papierkorb, nicht die Aufnahme eines Textes.
+  Die Seite liest deshalb jeden gespeicherten Text einmal je Revision und zeigt Aufnahme und Text als eine Zeile
+  (gefunden im echten Lauf auf Staging am 24.11.2026; die Testantworten verhalten sich seither wie der Server).
+  Offen: die Aufnahme als Spalte von `audio_records`, dann entfällt das einzelne Lesen.
 - Prüfung: `web/tests/desktop-audio.browser.js`; ansehen ohne Anmeldung: `web/tests/audio-studio.html`.

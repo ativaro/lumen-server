@@ -21,7 +21,7 @@ async page => {
     const send=json=>route.fulfill({json});
     if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',device_kind:'desktop',desktop_app:'audio',capabilities:['audio']},can_create:true});
     if(path==='/api/media/records') {
-      if(method==='GET')return send(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')));
+      if(method==='GET')return send(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')).map(({id,title,mode,revision,archived})=>({id,title,mode,revision,archived})));
       if(method==='POST'){saves++;const payload=request.postDataJSON();const row={...payload,revision:1,archived:false};records.push(row);return send(row);}
     }
     if(path.startsWith('/api/media/records/')){

@@ -178,6 +178,9 @@ export function Media({
       if (window.__lumenAudioMode === chooseMode) delete window.__lumenAudioMode;
     };
   }, [embedded, busy, dirty, recordingDirty]);
+  // The list of saved texts does not say which recording a text belongs to; one read per text and revision does.
+  // one request per saved text; the list should carry `recording` once audio_records has that column.
+  const recordingOf = useRef(new Map<string, string | null>());
   async function refresh() {
     const [f, t, s, v, r] = await Promise.all([
       api("/media/library"),
@@ -186,7 +189,12 @@ export function Media({
       api("/voice/status"),
       api("/media/records?archived=" + trash),
     ]);
-    setRecords(r);setTaskReload(value=>value+1);
+    const key = (value: AudioRecord) => value.id + ":" + value.revision;
+    await Promise.all((r as AudioRecord[]).filter(value => !recordingOf.current.has(key(value))).map(async value => {
+      // A text that cannot be read stays in the list as a text without sound.
+      try { recordingOf.current.set(key(value), (await api<AudioRecord>("/media/records/" + value.id)).recording ?? null); } catch { /* shown without sound */ }
+    }));
+    setRecords((r as AudioRecord[]).map(value => ({...value, recording: recordingOf.current.get(key(value)) ?? null})));setTaskReload(value=>value+1);
     setFiles(f);
     setJobs(t);
     setSelectedTask(current => { const next = t.find((task: Task) => task.id === current?.id); return next && (!current || next.revision > current.revision) ? {...current,...next} : current; });
@@ -243,6 +251,7 @@ export function Media({
     const saved = await api<AudioRecord>(record ? "/media/records/" + record.id : "/media/records",
       record ? {...payload, revision: record.revision} : {...payload, id: newId.current}, record ? "PUT" : "POST");
     savedDraft.current = JSON.stringify([saved.title, saved.mode, saved.text, saved.attachments, saved.recording]);
+    recordingOf.current.set(saved.id + ":" + saved.revision, saved.recording ?? null);
     setRecord(saved); setRecordTitle(saved.title); setText(saved.text); setAttachments(saved.attachments);
     await refresh();
   }

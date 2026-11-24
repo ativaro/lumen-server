@@ -37,7 +37,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p==='/api/voice/status')return Response.json({ready:false,resources:false});
  if(p==='/api/media/processing')return Response.json({transcription:{ready:true,model:'small-q5_1',local:true},generation:{model:'local/default',provider:'local'},models:[]});
  if(p==='/api/media/records'){if(method==='POST'){const row={...json(init),revision:1,archived:false,updated:new Date().toISOString()};records=[row,...records];return Response.json(row);}
-  return Response.json(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')));}
+  return Response.json(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')).map(({id,title,mode,revision,archived,updated})=>({id,title,mode,revision,archived,updated})));}
  if(p.startsWith('/api/media/records/')){const row=records.find(row=>row.id===id);if(method!=='GET')Object.assign(row,json(init),{revision:row.revision+1});return Response.json(row);}
  if(p==='/api/files'){if(method==='GET')return Response.json(files.filter(row=>row.name===url.searchParams.get('name')));
   const row={id:crypto.randomUUID(),...audio(init.body.get('file').name),created:new Date().toISOString()};files=[row,...files];return Response.json(row);}
