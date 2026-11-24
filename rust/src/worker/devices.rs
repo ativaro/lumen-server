@@ -171,7 +171,7 @@ async fn manage(
 
 /// Python `datetime.isoformat()` of the stored UTC instant: the existing receipt key input.
 fn isoformat(at: Timestamp) -> String {
-    let zoned = at.to_zoned(TimeZone::UTC);
+    let zoned = at.to_zoned_datetime(TimeZone::UTC);
     let micros = zoned.subsec_nanosecond() / 1000;
     let base = zoned.strftime("%Y-%m-%dT%H:%M:%S").to_string();
     if micros == 0 {

@@ -321,7 +321,7 @@ pub(crate) async fn calendar_rows(
     let zone = jiff::tz::TimeZone::get(chosen["timezone"].as_str().unwrap_or("UTC"))
         .map_err(|_| invalid())?;
     let start = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .date()
         .checked_add(jiff::Span::new().days(-1))
         .map_err(|_| invalid())?;

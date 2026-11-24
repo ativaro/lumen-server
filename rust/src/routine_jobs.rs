@@ -513,7 +513,7 @@ async fn ordinary(
         .bind(id).bind(latest).bind(policy::BURST).execute(tx.connection()).await?;
     let occurrence = if scheduled {
         let old = policy::time(row, "next_run")?.ok_or_else(invalid)?;
-        old.to_zoned(crate::routine_clock::zone(row)?)
+        old.to_zoned_datetime(crate::routine_clock::zone(row)?)
             .strftime("%Y-%m-%dT%H:%M")
             .to_string()
     } else {

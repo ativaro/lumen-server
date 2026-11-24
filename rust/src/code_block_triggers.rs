@@ -895,7 +895,7 @@ fn calendar_match(
                 start
                     .parse::<jiff::civil::Date>()
                     .map_err(|_| invalid())?
-                    .to_zoned(zone.clone())
+                    .to_zoned_datetime(zone.clone())
                     .map_err(|_| invalid())?
                     .timestamp()
             };

@@ -232,7 +232,7 @@ fn metadata(text: &str) -> DraftResult<Metadata> {
         }
     }
     let flow = text.as_bytes().get(nodes[root].source.start) == Some(&b'{');
-    // The parser's block-scalar span starts at its content, while an edit replaces its header too.
+    // The parser's block-scalar span starts at its indicator (`|` or `>`); an edit replaces the value from the colon on.
     if let Some((key, value)) = pair
         && nodes[value].block
         && nodes[value].source.start >= nodes[key].source.end

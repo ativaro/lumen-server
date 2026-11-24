@@ -137,7 +137,7 @@ pub(crate) async fn read(
                 .ok_or_else(invalid)?;
             let zone = jiff::tz::TimeZone::get(contents["zone"].as_str().ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
-            let summary = json!({"kind":"inbox_tasks","count":items.len(),"on":instant.to_zoned(zone).date().to_string(),"status":if source["blocks"][index]["scope"]=="due"{"upcoming"}else{"open"},"instruction":"Read the live list with lumen_inbox_tasks and follow next. Read individual content only when needed."});
+            let summary = json!({"kind":"inbox_tasks","count":items.len(),"on":instant.to_zoned_datetime(zone).date().to_string(),"status":if source["blocks"][index]["scope"]=="due"{"upcoming"}else{"open"},"instruction":"Read the live list with lumen_inbox_tasks and follow next. Read individual content only when needed."});
             push(ordered(
                 &summary,
                 &["kind", "count", "on", "status", "instruction"],

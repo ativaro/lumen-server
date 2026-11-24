@@ -701,7 +701,7 @@ pub(crate) async fn version(
 /// Shared Code block contract in its declared key order; examples carry the current server date.
 pub(crate) fn capabilities_text() -> String {
     let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::system())
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
         .date();
     include_str!("../../server/code_capabilities.json").replace(
         "\"date\": \"1970-01-01\"",

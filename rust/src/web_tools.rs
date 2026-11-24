@@ -247,7 +247,7 @@ impl TokenSink for Sink {
                     let href = tag
                         .attrs
                         .iter()
-                        .find(|attribute| attribute.name.local.as_ref() == "href")
+                        .find(|attribute| &*attribute.name.local == "href")
                         .map(|attribute| attribute.value.as_ref());
                     article.start(name, href);
                     if tag.self_closing {

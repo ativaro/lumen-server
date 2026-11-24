@@ -81,7 +81,7 @@ pub(crate) fn selected(selection: &Selection) -> Result<Value, ApiError> {
         .ok_or_else(invalid)?;
     let mut source: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
     if source["trigger"]["kind"] == "clock" {
-        source["trigger"]["clock"]["date"] = json!(jiff::Zoned::now().date().to_string());
+        source["trigger"]["clock"]["date"] = json!(jiff::ZonedDateTime::now().date().to_string());
         result["plan"]["nodes"][0]["config"] = json!(crate::file_upload::python_json(&source));
     }
     Ok(result)

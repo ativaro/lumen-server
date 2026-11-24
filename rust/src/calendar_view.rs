@@ -91,12 +91,12 @@ fn normalize(mut rows: Value, start: Date, end: Date, zone: &TimeZone) -> Result
     bounded_rows(&rows)?;
     let lower = start
         .at(0, 0, 0, 0)
-        .to_zoned(zone.clone())
+        .to_zoned_datetime(zone.clone())
         .map_err(|_| invalid())?
         .timestamp();
     let upper = end
         .at(0, 0, 0, 0)
-        .to_zoned(zone.clone())
+        .to_zoned_datetime(zone.clone())
         .map_err(|_| invalid())?
         .timestamp();
     let mut selected = vec![];
@@ -120,7 +120,9 @@ fn normalize(mut rows: Value, start: Date, end: Date, zone: &TimeZone) -> Result
                     let civil = value
                         .parse::<jiff::civil::DateTime>()
                         .map_err(|_| invalid())?;
-                    let time = civil.to_zoned(zone.clone()).map_err(|_| invalid())?;
+                    let time = civil
+                        .to_zoned_datetime(zone.clone())
+                        .map_err(|_| invalid())?;
                     if time.datetime() != civil {
                         return Err(invalid());
                     }

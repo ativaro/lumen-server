@@ -82,7 +82,7 @@ fn current(event: &Value, reference: &Value, actor: Uuid) -> bool {
         let anchor = due
             .checked_add(SignedDuration::from_mins(minutes))
             .ok()?
-            .to_zoned(zone.clone())
+            .to_zoned_datetime(zone.clone())
             .date();
         let start = anchor.checked_sub(Span::new().days(1)).ok()?;
         let end = anchor.checked_add(Span::new().days(2)).ok()?;

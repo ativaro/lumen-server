@@ -136,7 +136,7 @@ impl TokenSink for Sink {
                 }
                 let mut attributes = String::new();
                 for attr in &tag.attrs {
-                    let key = attr.name.local.as_ref();
+                    let key = &*attr.name.local;
                     let value = attr.value.as_ref();
                     let safe=if "class id title align valign width height bgcolor border cellpadding cellspacing colspan rowspan color face size dir lang".split_whitespace().any(|v|v==key)
                         || key=="alt" && name=="img" || key=="href" && name=="a" && url(value,false)

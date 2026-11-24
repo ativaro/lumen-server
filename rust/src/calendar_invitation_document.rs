@@ -134,7 +134,7 @@ fn component(
                 let zone = TimeZone::get(string("timezone")?).map_err(|_| INVALID)?;
                 let stamp = date
                     .at(23, 59, 59, 0)
-                    .to_zoned(zone)
+                    .to_zoned_datetime(zone)
                     .map_err(|_| INVALID)?
                     .timestamp();
                 format!("{}Z", compact(TimeZone::UTC.to_datetime(stamp)))

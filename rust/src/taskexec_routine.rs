@@ -77,7 +77,7 @@ pub(crate) async fn household(
         .await?;
     let zone = jiff::tz::TimeZone::get(zone.as_deref().unwrap_or("UTC"))
         .map_err(|_| crate::api::invalid())?;
-    let today = Timestamp::now().to_zoned(zone.clone()).date();
+    let today = Timestamp::now().to_zoned_datetime(zone.clone()).date();
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT h.id,h.title,h.due::text FROM household h WHERE NOT h.archived AND h.due IS NOT NULL AND h.due-h.remind_days<=$2::text::date AND h.data_owner IN (SELECT owner FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY h.due,h.id LIMIT 500")
         .bind(owner.sql()).bind(today.to_string()).fetch_all(tx.connection()).await?;
     let summary = rows
@@ -96,7 +96,7 @@ pub(crate) async fn household(
     for (id, title, due) in rows {
         let day: jiff::civil::Date = due.parse().map_err(|_| crate::api::invalid())?;
         let midnight = day
-            .to_zoned(zone.clone())
+            .to_zoned_datetime(zone.clone())
             .map_err(|_| crate::api::invalid())?
             .timestamp();
         findings.push(Finding {

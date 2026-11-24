@@ -75,7 +75,7 @@ fn visible_after(pref: &Preferences, now: Timestamp) -> Result<Timestamp, ApiErr
         return Ok(now);
     }
     let zone = TimeZone::get(&pref.timezone).map_err(|_| invalid())?;
-    let local = now.to_zoned(zone.clone()).datetime();
+    let local = now.to_zoned_datetime(zone.clone()).datetime();
     let (start, end) = (minutes(&pref.quiet_start)?, minutes(&pref.quiet_end)?);
     let minute = i64::from(local.hour()) * 60 + i64::from(local.minute());
     let quiet = if start < end {
@@ -508,7 +508,7 @@ async fn calendar(
                 .filter_map(Value::as_i64)
                 .max()
                 .unwrap_or(0);
-            let day = |point: Timestamp| point.to_zoned(TimeZone::UTC).date();
+            let day = |point: Timestamp| point.to_zoned_datetime(TimeZone::UTC).date();
             let first: Date = day(now
                 .checked_sub(SignedDuration::from_hours(24))
                 .map_err(|_| invalid())?);

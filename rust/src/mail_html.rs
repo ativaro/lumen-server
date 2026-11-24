@@ -39,7 +39,7 @@ impl TokenSink for Sink {
                         let attr = |key: &str| {
                             tag.attrs
                                 .iter()
-                                .find(|a| a.name.local.as_ref() == key)
+                                .find(|a| &*a.name.local == key)
                                 .map(|a| a.value.as_ref())
                                 .unwrap_or("")
                         };

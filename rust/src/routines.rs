@@ -76,7 +76,7 @@ impl Routine {
         let cron = crate::routine_clock::cron(&body.cron)?;
         if body.trigger == "schedule" {
             let first = cron
-                .find_next_occurrence(&now.to_zoned(zone), false)
+                .find_next_occurrence(&now.to_zoned_datetime(zone), false)
                 .map_err(|_| invalid())?;
             let second = cron
                 .find_next_occurrence(&first, false)

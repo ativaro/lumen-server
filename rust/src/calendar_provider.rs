@@ -270,7 +270,7 @@ fn moment(google: bool, row: &Value, key: &str) -> Result<String, ApiError> {
         (
             s.parse::<jiff::civil::DateTime>()
                 .map_err(|_| invalid())?
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .map_err(|_| invalid())?
                 .timestamp(),
             Offset::UTC,

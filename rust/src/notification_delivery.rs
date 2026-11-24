@@ -99,7 +99,7 @@ pub(crate) fn due(
     }
     let zone = TimeZone::get(&prefs.timezone).map_err(|_| unavailable())?;
     let mode = prefs.modes.get(kind).copied().unwrap_or_default();
-    let local = now.to_zoned(zone.clone()).datetime();
+    let local = now.to_zoned_datetime(zone.clone()).datetime();
     let ambiguity = zone.to_ambiguous_timestamp(local);
     let mut fold = matches!(ambiguity.offset(), AmbiguousOffset::Fold { .. })
         && ambiguity.earlier().map_err(|_| unavailable())? != now;

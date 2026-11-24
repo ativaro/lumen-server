@@ -1454,7 +1454,7 @@ fn point(value: &Value) -> Result<Option<Timestamp>, ApiError> {
         .transpose()
 }
 pub(crate) fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
-    let value = time.to_zoned(zone);
+    let value = time.to_zoned_datetime(zone);
     let civil = value.datetime().to_string();
     let civil = if let Some((whole, fraction)) = civil.split_once('.') {
         format!("{whole}.{:0<6}", &fraction[..fraction.len().min(6)])

@@ -38,13 +38,13 @@ zip = { version = "=9.8.2", default-features = false }
 pkcs1 = { version = "=0.8.0", default-features = false }
 spki = { version = "=0.8.1", default-features = false }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
-saphyr-parser = "=0.3.3"
+saphyr-parser = "=0.4.0"
 unicode-normalization = "=0.1.24"
 caseless = "=0.2.2"
-speedate = "=0.17.0"
+speedate = "=0.18.0"
 form_urlencoded = "=1.2.3"
-jiff = { version = "=0.2.39", default-features = false, features = ["std", "tzdb-zoneinfo", "tz-system"] }
-croner = { version = "=4.0.3", default-features = false, features = ["jiff"] }
+jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-zoneinfo", "tz-system"] }
+croner = { version = "=5.0.0", default-features = false, features = ["std", "jiff"] }
 async-imap = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 rustls-native-certs = "=0.8.5"
@@ -57,9 +57,9 @@ tower-service = "=0.3.3"
 # Protocol traces may contain login commands; keep them out of credential-handling binaries.
 log = { version = "=0.4.35", features = ["max_level_off"] }
 tracing = { version = "=0.1.44", default-features = false }
-jsonschema = { version = "=0.60.2", default-features = false }
+jsonschema = { version = "=0.63.1", default-features = false }
 mail-parser = { version = "=1.0.2", features = ["full_encoding"] }
-html5ever = "=0.39.0"
+html5ever = "=0.40.1"
 # Web reader: declared page charsets. Already locked through mail-parser.
 encoding_rs = "=0.8.44"
 icalendar = { version = "=0.17.17", default-features = false, features = ["parser"] }

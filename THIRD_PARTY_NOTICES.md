@@ -469,7 +469,7 @@ binary bytes; pinned inputs and a measured artifact digest are recorded.
 ## Rust backend
 
 The separately built Rust foundation uses Axum 0.8.9 (MIT), Tokio 1.54.1 (MIT),
-SQLx 0.9.1, SHA-2 0.11.1 and UUID 1.29.0 (MIT OR Apache-2.0), and Subtle 2.6.1
+SQLx 0.9.1, SHA-2 0.11.1 and UUID 1.29.3 (MIT OR Apache-2.0), and Subtle 2.6.1
 (BSD-3-Clause). Serde 1.0.229 and Serde JSON 1.0.154 (MIT OR Apache-2.0)
 serialize API responses. UUID v5 uses sha1_smol 1.0.1 (MIT OR Apache-2.0)
 to preserve existing result identifiers; content integrity uses SHA-256.
@@ -495,7 +495,7 @@ the public domain (the original notice is in the bundled sqlite3.h/sqlite3.c);
 the Rust binding retains its MIT license. Dynamic extension-loading features
 are not enabled. Existing cache databases and their journaling remain in place.
 
-Native Notes tag processing uses Saphyr Parser 0.3.3 (MIT OR Apache-2.0),
+Native Notes tag processing uses Saphyr Parser 0.4.0 (MIT OR Apache-2.0),
 Caseless 0.2.2 (MIT), and Unicode Normalization 0.1.24 (MIT OR Apache-2.0).
 Unicode 16 matches the existing Notes identity contract; the generated word/digit/wide ranges of the
 memory search shared with the desktop (`rust/shared/memory/src/unicode_data.rs`) and the persona's
@@ -504,15 +504,14 @@ compiler's newer Unicode tables.
 Original package notices and the Unicode License V3 are included in the Rust
 manifest. The Unicode license also applies to those generated property ranges.
 
-Notes capture uses Speedate 0.17.0 (MIT), the same parser version used by the
-installed Pydantic Core 2.46.5 input boundary. Its original license and the notices
-for lexical number parsing and Strum are included in the Rust manifest.
+Notes capture uses Speedate 0.18.0 (MIT). Its original license and the notices
+for lexical number parsing are included in the Rust manifest.
 
 Opaque photo-key envelopes use RustCrypto PKCS#1 0.8.0, SPKI 0.8.1 and DER 0.8.3
 (MIT OR Apache-2.0) to parse public-key formats. Original notices and exact
 lockfile versions are included in `licenses/rust/manifest.json`.
 
-Local photo-place data is decompressed by flate2 1.1.10 (MIT OR Apache-2.0),
+Local photo-place data is decompressed by flate2 1.1.11 (MIT OR Apache-2.0),
 miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), crc32fast 1.5.4, adler2 2.0.1
 and simd-adler32 0.3.10. Exact original notices are in `licenses/rust/manifest.json`.
 
@@ -542,12 +541,12 @@ It contains musl libc 1.2.5 (MIT) from the Rust musl targets; its COPYRIGHT is
 `licenses/code-agent/musl-COPYRIGHT`. LLVM's libunwind from the same targets is
 Apache-2.0 WITH LLVM-exception (Rust standard-library notices).
 
-Native project sources use async-imap 0.12.0, mail-parser 1.0.1,
-icalendar 0.17.17 and rrule 0.14.0 (MIT OR Apache-2.0), with Jiff 0.2.39
-(Unlicense OR MIT) for timezone resolution and jsonschema 0.60.2 (MIT) for
+Native project sources use async-imap 0.12.0, mail-parser 1.0.2,
+icalendar 0.17.17 and rrule 0.14.0 (MIT OR Apache-2.0), with Jiff 1.0.3
+(Unlicense OR MIT) for timezone resolution and jsonschema 0.63.1 (MIT) for
 tool contracts. Their exact dependencies and original notices are included in
 the Rust manifest. stop-token 0.7.0 omits a separate license file upstream;
 its original license declaration, source archive and selected Apache-2.0
 license text are supplied without changing the upstream terms.
 
-Project output presentation files use zip 9.2.3 (MIT), as does the shared document core. The backend lock also includes its typed-path (MIT OR Apache-2.0), nix and cfg_aliases (MIT) dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.
+Project output presentation files use zip 9.8.2 (MIT); the shared document core keeps zip 9.2.3 with its own lock. The backend lock also includes its typed-path (MIT OR Apache-2.0), nix and cfg_aliases (MIT) dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.

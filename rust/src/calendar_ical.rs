@@ -44,7 +44,9 @@ impl Moment {
             Self::Date(value) => Ok(value.to_string()),
             Self::Time(value, None) => Ok(value.to_string()),
             Self::Time(value, Some(zone)) => {
-                let zoned = value.to_zoned(zone.clone()).map_err(|_| invalid())?;
+                let zoned = value
+                    .to_zoned_datetime(zone.clone())
+                    .map_err(|_| invalid())?;
                 if zoned.datetime() != *value {
                     return Err(invalid());
                 }

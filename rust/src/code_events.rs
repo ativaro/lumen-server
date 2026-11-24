@@ -410,7 +410,7 @@ async fn picker(
         }
         "calendar" => {
             let today = jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                 .date();
             let day = |n: i64| {
                 today
@@ -643,7 +643,7 @@ async fn input(
             .unwrap_or("Europe/Zurich"),
     )
     .map_err(|_| invalid())?;
-    let now = jiff::Zoned::now().with_time_zone(zone);
+    let now = jiff::ZonedDateTime::now().with_time_zone(zone);
     let mut output =
         json!({"weekday":now.weekday().to_monday_zero_offset(),"hour":now.hour(),"success":true});
     for key in [
@@ -665,7 +665,7 @@ async fn input(
         let snapshot =
             crate::code_workflow::event_snapshot(db, &mut tx, source, &Value::Null, principal)
                 .await?;
-        let now = jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::UTC);
+        let now = jiff::ZonedDateTime::now().with_time_zone(jiff::tz::TimeZone::UTC);
         output = snapshot["data"].clone();
         output["weekday"] = json!(now.weekday().to_monday_zero_offset());
         output["hour"] = json!(now.hour());

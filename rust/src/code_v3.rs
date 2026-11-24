@@ -253,11 +253,11 @@ pub(crate) async fn advance(
         let mut output=previous.clone();
         match node["kind"].as_str().ok_or_else(invalid)?{
             "manual"=>{
-                let source=crate::code_plan::config(&node)?;let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::get(source["trigger"]["timezone"].as_str().unwrap_or("Europe/Zurich")).map_err(|_|invalid())?);
+                let source=crate::code_plan::config(&node)?;let now=jiff::ZonedDateTime::now().with_time_zone(jiff::tz::TimeZone::get(source["trigger"]["timezone"].as_str().unwrap_or("Europe/Zurich")).map_err(|_|invalid())?);
                 output=json!({"weekday":now.weekday().to_monday_zero_offset(),"hour":now.hour(),"success":true});
                 for key in ["text","sender","recipient","subject","attachment_names","has_attachment"]{if let Some(v)=source.get(key){output[key]=v.clone();}}
                 if let Some(remote)=run["value"].get("remote_input") {
-                    output=remote.clone();let now=jiff::Zoned::now().with_time_zone(jiff::tz::TimeZone::UTC);
+                    output=remote.clone();let now=jiff::ZonedDateTime::now().with_time_zone(jiff::tz::TimeZone::UTC);
                     output["weekday"]=json!(now.weekday().to_monday_zero_offset());output["hour"]=json!(now.hour());output["success"]=json!(true);
                 }
                 if source.get("blocks").is_some(){

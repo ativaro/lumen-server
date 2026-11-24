@@ -94,7 +94,7 @@ pub(crate) fn code_starts(
     if !matches!(clock["kind"].as_str(), Some("daily" | "weekly" | "monthly")) {
         return Err(invalid());
     }
-    let today = now.to_zoned(zone.clone()).date();
+    let today = now.to_zoned_datetime(zone.clone()).date();
     let mut result = Vec::new();
     for offset in 0..370 {
         let day = today
@@ -181,7 +181,7 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
         let pattern = cron(row["cron"].as_str().ok_or_else(invalid)?)?;
         return Ok(Some(
             pattern
-                .find_next_occurrence(&now.to_zoned(timezone), false)
+                .find_next_occurrence(&now.to_zoned_datetime(timezone), false)
                 .map_err(|_| invalid())?
                 .timestamp(),
         ));
@@ -199,7 +199,7 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
 
 pub(crate) fn quiet(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, ApiError> {
     let timezone = zone(row)?;
-    let local = now.to_zoned(timezone.clone()).datetime();
+    let local = now.to_zoned_datetime(timezone.clone()).datetime();
     let (start, end) = (number(row, "quiet_start")?, number(row, "quiet_end")?);
     let hour = i64::from(local.hour());
     if start == end
