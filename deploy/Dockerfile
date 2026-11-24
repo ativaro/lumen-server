@@ -1,4 +1,4 @@
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS drive-tools
+FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS drive-tools
 WORKDIR /build
 # photo-ai: dlib 20.0.1 is compiled from its source archive (licenses/photos/dlib-provenance.json).
 RUN apt-get update && apt-get install -y --no-install-recommends g++ && rm -rf /var/lib/apt/lists/*
@@ -22,12 +22,12 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
 FROM drive-tools AS preflight
 ENTRYPOINT ["/build/rust/target/release/lumen-backend", "container-install"]
 
-FROM node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS engine-sdk
+FROM node:24.22.3-bookworm@sha256:6b33b0be1647d1a577f9cebb6c8fc2587cc02c98c9956af8d0289df1791a3d10 AS engine-sdk
 WORKDIR /sdk
 COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && chmod -R a-w /sdk
 
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS engine-build
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY deploy/engine /engine-inputs
 RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
@@ -36,14 +36,14 @@ RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-
 FROM drive-tools AS memory-build
 RUN /build/rust/target/release/lumen-backend memory-install /opt/lumen-memory
 
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS photos-build
+FROM golang:1.27.4-bookworm@sha256:b754301872c53d3dff666ec39e3fae971dc6f5ecd5a9b01fdefabbebb0f59901 AS photos-build
 WORKDIR /build
 COPY media-tools/go.mod media-tools/go.sum ./
 RUN go mod download && go mod verify
 COPY media-tools/main.go media-tools/main_test.go ./
 RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-media .
 
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS speech-build
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS speech-build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
 COPY deploy/fetch_speech.py server/media_models.json /tmp/
 RUN python /tmp/fetch_speech.py && cmake -S /build/whisper.cpp-1.9.4 -B /build/out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_CURL=OFF -DGGML_NATIVE=OFF -DGGML_VULKAN=OFF -DGGML_OPENMP=OFF && cmake --build /build/out --target whisper-cli -j 4
@@ -54,7 +54,7 @@ RUN python /tmp/fetch_voice.py && cmake -S /build/llama.cpp-b11433 -B /build/voi
 
 # ONNX Runtime 1.30.0 (MIT) for the photo analysis: the unmodified library and its notices from the
 # pinned wheel, the pin of rust/src/memory_install.rs.
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS onnxruntime
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS onnxruntime
 ADD --checksum=sha256:8b611d24db2954545ce6bd9acd4670183cb368e4642450de7a9ab6474eb374ec \
     https://files.pythonhosted.org/packages/f1/38/8138eed225c5bc6ddfc05879ecac7dacc63c34b9b6f99be72839c1f6dc49/onnxruntime-1.30.0-cp314-cp314-manylinux_2_28_x86_64.whl /tmp/onnxruntime.whl
 RUN mkdir /opt/onnxruntime && cd /opt/onnxruntime && \
@@ -71,7 +71,7 @@ RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp
 # The photo models: fetched by checksum, then exported to ONNX with PyTorch. The Python environment, the
 # network definitions and the upstream weights stay in this stage; the image gets the exports with their
 # manifests and dlib's two files.
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS photo-models
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS photo-models
 RUN python -m venv /build/photo/env
 COPY deploy/photo-export-requirements-hashed.txt /tmp/photo-export-requirements.txt
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
@@ -90,7 +90,7 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
     rm /opt/photo-edit-models/*.pth
 
 # R08: no Python ships. Debian 12 with the packages the programs need; Python only exists in build stages.
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ENV LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
 RUN printf 'path-exclude=/usr/share/gcc/python/*\npath-exclude=/usr/share/gdb/auto-load/*\n' > /etc/dpkg/dpkg.cfg.d/lumen-no-python && rm -rf /usr/share/gcc/python /usr/share/gdb/auto-load && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates netbase tzdata ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-1+deb12u1 imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-dejavu-core fonts-noto-core && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*

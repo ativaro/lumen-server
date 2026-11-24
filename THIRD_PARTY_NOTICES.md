@@ -486,7 +486,7 @@ document reader `lumen-document` is built from the document core of the Lumen
 desktop (`rust/shared/document-core`) with its own lock; its dependencies (all MIT,
 Apache-2.0, BSD, Zlib, 0BSD, Unicode-3.0 or Unlicense alternatives) and their
 original notice texts are supplied in `licenses/document-core/manifest.json`. Rust
-standard-library notices are copied from the pinned Rust 1.99.1 build image.
+standard-library notices are copied from the pinned Rust 1.100.0 build image.
 The Lumen EULA does not replace any of these third-party licenses.
 
 Notes cache revocation enables SQLx's minimal `sqlite-bundled` feature, using

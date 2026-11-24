@@ -2,18 +2,18 @@
 # repository root; the toolchains are the pinned ones of the release images.
 #   docker build -f deploy/ci/Dockerfile -t git.example.com/lumen/server-ci:<date> .
 #   docker push git.example.com/lumen/server-ci:<date>      # then pin the digest in .forgejo/workflows
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS rust
+FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS rust
 # cargo-audit: the RustSec check of the lock files (the advisory database is fetched at run time).
 RUN rustup component add rustfmt clippy \
  && cargo install --locked --version 0.23.0 cargo-audit && rm -rf /usr/local/cargo/registry
 
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS go
-FROM node:24.22.3-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS node
+FROM golang:1.27.4-bookworm@sha256:b754301872c53d3dff666ec39e3fae971dc6f5ecd5a9b01fdefabbebb0f59901 AS go
+FROM node:24.22.3-bookworm@sha256:6b33b0be1647d1a577f9cebb6c8fc2587cc02c98c9956af8d0289df1791a3d10 AS node
 FROM docker:29-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker
 FROM postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402 AS postgres
 
 # Camera RAW: LibRaw's own programs, built as in deploy/Dockerfile.rust.
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS libraw-build
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS libraw-build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ make pkg-config zlib1g-dev libjpeg62-turbo-dev && rm -rf /var/lib/apt/lists/*
 COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
 RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && \
@@ -21,7 +21,7 @@ RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp
     ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && \
     make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
 
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 # PostgreSQL 18 from PGDG with the postgres image's key: the server the job starts for the gate (without
 # the package's default cluster) and pg_dump/pg_restore of the backup tests. en_US.UTF-8 is the locale
 # of the postgres image's databases. libgs-common: Ghostscript's ICC profiles, which tests/test_photo_formats.py

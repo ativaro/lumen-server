@@ -33,7 +33,7 @@ expiry exits nonzero. Download tasks live only for their response; no queue jobs
 have moved. The R08 document decoder uses a bounded child process.
 
 Axum 0.8.9 and Tokio 1.54.1 are exact dependencies; Cargo.lock binds transitives.
-The Docker build pins Rust 1.99.1 and Debian by image digest. It starts from a
+The Docker build pins Rust 1.100.0 and Debian by image digest. It starts from a
 clean base and does not inherit the Python API image. Rust dependency notice
 texts and their lock hash are in `../licenses/rust/manifest.json`; the build adds
 standard-library notices from the pinned compiler. The R04 library now uses SQLx

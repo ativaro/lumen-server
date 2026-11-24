@@ -1,11 +1,11 @@
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS photos-build
+FROM golang:1.27.4-bookworm@sha256:b754301872c53d3dff666ec39e3fae971dc6f5ecd5a9b01fdefabbebb0f59901 AS photos-build
 WORKDIR /build
 COPY media-tools/go.mod media-tools/go.sum ./
 RUN go mod download && go mod verify
 COPY media-tools/main.go media-tools/main_test.go ./
 RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-media .
 
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
+FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS build
 WORKDIR /build
 # photo-ai: dlib 20.0.1 is compiled from its source archive (licenses/photos/dlib-provenance.json).
 RUN apt-get update && apt-get install -y --no-install-recommends g++ && rm -rf /var/lib/apt/lists/*
@@ -31,7 +31,7 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
 
 # ONNX Runtime 1.30.0 (MIT) for the photo analysis: the unmodified library and its notices from the
 # pinned wheel, the pin of rust/src/memory_install.rs.
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS onnxruntime
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS onnxruntime
 ADD --checksum=sha256:8b611d24db2954545ce6bd9acd4670183cb368e4642450de7a9ab6474eb374ec \
     https://files.pythonhosted.org/packages/f1/38/8138eed225c5bc6ddfc05879ecac7dacc63c34b9b6f99be72839c1f6dc49/onnxruntime-1.30.0-cp314-cp314-manylinux_2_28_x86_64.whl /tmp/onnxruntime.whl
 RUN mkdir /opt/onnxruntime && cd /opt/onnxruntime && \
@@ -40,7 +40,7 @@ RUN mkdir /opt/onnxruntime && cd /opt/onnxruntime && \
     echo "c902c70b3003c0e99fada202f37478c515ae9bba7944c2b2abd0017bae0c82ed  libonnxruntime.so.1.30.0" | sha256sum -c
 
 # Camera RAW: LibRaw's own programs, built from the source archive supplied with the licenses.
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS libraw-build
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS libraw-build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ make pkg-config zlib1g-dev libjpeg62-turbo-dev && rm -rf /var/lib/apt/lists/*
 COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
 RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && \
@@ -48,7 +48,7 @@ RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp
     ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && \
     make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
 WORKDIR /app
