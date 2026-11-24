@@ -190,7 +190,8 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
         parts = [dict(name=f"vm-{n:02}", kind="Virtuelle Maschinen", area="compute", detail="Debian 12") for n in range(1, 4)]
         seen["parts"] = value(call(native, "lumen_infrastructure_inventory", dict(system_id=system["id"], items=parts + [
             dict(name="ap-07", kind="Access Points", area="network", site="Hauptsitz", state="important", note="<b>nicht</b> erreichbar"),
-            dict(name="portal.beispiel.example", kind="Zertifikate", area="security", due="2027-01-15")]), 18))
+            dict(name="portal.beispiel.example", kind="Zertifikate", area="security", due="2027-01-15"),
+            dict(name="/srv/daten", kind="Freigaben", area="storage", role="service", detail="NFS")]), 18))
         # A day on which something ends belongs to the part or the record; only a real day is one.
         seen["support"] = value(call(native, "lumen_infrastructure_record", dict(
             kind="fact", area="compute", title="Pflege-Ende Debian 12", text="Langzeitpflege endet.", system_id=system["id"], due="2026-12-01"), 26))
@@ -249,9 +250,13 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert [(row["due"], row["what"], row["name"]) for row in seen["state"]["deadlines"]] == [("2027-01-15", "Zertifikate", "portal.beispiel.example")]
     finding, fact, sourced, support = page["findings"]
     assert support["due"] == "2026-12-01" and fact["due"] is None
+    # A part is a system or a service a system provides: the share is a service of storage.
+    share = page["objects"].pop()
+    assert (share["area"], share["kind"], share["name"], share["role"]) == ("storage", "Freigaben", "/srv/daten", "service")
     certificate = page["objects"].pop()
+    assert {row["role"] for row in page["objects"]} | {certificate["role"]} == {"system"}
     assert (certificate["area"], certificate["kind"], certificate["due"]) == ("security", "Zertifikate", "2027-01-15")
-    assert seen["parts"] == {"recorded": 5, "removed": 0} and seen["again"] == {"recorded": 1, "removed": 0} and all(row["isError"] for row in seen["loose"])
+    assert seen["parts"] == {"recorded": 6, "removed": 0} and seen["again"] == {"recorded": 1, "removed": 0} and all(row["isError"] for row in seen["loose"])
     *machines, access_point = page["objects"]
     assert (access_point["area"], access_point["kind"], access_point["name"], access_point["site"], access_point["state"], access_point["note"]) == (
         "network", "Access Points", "ap-07", "Hauptsitz", "important", "<b>nicht</b> erreichbar")
@@ -259,7 +264,8 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert {row["system_id"] for row in page["objects"]} == {system["id"]}
     # The reading tool gets the inventory as numbers, not every part.
     assert [(row["area"], row["kind"], row["count"], row["not_ok"]) for row in seen["state"]["inventory"]] == [
-        ("compute", "Virtuelle Maschinen", 3, 0), ("network", "Access Points", 1, 1), ("security", "Zertifikate", 1, 0)] and "objects" not in seen["state"]
+        ("compute", "Virtuelle Maschinen", 3, 0), ("network", "Access Points", 1, 1), ("security", "Zertifikate", 1, 0), ("storage", "Freigaben", 1, 0)] and "objects" not in seen["state"]
+    assert [row["role"] for row in seen["state"]["inventory"]] == ["system", "system", "system", "service"]
     source, = sourced["sources"]
     assert (source["title"], source["url"]) == ("Release notes", "https://vendor.example/notes") and source["read"][:2] == "20"
     assert seen["sourced"]["recorded"]

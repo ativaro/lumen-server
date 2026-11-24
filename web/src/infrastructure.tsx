@@ -50,7 +50,8 @@ type Area = "compute" | "storage" | "network" | "services" | "security" | "backu
 type Tab = "today" | "inventory" | "jobs" | "history" | "guard";
 // A component of the environment: an entered system, or a part Lumen read through one (a virtual machine, a switch).
 // Its kind is the vendor's own word; the page knows none.
-type Thing = { id: string; system_id: string; area: Area; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string; due?: string | null;
+// `role`: a component (`system`, also every entered system) or what a system provides to others (`service`: a share, a mount).
+type Thing = { id: string; system_id: string; area: Area; role?: "system" | "service"; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string; due?: string | null;
   // An entered system says more than three states: locked, unreachable, not checked yet.
   shown?: [keyof typeof symbols, string];
   // What the part needs to work: names of other parts or systems, as the inventory names them.
@@ -63,7 +64,7 @@ const days = (due: string) => Math.round((new Date(due + "T00:00:00").getTime() 
 // there for it: what each is for decides, not what it happens to list.
 const areas: [Area, string][] = [["compute", "Compute"], ["storage", "Storage"], ["network", "Netzwerk"], ["security", "Sicherheit"], ["services", "Dienste"],
   ["backup", "Sicherung"], ["workplaces", "Arbeitsplätze"], ["environment", "Umgebung"], ["cloud", "Cloud"]];
-const belongs: Record<Area, string> = { compute: "Hosts, virtuelle Maschinen und Container.", storage: "Systeme, die Speicher bereitstellen, zum Beispiel für S3, CIFS oder NFS. Freigaben und Datenträger stehen beim System.",
+const belongs: Record<Area, string> = { compute: "Hosts, virtuelle Maschinen und Container.", storage: "Systeme, die Speicher bereitstellen, zum Beispiel für S3, CIFS oder NFS. Freigaben und Mounts stehen unter „Dienste“.",
   network: "Switches, Router und Access Points.", security: "Firewalls, Proxys und VPN-Gateways.", services: "Anwendungen und Datenbanken.", backup: "Sicherungssysteme.",
   workplaces: "Rechner, Drucker und Telefone.", environment: "Notstrom und Raumfühler.", cloud: "Cloud-Konten und Mandanten." };
 // An entered system is a component too: its kind says which area it is there for.
@@ -217,7 +218,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     return { id: "system:" + row.id, system_id: row.id, area: systemArea[row.kind] ?? "compute", kind: tr(kinds[row.kind] ?? row.kind), name: row.name, site: row.location, detail: "",
       state: mark === "bad" ? "important" : mark === "warn" ? "notice" : "ok", note: "", seen: "", shown: [mark, text] }; });
   const parts = [...objects, ...own];
-  const count = (id: Area) => parts.filter(row => row.area === id).length;
+  // An area counts its systems; the services they provide are listed beside them.
+  const units = parts.filter(row => row.role !== "service");
+  const count = (id: Area) => units.filter(row => row.area === id).length;
   const openSystem = (id: string) => { setTab("inventory"); setLooking(""); setSelected(""); setOpened(id); if (view.current) view.current.scrollTop = 0; };
   // What ends when, the nearest first: parts and records that carry a day.
   const deadlines: Deadline[] = [...objects.filter(row => row.due).map(row => ({ due: row.due!, what: row.kind, name: row.name, system_id: row.system_id, note: row.note, thing: row.id })),
@@ -249,7 +252,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     .sort(([a], [b]) => a.localeCompare(b, locale()));
   const unapproved = jobs.flatMap(([, rows]) => rows).filter(([, note]) => note.state !== "approved").length;
   const needing = waitingFor.length + urgent.length + (unapproved ? 1 : 0);
-  const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", parts.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
+  const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", units.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
 
   let content: ReactNode;
@@ -380,7 +383,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       const things = parts.filter(row => !area || row.area === area), open = found.filter(row => !area || row.area === area), facts = findings.filter(row => row.kind === "fact" && (!area || row.area === area));
       content = <div className="infra-shelf">
         <div className="infra-areas" role="group" aria-label={tr("Bereich")}>
-          <button aria-pressed={!area} onClick={() => setArea("")}>{tr("Alles")}<small>{parts.length}</small></button>
+          <button aria-pressed={!area} onClick={() => setArea("")}>{tr("Alles")}<small>{units.length}</small></button>
           {areas.map(([id, label]) => <button key={id} aria-pressed={area === id} onClick={() => setArea(id)}>{tr(label)}<small>{count(id)}</small></button>)}</div>
         <div>
           {area && <p className="muted infra-lead">{tr("Hierher gehören")}: {tr(belongs[area])}</p>}
@@ -509,12 +512,17 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
 
 /** The components of one area or of all of them: a search and the list, fifty at a time. A row opens the component beside the list. */
 function Inventory({ rows, systems, current, open, add }: { rows: Thing[]; systems: System[]; current: string; open: (id: string) => void; add: () => void }) {
-  const [query, setQuery] = useState(""), [odd, setOdd] = useState(false), [shown, setShown] = useState(50);
+  const [query, setQuery] = useState(""), [odd, setOdd] = useState(false), [shown, setShown] = useState(50), [wanted, setWanted] = useState<"system" | "service">("system");
   const via = (row: Thing) => row.id.startsWith("system:") ? "" : systems.find(item => item.id === row.system_id)?.name ?? "";
   const needle = query.trim().toLowerCase();
-  const found = rows.filter(row => (!odd || row.state !== "ok") && (!needle || [row.name, row.kind, row.site, row.detail, row.note, via(row)].join(" ").toLowerCase().includes(needle)));
+  // Systems and the services they provide are two lists; without services there is nothing to choose.
+  const services = rows.filter(row => row.role === "service").length, role = services ? wanted : "system";
+  const found = rows.filter(row => (row.role ?? "system") === role && (!odd || row.state !== "ok") && (!needle || [row.name, row.kind, row.site, row.detail, row.note, via(row)].join(" ").toLowerCase().includes(needle)));
   return <div className="infra-stock">
-    <div className="infra-find"><input value={query} maxLength={80} aria-label={tr("Im Bestand suchen")} placeholder={tr("Suchen: Name, Art, Standort …")} onChange={e => { setQuery(e.target.value); setShown(50); }}/>
+    <div className="infra-find">{services > 0 && <div className="infra-roles" role="group" aria-label={tr("Systeme oder Dienste")}>
+        {([["system", "Systeme", rows.length - services], ["service", "Dienste", services]] as const).map(([id, label, n]) =>
+          <button key={id} aria-pressed={role === id} onClick={() => { setWanted(id); setShown(50); }}>{tr(label)} <small>{n}</small></button>)}</div>}
+      <input value={query} maxLength={80} aria-label={tr("Im Bestand suchen")} placeholder={tr("Suchen: Name, Art, Standort …")} onChange={e => { setQuery(e.target.value); setShown(50); }}/>
       <label><input type="checkbox" checked={odd} onChange={e => setOdd(e.target.checked)}/>{tr("Nur Auffälliges")}</label>
       <button className="secondary" onClick={add}><Plus size={16}/>{tr("System hinzufügen")}</button></div>
     {found.length ? <table className="infra-table"><thead><tr><th>{tr("Name")}</th><th>{tr("Art")}</th><th>{tr("Standort")}</th><th>{tr("Zustand")}</th></tr></thead>
@@ -533,7 +541,7 @@ function PartPanel({ thing, system, own, found, needs, needed, close, open, open
   return <>
     <header><h2>{thing.name}</h2><button className="infra-icon" aria-label={tr("Schließen")} title={tr("Schließen")} onClick={close}><X size={16}/></button></header>
     <p><Status kind={kind}>{text}</Status></p>
-    <p className="muted">{[thing.kind, tr(areas.find(([id]) => id === thing.area)?.[1] ?? thing.area), thing.site].filter(Boolean).join(" · ")}{thing.detail && <><br/>{thing.detail}</>}</p>
+    <p className="muted">{[thing.role === "service" ? tr("Dienst") : "", thing.kind, tr(areas.find(([id]) => id === thing.area)?.[1] ?? thing.area), thing.site].filter(Boolean).join(" · ")}{thing.detail && <><br/>{thing.detail}</>}</p>
     {thing.due && <p><strong>{tr("Frist")}: {new Date(thing.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</strong>{" · "}
       {days(thing.due) < 0 ? `${tr("seit")} ${-days(thing.due)} ${tr("Tagen abgelaufen")}` : `${tr("in")} ${days(thing.due)} ${tr("Tagen")}`}</p>}
     {system && <button className={own ? "primary" : "secondary"} onClick={() => openSystem(system.id)}>{own ? tr("Zugang und Anleitungen") : `${tr("System öffnen")}: ${system.name}`}</button>}

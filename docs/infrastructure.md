@@ -264,11 +264,18 @@ Maschinen, Container und Systeme, die einen Dienst bereitstellen (`infrastructur
 Bereich folgt der Aufgabe des Bausteins: Hosts, Hypervisoren, virtuelle Maschinen und Container
 sind Compute; Systeme, die Speicher bereitstellen (NAS, Dateiserver für CIFS oder NFS,
 Objektspeicher für S3), sind Storage; Switches, Router, Access Points und ihre Controller sind
-Netzwerk; Firewalls, Proxys und VPN-Gateways sind Sicherheit. Was ein Baustein nur bereitstellt
-oder enthält, ist kein eigener Baustein: Freigaben, Exporte, Buckets, Datenträger, Dateisysteme,
-Netze, Ports, Regeln, Zertifikate und Konten stehen im „Stand“ ihres Bausteins oder als Faktum,
-mit Frist, wenn etwas endet. Die Regel steht in Lumens Auftrag und in der Werkzeugbeschreibung;
-der Server prüft nur, dass der Bereich einer der neun ist. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
+Netzwerk; Firewalls, Proxys und VPN-Gateways sind Sicherheit. Jedes Teil hat eine Rolle (`role`,
+Migration 216): **System** ist ein Baustein; **Dienst** ist, was ein System anderen bereitstellt
+und worum sich ein Admin eigens kümmert – eine Freigabe, ein Export, ein Bucket, ein eingehängtes
+Dateisystem mit Daten. Ein Dienst steht im Bereich dessen, wozu er dient (eine Freigabe ist
+Storage, Rolle Dienst), und nennt in „Braucht“ sein System. Der Bestand zeigt Systeme und Dienste
+eines Bereichs als zwei Listen („Systeme n | Dienste m“, nur wenn es Dienste gibt); die Zahl am
+Bereich und am Reiter zählt die Systeme. Bloße Einzelheiten sind kein Teil: einzelne Datenträger,
+temporäre und Kernel-Dateisysteme, Netze, Ports, Regeln, Zertifikate und Konten stehen im „Stand“
+ihres Bausteins oder als Faktum, mit Frist, wenn etwas endet. Die Regel steht in Lumens Auftrag
+und in der Werkzeugbeschreibung; der Server prüft nur, dass der Bereich einer der neun und die
+Rolle eine der zwei ist. Was vor dieser Regel eingelesen wurde, gilt als System, bis sein System
+neu eingelesen wird. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
 eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Anleitungen und Stufe.
 
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt

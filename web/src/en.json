@@ -6577,7 +6577,7 @@
   "Hierher gehören": "This is the place for",
   "In diesem Bereich ist noch nichts eingetragen oder eingelesen.": "Nothing has been entered or read in this area yet.",
   "Hosts, virtuelle Maschinen und Container.": "Hosts, virtual machines and containers.",
-  "Systeme, die Speicher bereitstellen, zum Beispiel für S3, CIFS oder NFS. Freigaben und Datenträger stehen beim System.": "Systems that provide storage, for example for S3, CIFS or NFS. Shares and volumes stand with the system.",
+  "Systeme, die Speicher bereitstellen, zum Beispiel für S3, CIFS oder NFS. Freigaben und Mounts stehen unter „Dienste“.": "Systems that provide storage, for example for S3, CIFS or NFS. Shares and mounts are listed under “Services”.",
   "Switches, Router und Access Points.": "Switches, routers and access points.",
   "Firewalls, Proxys und VPN-Gateways.": "Firewalls, proxies and VPN gateways.",
   "Anwendungen und Datenbanken.": "Applications and databases.",
@@ -6616,5 +6616,7 @@
   "Am 1. des Monats um 7 Uhr": "On the 1st of the month at 7 a.m.",
   "Nur von Hand": "By hand only",
   "Letzter Lauf": "Latest run",
-  "Letzten Lauf ansehen": "View latest run"
+  "Letzten Lauf ansehen": "View latest run",
+  "Systeme oder Dienste": "Systems or services",
+  "Dienst": "Service"
 }

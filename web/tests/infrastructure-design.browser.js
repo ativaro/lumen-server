@@ -841,6 +841,8 @@ async (page, screenshot) => {
   const day = offset => new Date(noon.getTime() + offset * 86400e3).toLocaleDateString("sv");
   state.objects.push(part(400, "security", "Proxys", "proxy-01", {due: day(12), note: "Zertifikat: Erneuerung gescheitert"}), part(401, "security", "VPN-Gateways", "vpn-alt", {due: day(-3)}),
     part(402, "cloud", "Domains", "beispiel.example", {due: day(200)}));
+  // What a storage system provides: shares are services, not systems.
+  for (let n = 1; n <= 6; n++) state.objects.push(part(500 + n, "storage", "Freigaben", "share-" + n, {role: "service", detail: "NFS", depends_on: ["daten-02"]}));
   await page.reload();
   await tab("Bestand").waitFor();
   const labels = (await page.locator(".infra-tabs button").allInnerTexts()).map(text => text.replace(/\s+/g, " "));
@@ -864,6 +866,20 @@ async (page, screenshot) => {
   const shelf = view.locator(".infra-stock");
   assert(await shelf.locator("tbody tr").count() === 50 && /50 von 1[45]\d angezeigt/.test(await shelf.innerText()), "The whole inventory in one calm list, fifty at a time");
   await shot("bestand-alles");
+  // Systems and the services they provide are two lists of an area: a share is a storage service, not a storage system.
+  await area("Storage").click();
+  const roles = (await shelf.locator(".infra-roles button").allInnerTexts()).map(text => text.replace(/\s+/g, " ")).join("|"), held = /^Systeme (\d+)\|Dienste 6$/.exec(roles);
+  assert(held, "Storage counts its systems and its services apart: " + roles);
+  assert(await area("Storage").innerText().then(text => text.replace(/\s+/g, "") === "Storage" + held[1]) && !(await shelf.innerText()).includes("share-1"), "An area counts its systems; services are not mixed in");
+  await shelf.getByRole("button", {name: /^Dienste/}).click();
+  assert(await shelf.locator("tbody tr").count() === 6 && (await shelf.innerText()).includes("share-6") && !(await shelf.innerText()).includes("daten-02"), "The services of an area are a list of their own");
+  await row("share-1").click();
+  await side.getByRole("heading", {name: "share-1", exact: true}).waitFor();
+  assert((await side.innerText()).includes("Dienst · Freigaben · Storage"), "A service says that it is one");
+  await still(frame, "Systems or services keeps every frame");
+  await shot("bestand-dienste");
+  await side.getByRole("button", {name: "Schließen"}).click();
+  await side.getByRole("heading", {name: "Lumen"}).waitFor();
   await area("Compute").click();
   assert(/50 von 12\d angezeigt/.test(await shelf.innerText()) && (await view.innerText()).includes("Hierher gehören: Hosts, virtuelle Maschinen und Container."), "An area narrows the list and says what belongs there");
   await shelf.getByRole("button", {name: "Weitere 50 laden"}).click();
