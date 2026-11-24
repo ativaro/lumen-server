@@ -1085,6 +1085,9 @@ async (page, screenshot) => {
   assert((await row("vm-003").innerText()).includes("unbekannt") && await quickAct("vm-003") === "Starten|Stoppen", "A part whose operation is unknown can be started or stopped: " + await quickAct("vm-003"));
   assert(await row("vm-004").locator(".infra-quick button").count() === 0 && !(await row("vm-004").innerText()).includes("unbekannt"), "A part without actions has no buttons and no guess about its operation");
   assert(await page.evaluate(() => [...document.querySelectorAll(".infra-run")].every(node => /^[●○?] \S/.test(node.textContent))), "Operation is a sign and a word, not colour alone");
+  // The columns stand where they are, whatever a row offers.
+  const columns = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll(".infra-stock thead th")].map(node => Math.round(node.getBoundingClientRect().x))));
+  const placed = await columns();
   await shot("aktionen-liste");
   // The row's button opens the dialog: the exact line, the check afterwards, where both come from and what hangs on the part.
   await row("vm-007").getByRole("button", {name: "Stoppen: vm-007"}).click();
@@ -1103,6 +1106,7 @@ async (page, screenshot) => {
   assert(endedAct.includes("Stoppen: vm-007") && endedAct.includes("ausgeführt") && endedAct.includes("vmctl stop vm-007") && endedAct.includes("vmctl state vm-007") && endedAct.includes("deinen Klick im Bestand")
     && !endedAct.includes("Begründung von Lumen") && endedAct.includes("Änderungsprotokoll") && await page.evaluate(() => !document.querySelector("dialog[open] i")), "The outcome names the action, both lines and the check: " + endedAct);
   assert((await row("vm-007").innerText()).includes("gestoppt") && await quickAct("vm-007") === "Starten", "After the action the list says what the check read: " + await row("vm-007").innerText());
+  assert(await columns() === placed, "After an action the columns of the list stand where they stood");
   await shot("aktion-ergebnis");
   await actDialog.getByRole("button", {name: "Im Verlauf ansehen"}).click();
   const historyAct = await view.innerText();
@@ -1130,6 +1134,7 @@ async (page, screenshot) => {
   await side.getByRole("heading", {name: "vm-001"}).waitFor();
   assert(await shelf.locator(".infra-quick button").count() === 0 && await side.locator(".infra-acts button.secondary").count() === 0
     && (await side.innerText()).includes("Keine Aktionen: virt-hauptsitz steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Ja ändern“."), "Read only: no action, and the reason: " + await side.innerText());
+  assert(await columns() === placed, "Without any action the columns of the list stand where they stood: " + await columns() + " / " + placed);
   await shot("aktion-nur-lesen");
   await side.getByRole("button", {name: "Zu den Regeln"}).click();
   assert(await tab("Regeln").getAttribute("aria-pressed") === "true", "The reason leads to the rules");

@@ -209,7 +209,8 @@ a.infra-row:hover { background: var(--soft); }
 .infra-run:is(.stopped, .unknown) { color: var(--muted); }
 .infra-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .infra-stock thead th:nth-child(2) { width: 120px; }
-.infra-stock thead th:nth-child(4) { width: 1%; }
+/* The column of the actions keeps its width, whatever a row offers: the list does not move after an action. */
+.infra-stock thead th:nth-child(4) { width: 232px; }
 .infra-table td.infra-quick { padding-block: 6px; text-align: right; white-space: nowrap; vertical-align: middle; }
 .infra-quick button { display: inline-flex; margin-left: 8px; }
 .infra-acts { display: grid; gap: 8px; margin: 12px 0; }
