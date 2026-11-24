@@ -591,7 +591,8 @@ den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kenne
 gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Anleitung entwerfen)
 und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Anleitung und in `systems` ein
 bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Anleitung dieses Namens für
-jedes davon freigegeben ist (sonst 409). Den Wortlaut legt der Server fest, vermerkt sind sie
+jedes davon freigegeben ist (sonst 409); der Auftrag nennt die freigegebenen Zeilen je System
+und dass er nur für diese Systeme gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
 Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden Werkzeugen des

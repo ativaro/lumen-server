@@ -1121,21 +1121,50 @@ pub(crate) async fn start(
         } else {
             // A task runs only where the owner approved the guide of this name as it now reads.
             let notes = guides::notes(&mut tx, None).await?;
-            let approved = |id: &Uuid| {
-                notes.iter().any(|note| {
+            // The approved lines stand in the request, once per group of systems that share
+            // them: the overview the model can read is long and may end before the guides.
+            let mut groups: Vec<(String, Vec<&str>)> = vec![];
+            for (id, name) in &found {
+                let guide = notes.iter().find(|note| {
                     note["system_id"] == id.to_string()
                         && note["name"] == prompt
                         && note["state"] == "approved"
-                })
-            };
-            if !found.iter().all(|(id, _)| approved(id)) {
+                });
+                let lines = guide
+                    .and_then(|note| note["commands"].as_array())
+                    .ok_or(ApiError(
+                        StatusCode::CONFLICT,
+                        "Die Anleitung ist nicht für jedes gewählte System freigegeben.",
+                    ))?
+                    .iter()
+                    .map(|line| {
+                        let does = if line["kind"] == "changes" {
+                            "ändert"
+                        } else {
+                            "liest"
+                        };
+                        format!("{does} `{}`", line["command"].as_str().unwrap_or_default())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                match groups.iter_mut().find(|(text, _)| *text == lines) {
+                    Some((_, names)) => names.push(name),
+                    None => groups.push((lines, vec![name])),
+                }
+            }
+            let listed = groups
+                .iter()
+                .map(|(lines, names)| format!("„{}“: {lines}", names.join("“, „")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if listed.chars().count() > 16000 {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Die Anleitung ist nicht für jedes gewählte System freigegeben.",
+                    "Zu viele Zeilen für einen Lauf. Wähle weniger Systeme.",
                 ));
             }
             format!(
-                "Führe die Aufgabe „{prompt}“ aus, auf: {names}. Jedes dieser Systeme hat dafür eine freigegebene Anleitung „{prompt}“. Führe bei jedem System die lesenden Zeilen dieser Anleitung aus und halte fest, was du dabei findest. Hat die Anleitung ändernde Zeilen und steht das System auf „mit Ja ändern“, dann schlage je System einen Plan in einem einzigen Vorschlag vor: Vorprüfung mit lesenden Zeilen, wenn die Anleitung einen hat den Rückweg, die Änderung, danach die Nachprüfung mit lesenden Zeilen. Gib bei mehreren Systemen allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Steht ein System auf „nur lesen“, sag mir das. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird. Sag am Ende je System in einer Zeile, was herauskam."
+                "Führe die Aufgabe „{prompt}“ aus, nur auf: {names}, auf keinem anderen System. Das sind die Zeilen der freigegebenen Anleitung „{prompt}“ je System:\n{listed}\nFühre bei jedem dieser Systeme alle lesenden Zeilen aus und halte fest, was du dabei findest. Hat die Anleitung ändernde Zeilen und steht das System auf „mit Ja ändern“, dann schlage je System einen Plan in einem einzigen Vorschlag vor: Vorprüfung mit lesenden Zeilen, wenn die Anleitung einen hat den Rückweg, die Änderung, danach die Nachprüfung mit lesenden Zeilen. Gib bei mehreren Systemen allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Steht ein System auf „nur lesen“, sag mir das. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird. Sag am Ende je System in einer Zeile, was herauskam."
             )
         }
     } else if let Some(system) = body.system_id {

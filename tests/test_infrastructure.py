@@ -831,7 +831,8 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert start(owner, "inventory", system_id=system["id"], prompt="anders").status_code == 422
     # A task is an approved guide by its name, run on the chosen systems; a draft is asked for the same way.
     run = start(owner, "guide", prompt="Kennenlernen", systems=[system["id"]])
-    assert run.status_code == 200 and "Aufgabe „Kennenlernen“ aus, auf: „cluster-hauptsitz“" in run.json()["prompt"], run.text
+    assert run.status_code == 200 and "Aufgabe „Kennenlernen“ aus, nur auf: „cluster-hauptsitz“, auf keinem anderen System." in run.json()["prompt"], run.text
+    assert "\n„cluster-hauptsitz“: liest `uname -a`; liest `cat /etc/os-release`; liest `show version`\n" in run.json()["prompt"]
     assert start(owner, "guide", prompt="Update einspielen", systems=[system["id"]]).status_code == 409
     assert start(owner, "guide", prompt="Kennenlernen").status_code == 422 and start(owner, "guide", systems=[system["id"]]).status_code == 422
     assert start(owner, "guide", prompt="Kennenlernen", systems=[system["id"], str(uuid4())]).status_code == 404
