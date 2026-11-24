@@ -952,7 +952,11 @@ impl Tools {
                 4 * 1024 * 1024
             } else if matches!(
                 name,
-                "lumen_files_read" | "lumen_projects_list" | "lumen_conversation_read"
+                "lumen_files_read"
+                    | "lumen_projects_list"
+                    | "lumen_conversation_read"
+                    // Its systems and their guides are what an infrastructure run works from.
+                    | "lumen_infrastructure_read"
             ) || name.starts_with("lumen_project_")
                 || name.starts_with("lumen_code_")
             {

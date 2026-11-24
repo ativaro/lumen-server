@@ -86,7 +86,7 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, stopped: false, intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
+  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], stopped: false, intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
     services: [{id: id("6", 40), title: "Lesekonto Firewall", origin: "https://fw-02.intern.example", usable: true,
       intro: {title: "Anleitung: Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
       {id: id("6", 41), title: "Konto WLAN", origin: "https://wlan.intern.example", usable: false, intro: null}],
@@ -199,6 +199,16 @@ async (page, screenshot) => {
       for (const owner of systems) for (const note of owner.notes) if (note.approval_id === withdrawn[1]) { note.state = "draft"; delete note.approval_id; owner.approved -= 1; }
       return send({ok: true});
     }
+    // A schedule: one per task; the clock would start its runs, here the latest run is a finished one.
+    if (path === "/infrastructure/schedules" && method === "POST") {
+      assert(JSON.stringify(Object.keys(input).sort()) === '["every","guide","systems","timezone"]' && input.timezone.length > 2, "A schedule names the task, its systems, the rhythm and the timezone");
+      const old = state.schedules.find(row => row.guide === input.guide);
+      state.schedules = [...state.schedules.filter(row => row !== old), {id: old?.id ?? id("d", 1), guide: input.guide, systems: input.systems, every: input.every,
+        next_run: new Date(Date.now() + 20 * 3600e3).toISOString(), last: old ? {task_id: id("7", 1), state: "completed", started: earlier} : null}];
+      return send({next_run: state.schedules.at(-1).next_run});
+    }
+    const unplanned = /^\/infrastructure\/schedules\/([^/]+)$/.exec(path);
+    if (unplanned && method === "DELETE") { state.schedules = state.schedules.filter(row => row.id !== unplanned[1]); return send({ok: true}); }
     const removed = /^\/infrastructure\/(systems|plans|accesses)\/([^/]+)$/.exec(path);
     if (removed && method === "DELETE") { const rows = removed[1] === "plans" ? plans : removed[1] === "systems" ? systems : []; rows.splice(rows.findIndex(row => row.id === removed[2]), 1); return send({ok: true}); }
     // A task: the fixture plays the engine, the page only shows what the server reports.
@@ -477,6 +487,25 @@ async (page, screenshot) => {
   const ran = calls.findLast(call => call.input?.kind === "guide").input;
   assert(JSON.stringify(Object.keys(ran).sort()) === '["idempotency_key","kind","prompt","systems"]' && ran.prompt === "Kennenlernen" && ran.systems.join() === [1, 2, 4, 5].map(n => id("1", n)).join(), "The run names the guide and the chosen systems");
   await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  // A schedule: the task runs on the chosen systems at its time; choosing other systems moves it, "by hand" takes it away.
+  const rhythm = job("Kennenlernen").getByLabel("Zeitplan");
+  assert(await rhythm.locator("option").allInnerTexts().then(texts => texts.join()) === "Nur von Hand,Täglich um 7 Uhr,Montags um 7 Uhr,Am 1. des Monats um 7 Uhr", "By hand or one of three rhythms");
+  await rhythm.selectOption("daily");
+  await until(() => calls.at(-1).path === "/infrastructure/schedules" && calls.at(-1).input.every === "daily" && calls.at(-1).input.guide === "Kennenlernen"
+    && calls.at(-1).input.systems.join() === [1, 2, 4, 5].map(n => id("1", n)).join(), "The schedule names the task and the chosen systems");
+  await job("Kennenlernen").getByText("Noch kein Lauf").waitFor();
+  assert(await job("Kennenlernen").locator("summary").innerText().then(text => text.includes("täglich")) && (await job("Kennenlernen").innerText()).includes("Nächster Lauf"), "A task with a schedule says so and when it runs next");
+  await job("Kennenlernen").getByLabel("virt-aussen").uncheck();
+  await until(() => calls.findLast(call => call.path === "/infrastructure/schedules").input.systems.join() === [1, 4, 5].map(n => id("1", n)).join(), "Choosing other systems moves the schedule");
+  await job("Kennenlernen").getByRole("button", {name: "Letzten Lauf ansehen"}).waitFor();
+  await still(frame, "A schedule keeps every frame");
+  await shot("aufgabe-zeitplan");
+  await job("Kennenlernen").getByRole("button", {name: "Letzten Lauf ansehen"}).click();
+  await side.locator(".infra-request").filter({hasText: /„Kennenlernen“$/}).waitFor();
+  await rhythm.selectOption("");
+  await until(() => calls.some(call => call.method === "DELETE" && call.path === "/infrastructure/schedules/" + id("d", 1)), "By hand takes the schedule away");
+  await job("Kennenlernen").getByText("Nächster Lauf").waitFor({state: "detached"});
+  await job("Kennenlernen").getByLabel("virt-aussen").check();
   // A new task is a draft Lumen writes for the chosen systems.
   await view.getByRole("button", {name: "Neue Aufgabe"}).click();
   await sheet.getByLabel("Wofür soll die Anleitung sein?").fill("Sicherungen prüfen");

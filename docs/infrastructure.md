@@ -55,7 +55,12 @@ klappen auf Wunsch auf.
   Auftrag (`kind:"guide"`), so oft man will: Lesende Zeilen führt Lumen aus, Änderndes schlägt es
   vor und wartet auf das Ja. Aufgaben, die noch nirgends freigegeben sind, stehen darunter unter
   „Wartet auf deine Freigabe“. „Neue Aufgabe“ lässt Lumen eine Anleitung für die gewählten Systeme
-  entwerfen (`kind:"draft"`). Einen Zeitplan gibt es noch nicht.
+  entwerfen (`kind:"draft"`). **Zeitplan:** Neben „Ausführen“ wählt man „Nur von Hand“, „Täglich um
+  7 Uhr“, „Montags um 7 Uhr“ oder „Am 1. des Monats um 7 Uhr“ (Zeitzone des Browsers). Der Zeitplan
+  gilt für die gerade gewählten Systeme; andere Systeme wählen verschiebt ihn, „Nur von Hand“ oder
+  kein gewähltes System nimmt ihn weg. Darunter stehen der nächste und der letzte Lauf; „Letzten
+  Lauf ansehen“ zeigt ihn in der Lumen-Spalte. Zur Zeit startet die Uhr denselben Auftrag wie der
+  Knopf: Lesendes läuft, Änderndes wartet als Vorschlag auf dein Ja.
 - **Verlauf:** Vorschläge und was aus ihnen wurde, das Protokoll der Aufrufe aus den Gesprächen
   der App, einschließlich abgelehnter, und zum Aufklappen die gelesenen Doku-Seiten.
 - **Regeln:** was Lumen darf, der Stand des Not-Aus, die festen Regeln zum Aufklappen und je
@@ -275,6 +280,8 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen An
   true` beim letzten Stapel einer vollständigen Liste entfernt die Teile des Systems, die dieser
   Auftrag nicht genannt hat. Höchstens 5.000 Teile je Konto; die Seite bekommt alle auf einmal und
   sucht selbst (kein Blättern auf dem Server).
+- Die Antwort von `lumen_infrastructure_read` wird erst ab 160 000 Zeichen gekürzt (`tool_dispatch.rs`): Die
+  Systeme mit ihren Anleitungen stehen an ihrem Ende und dürfen bei vielen Befunden nicht fehlen.
 - `lumen_infrastructure_read` nennt den Bestand als Zahlen je System, Bereich und Art
   (`inventory`), nicht jedes Teil. Befunde, Fakten und Pläne gibt es in denselben neun Bereichen.
 - Entfernen eines Systems entfernt seine Teile.
@@ -595,6 +602,18 @@ jedes davon freigegeben ist (sonst 409); der Auftrag nennt die freigegebenen Zei
 und dass er nur für diese Systeme gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
+**Zeitplan.** `POST /api/infrastructure/schedules` mit `{guide, systems, every, timezone}`
+(`every`: `daily`, `weekly`, `monthly`; nur eine Person im Browser, nur mit freigegebener Anleitung
+auf jedem System, sonst 409) legt je Aufgabe einen Zeitplan an oder ersetzt ihn, höchstens 20;
+`DELETE /api/infrastructure/schedules/{id}` nimmt ihn weg (Tabelle `infrastructure_schedules`,
+Migration 215). Die Seite liefert sie als `schedules` mit `next_run` und dem letzten Lauf. Die Uhr
+der Routinen (`routine_jobs::tick`) ruft `infrastructure::due`: Jeder fällige Zeitplan startet als
+sein Besitzer den Auftrag der Aufgabe mit dem Schlüssel `infrastructure-schedule:<id>:<Zeitpunkt>`
+und rückt auf den nächsten Termin. Ausgelassen wird ein Termin, solange der vorige Lauf noch
+arbeitet, wenn das Tagesbudget für automatische Läufe aufgebraucht ist (die Läufe zählen dort mit)
+oder wenn kein gewähltes System mehr eine freigegebene Anleitung und einen offenen Zugang hat.
+Eine feste Stunde (7 Uhr), kein Wartungsfenster.
+
 Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden Werkzeugen des
 Dienstes, über SSH und Web-Schnittstelle mit den lesenden Befehlen und Aufrufen der freigegebenen
 Anleitungen –, die aktuelle Doku der
@@ -676,6 +695,8 @@ bleiben unberührt.
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
 | `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Anleitung entwerfen, Aufgabe ausführen oder Bestand einlesen |
+| `POST /api/infrastructure/schedules` | `{guide, systems, every, timezone}`: Zeitplan einer Aufgabe setzen |
+| `DELETE /api/infrastructure/schedules/{id}` | Zeitplan wegnehmen |
 
 Alle Routen verlangen den Bereich `services`, das Anlegen eines Auftrags zusätzlich die
 gewöhnliche Auftragszulassung. Die Antworten enthalten Titel und Ursprung einer Verbindung, nie
@@ -763,7 +784,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
   Systeme mit einem Ja für alle, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Aufgaben (eine je Anleitungsname, Systeme wählen, ausführen,
-  neue Aufgabe für mehrere Systeme), Prüfung, Frage, Themes, schmale Ansicht.
+  neue Aufgabe für mehrere Systeme, Zeitplan setzen, verschieben, wegnehmen, letzten Lauf ansehen), Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
   dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.

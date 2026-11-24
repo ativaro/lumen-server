@@ -6607,5 +6607,14 @@
   "Auf 1 System ausführen": "Run on 1 system",
   "Systemen": "systems",
   "Für welche Systeme?": "For which systems?",
-  "Läuft erst, wenn du die Anleitung für ein System freigegeben hast.": "Runs once you have approved the guide for a system."
+  "Läuft erst, wenn du die Anleitung für ein System freigegeben hast.": "Runs once you have approved the guide for a system.",
+  "täglich": "daily",
+  "wöchentlich": "weekly",
+  "monatlich": "monthly",
+  "Täglich um 7 Uhr": "Daily at 7 a.m.",
+  "Montags um 7 Uhr": "Mondays at 7 a.m.",
+  "Am 1. des Monats um 7 Uhr": "On the 1st of the month at 7 a.m.",
+  "Nur von Hand": "By hand only",
+  "Letzter Lauf": "Latest run",
+  "Letzten Lauf ansehen": "View latest run"
 }

@@ -41,7 +41,11 @@ type Plan = { id: string; area: Area; title: string; summary: string; duration: 
 type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
   system_id: string | null; command: string | null; error: string | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
-  last_check: { task_id: string; state: string; started: string; checked: string | null } | null };
+  last_check: { task_id: string; state: string; started: string; checked: string | null } | null; schedules: Schedule[] };
+// A task that runs on a schedule: the guide by its name, the systems and the latest run the clock started.
+type Schedule = { id: string; guide: string; systems: string[]; every: keyof typeof rhythms; next_run: string; last: { task_id: string; state: string; started: string } | null };
+// The clock runs a task at seven in the morning: every day, on Mondays or on the first of the month.
+const rhythms = { daily: ["täglich", "Täglich um 7 Uhr"], weekly: ["wöchentlich", "Montags um 7 Uhr"], monthly: ["monatlich", "Am 1. des Monats um 7 Uhr"] } as const;
 type Area = "compute" | "storage" | "network" | "services" | "security" | "backup" | "workplaces" | "environment" | "cloud";
 type Tab = "today" | "inventory" | "jobs" | "history" | "guard";
 // A component of the environment: an entered system, or a part Lumen read through one (a virtual machine, a switch).
@@ -182,6 +186,17 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       : kind === "draft" ? `${tr("Entwirf eine Anleitung")}: ${text.trim()}`
       : kind === "guide" ? `${text.trim()}: ${on.map(row => row.name).join(", ")}` : text.trim());
     void load();
+  });
+  // A schedule belongs to a task and names the systems chosen there; no rhythm takes it away.
+  const setPlan = (guide: string, every: string, on: System[], id?: string) => run(async () => {
+    if (every && on.length) await api("/infrastructure/schedules", { guide, systems: on.map(row => row.id), every, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    else if (id) await api("/infrastructure/schedules/" + id, undefined, "DELETE");
+    await load();
+  });
+  // A run the clock started continues or is read in the Lumen column like one started here.
+  const showRun = (id: string, name: string) => run(async () => {
+    const next = await api<Task>("/tasks/" + id);
+    if (alive.current) { setTask(next); setPrompt(""); setAsked(name); setSide(true); setLooking(""); }
   });
   const go = (next: Tab) => { setTab(next); setOpened(""); setSelected(""); setLooking(""); if (view.current) view.current.scrollTop = 0; };
   if (!state) return <div className="infra"><header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1></header>
@@ -383,8 +398,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Anleitung, die du freigegeben hast. Lumen führt sie auf einem oder mehreren Systemen aus, so oft du willst. Was etwas ändert, wartet danach auf dein Ja.")}</p>
     {jobs.length ? [false, true].map(draft => { const shown = jobs.filter(([, rows]) => rows.every(([, note]) => note.state !== "approved") === draft);
       return shown.length > 0 && [draft && <h2 key="title">{tr("Wartet auf deine Freigabe")}</h2>,
-        <ul key={String(draft)} className="infra-rows">{shown.map(([name, rows]) => <Job key={name} name={name} rows={rows} disabled={busy || active || !canCreate}
-          run={on => void start("guide", name, undefined, on)} view={setViewing}/>)}</ul>]; })
+        <ul key={String(draft)} className="infra-rows">{shown.map(([name, rows]) => { const set = state.schedules.find(row => row.guide === name);
+          return <Job key={name} name={name} rows={rows} disabled={busy || active || !canCreate} set={set} busy={busy}
+            run={on => void start("guide", name, undefined, on)} view={setViewing} plan={(every, on) => void setPlan(name, every, on, set?.id)} show={id => void showRun(id, name)}/>; })}</ul>]; })
       : <p className="muted">{tr(guided.length ? "Noch keine Aufgabe. „Neue Aufgabe“ lässt Lumen eine Anleitung entwerfen." : "Aufgaben gibt es für Systeme, die Lumen über SSH oder ihre Web-Schnittstelle erreicht.")}</p>}
   </>;
   else if (tab === "history") content = <div className="infra-two">
@@ -609,26 +625,35 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide }: { p
 }
 
 /** One task: a guide by its name with the systems that have it. It runs on the chosen systems whose guide is approved. */
-function Job({ name, rows, disabled, run, view }: { name: string; rows: (readonly [System, Note])[]; disabled: boolean; run: (on: System[]) => void; view: (note: string) => void }) {
-  const [off, setOff] = useState<string[]>([]);
+function Job({ name, rows, disabled, busy, set, run, view, plan, show }: { name: string; rows: (readonly [System, Note])[]; disabled: boolean; busy: boolean; set?: Schedule;
+  run: (on: System[]) => void; view: (note: string) => void; plan: (every: string, on: System[]) => void; show: (task: string) => void }) {
+  // With a schedule the chosen systems are the ones it names.
+  const [off, setOff] = useState<string[]>(() => set ? rows.map(([row]) => row.id).filter(id => !set.systems.includes(id)) : []);
   const ready = (row: System, note: Note) => note.state === "approved" && !row.locked;
-  const chosen = rows.filter(([row, note]) => ready(row, note) && !off.includes(row.id)).map(([row]) => row);
+  const among = (out: string[]) => rows.filter(([row, note]) => ready(row, note) && !out.includes(row.id)).map(([row]) => row);
+  const chosen = among(off);
+  // Choosing systems of a task with a schedule changes where the schedule runs; none takes it away.
+  const pick = (id: string, on: boolean) => { const next = on ? off.filter(item => item !== id) : [...off, id]; setOff(next); if (set) plan(among(next).length ? set.every : "", among(next)); };
   const waiting = rows.filter(([, note]) => note.state !== "approved").length;
   const known = rows.some(([, note]) => note.commands), changes = rows.some(([, note]) => note.commands?.some(line => line.kind === "changes"));
   const purpose = rows.find(([, note]) => note.state === "approved" && note.purpose)?.[1].purpose;
   return <li><details className="infra-more infra-job">
     <summary><strong>{name}</strong>{known && <span className={"infra-kind" + (changes ? " changes" : "")}>{tr(changes ? "ändert" : "liest nur")}</span>}
-      <small>{rows.length === 1 ? rows[0][0].name : `${rows.length} ${tr("Systeme")}`}{waiting > 0 && ` · ${waiting} ${tr("ohne Freigabe")}`}</small></summary>
+      <small>{rows.length === 1 ? rows[0][0].name : `${rows.length} ${tr("Systeme")}`}{waiting > 0 && ` · ${waiting} ${tr("ohne Freigabe")}`}{set && ` · ${tr(rhythms[set.every][0])}`}</small></summary>
     {purpose && <p className="infra-text">{purpose}</p>}
     <ul className="infra-rows">{rows.map(([row, note]) => { const lines = note.commands ?? [], changing = lines.filter(line => line.kind === "changes").length;
       return <li key={row.id} className="infra-row">
-        {ready(row, note) ? <label><input type="checkbox" checked={chosen.includes(row)} onChange={e => setOff(e.target.checked ? off.filter(id => id !== row.id) : [...off, row.id])}/>{row.name}</label> : <span className="infra-name">{row.name}</span>}
+        {ready(row, note) ? <label><input type="checkbox" checked={chosen.includes(row)} onChange={e => pick(row.id, e.target.checked)}/>{row.name}</label> : <span className="infra-name">{row.name}</span>}
         <div><small>{note.problem ? tr(note.problem) : `${lines.length - changing} ${tr("lesende")}, ${changing} ${tr("ändernde Zeilen")}`}{row.locked && ` · ${tr("Zugang gesperrt")}`}</small></div>
         <Status kind={guideStates[note.state!][0]}>{tr(guideStates[note.state!][1])}</Status>
         <button className="secondary" onClick={() => view(note.id)}>{tr(note.state === "approved" ? "Ansehen" : "Prüfen")}</button></li>; })}</ul>
     {rows.some(([row, note]) => ready(row, note)) ? <div className="infra-bar"><p className="muted">{tr(changes ? "Lumen liest zuerst und schlägt dann vor, was es ändern will. Geändert wird erst nach deinem Ja." : "Diese Aufgabe liest nur. Das Ergebnis steht danach rechts bei Lumen.")}</p>
+      <select aria-label={tr("Zeitplan")} value={set?.every ?? ""} disabled={busy || !chosen.length} onChange={e => plan(e.target.value, chosen)}>
+        <option value="">{tr("Nur von Hand")}</option>{Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>
       <button className="primary" disabled={disabled || !chosen.length} onClick={() => run(chosen)}>{chosen.length === 1 ? tr("Auf 1 System ausführen") : `${tr("Ausführen auf")} ${chosen.length} ${tr("Systemen")}`}</button></div>
       : <p className="muted">{tr("Läuft erst, wenn du die Anleitung für ein System freigegeben hast.")}</p>}
+    {set && <div className="infra-bar"><p className="muted">{tr("Nächster Lauf")}: {when(set.next_run)} · {set.last ? `${tr("Letzter Lauf")}: ${when(set.last.started)}, ${tr(states[set.last.state] ?? set.last.state)}` : tr("Noch kein Lauf")}</p>
+      {set.last && <button className="secondary" onClick={() => show(set.last!.task_id)}>{tr("Letzten Lauf ansehen")}</button>}</div>}
   </details></li>;
 }
 

@@ -279,7 +279,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     stranger, _ = account()
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Anleitung: Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
-    assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[],
+    assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[],
                          proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[])
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
@@ -840,6 +840,49 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     draft = start(owner, "draft", prompt="Update einspielen", systems=[system["id"]])
     assert draft.status_code == 200 and "Anleitung „Update einspielen“ für: „cluster-hauptsitz“" in draft.json()["prompt"], draft.text
     assert start(owner, "draft", prompt="Update einspielen", system_id=system["id"]).status_code == 422
+
+
+def test_a_task_runs_on_a_schedule_as_the_same_request_the_button_starts(target):
+    from datetime import datetime, timedelta, timezone
+    owner, _ = administrator()
+    intro = owner.get("/api/infrastructure").json()["intro"]["hash"]
+    access = owner.post("/api/infrastructure/accesses", json=dict(hostname=target.host, port=target.port, user=target.user)).json()
+    assert owner.post("/api/infrastructure/systems", json=dict(ssh=dict(access=access["id"], fingerprint=access["fingerprint"]), intro=intro,
+                                                              name="cluster-hauptsitz", kind="virtualization", location="")).status_code == 200
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    plan = dict(guide="Kennenlernen", systems=[system["id"]], every="weekly", timezone="Europe/Zurich")
+    # Only an approved guide on the caller's own systems gets a schedule, and only one of the three rhythms.
+    assert owner.post("/api/infrastructure/schedules", json={**plan, "guide": "Update einspielen"}).status_code == 409
+    assert owner.post("/api/infrastructure/schedules", json={**plan, "systems": [str(uuid4())]}).status_code == 404
+    assert owner.post("/api/infrastructure/schedules", json={**plan, "every": "hourly"}).status_code == 422
+    assert owner.post("/api/infrastructure/schedules", json={**plan, "timezone": "Nirgends/Wo"}).status_code == 422
+    assert owner.post("/api/infrastructure/schedules", json=plan).status_code == 200
+    # Setting it again replaces it: one schedule per task.
+    saved = owner.post("/api/infrastructure/schedules", json={**plan, "every": "daily"})
+    assert saved.status_code == 200, saved.text
+    row, = owner.get("/api/infrastructure").json()["schedules"]
+    assert (row["guide"], row["every"], row["systems"], row["last"]) == ("Kennenlernen", "daily", [system["id"]], None)
+    now = datetime.now(timezone.utc)
+    assert now < datetime.fromisoformat(row["next_run"]) <= now + timedelta(days=1)
+    # Before its time nothing starts; at its time the clock starts the task as the owner.
+    assert native_worker.routine_tick(now) == 0
+    assert native_worker.routine_tick(now + timedelta(days=1)) == 1
+    ran, = owner.get("/api/infrastructure").json()["schedules"]
+    task = owner.get("/api/tasks/" + ran["last"]["task_id"]).json()
+    assert "Aufgabe „Kennenlernen“ aus, nur auf: „cluster-hauptsitz“" in task["prompt"] and "liest `uname -a`" in task["prompt"]
+    assert datetime.fromisoformat(ran["next_run"]) > now + timedelta(days=1)
+    with connection() as db:
+        assert db.execute("SELECT kind FROM infrastructure_tasks WHERE task_id=%s", (task["id"],)).fetchone()["kind"] == "ask"
+    # While that run is not finished the next occurrence is left out.
+    assert native_worker.routine_tick(now + timedelta(days=2)) == 0
+    # A locked access or a withdrawn approval leaves nothing to run: no task, the schedule stays.
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task["id"],))
+    assert owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json=dict(locked=True)).status_code == 200
+    assert native_worker.routine_tick(now + timedelta(days=3)) == 0
+    assert owner.get("/api/infrastructure").json()["schedules"][0]["last"]["task_id"] == task["id"]
+    assert owner.delete("/api/infrastructure/schedules/" + ran["id"]).status_code == 200
+    assert owner.get("/api/infrastructure").json()["schedules"] == [] and owner.delete("/api/infrastructure/schedules/" + ran["id"]).status_code == 404
 
 
 def test_one_key_serves_the_group_of_ssh_systems_at_a_location(target):

@@ -192,3 +192,5 @@ a.infra-row:hover { background: var(--soft); }
 .infra-pick { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-height: 220px; margin: 0; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--infra-part); }
 .infra-pick legend { padding: 0 4px; font-size: 14px; }
 .infra-dialog .infra-pick label { flex-direction: row; align-items: center; gap: 8px; }
+.infra-job .infra-bar > p { flex: 1; }
+.infra-job select { flex: none; width: auto; height: 36px; padding: 4px 10px; }

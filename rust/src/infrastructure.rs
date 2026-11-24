@@ -18,6 +18,7 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode},
 };
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
@@ -539,6 +540,8 @@ pub(crate) async fn page(
         vec![]
     };
     value["ranges"] = json!(ranges);
+    // The tasks that run on a schedule, each with its latest run.
+    value["schedules"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',s.id,'guide',s.guide,'systems',s.systems,'every',s.every,'next_run',s.next_run,'last',(SELECT jsonb_build_object('task_id',t.id,'state',t.state,'started',t.created) FROM tasks t WHERE t.id=s.last_task)) FROM infrastructure_schedules s WHERE s.user_id=lumen_uid() ORDER BY s.guide").await?);
     value["objects"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',id,'system_id',system_id,'area',area,'kind',kind,'name',name,'site',site,'detail',detail,'state',state,'note',note,'due',due,'depends_on',depends_on,'seen',seen) FROM infrastructure_objects WHERE user_id=lumen_uid() ORDER BY area,kind,name,id LIMIT 5100").await?);
     value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused' OR coalesce(c.error,'') LIKE 'Leitplanke Infrastruktur:%','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id','system_id',CASE WHEN c.name='lumen_infrastructure_run' THEN c.arguments->>'system_id' END,'command',CASE WHEN c.name='lumen_infrastructure_run' THEN left(c.arguments->>'command',500) END,'error',CASE WHEN c.name='lumen_infrastructure_run' THEN c.error END) FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
     tx.commit().await?;
@@ -1030,6 +1033,252 @@ pub(crate) async fn remove_plan(
     .await
 }
 
+/// The request of a task: the approved guide of this name on these systems, with its lines.
+/// A person who starts or schedules it names own systems that all have the guide (`strict`).
+/// A scheduled run takes those that still have it and whose access is open; `None` when none is left.
+async fn task_text(
+    tx: &mut RequestTransaction,
+    guide: &str,
+    systems: &[Uuid],
+    strict: bool,
+) -> Result<Option<String>, ApiError> {
+    let found: Vec<(Uuid, String, bool)> = sqlx::query_as("SELECT id,name,locked FROM infrastructure_systems WHERE id=ANY($1) AND user_id=lumen_uid() AND connection_id IS NULL ORDER BY created,id")
+        .bind(systems)
+        .fetch_all(tx.connection())
+        .await?;
+    // Every chosen system once, and each the caller's own with guides.
+    if strict && found.len() != systems.len() {
+        return Err(NO_SYSTEM);
+    }
+    // A task runs only where the owner approved the guide of this name as it now reads.
+    let notes = guides::notes(tx, None).await?;
+    // The approved lines stand in the request, once per group of systems that share them.
+    let mut groups: Vec<(String, Vec<String>)> = vec![];
+    for (id, name, locked) in found {
+        let lines = notes
+            .iter()
+            .find(|note| {
+                note["system_id"] == id.to_string()
+                    && note["name"] == guide
+                    && note["state"] == "approved"
+            })
+            .and_then(|note| note["commands"].as_array())
+            .filter(|_| strict || !locked);
+        let Some(lines) = lines else {
+            if strict {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Anleitung ist nicht für jedes gewählte System freigegeben.",
+                ));
+            }
+            continue;
+        };
+        let lines = lines
+            .iter()
+            .map(|line| {
+                let does = if line["kind"] == "changes" {
+                    "ändert"
+                } else {
+                    "liest"
+                };
+                format!("{does} `{}`", line["command"].as_str().unwrap_or_default())
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        match groups.iter_mut().find(|(text, _)| *text == lines) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((lines, vec![name])),
+        }
+    }
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let names = groups
+        .iter()
+        .flat_map(|(_, names)| names)
+        .map(|name| format!("„{name}“"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let listed = groups
+        .iter()
+        .map(|(lines, names)| format!("„{}“: {lines}", names.join("“, „")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if listed.chars().count() > 16000 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Zu viele Zeilen für einen Lauf. Wähle weniger Systeme.",
+        ));
+    }
+    Ok(Some(format!(
+        "Führe die Aufgabe „{guide}“ aus, nur auf: {names}, auf keinem anderen System. Das sind die Zeilen der freigegebenen Anleitung „{guide}“ je System:\n{listed}\nFühre bei jedem dieser Systeme alle lesenden Zeilen aus und halte fest, was du dabei findest. Hat die Anleitung ändernde Zeilen und steht das System auf „mit Ja ändern“, dann schlage je System einen Plan in einem einzigen Vorschlag vor: Vorprüfung mit lesenden Zeilen, wenn die Anleitung einen hat den Rückweg, die Änderung, danach die Nachprüfung mit lesenden Zeilen. Gib bei mehreren Systemen allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Steht ein System auf „nur lesen“, sag mir das. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird. Sag am Ende je System in einer Zeile, was herauskam."
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    guide: String,
+    systems: Vec<Uuid>,
+    every: String,
+    timezone: String,
+}
+
+/// When a schedule runs next: every day, on Mondays or on the first of the month, at seven in
+/// the morning of the owner's timezone.
+// one fixed hour; add an hour field when a maintenance window needs another time.
+fn next_run(every: &str, timezone: &str, now: Timestamp) -> Result<Timestamp, ApiError> {
+    let cron = match every {
+        "daily" => "0 7 * * *",
+        "weekly" => "0 7 * * 1",
+        "monthly" => "0 7 1 * *",
+        _ => return Err(invalid()),
+    };
+    crate::routine_clock::next(
+        &json!({"trigger":"schedule","cron":cron,"timezone":timezone}),
+        now,
+    )?
+    .ok_or_else(invalid)
+}
+
+/// `POST /api/infrastructure/schedules`: a task runs on the chosen systems on a schedule, set by
+/// a person in the browser. One schedule per task; setting it again replaces it.
+pub(crate) async fn schedule(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        8 * 1024,
+        Some(Scope::Area("services")),
+        "services",
+    )
+    .await?;
+    let body: Schedule = serde_json::from_value(value).map_err(|_| invalid())?;
+    let guide = body.guide.trim();
+    if !plain(guide, 120, true)
+        || guide.contains('\n')
+        || !(1..=50).contains(&body.systems.len())
+        || body.timezone.chars().count() > 80
+    {
+        return Err(invalid());
+    }
+    let next = next_run(&body.every, &body.timezone, Timestamp::now())?;
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    task_text(&mut tx, guide, &body.systems, true).await?;
+    let saved = sqlx::query("INSERT INTO infrastructure_schedules(id,user_id,guide,systems,every,timezone,next_run) SELECT $1,lumen_uid(),$2,$3,$4,$5,$6::text::timestamptz WHERE (SELECT count(*) FROM infrastructure_schedules WHERE user_id=lumen_uid() AND guide<>$2)<20 ON CONFLICT(user_id,guide) DO UPDATE SET systems=EXCLUDED.systems,every=EXCLUDED.every,timezone=EXCLUDED.timezone,next_run=EXCLUDED.next_run")
+        .bind(Uuid::new_v4())
+        .bind(guide)
+        .bind(&body.systems)
+        .bind(&body.every)
+        .bind(&body.timezone)
+        .bind(next.to_string())
+        .execute(tx.connection())
+        .await?
+        .rows_affected();
+    if saved != 1 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Höchstens 20 Aufgaben mit Zeitplan.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"next_run":next.to_string()})))
+}
+
+/// `DELETE /api/infrastructure/schedules/{id}`: the task runs only by hand again.
+pub(crate) async fn remove_schedule(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    remove(
+        &db,
+        &headers,
+        "DELETE FROM infrastructure_schedules WHERE id=$1 AND user_id=lumen_uid()",
+        id,
+        ApiError(StatusCode::NOT_FOUND, "Zeitplan nicht gefunden."),
+    )
+    .await
+}
+
+/// The clock's part: every schedule whose time has come starts its task as its owner, the same
+/// task the button starts. One schedule's failure does not stop the others.
+pub(crate) async fn due(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
+    let mut count = 0;
+    for (id, user) in db.infrastructure_due(&now.to_string()).await? {
+        match scheduled(db, id, user, now).await {
+            Ok(started) => count += usize::from(started),
+            Err(_) => eprintln!(
+                "{}",
+                json!({"event":"infrastructure.schedule_failed","schedule":id})
+            ),
+        }
+    }
+    Ok(count)
+}
+
+async fn scheduled(db: &Database, id: Uuid, user: Uuid, now: Timestamp) -> Result<bool, ApiError> {
+    let mut tx = match db.mcp_actor(user).await {
+        Ok(tx) => tx,
+        Err(crate::access::Error::Login) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let row: Option<(String, Vec<Uuid>, String, String, String)> = sqlx::query_as("SELECT guide,systems,every,timezone,to_jsonb(next_run)#>>'{}' FROM infrastructure_schedules WHERE id=$1 AND next_run<=$2::text::timestamptz FOR UPDATE SKIP LOCKED")
+        .bind(id)
+        .bind(now.to_string())
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some((guide, systems, every, timezone, at)) = row else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE infrastructure_schedules SET next_run=$2::text::timestamptz WHERE id=$1")
+        .bind(id)
+        .bind(next_run(&every, &timezone, now)?.to_string())
+        .execute(tx.connection())
+        .await?;
+    // One run of a task at a time, and none past the account's budget for automatic runs:
+    // such an occurrence is left out, the next one comes at its time.
+    let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_schedules s JOIN tasks t ON t.id=s.last_task WHERE s.id=$1 AND t.state NOT IN ('completed','failed','cancelled','interrupted'))")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("task-user:{user}"))
+        .execute(tx.connection())
+        .await?;
+    let left = crate::project_watch::budget(&mut tx).await?["remaining"]
+        .as_i64()
+        .ok_or_else(invalid)?;
+    let text = if running || left < 1 {
+        None
+    } else {
+        task_text(&mut tx, &guide, &systems, false).await?
+    };
+    if let Some(text) = text {
+        let key = format!("infrastructure-schedule:{id}:{at}");
+        let task =
+            crate::task_create::infrastructure(&mut tx, text, None, key, db.origin()).await?;
+        sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES($1,lumen_uid(),'ask') ON CONFLICT DO NOTHING")
+            .bind(task)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("UPDATE infrastructure_schedules SET last_task=$2 WHERE id=$1")
+            .bind(id)
+            .bind(task)
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        return Ok(true);
+    }
+    tx.commit().await?;
+    Ok(false)
+}
+
 /// `POST /api/infrastructure/tasks`: a state check or a question, as an ordinary Lumen task of
 /// the caller. The task is marked before it can run, so its whole conversation stays read only.
 pub(crate) async fn start(
@@ -1100,73 +1349,23 @@ pub(crate) async fn start(
             .execute(tx.connection())
             .await?;
     }
-    let text = if named {
-        let found: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM infrastructure_systems WHERE id=ANY($1) AND user_id=lumen_uid() AND connection_id IS NULL ORDER BY created,id")
+    let text = if body.kind == "guide" {
+        task_text(&mut tx, prompt, &body.systems, true)
+            .await?
+            .ok_or(NO_SYSTEM)?
+    } else if body.kind == "draft" {
+        let names: Vec<String> = sqlx::query_scalar("SELECT name FROM infrastructure_systems WHERE id=ANY($1) AND user_id=lumen_uid() AND connection_id IS NULL ORDER BY created,id")
             .bind(&body.systems)
             .fetch_all(tx.connection())
             .await?;
         // Every chosen system once, and each the caller's own with guides.
-        if found.len() != body.systems.len() {
+        if names.len() != body.systems.len() {
             return Err(NO_SYSTEM);
         }
-        let names = found
-            .iter()
-            .map(|(_, name)| format!("„{name}“"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if body.kind == "draft" {
-            format!(
-                "Entwirf eine Anleitung „{prompt}“ für: {names}. Lies je System die aktuelle Doku seines Herstellers und lege die Anleitung als Entwurf in der Sammlung dieses Systems an. Sie gilt erst, wenn ich sie freigebe."
-            )
-        } else {
-            // A task runs only where the owner approved the guide of this name as it now reads.
-            let notes = guides::notes(&mut tx, None).await?;
-            // The approved lines stand in the request, once per group of systems that share
-            // them: the overview the model can read is long and may end before the guides.
-            let mut groups: Vec<(String, Vec<&str>)> = vec![];
-            for (id, name) in &found {
-                let guide = notes.iter().find(|note| {
-                    note["system_id"] == id.to_string()
-                        && note["name"] == prompt
-                        && note["state"] == "approved"
-                });
-                let lines = guide
-                    .and_then(|note| note["commands"].as_array())
-                    .ok_or(ApiError(
-                        StatusCode::CONFLICT,
-                        "Die Anleitung ist nicht für jedes gewählte System freigegeben.",
-                    ))?
-                    .iter()
-                    .map(|line| {
-                        let does = if line["kind"] == "changes" {
-                            "ändert"
-                        } else {
-                            "liest"
-                        };
-                        format!("{does} `{}`", line["command"].as_str().unwrap_or_default())
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                match groups.iter_mut().find(|(text, _)| *text == lines) {
-                    Some((_, names)) => names.push(name),
-                    None => groups.push((lines, vec![name])),
-                }
-            }
-            let listed = groups
-                .iter()
-                .map(|(lines, names)| format!("„{}“: {lines}", names.join("“, „")))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if listed.chars().count() > 16000 {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Zu viele Zeilen für einen Lauf. Wähle weniger Systeme.",
-                ));
-            }
-            format!(
-                "Führe die Aufgabe „{prompt}“ aus, nur auf: {names}, auf keinem anderen System. Das sind die Zeilen der freigegebenen Anleitung „{prompt}“ je System:\n{listed}\nFühre bei jedem dieser Systeme alle lesenden Zeilen aus und halte fest, was du dabei findest. Hat die Anleitung ändernde Zeilen und steht das System auf „mit Ja ändern“, dann schlage je System einen Plan in einem einzigen Vorschlag vor: Vorprüfung mit lesenden Zeilen, wenn die Anleitung einen hat den Rückweg, die Änderung, danach die Nachprüfung mit lesenden Zeilen. Gib bei mehreren Systemen allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Steht ein System auf „nur lesen“, sag mir das. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird. Sag am Ende je System in einer Zeile, was herauskam."
-            )
-        }
+        format!(
+            "Entwirf eine Anleitung „{prompt}“ für: „{}“. Lies je System die aktuelle Doku seines Herstellers und lege die Anleitung als Entwurf in der Sammlung dieses Systems an. Sie gilt erst, wenn ich sie freigebe.",
+            names.join("“, „")
+        )
     } else if let Some(system) = body.system_id {
         let found: Option<(String, bool, bool)> = sqlx::query_as("SELECT name,ssh IS NOT NULL,source FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() AND connection_id IS NULL")
             .bind(system)

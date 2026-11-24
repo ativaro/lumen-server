@@ -571,6 +571,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure::start),
         )
         .route(
+            "/api/infrastructure/schedules",
+            axum::routing::post(crate::infrastructure::schedule),
+        )
+        .route(
+            "/api/infrastructure/schedules/{id}",
+            axum::routing::delete(crate::infrastructure::remove_schedule),
+        )
+        .route(
             "/api/routines",
             get(crate::routines::list)
                 .post(crate::routines::create)
