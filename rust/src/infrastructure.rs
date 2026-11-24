@@ -67,9 +67,9 @@ You look after the user's foreign IT systems listed below. Lumen reads them. A s
 - A system with level \"confirm\" may be changed with the user's yes: propose with lumen_infrastructure_propose either one line that an approved guide of the system marks as changing (command), or a plan (steps): up to twelve lines of approved guides in the order they are to run, reading lines for the check before, the way back if the guide has one, the change, and reading lines for the check afterwards. Give a value for each placeholder and a short reason for the user. The call executes nothing. The user sees every exact line in the app and says yes once for the whole plan; the server then runs the steps in order and stops at the first that does not end well. To change several systems in one run, propose one plan per system and give all of them the same short series; the user then says yes once for the run, the plans run one after the other, and a plan that does not end well ends the run. A proposal expires after 15 minutes. lumen_infrastructure_read shows what became of your proposals. A system with level \"read\" is never changed, and you never ask the user to raise a level.
 - Do not work around a refusal, do not rephrase a command to get it through, and never say that something was changed unless lumen_infrastructure_read shows your proposal as completed.
 - Read the actual current state with those tools. Before you judge a version, an update, a security notice or an end of support, find and read the vendor's current documentation with lumen_web_search and lumen_web_read. Your own memory of versions, commands and upgrade paths is not a source.
-- Each system has a Notes collection, given as \"collection\". Its note \"Steckbrief\" says what the system is; propose what you established about it with lumen_notes_propose_edit. Read notes of these collections with lumen_notes_read.
-- To the user a guide is an „Aufgabe“ (a task): write „Aufgabe“ wherever you mention one in German, in answers, findings, facts, plans and the reasons of proposals, never another word for it. Name a guide to the user by its name alone (the Aufgabe „Morgenrunde“), also when you say that you drafted or changed it. Only the title of its note carries the fixed prefix \"Anleitung: \": the app knows a guide by exactly this title, and a note titled otherwise is no guide.
-- A guide is a note of that collection with the title \"Anleitung: <name>\" and this text: a line \"Zweck: <what it is for>\", then one line per command, \"- liest: `<command>`\" for a command that only reads or \"- ändert: `<command>`\" for one that changes anything, then \"Quelle: <address> (gelesen <date>)\" for each vendor page you read with lumen_web_read. A reading command is one plain command without pipes, redirections or substitutions. For a system with via \"api\" each line is a call instead: the method and the path below the service's address, such as \"- liest: `GET /api/v1/volumes/<name>`\" or \"- ändert: `POST /api/v1/update/install`\"; a reading call is GET or HEAD. A system with via \"mcp\" has no guides. Mark a command as reading only if the vendor's documentation shows that it changes nothing. Draft a new guide with lumen_notes_create in the system's collection; change an existing one with lumen_notes_propose_edit. A draft holds nothing: only the user approves a guide, in the app. Never say that a draft or a proposal is approved.
+- The app has one Notes collection, „Infrastruktur“. Each system has a note there titled with the system's name; its section „Steckbrief“ says what the system is: propose what you established about it with lumen_notes_propose_edit, and leave its section „Änderungsprotokoll“ alone, the server writes it. Read notes of this collection with lumen_notes_read. A system with \"old\": true was entered before this collection: it has no note and no guides here; say that its owner removes it in the app and enters it again.
+- To the user a guide is an „Aufgabe“ (a task): write „Aufgabe“ wherever you mention one in German, in answers, findings, facts, plans and the reasons of proposals, never another word for it. Name a guide to the user by its name (the Aufgabe „Morgenrunde“); the title of its note is exactly that name.
+- A guide is a note of that collection titled with the task's name, one note for all systems that have the task, with this text: a line \"Zweck: <what it is for>\", then \"Quelle: <address> (gelesen <date>)\" for each vendor page you read with lumen_web_read, then one section per system: a heading \"## <system name>\" followed by one line per command, \"- liest: `<command>`\" for a command that only reads or \"- ändert: `<command>`\" for one that changes anything. Systems with exactly the same lines share one section, their names in its heading separated by commas. A system that no heading names does not have the task, and what holds for a system is what stands above the sections and its own section. A reading command is one plain command without pipes, redirections or substitutions. For a system with via \"api\" each line is a call instead: the method and the path below the service's address, such as \"- liest: `GET /api/v1/volumes/<name>`\" or \"- ändert: `POST /api/v1/update/install`\"; a reading call is GET or HEAD. A system with via \"mcp\" has no guides. Mark a command as reading only if the vendor's documentation shows that it changes nothing. Draft a new guide with lumen_notes_create in the collection „Infrastruktur“. If a note with the task's name is already there, do not make a second one: give a system the task, or change its lines, with lumen_notes_propose_edit on that note, by adding its name to the heading of the section with exactly its lines or by adding a section for it, and never change the section of another system. A draft holds nothing: only the user approves a guide, in the app. Never say that a draft or a proposal is approved.
 - Record what you establish with lumen_infrastructure_record: kind \"fact\" for what you read (devices, versions, capacity, certificates), kind \"finding\" for what needs the user. Give the area, the severity, a short title, the text, the system id and as sources only pages you read with lumen_web_read in this conversation.
 - When you have established what a system is, say so once with the fact you record about it: system_kind is virtualization, storage, firewall, switch, server or cloud. The kind the user chose when adding it was a first guess.
 - The inventory holds the parts of the environment in two roles. A system is a component: a device, a host, a virtual machine, a container or a system that provides something. A service is what a system provides to others and what an administrator looks after on its own: a share, an export, a bucket, a mounted file system that holds data. Record the parts a system lists with lumen_infrastructure_inventory, up to 100 per call: the system_id of the system you read them through, and for each its name, its kind in the vendor's own word, the area, the role (system unless it is a service), in detail one short fact such as the version, the site if known, and a state other than ok only with a short note saying why. The area follows what the component is there for: compute for hosts, hypervisors, virtual machines and containers; storage for the systems that provide storage (a NAS, a file server for CIFS or NFS, an object store for S3) and, with role service, for what they provide (shares, exports, buckets, mounts); network for switches, routers, access points and their controllers; security for firewalls, proxies, VPN gateways and the like; services for applications and databases; backup for backup systems; workplaces for computers, printers and phones; environment for power and climate; cloud for cloud accounts and tenants. A service names in depends_on the system that provides it. What is only an inner detail of a component is no part: single disks, temporary and kernel file systems, networks, ports, rules, certificates and accounts belong into the detail of their component or into a fact, with due if something ends. Give in depends_on the names of the other parts or systems a part needs to work (the host a virtual machine runs on, the volume it stores on, the switch it hangs on), as the inventory names them and only where the system says so. lumen_infrastructure_read with search returns the parts whose name, kind or state contains the text, each with what it needs and what needs it: use it before you say what a change affects. Give in due the day (YYYY-MM-DD) on which something about a part ends: a certificate expires, a domain or a licence runs out, warranty or the vendor's support ends; a finding or fact about such a day carries it as due too. Send complete: true with the last batch of a full listing of that system; parts it no longer lists are then removed. If a full listing shows that the system has no part at all, send complete: true with an empty items list: what was recorded for it earlier is then removed. If the inventory holds for a system something that by these rules is no part (an inner detail recorded earlier, such as a temporary file system), take it out with remove: its kind and name as the inventory holds them, which lumen_infrastructure_read with search shows; this needs no full listing. Record only what the system itself listed, never a guess. A system with \"source\": true is one whose parts you list in full.
@@ -626,7 +626,7 @@ pub(crate) async fn instruction(
         .into_iter()
         .map(|row| {
             let mut system = json!({"id":row["id"],"name":row["name"],"kind":row["kind"],"location":row["location"],
-                "via":row["via"],"collection":row["collection"],"level":row["level"]});
+                "via":row["via"],"collection":row["collection"],"old":row["old"],"level":row["level"]});
             if let Some(connection) = row["connection_id"].as_str() {
                 system["tools"] = json!(crate::tool_remote::alias(connection));
             }
@@ -639,7 +639,7 @@ pub(crate) async fn instruction(
     )))
 }
 
-const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
+const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'note_id',note_id,'old',collection<>'Infrastruktur','locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
 
 /// The systems with the notes of their collections: profile, guides and their approvals.
 async fn systems(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
@@ -740,7 +740,10 @@ pub(crate) async fn page(
     }
     value["services"] = json!(services);
     // The first guide of an SSH system as the dialog shows it; adding the system approves this hash.
-    value["intro"] = guides::shown(guides::INTRO, guides::Way::Ssh);
+    value["intro"] = guides::shown(
+        &guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES),
+        guides::Way::Ssh,
+    );
     // Entering a system over SSH or a web interface approves a guide: a person in the browser.
     value["can_add_ssh"] = json!(guides::person(&tx).is_ok());
     value["admin"] = json!(tx.session.admin);
@@ -803,6 +806,59 @@ async fn note(
     let id = row["id"].as_str().and_then(|id| id.parse().ok());
     let revision = row["revision"].as_i64().and_then(|n| i32::try_from(n).ok());
     id.zip(revision).ok_or_else(invalid)
+}
+
+/// The first task of a new system: its section in the note „Kennenlernen“ of the app's
+/// collection. The note is made if it is not there; otherwise the system's name joins the section
+/// with the same lines or gets one of its own, and nothing else of the note changes. Gives the
+/// note and the part that now holds for the system.
+async fn first_task(
+    tx: &mut RequestTransaction,
+    name: &str,
+    text: &str,
+) -> Result<(Uuid, i32, String), ApiError> {
+    use crate::document_write::{Write, edit_in};
+    let owner = crate::file_upload::Owner(tx.session.id, None);
+    let lines = text
+        .strip_prefix(guides::INTRO_HEAD)
+        .ok_or_else(invalid)?
+        .trim();
+    let found: Option<(Uuid, String)> = sqlx::query_as("SELECT id,body FROM documents WHERE kind='note' AND NOT deleted AND data_owner=$1::text::lumen_data_owner AND collection=$2 AND title=$3 ORDER BY id LIMIT 1")
+        .bind(owner.sql())
+        .bind(guides::COLLECTION)
+        .bind(guides::INTRO_TITLE)
+        .fetch_optional(tx.connection())
+        .await?;
+    let id = match found {
+        None => {
+            let body = format!("{}\n\n## {name}\n{lines}\n", guides::INTRO_HEAD);
+            note(tx, guides::COLLECTION, guides::INTRO_TITLE, &body, false)
+                .await?
+                .0
+        }
+        Some((id, body)) => {
+            if guides::part(&body, name).is_none() {
+                let revision: i32 =
+                    sqlx::query_scalar("SELECT revision FROM documents WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(tx.connection())
+                        .await?;
+                let write = Write::parse(
+                    json!({"title":guides::INTRO_TITLE,"body":guides::with_system(&body, name, lines),"revision":revision}),
+                    false,
+                )?;
+                edit_in(tx, id, &owner, &write, false).await?;
+            }
+            id
+        }
+    };
+    let (body, revision): (String, i32) =
+        sqlx::query_as("SELECT body,revision FROM documents WHERE id=$1")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+    let now = guides::part(&body, name).ok_or_else(invalid)?;
+    Ok((id, revision, now))
 }
 
 /// `POST /api/infrastructure/accesses`: a new SSH access for the caller. The code runtime makes
@@ -934,7 +990,6 @@ pub(crate) async fn add(
     let body: System = serde_json::from_value(value).map_err(|_| invalid())?;
     let name = body.name.trim();
     let location = body.location.trim();
-    let collection = format!("Infrastruktur/{name}");
     let kind = match body.kind.as_str() {
         "virtualization" => "Virtualisierung",
         "storage" => "Speichersystem",
@@ -945,8 +1000,8 @@ pub(crate) async fn add(
         _ => return Err(invalid()),
     };
     if !plain(name, 80, true)
-        || name.contains(['\n', '\t', '/'])
-        || !crate::note_collections::valid_name(&collection)
+        // A name stands in the heading of a task's section, where commas separate names.
+        || name.contains(['\n', '\t', '/', ',', '#'])
         || !plain(location, 80, false)
         || location.contains(['\n', '\t'])
         || usize::from(body.connection_id.is_some())
@@ -996,10 +1051,11 @@ pub(crate) async fn add(
     let mut intro = None;
     let ssh = if let Some(ssh) = &body.ssh {
         guides::person(&tx)?;
-        if body.intro != guides::hash(guides::INTRO_TITLE, guides::INTRO) {
+        let text = guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES);
+        if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
             return Err(INTRO_CHANGED);
         }
-        intro = Some((guides::INTRO.to_owned(), guides::Way::Ssh));
+        intro = Some((text, guides::Way::Ssh));
         let owner = tx.session.id;
         let access = guides::access(
             Method::POST,
@@ -1100,7 +1156,20 @@ pub(crate) async fn add(
         None
     };
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+    let profile = format!(
+        "## Steckbrief\n\n- Name: {name}\n- Art: {kind}\n- Standort: {}\n- Zugriff: {}\n\nNoch nicht eingelesen. Was Lumen über das System herausfindet, schlägt es hier als Änderung vor.\n\n## Änderungsprotokoll\n\nWas auf deine Zustimmung hin an diesem System ausgeführt wurde, trägt Lumen Server hier ein. Ausgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
+        if location.is_empty() { "–" } else { location },
+        if ssh.is_some() {
+            "SSH"
+        } else if body.service_id.is_some() {
+            "Web-Schnittstelle"
+        } else {
+            "Remote-MCP-Verbindung"
+        },
+    );
+    // The system's note in the app's collection: the one with its name, made if it is not there.
+    let (own, _) = note(&mut tx, guides::COLLECTION, name, &profile, false).await?;
+    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin,note_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
         .bind(id)
         .bind(body.connection_id)
         .bind(body.service_id)
@@ -1112,37 +1181,32 @@ pub(crate) async fn add(
             }
             SqlJson(reach)
         }))
-        .bind(&collection)
+        .bind(guides::COLLECTION)
         .bind(name)
         .bind(&body.kind)
         .bind(location)
         .bind(body.source)
         .bind(&body.pin)
+        .bind(own)
         .execute(tx.connection())
         .await?;
-    let profile = format!(
-        "- Name: {name}\n- Art: {kind}\n- Standort: {}\n- Zugriff: {}\n\nNoch nicht eingelesen. Was Lumen über das System herausfindet, schlägt es hier als Änderung vor.\n",
-        if location.is_empty() { "–" } else { location },
-        if ssh.is_some() {
-            "SSH"
-        } else if body.service_id.is_some() {
-            "Web-Schnittstelle"
-        } else {
-            "Remote-MCP-Verbindung"
-        },
-    );
-    note(&mut tx, &collection, guides::PROFILE, &profile, false).await?;
     if let Some((text, way)) = intro {
-        let (first, revision) =
-            note(&mut tx, &collection, guides::INTRO_TITLE, &text, true).await?;
-        let commands = guides::parse(&text, way).map_err(|_| invalid())?.commands;
+        let (first, revision, now) = first_task(&mut tx, name, &text).await?;
+        // The lines that now hold for the system are the ones the dialog showed.
+        let shown = guides::parse(&text, way).map_err(|_| invalid())?.commands;
+        if guides::parse(&now, way).map(|guide| guide.commands).ok() != Some(shown.clone()) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "In der Notiz „Kennenlernen“ steht für diesen Namen schon ein anderer Abschnitt. Wähle einen anderen Namen oder passe die Notiz an.",
+            ));
+        }
         sqlx::query("INSERT INTO infrastructure_guides(id,user_id,system_id,note_id,revision,hash,commands) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6)")
             .bind(Uuid::new_v4())
             .bind(id)
             .bind(first)
             .bind(i64::from(revision))
-            .bind(&body.intro)
-            .bind(SqlJson(commands))
+            .bind(guides::hash(guides::INTRO_TITLE, &now))
+            .bind(SqlJson(shown))
             .execute(tx.connection())
             .await?;
     }
@@ -1684,7 +1748,7 @@ pub(crate) async fn start(
             )
         });
         format!(
-            "Entwirf die Aufgabe „{prompt}“ für: „{}“.{aim} Lies je System die aktuelle Doku seines Herstellers und lege die Aufgabe als Entwurf in der Sammlung dieses Systems an. Sie gilt erst, wenn ich sie freigebe.",
+            "Entwirf die Aufgabe „{prompt}“ für: „{}“.{aim} Lies je System die aktuelle Doku seines Herstellers und lege die Aufgabe als Entwurf in der Notiz dieser Aufgabe in der Sammlung „Infrastruktur“ an (ein Abschnitt je System). Sie gilt erst, wenn ich sie freigebe.",
             names.join("“, „")
         )
     } else if let Some(system) = body.system_id {
@@ -1705,7 +1769,7 @@ pub(crate) async fn start(
             )
         } else if body.kind == "inventory" {
             format!(
-                "Lies ein, was unter dem System „{name}“ liegt: Führe dafür die lesenden Zeilen seiner freigegebenen Aufgaben aus und halte jedes Teil als Bestand fest (Name, Art in einem Wort des Herstellers, Bereich, Rolle, eine kurze Zeile). Listet das System vollständig auf und ist kein Teil darunter, melde das als vollständige leere Liste, damit früher Eingelesenes verschwindet. Steht für dieses System etwas im Bestand, das nach den Regeln kein Teil ist, nimm es heraus. Listet keine freigegebene Aufgabe den Bestand auf, lies die Doku des Herstellers, lege eine Aufgabe „Bestand lesen“ als Entwurf in der Sammlung des Systems an und sag mir, dass sie auf meine Freigabe wartet. Sag am Ende kurz, was du gefunden hast."
+                "Lies ein, was unter dem System „{name}“ liegt: Führe dafür die lesenden Zeilen seiner freigegebenen Aufgaben aus und halte jedes Teil als Bestand fest (Name, Art in einem Wort des Herstellers, Bereich, Rolle, eine kurze Zeile). Listet das System vollständig auf und ist kein Teil darunter, melde das als vollständige leere Liste, damit früher Eingelesenes verschwindet. Steht für dieses System etwas im Bestand, das nach den Regeln kein Teil ist, nimm es heraus. Listet keine freigegebene Aufgabe den Bestand auf, lies die Doku des Herstellers, lege eine Aufgabe „Bestand lesen“ als Entwurf in der Sammlung „Infrastruktur“ an und sag mir, dass sie auf meine Freigabe wartet. Sag am Ende kurz, was du gefunden hast."
             )
         } else {
             // Getting to know it: what the owner knows about it, and how to go on if it stays unknown.
@@ -1719,7 +1783,7 @@ pub(crate) async fn start(
             let unknown = " Erkennst du das Produkt nicht sicher, entwirf nichts auf Verdacht: Sag mir in einem Satz, dass ich Hersteller und Produkt in der App unter „Produkt nennen“ angeben kann.";
             if ssh {
                 format!(
-                    "Lerne das System „{name}“ kennen: Führe die lesenden Befehle der freigegebenen Aufgabe „Kennenlernen“ aus und erkenne daran Produkt, Version und was für eine Art System es ist; halte das als Faktum mit der Art fest. Lies dazu die aktuelle Doku des Herstellers. Schlage vor, was du herausgefunden hast, in die Notiz „Steckbrief“ zu schreiben, und lege eine Aufgabe „Zustand prüfen“ als Entwurf in der Sammlung des Systems an.{stock} Sag am Ende kurz, was du erkannt hast und was auf meine Freigabe wartet.{product}{unknown}"
+                    "Lerne das System „{name}“ kennen: Führe die lesenden Befehle der freigegebenen Aufgabe „Kennenlernen“ aus und erkenne daran Produkt, Version und was für eine Art System es ist; halte das als Faktum mit der Art fest. Lies dazu die aktuelle Doku des Herstellers. Schlage vor, was du herausgefunden hast, in den Abschnitt „Steckbrief“ der Notiz des Systems zu schreiben, und lege eine Aufgabe „Zustand prüfen“ als Entwurf in der Sammlung „Infrastruktur“ an.{stock} Sag am Ende kurz, was du erkannt hast und was auf meine Freigabe wartet.{product}{unknown}"
                 )
             } else {
                 // Foreign data of the start page, said to be so.
@@ -1729,7 +1793,7 @@ pub(crate) async fn start(
                     )
                 });
                 format!(
-                    "Lerne das System „{name}“ kennen. Es wird über seine Web-Schnittstelle erreicht. Gibt es dafür eine freigegebene Aufgabe „Kennenlernen“, führe ihre lesenden Aufrufe aus und erkenne daran Produkt und Version; sonst rufe das System nicht auf. Lies die aktuelle Doku des Herstellers zu der Schnittstelle. Halte als Faktum fest, was für eine Art System es ist. Schlage vor, was du herausgefunden hast, in die Notiz „Steckbrief“ zu schreiben, und lege eine Aufgabe „Zustand prüfen“ mit lesenden Aufrufen als Entwurf in der Sammlung des Systems an.{stock} Sag am Ende kurz, was du erkannt hast, was du von mir noch wissen musst und was auf meine Freigabe wartet.{page}{product}{unknown}"
+                    "Lerne das System „{name}“ kennen. Es wird über seine Web-Schnittstelle erreicht. Gibt es dafür eine freigegebene Aufgabe „Kennenlernen“, führe ihre lesenden Aufrufe aus und erkenne daran Produkt und Version; sonst rufe das System nicht auf. Lies die aktuelle Doku des Herstellers zu der Schnittstelle. Halte als Faktum fest, was für eine Art System es ist. Schlage vor, was du herausgefunden hast, in den Abschnitt „Steckbrief“ der Notiz des Systems zu schreiben, und lege eine Aufgabe „Zustand prüfen“ mit lesenden Aufrufen als Entwurf in der Sammlung „Infrastruktur“ an.{stock} Sag am Ende kurz, was du erkannt hast, was du von mir noch wissen musst und was auf meine Freigabe wartet.{page}{product}{unknown}"
                 )
             }
         }

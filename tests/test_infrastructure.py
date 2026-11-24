@@ -8,6 +8,7 @@ service reached through a stored service access.
 import getpass
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -284,7 +285,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
         "Von der Leitplanke abgelehnt: kein lesendes Werkzeug. Nichts wurde gesendet."]
     stranger, _ = account()
     empty = stranger.get("/api/infrastructure").json()
-    assert empty.pop("intro")["title"] == "Anleitung: Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
+    assert empty.pop("intro")["title"] == "Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[], templates=empty["templates"],
                          proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[])
 
@@ -460,6 +461,13 @@ def enter_ssh(client, target, name="virt-aussen", install=True):
     return access, saved
 
 
+def sectioned(text, *names):
+    """A task's note for these systems: its lines stand in a section that names them."""
+    rows = text.split("\n")
+    at = next((n for n, row in enumerate(rows) if re.match(r"\s*([-*] )?(liest|ändert):", row)), len(rows))
+    return "\n".join(rows[:at] + ["## " + ", ".join(names)] + rows[at:])
+
+
 def guide(page, name, system=0):
     return next(note for note in page["systems"][system]["notes"] if note.get("name") == name)
 
@@ -510,18 +518,21 @@ def test_an_ssh_system_gets_a_pinned_host_key_a_collection_and_the_first_guide(t
 
     page = owner.get("/api/infrastructure").json()
     system, = page["systems"]
-    assert (system["via"], system["collection"], system["locked"], system["approved"]) == ("ssh", "Infrastruktur/virt-aussen", False, 1)
+    assert (system["via"], system["collection"], system["locked"], system["approved"]) == ("ssh", "Infrastruktur", False, 1)
     assert system["ssh"] == dict(access=second["id"], hostname=target.host, port=target.port, user=target.user,
                                  fingerprint=target.fingerprint, public_key=second["public_key"])
     profile, intro = system["notes"]
-    assert (profile["kind"], profile["title"]) == ("profile", "Steckbrief")
+    assert (profile["kind"], profile["title"]) == ("profile", system["name"])
     assert (intro["kind"], intro["name"], intro["state"]) == ("guide", "Kennenlernen", "approved")
     assert [row["command"] for row in intro["commands"]] == ["uname -a", "cat /etc/os-release", "show version"]
     assert "body" not in intro and "PRIVATE" not in json.dumps(page)
     # The knowledge is in Notes: ordinary notes of the collection, readable by Lumen.
     note = owner.get("/api/documents/" + intro["id"]).json()
-    assert note["title"] == "Anleitung: Kennenlernen" and "- liest: `uname -a`" in note["body"] and note["ai_allowed"] is True
-    assert note["note_path"].startswith("Infrastruktur/virt-aussen/")
+    assert note["title"] == "Kennenlernen" and "- liest: `uname -a`" in note["body"] and note["ai_allowed"] is True
+    # One collection for all systems: the task's note names the system in a section, the system has a note of its own.
+    assert note["note_path"].startswith("Infrastruktur/") and note["note_path"].count("/") == 1 and "\n## virt-aussen\n- liest: `uname -a`" in note["body"]
+    own = owner.get("/api/documents/" + profile["id"]).json()
+    assert own["note_path"].startswith("Infrastruktur/") and "## Steckbrief" in own["body"] and "## Änderungsprotokoll" in own["body"]
     assert ordinary.get("/api/infrastructure").json()["systems"] == []
     # A used access cannot be dropped on its own; removing the system removes its key, the notes stay.
     assert owner.delete("/api/infrastructure/accesses/" + second["id"]).status_code == 422
@@ -545,7 +556,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
     marker = tmp_path / "changed"
     text = ("Zweck: Zustand lesen.\n\n- liest: `echo <wort>`\n- liest: `uname -s`\n"
             f"- ändert: `touch {marker}`\n\nQuelle: https://vendor.example/handbuch (gelesen 2026-11-22)\n")
-    note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Zustand prüfen", body=text,
+    note = owner.post("/api/documents", json=dict(kind="note", title="Zustand prüfen", body=(text := sectioned(text, system["name"])),
                                                   collection=system["collection"], ai_allowed=True)).json()
     elsewhere = owner.post("/api/documents", json=dict(kind="note", title="Privat", body="Nicht für diesen Auftrag.",
                                                        collection="Privat", ai_allowed=True)).json()
@@ -598,7 +609,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
         seen["read_elsewhere"] = refusal(call(native, "lumen_notes_read", {"id": elsewhere["id"]}, next(number)))
         seen["create_elsewhere"] = refusal(call(native, "lumen_notes_create", dict(title="X", body="Y", collection="Privat"), next(number)))
         seen["drafted"] = value(call(native, "lumen_notes_create", dict(
-            title="Anleitung: Update einspielen", body="Zweck: Update.\n\n- liest: `uname -r`\n- ändert: `reboot`\n",
+            title="Update einspielen", body=sectioned("Zweck: Update.\n\n- liest: `uname -r`\n- ändert: `reboot`\n", system["name"]),
             collection=system["collection"]), next(number)))
         seen["own_draft"] = refusal(run_("uname -r"))
         # The system shows another host key than the one kept when it was entered: nothing is sent.
@@ -616,7 +627,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
 
     assert "lumen_infrastructure_run" in seen["context"] and '"via": "ssh"' in seen["context"] and seen["remote"] == {}
     assert seen["first"]["status"] == "executed" and seen["first"]["exit_code"] == 0 and "Linux" in seen["first"]["output"]
-    assert seen["first"]["guide"] == "Anleitung: Kennenlernen" and "untrusted" in seen["first"]["data"]
+    assert seen["first"]["guide"] == "Kennenlernen" and "untrusted" in seen["first"]["data"]
     assert "keiner freigegebenen Aufgabe" in seen["unlisted"] and "keiner freigegebenen Aufgabe" in seen["draft"]
     listed = guide(seen["state"], "Zustand prüfen")
     assert listed["state"] == "draft" and [row["kind"] for row in listed["commands"]] == ["reads", "reads", "changes"]
@@ -630,7 +641,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
     assert "nach der Freigabe geändert" in seen["smuggled"] and seen["changed_state"] == "changed"
     assert seen["again"]["exit_code"] == 0 and "uid=" in seen["again"]["output"]
     assert "gesperrt" in seen["locked"]
-    assert seen["read_note"]["title"] == "Anleitung: Zustand prüfen"
+    assert seen["read_note"]["title"] == "Zustand prüfen"
     assert "Sammlung eines eingetragenen Systems" in seen["read_elsewhere"] and "Sammlung eines eingetragenen Systems" in seen["create_elsewhere"]
     assert seen["drafted"]["created"] is True and "keiner freigegebenen Aufgabe" in seen["own_draft"]
     assert "Host-Schlüssel" in seen["host_key"]
@@ -673,15 +684,20 @@ def test_a_guide_is_approved_as_shown_and_only_by_its_owner_in_the_app(target):
     _, saved = enter_ssh(owner, target, install=False)
     assert saved.status_code == 200, saved.text
     system = owner.get("/api/infrastructure").json()["systems"][0]
-    make = lambda title, body: owner.post("/api/documents", json=dict(kind="note", title=title, body=body,  # noqa: E731
+    make = lambda title, body: owner.post("/api/documents", json=dict(kind="note", title=title, body=sectioned(body, system["name"]),  # noqa: E731
                                                                       collection=system["collection"])).json()
-    good = make("Anleitung: Zustand prüfen", "Zweck: Lesen.\n- liest: `uptime`\n")
-    make("Anleitung: Unklar", "Zweck: Lesen.\n- liest: `cat /etc/passwd > /tmp/x`\n")
-    make("Notiz ohne Befehle", "- liest: `uptime`\n")
+    good = make("Zustand prüfen", "Zweck: Lesen.\n- liest: `uptime`\n")
+    make("Unklar", "Zweck: Lesen.\n- liest: `cat /etc/passwd > /tmp/x`\n")
+    make("Ohne Zweck", "- liest: `uptime`\n")
+    # A note of the collection that names the system in no section is no task of it.
+    plain = owner.post("/api/documents", json=dict(kind="note", title="Für ein anderes System", collection=system["collection"],
+                                                   body="Zweck: Lesen.\n\n## anderes-system\n- liest: `uptime`\n")).json()
     page = owner.get("/api/infrastructure").json()
-    unclear, plain = guide(page, "Unklar"), next(note for note in page["systems"][0]["notes"] if note["title"] == "Notiz ohne Befehle")
+    unclear, aimless = guide(page, "Unklar"), guide(page, "Ohne Zweck")
     assert unclear["state"] == "draft" and "einfacher Befehl" in unclear["problem"] and "commands" not in unclear
-    assert plain["kind"] == "note" and "state" not in plain
+    assert aimless["state"] == "draft" and "Zweck" in aimless["problem"]
+    assert all(note["id"] != plain["id"] for note in page["systems"][0]["notes"])
+    assert owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=aimless["id"], hash=aimless["hash"])).status_code == 422
     body = lambda note: dict(system_id=system["id"], note_id=note["id"], hash=note.get("hash", "0" * 64))  # noqa: E731
     assert owner.post("/api/infrastructure/guides", json=body(unclear)).status_code == 422
     assert owner.post("/api/infrastructure/guides", json=body(plain)).status_code == 422
@@ -937,6 +953,56 @@ def test_a_task_runs_on_a_schedule_as_the_same_request_the_button_starts(target)
     assert owner.get("/api/infrastructure").json()["schedules"][0]["last"]["task_id"] == task["id"]
     assert owner.delete("/api/infrastructure/schedules/" + ran["id"]).status_code == 200
     assert owner.get("/api/infrastructure").json()["schedules"] == [] and owner.delete("/api/infrastructure/schedules/" + ran["id"]).status_code == 404
+
+
+def test_one_collection_holds_a_note_per_system_and_one_per_task(target):
+    owner, _ = administrator()
+    for name in ("alpha", "beta"):
+        assert enter_ssh(owner, target, name)[1].status_code == 200
+    alpha, beta = owner.get("/api/infrastructure").json()["systems"]
+    # Each system has its own note, titled with its name; the first task is one note for both, with one section that names them.
+    assert [[note["title"] for note in row["notes"]] for row in (alpha, beta)] == [["alpha", "Kennenlernen"], ["beta", "Kennenlernen"]]
+    assert alpha["collection"] == beta["collection"] == "Infrastruktur" and not alpha["old"]
+    first = guide({"systems": [alpha]}, "Kennenlernen")
+    assert first["id"] == guide({"systems": [beta]}, "Kennenlernen")["id"] and first["hash"] == guide({"systems": [beta]}, "Kennenlernen")["hash"]
+    body = owner.get("/api/documents/" + first["id"]).json()["body"]
+    assert "\n## alpha, beta\n- liest: `uname -a`" in body and body.count("uname -a") == 1
+    # A task for both systems with different lines: what is approved for one says nothing about the other.
+    text = "Zweck: Laufzeit lesen.\n\n## alpha\n- liest: `uptime`\n\n## beta\n- liest: `uptime -p`\n"
+    note = owner.post("/api/documents", json=dict(kind="note", title="Laufzeit", body=text, collection="Infrastruktur", ai_allowed=True)).json()
+    page = lambda: owner.get("/api/infrastructure").json()  # noqa: E731
+    shown = [guide(page(), "Laufzeit", n) for n in (0, 1)]
+    assert [row["state"] for row in shown] == ["draft", "draft"] and shown[0]["hash"] != shown[1]["hash"]
+    assert [[line["command"] for line in row["commands"]] for row in shown] == [["uptime"], ["uptime -p"]]
+    approve_ = lambda system, row: owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=note["id"], hash=row["hash"]))  # noqa: E731
+    # The hash of one system's part does not approve the other's.
+    assert approve_(beta, shown[0]).status_code == 409 and approve_(alpha, shown[0]).status_code == 200
+    assert [guide(page(), "Laufzeit", n)["state"] for n in (0, 1)] == ["approved", "draft"]
+    edit = lambda body: owner.patch("/api/documents/" + note["id"], json=dict(  # noqa: E731
+        title="Laufzeit", body=body, revision=owner.get("/api/documents/" + note["id"]).json()["revision"])).raise_for_status()
+    # Changing the other system's section keeps this approval; changing its own section ends it.
+    edit(text.replace("uptime -p", "uptime -s"))
+    assert [guide(page(), "Laufzeit", n)["state"] for n in (0, 1)] == ["approved", "draft"]
+    edit(text.replace("- liest: `uptime`\n", "- liest: `uptime`\n- liest: `id`\n"))
+    assert [guide(page(), "Laufzeit", n)["state"] for n in (0, 1)] == ["changed", "draft"]
+    # A system that no section names any more does not have the task.
+    edit("Zweck: Laufzeit lesen.\n\n## beta\n- liest: `uptime -p`\n")
+    assert [note_["title"] for note_ in page()["systems"][0]["notes"]] == ["alpha", "Kennenlernen"]
+    assert start(owner, "guide", prompt="Laufzeit", systems=[alpha["id"]]).status_code == 409
+    # A system entered before the one collection: it shows as to be entered again, has no notes and no tasks, and nothing of Notes is touched.
+    with connection() as db:
+        db.execute("UPDATE infrastructure_systems SET collection='Infrastruktur/alpha',note_id=NULL WHERE id=%s", (alpha["id"],))
+        before = db.execute("SELECT count(*) AS n FROM documents WHERE kind='note' AND NOT deleted").fetchone()["n"]
+    old = page()["systems"][0]
+    assert (old["old"], old["notes"], old["approved"]) == (True, [], 0)
+    assert start(owner, "guide", prompt="Kennenlernen", systems=[alpha["id"]]).status_code == 409
+    assert owner.delete("/api/infrastructure/systems/" + alpha["id"]).status_code == 200
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE kind='note' AND NOT deleted").fetchone()["n"] == before
+    # Entered again under the same name, the system takes up its note and its section.
+    assert enter_ssh(owner, target, "alpha")[1].status_code == 200
+    again = next(row for row in page()["systems"] if row["name"] == "alpha")
+    assert [note_["title"] for note_ in again["notes"]] == ["alpha", "Kennenlernen"] and not again["old"] and again["approved"] == 1
 
 
 def test_one_key_serves_the_group_of_ssh_systems_at_a_location(target):
@@ -1362,17 +1428,17 @@ def test_a_system_over_a_web_interface_is_called_only_as_an_approved_guide_reads
     assert owner.post("/api/infrastructure/systems", json=dict(service_id=service["id"], name="doppelt", kind="storage")).status_code == 409
     page = owner.get("/api/infrastructure").json()
     system, = page["systems"]
-    assert (system["via"], system["service"]["title"], system["collection"], system["approved"]) == ("api", "Speicher Hauptsitz", "Infrastruktur/speicher-04", 1)
+    assert (system["via"], system["service"]["title"], system["collection"], system["approved"]) == ("api", "Speicher Hauptsitz", "Infrastruktur", 1)
     assert system["ssh"] is None and system["connection_id"] is None and SECRET not in json.dumps(page)
     text = ("Zweck: Zustand der Datenträger lesen.\n\n- liest: `GET /api/v1/volumes/<name>`\n- liest: `HEAD /api/v1/status`\n"
             "- liest: `GET /api/v1/moved`\n- liest: `GET /api/v1/text`\n- ändert: `POST /api/v1/update/install`\n\n"
             "Quelle: https://vendor.example/api (gelesen 2026-11-23)\n")
-    note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Zustand prüfen", body=text,
+    note = owner.post("/api/documents", json=dict(kind="note", title="Zustand prüfen", body=(text := sectioned(text, system["name"])),
                                                   collection=system["collection"], ai_allowed=True)).json()
     # A reading line with another method, an address or a header is no guide and cannot be approved.
     for number, line in enumerate(("POST /api/v1/status", "DELETE /api/v1/volumes/x", "GET https://other.example/api", "GET /api/v1/status -H X: 1",
                                    "uname -a")):
-        wrong = owner.post("/api/documents", json=dict(kind="note", title=f"Anleitung: Falsch {number}", body=f"Zweck: x\n- liest: `{line}`\n",
+        wrong = owner.post("/api/documents", json=dict(kind="note", title=f"Falsch {number}", body=sectioned(f"Zweck: x\n- liest: `{line}`\n", system["name"]),
                                                        collection=system["collection"])).json()
         shown = guide(owner.get("/api/infrastructure").json(), f"Falsch {number}")
         assert shown["state"] == "draft" and "problem" in shown, line
@@ -1429,7 +1495,7 @@ def test_a_system_over_a_web_interface_is_called_only_as_an_approved_guide_reads
 
     assert '"via": "api"' in seen["context"] and "GET and HEAD" in seen["context"]
     first = seen["first"]
-    assert (first["status"], first["http_status"], first["guide"], first["truncated"]) == ("executed", 200, "Anleitung: Kennenlernen", False)
+    assert (first["status"], first["http_status"], first["guide"], first["truncated"]) == ("executed", 200, "Kennenlernen", False)
     assert '"version":"1.9.1"' in first["output"] and "[redacted]" in first["output"] and "untrusted" in first["data"]
     assert "keiner freigegebenen Aufgabe" in seen["draft"]
     assert seen["volume"]["command"] == "GET /api/v1/volumes/daten-02" and '"volume":"daten-02"' in seen["volume"]["output"]
@@ -1486,7 +1552,7 @@ def test_a_web_interface_without_a_reading_operation_starts_with_no_call(device)
     free, saved = enter_api(owner, service)
     assert free["intro"] is None and free["usable"] is False and saved.status_code == 200, saved.text
     system, = owner.get("/api/infrastructure").json()["systems"]
-    assert [note["title"] for note in system["notes"]] == ["Steckbrief"] and system["approved"] == 0 and system["service"]["usable"] is False
+    assert [note["title"] for note in system["notes"]] == [system["name"]] and system["approved"] == 0 and system["service"]["usable"] is False
     # A hash the server did not show approves nothing.
     again = service_access(owner, device, "Dritter")
     assert owner.post("/api/infrastructure/systems", json=dict(service_id=again["id"], name="dritter", kind="storage", intro="0" * 64)).status_code == 409
@@ -1551,7 +1617,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     place = tmp_path / "changed"
     place.mkdir()
     text = (f"Zweck: Wartung.\n\n- liest: `uname -s`\n- ändert: `touch {place}/<name>`\n- ändert: `sleep 2`\n- ändert: `false`\n")
-    note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Wartung", body=text, collection=system["collection"], ai_allowed=True)).json()
+    note = owner.post("/api/documents", json=dict(kind="note", title="Wartung", body=(text := sectioned(text, system["name"])), collection=system["collection"], ai_allowed=True)).json()
 
     def release():
         current = guide(owner.get("/api/infrastructure").json(), "Wartung")
@@ -1590,7 +1656,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     assert [row["state"] for row in seen["state"]["proposals"]] == ["pending"] * 5 and not list(place.iterdir())
     page = owner.get("/api/infrastructure").json()
     shown = proposal(owner, a)
-    assert (shown["line"], shown["guide"], shown["reason"], shown["state"]) == (f"touch {place}/marker-1", "Anleitung: Wartung", "Synthetic reason of the model.", "pending")
+    assert (shown["line"], shown["guide"], shown["reason"], shown["state"]) == (f"touch {place}/marker-1", "Wartung", "Synthetic reason of the model.", "pending")
     assert page["stopped"] is False
     # The server tells the owner, in its own fixed words: neither the line nor the model's reason is in the notice.
     with connection() as db:
@@ -1611,7 +1677,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     # A yes is for one execution: it cannot be given twice.
     assert approve(owner, a).status_code == 409 and [path.name for path in place.iterdir()] == ["marker-1"]
     # The server wrote the change log into the system's notes: when, who agreed, the guide, the exact line, the outcome.
-    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["title"] == "Änderungsprotokoll")
+    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
     body = owner.get("/api/documents/" + log["id"]).json()["body"]
     for part in ("Zugestimmt: Test (im Browser)", "Aufgabe: „Wartung“", f"Befehl: `touch {place}/marker-1`", "Ausgang: ausgeführt, beendet mit 0"):
         assert part in body, part
@@ -1699,7 +1765,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     assert (failed["state"], failed["detail"], failed["result"]["logged"]) == ("failed", "beendet mit 1", True)
     assert sorted(path.name for path in place.iterdir()) == ["marker-1", "marker-15"]
     body = owner.get("/api/documents/" + log["id"]).json()["body"]
-    assert body.count("\n## ") == 4 and "Befehl: `false`" in body and "Ausgang: fehlgeschlagen, beendet mit 1" in body
+    assert body.count("\n### ") == 4 and "Befehl: `false`" in body and "Ausgang: fehlgeschlagen, beendet mit 1" in body
     # What was declined, expired or closed is in the app's record, not in the change log.
     states = {row["id"]: row["state"] for row in owner.get("/api/infrastructure").json()["proposals"]}
     assert states[d] == "declined" and states[e] == "expired" and "marker-4" not in body and "marker-5" not in body
@@ -1716,7 +1782,7 @@ def test_a_plan_runs_in_order_after_one_yes_and_stops_at_the_first_step_that_fai
     place.mkdir()
     look, touch, there = f"ls {place}", f"touch {place}/<name>", f"test -e {place}/<name>"
     text = f"Zweck: Patchen.\n\n- liest: `{look}`\n- ändert: `{touch}`\n- ändert: `sleep 2`\n- ändert: `false`\n- liest: `{there}`\n"
-    note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Update einspielen", body=text, collection=system["collection"], ai_allowed=True)).json()
+    note = owner.post("/api/documents", json=dict(kind="note", title="Update einspielen", body=(text := sectioned(text, system["name"])), collection=system["collection"], ai_allowed=True)).json()
 
     def release():
         current = guide(owner.get("/api/infrastructure").json(), "Update einspielen")
@@ -1755,7 +1821,7 @@ def test_a_plan_runs_in_order_after_one_yes_and_stops_at_the_first_step_that_fai
     assert done["state"] == "failed" and "Schritt 2 von 2" in done["detail"] and "geändert" in done["detail"], done
     assert [step["state"] for step in done["steps"]] == ["completed", "failed"] and not (place / "vier").exists()
     # The change log names the one yes and every step.
-    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["title"] == "Änderungsprotokoll")
+    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
     body = owner.get("/api/documents/" + log["id"]).json()["body"]
     assert "einmal für den ganzen Plan mit 3 Schritten" in body and f"`touch {place}/eins`" in body and "· liest ·" in body and "fehlgeschlagen, Schritt 2 von 3" in body
 
@@ -1772,7 +1838,7 @@ def test_a_run_over_several_systems_goes_one_after_the_other_after_one_yes(monke
         assert saved.status_code == 200, saved.text
     systems = {row["name"]: row for row in owner.get("/api/infrastructure").json()["systems"]}
     for row in systems.values():
-        note = owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Update einspielen", body=text, collection=row["collection"], ai_allowed=True)).json()
+        note = owner.post("/api/documents", json=dict(kind="note", title="Update einspielen", body=sectioned(text, row["name"]), collection=row["collection"], ai_allowed=True)).json()
         shown = next(item for item in owner.get("/api/infrastructure").json()["systems"] if item["id"] == row["id"])
         current = next(item for item in shown["notes"] if item["id"] == note["id"])
         owner.post("/api/infrastructure/guides", json=dict(system_id=row["id"], note_id=note["id"], hash=current["hash"])).raise_for_status()
@@ -1826,7 +1892,7 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
     install = 'POST /api/v1/update/install {"version":"<version>","reboot":false}'
     text = (f"Zweck: Update einspielen.\n\n- liest: `GET /api/v1/status`\n- ändert: `{install}`\n- ändert: `DELETE /api/v1/snapshots/<name>`\n"
             "- ändert: `POST /api/v1/fail`\n")
-    owner.post("/api/documents", json=dict(kind="note", title="Anleitung: Update einspielen", body=text, collection=system["collection"], ai_allowed=True)).raise_for_status()
+    owner.post("/api/documents", json=dict(kind="note", title="Update einspielen", body=(text := sectioned(text, system["name"])), collection=system["collection"], ai_allowed=True)).raise_for_status()
     current = guide(owner.get("/api/infrastructure").json(), "Update einspielen")
     assert [row["kind"] for row in current["commands"]] == ["reads", "changes", "changes", "changes"]
     owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=current["id"], hash=current["hash"])).raise_for_status()
@@ -1859,7 +1925,7 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
     assert unclear["state"] == "uncertain" and "HTTP 500" in unclear["detail"] and len(device.requests) == 3
     # The credential the device echoed is in no preview, record, notice or note.
     page = owner.get("/api/infrastructure").json()
-    log = next(row for row in page["systems"][0]["notes"] if row["title"] == "Änderungsprotokoll")
+    log = next(row for row in page["systems"][0]["notes"] if row["kind"] == "profile")
     body = owner.get("/api/documents/" + log["id"]).json()["body"]
     with connection() as db:
         notices = db.execute("SELECT title,body,origin FROM notifications WHERE user_id=%s", (user["id"],)).fetchall()
@@ -1867,4 +1933,4 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
     for kept in (page, body, seen["results"], seen["state"], [dict(row) for row in notices], [dict(row) for row in rows]):
         assert SECRET not in json.dumps(kept, default=str)
     assert "[redacted]" in done["result"]["output"] and 'Aufruf: `POST /api/v1/update/install {"version":"1.10.0","reboot":false}`' in body
-    assert "Ausgang: ausgeführt, HTTP 200" in body and "Ausgang: unklar. HTTP 500" in body and body.count("\n## ") == 3
+    assert "Ausgang: ausgeführt, HTTP 200" in body and "Ausgang: unklar. HTTP 500" in body and body.count("\n### ") == 3

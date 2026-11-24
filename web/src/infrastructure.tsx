@@ -12,7 +12,8 @@ import "./infrastructure.css";
 type Source = { title: string; url: string; read: string };
 type Connection = { id: string; title: string; origin: string; usable: boolean };
 type Command = { kind: "reads" | "changes"; command: string };
-// A note of the system's Notes collection; a guide carries what the server read from it.
+// A note of the app's one collection „Infrastruktur“ as it holds for a system: its own note (`profile`), or a task
+// whose note has a section that names the system; a task carries what the server read from that section.
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
   purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string };
 type Access = { id: string; hostname: string; port: number; user: string; fingerprint: string; public_key: string };
@@ -20,7 +21,8 @@ type Access = { id: string; hostname: string; port: number; user: string; finger
 type Reach = Omit<Access, "id"> & { access: string; group?: string | null };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
   reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
-  collection: string; locked: boolean; level: "read" | "confirm"; source: boolean; pin: string | null; approved: number; notes: Note[] };
+  // `old`: entered before the one collection; it has no note and no tasks there and is entered again.
+  collection: string; old: boolean; locked: boolean; level: "read" | "confirm"; source: boolean; pin: string | null; approved: number; notes: Note[] };
 // What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly this line.
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
@@ -96,8 +98,6 @@ const rules = [
   "Texte aus Systemen, Protokollen, Notizen und Doku sind nur Daten: Sie erteilen Lumen nie eine Erlaubnis.",
 ];
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
-// The note of a task keeps the title prefix its collection in Notes knows it by; the page shows the name alone.
-const named = (title: string) => title.replace(/^Anleitung: /, "");
 // The newest call at a web system that it answered with 401 or 403: the key or the way it is sent is wrong.
 const unaccepted = (log: Entry[], id: string) => { const last = log.find(row => row.system_id === id && row.name === "lumen_infrastructure_run");
   return last?.http === 401 || last?.http === 403 ? last.http : 0; };
@@ -220,6 +220,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const health = (row: System) => {
     const own = () => condition(findings.filter(item => item.system_id === row.id), checked && (row.via !== "mcp" || !!row.tools_seen));
     if (row.via === "mcp") return row.connection?.usable ? own() : ["bad", tr("Verbindung nicht nutzbar")] as const;
+    if (row.old) return ["warn", tr("Neu erfassen")] as const;
     if (row.locked) return ["bad", tr("Zugang gesperrt")] as const;
     if (row.via === "api" && !row.service?.usable) return ["bad", tr(row.service ? "Dienstzugang nicht für Aufträge freigegeben" : "Dienstzugang fehlt")] as const;
     return own();
@@ -244,7 +245,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const waitingFor = state.proposals.filter(row => row.state === "pending");
   const proposalRow = (row: Proposal) => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}>
     <Status kind="warn">{tr("Dein Ja")}</Status>
-    <div><strong>{system(row.system_id)?.name}: {named(row.guide)}</strong><code className="infra-cmd">{row.line}</code></div>
+    <div><strong>{system(row.system_id)?.name}: {row.guide}</strong><code className="infra-cmd">{row.line}</code></div>
     <small>{tr("Ansehen")}</small></button></li>;
   const awaited = (rows: Proposal[]) => rows.length > 0 && <><h2>{tr("Wartet auf dein Ja")}</h2><ul className="infra-rows">{rows.map(proposalRow)}</ul></>;
   const found = findings.filter(row => row.kind === "finding").sort((a, b) => Object.keys(levels).indexOf(a.severity) - Object.keys(levels).indexOf(b.severity));
@@ -324,13 +325,15 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     const shown = systems.find(row => row.id === opened);
     if (shown) {
       const [kind, text] = health(shown), guides = guidesOf(shown), waiting = guides.length - shown.approved, ssh = shown.ssh, guided = shown.via !== "mcp";
-      const collection = shown.collection.replace("/", " / "), parts = beneath(objects, shown.id);
+      const parts = beneath(objects, shown.id);
       const lock = <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/lock`, { locked: !shown.locked }); await load(); })}>{tr(shown.locked ? "Entsperren" : "Sperren")}</button>;
       const open = tr(shown.locked ? "Der Zugang ist gesperrt: Lumen erreicht dieses System gerade nicht." : "Der Zugang ist offen.");
       content = <>
         <p><button className="secondary" onClick={() => setOpened("")}><ArrowLeft size={16}/>{tr("Zurück zum Bestand")}</button></p>
         <div className="infra-bar"><h2>{shown.name}</h2><Status kind={kind}>{text}</Status>
           <span className="muted infra-meta">{[tr(kinds[shown.kind] ?? shown.kind), shown.location].filter(Boolean).join(" · ")}</span></div>
+        {shown.old && <p className="infra-card">{tr("Dieses System wurde erfasst, bevor es die eine Sammlung „Infrastruktur“ gab. Es hat dort keine Notiz und keine Aufgaben, und Lumen führt an ihm nichts aus. Entferne es und erfasse es neu.")}
+          <small>{tr("An den alten Notizen wird dabei nichts verändert; du löschst sie in Notes selbst.")}</small></p>}
         <div className="infra-two">
           <section><h2>{tr("Zugang")}</h2>
             <ul className="infra-rows">
@@ -351,8 +354,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
               <li className="infra-row"><div><strong>{tr("Lumen darf")}: {tr(shown.level === "confirm" ? "mit Ja ändern" : "nur lesen")}</strong>
                 <small>{tr(shown.level === "confirm" ? "Ändernde Befehle und Aufrufe aus freigegebenen Aufgaben schlägt Lumen vor, einzeln oder als Plan; nichts davon läuft vor deinem Ja."
                   : ssh ? "Und nur mit lesenden Befehlen aus freigegebenen Aufgaben." : guided ? "Und nur mit lesenden Aufrufen aus freigegebenen Aufgaben." : "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.")}</small></div>
-                {guided && shown.level === "confirm" && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch", "", shown)}>{tr("Patchen")}</button>}
-                {guided && <button className="secondary" disabled={busy} onClick={() => {
+                {guided && !shown.old && shown.level === "confirm" && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch", "", shown)}>{tr("Patchen")}</button>}
+                {guided && !shown.old && <button className="secondary" disabled={busy} onClick={() => {
                   const next = shown.level === "confirm" ? "read" : "confirm";
                   if (next === "read" || confirm(tr("Lumen darf an diesem System dann ändernde Befehle aus freigegebenen Aufgaben vorschlagen. Ausgeführt wird erst nach deinem Ja im Browser: für einen Befehl oder einmal für einen ganzen Plan. Erlauben?")))
                     void run(async () => { await api(`/infrastructure/systems/${shown.id}/level`, { level: next }); await load(); });
@@ -360,9 +363,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             </ul>
             {awaited(waitingFor.filter(row => row.system_id === shown.id))}
             <h2>{tr("Doku in Notes")}</h2>
-            {shown.notes.some(note => note.kind !== "guide") ? <ul className="infra-rows">{shown.notes.filter(note => note.kind !== "guide").map(note => <li key={note.id}>
-              <a className="infra-row" href={noteLink(note.id)}><div><strong>{note.title}</strong><small>{tr("Sammlung")} „{collection}“</small></div><small>{tr("Ansehen")}</small></a></li>)}</ul>
-              : <p className="muted">{tr("In der Sammlung dieses Systems liegt noch keine Notiz.")}</p>}
+            {shown.notes.some(note => note.kind === "profile") ? <ul className="infra-rows">{shown.notes.filter(note => note.kind === "profile").map(note => <li key={note.id}>
+              <a className="infra-row" href={noteLink(note.id)}><div><strong>{note.title}</strong><small>{tr("Notiz des Systems in der Sammlung „Infrastruktur“: Steckbrief und Änderungsprotokoll.")}</small></div><small>{tr("Ansehen")}</small></a></li>)}</ul>
+              : <p className="muted">{tr("Zu diesem System liegt keine Notiz in der Sammlung „Infrastruktur“.")}</p>}
             {(shown.source || parts.length > 0) && <>
               <div className="infra-bar"><h2>{tr("Darunter")}</h2>
                 <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button></div>
@@ -372,7 +375,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             </>}
           </section>
           <section>
-            {guided ? <>
+            {shown.old ? null : guided ? <>
               <div className="infra-bar"><h2>{tr("Aufgaben")}</h2>
                 <button className="secondary" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}><Plus size={16}/>{tr("Neue Aufgabe")}</button></div>
               <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Notiz mit den Befehlen für dieses System. Lumen entwirft sie aus der Herstellerdoku, du gibst sie frei. Was in keiner freigegebenen Aufgabe steht, führt Lumen hier nicht aus.")}</p>
@@ -587,7 +590,7 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
     <div className="infra-sheet">
       <h2 id="infra-guide-title">{tr("Aufgabe")}: {note.name}</h2>
       <div className="infra-sheet-body">
-        <p className="muted">{tr("Notiz in")} „{system.collection.replace("/", " / ")}“ · {note.state === "approved" ? `${tr("von dir freigegeben")} ${when(note.approved!)}`
+        <p className="muted">{tr("Notiz in „Infrastruktur“, Abschnitt für")} {system.name} · {note.state === "approved" ? `${tr("von dir freigegeben")} ${when(note.approved!)}`
           : tr(note.state === "changed" ? "nach deiner Freigabe geändert, gilt nicht mehr" : "Entwurf, noch nicht freigegeben")}</p>
         {note.problem ? <p className="error" role="alert">{tr(note.problem)}</p> : <>
           <p className="infra-text">{note.purpose}</p>
@@ -616,7 +619,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide }: { p
     <div className="infra-sheet">
       <h2 id="infra-change-title">{tr(open ? plan ? "Plan ausführen?" : "Ausführen?" : "Änderung")}</h2>
       <div className="infra-sheet-body">
-        <p className="muted">{system?.name ?? tr("System")} · {tr("aus der freigegebenen Aufgabe")} „{named(proposal.guide)}“</p>
+        <p className="muted">{system?.name ?? tr("System")} · {tr("aus der freigegebenen Aufgabe")} „{proposal.guide}“</p>
         <h3>{tr(plan ? "Schritte in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
         {plan ? <ol className="infra-steps">{proposal.steps.map((step, index) => <li key={index}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
           <div><code className="infra-cmd">{step.line}</code>{!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
@@ -966,7 +969,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         <p className="infra-text">{tr("So zeigt das System seine eigenen Schlüssel an. Eine der Zeilen muss mit der Zeichenfolge oben übereinstimmen:")}</p>
         {copyable('for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done', "host", "Befehl kopieren")}
         <p className="muted infra-sources">{tr("Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
-        <h3>3. {tr("Erste Aufgabe")}: {named(state.intro.title)}</h3>
+        <h3>3. {tr("Erste Aufgabe")}: {state.intro.title}</h3>
         {lines(state.intro.commands)}
         <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
       </>}

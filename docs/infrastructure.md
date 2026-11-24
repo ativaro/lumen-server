@@ -210,7 +210,7 @@ das System; die Seite zeigt den Ausgang, sobald er da ist.
   beim Broker gilt eine Schreibanfrage ohne Erfolg als unklar). Nichts wird wiederholt.
 
 **Änderungsprotokoll in Notes.** Nach jeder Ausführung schreibt der Server (nicht das Modell) einen
-Eintrag in die Notiz „Änderungsprotokoll“ der Sammlung des Systems: Zeit, wer zugestimmt hat,
+Eintrag in den Abschnitt „Änderungsprotokoll“ der Notiz des Systems: Zeit, wer zugestimmt hat,
 Aufgabe, exakte Zeile, Ausgang und ein Auszug der Ausgabe (höchstens 4.000 Zeichen, als
 Code-Block, als ungeprüfte Daten gekennzeichnet). Abgelehnte, verfallene und geschlossene
 Vorschläge stehen im Protokoll der App (Verlauf → „Vorschläge und Änderungen“), nicht in der
@@ -472,29 +472,45 @@ lässt sie sich nicht setzen.
 
 ## Doku und Aufgaben in Notes
 
-Jedes System bekommt beim Eintragen die Notes-Sammlung `Infrastruktur/<Name>` mit der Notiz
-„Steckbrief“ (Lumen darf sie lesen). Wissen liegt nur in Notes; die Tabellen der App halten
-Verweise und Freigaben.
+Alles liegt in **einer** Notes-Sammlung je Besitzer, „Infrastruktur“ (Nutzervorgabe vom 24.11.2026:
+„jede Notiz ist ein System oder Thema“; Migration 217, `infrastructure_guides::COLLECTION`):
+
+- **System-Notiz:** Titel = Name des Systems (`infrastructure_systems.note_id`), Abschnitte
+  „Steckbrief“ (Lumen schlägt dort vor, was es herausgefunden hat) und „Änderungsprotokoll“ (schreibt
+  der Server). Gibt es beim Erfassen schon eine Notiz mit diesem Titel, wird sie übernommen.
+- **Themen-Notiz = Aufgabe:** Titel = Name der Aufgabe, ohne Vorsatz. Eine Notiz für alle Systeme,
+  die die Aufgabe haben: oben `Zweck: …` und die Quellen, darunter je System ein Abschnitt
+  `## <System>`; Systeme mit genau denselben Zeilen teilen sich einen Abschnitt
+  (`## alpha, beta`). Ein System, das kein Abschnitt nennt, hat die Aufgabe nicht.
+
+Wissen liegt nur in Notes; die Tabellen der App halten Verweise und Freigaben.
 
 **Ein Ding, ein Wort (Nutzervorgabe vom 24.11.2026):** Was Lumen an einem System ausführen darf,
 heißt überall, wo ein Mensch liest, „Aufgabe“ – in der Oberfläche, in Meldungen, im Wortlaut der
-Aufträge und in Lumens Antworten (Regeltext). Nur der Titel der Notiz behält den festen Vorsatz
-`Anleitung: `; daran erkennt der Server die Notiz (`infrastructure_guides::TITLE`), die Oberfläche
-zeigt ihn nie (Browser-Test prüft jede bebilderte Ansicht auf das Wort). Der Vorsatz bleibt so (Nutzerentscheidung
-vom 24.11.2026: „So lassen“). Technische Namen
-(`infrastructure_guides`, `kind:"guide"`) bleiben.
+Aufträge, in Lumens Antworten (Regeltext) und im Titel der Notiz. Der Browser-Test prüft jede
+bebilderte Ansicht auf das alte Wort. Technische Namen (`infrastructure_guides`, `kind:"guide"`)
+bleiben.
 
-Eine **Aufgabe** ist eine Notiz dieser Sammlung mit dem Titel `Anleitung: <Name>` und diesem
-Text (`infrastructure_guides::parse`):
+**Systeme aus dem alten Aufbau** (vor Migration 217: Sammlung `Infrastruktur/<Name>` je System,
+Notizen „Steckbrief“, „Anleitung: …“, „Änderungsprotokoll“) werden nicht übernommen
+(Nutzerentscheidung „neu erfassen“). Sie erscheinen in der App mit „Neu erfassen“ und dem Satz,
+dass man sie entfernt und neu erfasst; sie haben keine Notiz und keine Aufgaben, Lumen führt an
+ihnen nichts aus. An ihren alten Notizen ändert die App nichts – auch das Entfernen eines Systems
+löscht keine Notiz und keine Sammlung; der Besitzer räumt sie in Notes selbst weg.
+
+Der Text einer **Aufgabe** (`infrastructure_guides::part` liest, was für ein System gilt: was über
+den Abschnitten steht und die Zeilen seines Abschnitts; `parse` liest daraus die Befehle):
 
 ```
 Zweck: Liest Version, Auslastung und Ereignisse.
+Quelle: https://vendor.example/handbuch (gelesen 2026-11-24)
 
+## virt-hauptsitz, virt-aussen
 - liest: `pveversion --verbose`
-- liest: `pvesh get /nodes/<host>/status`
-- ändert: `apt update && apt dist-upgrade`
+- liest: `journalctl -p warning --since -24h`
 
-Quelle: https://hersteller.example/handbuch (gelesen 2026-11-22)
+## daten-02
+- liest: `GET /api/v1/system/status`
 ```
 
 Je Zeile ein Befehl in Backticks, gekennzeichnet mit `liest:` oder `ändert:`; `<name>` ist ein
@@ -506,15 +522,21 @@ unlesbare Befehlszeile), ist keine: Die App nennt den Grund und bietet keine Fre
 **Freigeben** ist eine Handlung des Besitzers in der App („Ansehen“ → „Aufgabe freigeben“,
 `POST /api/infrastructure/guides` mit System, Notiz und dem Hash des gezeigten Inhalts). Die
 Freigabe (`infrastructure_guides`) hält die Revision der Notiz, den SHA-256 über Titel und Text
-und die daraus gelesenen Befehle. Sie gilt nur, solange der aktuelle Inhalt der Notiz diesen Hash
-hat. Wird die Notiz geändert – von wem auch immer, auch durch einen übernommenen Vorschlag –,
-aus der Sammlung verschoben oder gelöscht, gilt sie nicht mehr („geändert, neu freigeben“). Eine
+und die daraus gelesenen Befehle. Die Freigabe gilt je System und Aufgabe: Der Hash geht über den
+Titel und den Teil der Notiz, der für dieses System gilt (was über den Abschnitten steht und die
+Zeilen seines Abschnitts); der Dialog zeigt beim Freigeben genau diesen Teil. Sie gilt nur, solange
+dieser Teil diesen Hash hat. Wird er geändert – von wem auch immer, auch durch einen übernommenen
+Vorschlag –, die Notiz aus der Sammlung verschoben oder gelöscht oder das System aus dem Abschnitt
+genommen, gilt sie nicht mehr („geändert, neu freigeben“). Eine Änderung am Abschnitt eines
+anderen Systems berührt sie nicht; eine Änderung über den Abschnitten (Zweck, Quellen) berührt
+alle. Eine
 Freigabe lässt sich zurücknehmen. Freigeben, Entsperren und SSH-Systeme eintragen gehen nur in
 einer Browser-Sitzung; ein Auftrag, ein Werkzeug oder ein gekoppeltes Gerät kann das nicht.
 
 **Lumen entwirft** über die vorhandenen Notes-Werkzeuge: eine neue Aufgabe mit
-`lumen_notes_create` in der Sammlung des Systems, eine Änderung mit `lumen_notes_propose_edit`
-(Vorschlag in Notes). Eine neue Notiz ist ein Entwurf ohne Wirkung. „Entwerfen lassen“ startet
+`lumen_notes_create` in der Sammlung „Infrastruktur“; gibt es die Notiz der Aufgabe schon, bekommt
+ein System sie über `lumen_notes_propose_edit` (Vorschlag in Notes): sein Name kommt in die
+Überschrift des Abschnitts mit genau seinen Zeilen oder es bekommt einen eigenen Abschnitt. Eine neue Notiz ist ein Entwurf ohne Wirkung. „Entwerfen lassen“ startet
 dafür einen Auftrag.
 
 **Kennenlernen.** Die erste Aufgabe hat einen festen Text (`uname -a`, `cat /etc/os-release`,
@@ -575,10 +597,10 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    `lumen_infrastructure_propose`,
    `lumen_notes_read`, `lumen_notes_create`, `lumen_notes_propose_edit`, `lumen_web_search`,
    `lumen_web_read`, `lumen_wait` und `lumen_conversation_read` (`tool_dispatch::permitted`).
-   Die Notes-Werkzeuge gelten in einem solchen Lauf nur für Notizen in der Sammlung eines
-   eingetragenen Systems (`infrastructure_guides::note_scope`). In Lumen ändert der Lauf also
-   nur: Befunde, Pläne und Änderungsvorschläge der App, Entwürfe und Vorschläge in diesen
-   Sammlungen.
+   Die Notes-Werkzeuge gelten in einem solchen Lauf nur für Notizen in der einen Sammlung
+   „Infrastruktur“ des Besitzers (`infrastructure_guides::note_scope`). In Lumen ändert der Lauf
+   also nur: Befunde, Pläne und Änderungsvorschläge der App, Entwürfe und Vorschläge in dieser
+   Sammlung.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
    Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
    keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz.
@@ -782,7 +804,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   privater Schlüssel in Antwort oder Datei; Befehl aus freigegebener Aufgabe läuft; Befehl, der
   nicht darin steht, eines Entwurfs oder umformuliert, wird abgelehnt; geänderte Notiz macht die
   Freigabe ungültig; `ändert` wird abgelehnt; Platzhalter mit Sonderzeichen wird abgelehnt;
-  gesperrter Zugang; gewechselter Host-Schlüssel; Notes nur in den Sammlungen der Systeme; fremdes
+  gesperrter Zugang; gewechselter Host-Schlüssel; Notes nur in der Sammlung „Infrastruktur“; fremdes
   Konto; Freigabe nur für den gezeigten Inhalt; Protokoll. Gruppenschlüssel: zweites System der
   Gruppe mit demselben Schlüssel unter eigenem Zugang, falsche Angabe zum Schlüssel und fremde
   Gruppe abgelehnt, anderes Konto bekommt einen anderen Schlüssel, Entfernen lässt den Schlüssel

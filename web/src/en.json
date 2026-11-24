@@ -6293,7 +6293,6 @@
   "Und nur mit lesenden Befehlen aus freigegebenen Aufgaben.": "And only with reading commands from approved tasks.",
   "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.": "And only with tools the service itself declares read-only.",
   "Doku in Notes": "Documentation in Notes",
-  "In der Sammlung dieses Systems liegt noch keine Notiz.": "There is no note in this system's collection yet.",
   "Entwerfen lassen": "Have it drafted",
   "Eine Aufgabe ist eine Notiz mit den Befehlen für dieses System. Lumen entwirft sie aus der Herstellerdoku, du gibst sie frei. Was in keiner freigegebenen Aufgabe steht, führt Lumen hier nicht aus.": "A task is a note with the commands for this system. Lumen drafts it from the vendor's documentation, you approve it. Lumen runs nothing here that is not in an approved task.",
   "Werkzeuge des Dienstes": "Tools of the service",
@@ -6306,7 +6305,6 @@
   "System entfernen": "Remove system",
   "Zugriffswege": "Ways of access",
   "ändernde Befehle in freigegebenen Aufgaben": "changing commands in approved tasks",
-  "Notiz in": "Note in",
   "von dir freigegeben": "approved by you",
   "nach deiner Freigabe geändert, gilt nicht mehr": "changed after your approval, no longer holds",
   "Entwurf, noch nicht freigegeben": "draft, not approved yet",
@@ -6694,5 +6692,11 @@
   "Dienstzugang korrigieren": "Correct the service access",
   "Korrigiert – erneut verbinden": "Corrected – connect again",
   "Der letzte Aufruf wurde abgelehnt": "The latest call was refused",
-  "Prüfe beim Dienstzugang den Schlüssel und wie er gesendet wird.": "Check the key and how it is sent at the service access."
+  "Prüfe beim Dienstzugang den Schlüssel und wie er gesendet wird.": "Check the key and how it is sent at the service access.",
+  "Notiz des Systems in der Sammlung „Infrastruktur“: Steckbrief und Änderungsprotokoll.": "The system's note in the collection “Infrastruktur”: profile and change log.",
+  "Zu diesem System liegt keine Notiz in der Sammlung „Infrastruktur“.": "There is no note for this system in the collection “Infrastruktur”.",
+  "Dieses System wurde erfasst, bevor es die eine Sammlung „Infrastruktur“ gab. Es hat dort keine Notiz und keine Aufgaben, und Lumen führt an ihm nichts aus. Entferne es und erfasse es neu.": "This system was entered before the one collection “Infrastruktur” existed. It has no note and no tasks there, and Lumen runs nothing on it. Remove it and enter it again.",
+  "An den alten Notizen wird dabei nichts verändert; du löschst sie in Notes selbst.": "Nothing of the old notes is changed by that; you delete them in Notes yourself.",
+  "Notiz in „Infrastruktur“, Abschnitt für": "Note in “Infrastruktur”, section for",
+  "Neu erfassen": "Enter again"
 }

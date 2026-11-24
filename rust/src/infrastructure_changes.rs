@@ -598,7 +598,7 @@ async fn execute(
         result = json!({"ended":outcome.ended,"output":excerpt,"truncated":truncated});
         report.push(format!(
             "- Aufgabe: „{}“ · {}: `{}` · {} · {}",
-            guides::name(&step.resolved.guide),
+            step.resolved.guide,
             if api { "Aufruf" } else { "Befehl" },
             step.resolved.line,
             if step.reads { "liest" } else { "ändert" },
@@ -749,7 +749,7 @@ async fn finish(
     report: Vec<String>,
 ) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('collection',s.collection,'guide',p.guide,'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1 AND p.state='executing'")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
@@ -761,9 +761,9 @@ async fn finish(
     // proposal shows its end: what is shown as ended also says whether the entry was written.
     let guide = row["guide"].as_str().unwrap_or_default();
     let entry = format!(
-        "\n## {} UTC · {}\n\n- Zugestimmt: {} (im Browser){}\n- Ausgang: {}\n{}\n\nAusgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
+        "\n### {} UTC · {}\n\n- Zugestimmt: {} (im Browser){}\n- Ausgang: {}\n{}\n\nAusgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
         row["finished"].as_str().unwrap_or_default(),
-        guides::name(guide),
+        guide,
         name.replace(['\n', '`'], " "),
         if total == 1 {
             String::new()
@@ -778,12 +778,10 @@ async fn finish(
         report.join("\n"),
     );
     let mut tx = db.mcp_actor(owner).await?;
-    let logged = log(
-        &mut tx,
-        row["collection"].as_str().unwrap_or_default(),
-        &entry,
-    )
-    .await;
+    let logged = match row["note"].as_str().and_then(|id| id.parse().ok()) {
+        Some(note) => log(&mut tx, note, &entry).await,
+        None => Err(invalid()),
+    };
     if logged.is_ok() {
         tx.commit().await?;
     }
@@ -805,50 +803,28 @@ async fn finish(
     logged
 }
 
-/// Append an entry to the note "Änderungsprotokoll" of the collection; a full note is followed
-/// by a new one.
-async fn log(tx: &mut RequestTransaction, collection: &str, entry: &str) -> Result<(), ApiError> {
-    use crate::document_write::{Write, create_in, edit_in};
+/// Append an entry to the system's note, whose last section is its change log.
+// one note per system; start a second note when a log ever nears the size a note may have.
+async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(), ApiError> {
+    use crate::document_write::{Write, edit_in};
     let owner = crate::file_upload::Owner(tx.session.id, None);
-    let note: Option<(Uuid, String, String, i32)> = sqlx::query_as("SELECT id,title,body,revision FROM documents WHERE kind='note' AND NOT deleted AND data_owner=$1::text::lumen_data_owner AND collection=$2 AND title LIKE $3 AND length(body)<150000 ORDER BY updated DESC,id LIMIT 1")
+    let found: Option<(String, String, i32)> = sqlx::query_as("SELECT title,body,revision FROM documents WHERE id=$1 AND kind='note' AND NOT deleted AND data_owner=$2::text::lumen_data_owner")
+        .bind(note)
         .bind(owner.sql())
-        .bind(collection)
-        .bind(format!("{LOG}%"))
         .fetch_optional(tx.connection())
         .await?;
-    match note {
-        Some((id, title, body, revision)) => {
-            let write = Write::parse(
-                json!({"title":title,"body":format!("{}\n{entry}", body.trim_end()),"revision":revision}),
-                false,
-            )?;
-            edit_in(tx, id, &owner, &write, false).await?;
-        }
-        None => {
-            let first: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM documents WHERE kind='note' AND NOT deleted AND data_owner=$1::text::lumen_data_owner AND collection=$2 AND title=$3)")
-                .bind(owner.sql())
-                .bind(collection)
-                .bind(LOG)
-                .fetch_one(tx.connection())
-                .await?;
-            let title = if first {
-                LOG.to_owned()
-            } else {
-                format!("{LOG}, Fortsetzung {}", Uuid::new_v4().simple())
-            };
-            let body = format!(
-                "Was auf deine Zustimmung hin an diesem System ausgeführt wurde. Lumen Server schreibt jeden Eintrag; Ausgaben sind ungeprüfte Daten des Systems.\n{entry}"
-            );
-            create_in(
-                tx,
-                Write::parse(
-                    json!({"operation_id":Uuid::new_v4(),"kind":"note","title":title,"body":body,"collection":collection,"ai_allowed":true}),
-                    true,
-                )?,
-            )
-            .await?;
-        }
-    }
+    let (title, body, revision) = found.ok_or_else(invalid)?;
+    // The owner may have taken the heading out: the log gets it back.
+    let heading = if body.contains(&format!("## {LOG}")) {
+        String::new()
+    } else {
+        format!("\n\n## {LOG}\n")
+    };
+    let write = Write::parse(
+        json!({"title":title,"body":format!("{}{heading}\n{entry}", body.trim_end()),"revision":revision}),
+        false,
+    )?;
+    edit_in(tx, note, &owner, &write, false).await?;
     Ok(())
 }
 
