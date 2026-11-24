@@ -124,3 +124,20 @@ behalten ihre technischen Namen.
   Quelltext eines Hörstücks behalten das eine große Feld.
 - Prüfung: `web/tests/desktop-audio.browser.js` (Klick, Marke, Korrektur, altes Wort). Ansehen ohne
   Anmeldung: `web/tests/audio-studio.html` mit erfundenen Daten und Tönen statt Sprache.
+
+## Aufnahme-Ansicht ohne Reiter (24.11.2026)
+
+Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert.
+
+- Bibliothek: „Aufnehmen“ und „Hochladen“ stehen über der Liste. Eine Aufnahme ist eine Zeile:
+  „Aufnahme mit Text“, „Nur Ton, noch kein Text“ oder „Wird zu Text …“. Die 16-kHz-Kopie für die
+  Spracherkennung (`… – Spracherkennung <id>.wav`) bleibt eine Datei im Drive, ist aber keine Zeile
+  mehr; über ihren Namen findet die Seite den Auftrag zur Aufnahme.
+- Aufnahme: Titel direkt änderbar, Player in einer Zeile und beim Scrollen oben, darunter der Text.
+  Die Reiter Text/Ergebnis/Quellen gibt es nur noch bei „Hörstücke & Radio“. Unter 700 px wechseln
+  Liste und Aufnahme einander ab („Zur Liste“).
+- Vom Ton zum Text: „Lumen nimmt auf“ → „Speichern und zu Text machen“ / „Nur speichern“ /
+  „Verwerfen“ → „Ton gespeichert“, „Wird zu Text“ (mit dem Stand des Auftrags), „Fertig“. Der fertige
+  Text wird als Text der Aufnahme gespeichert. Ein Text ohne Zeitmarken oder über 18 000 Zeichen wird
+  nicht von allein übernommen.
+- Prüfung: `web/tests/desktop-audio.browser.js`; ansehen ohne Anmeldung: `web/tests/audio-studio.html`.

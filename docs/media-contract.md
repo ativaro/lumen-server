@@ -40,10 +40,13 @@ Sekunden Stille (Umgebungspegel einstellbar), nach zwölf Sekunden ohne Sprache.
 Ohne Audiodaten beendet ein Watchdog die Aufnahme; schon erfasste Daten bleiben
 bei einer Unterbrechung erhalten. Stoppen, Navigation und verspätete Berechtigung
 geben Tracks frei. Die Aufnahme bleibt als Blob im Browser und wird erst durch
-„Aufnahme speichern“ in das persönliche Konto übertragen. Navigation warnt
-vor Verlust; Radio-Wechsel während ungespeicherter Aufnahme bleibt gesperrt.
+„Nur speichern“ oder „Speichern und zu Text machen“ in das persönliche Konto
+übertragen. Navigation warnt vor Verlust; Radio-Wechsel während ungespeicherter
+Aufnahme bleibt gesperrt.
 
-Erkennung folgt als bewusster separater Auftrag. Noch kein automatisches Senden
+Erkennung folgt als bewusster separater Auftrag: über „Speichern und zu Text machen“
+oder später über „Zu Text machen“ an der Aufnahme. Der fertige Text wird mit der
+Aufnahme gespeichert. Noch kein automatisches Senden
 an das LLM, kein dauernd lauschender Dialog. `Permissions-Policy` erlaubt nur dem
 eigenen Origin Mikrofonzugriff. Native Browserkontrollen dienen der Wiedergabe.
 

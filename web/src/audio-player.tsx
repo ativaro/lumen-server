@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { tr } from "./i18n";
 
+// Before the waveform is analysed, and for sound it cannot read, the bars are flat and still show the position.
+const flat:number[]=Array(64).fill(0);
+
 export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number}|null;onClock:(clock:{position:number;duration:number;playing:boolean})=>void}) {
   const player=useRef<HTMLAudioElement>(null);
   const [duration,setDuration]=useState(0),[position,setPosition]=useState(0),[playing,setPlaying]=useState(false);
   const [peaks,setPeaks]=useState<number[]>([]),[error,setError]=useState(""),[muted,setMuted]=useState(false),[rate,setRate]=useState(1);
   useEffect(()=>{setDuration(0);setPosition(0);setPlaying(false);setPeaks([]);setError("");setMuted(false);setRate(1);},[src]);
   // A chosen Stelle is played, not only reached; a refused start shows the same message as the play button.
-  useEffect(()=>{if(!seek||!player.current)return;player.current.currentTime=Math.min(seek.seconds,duration||seek.seconds);
+  // Only a Stelle chosen while this player is shown: one chosen in the recording opened before starts nothing here.
+  const handled=useRef(seek);
+  useEffect(()=>{if(!seek||seek===handled.current||!player.current)return;handled.current=seek;player.current.currentTime=Math.min(seek.seconds,duration||seek.seconds);
     player.current.play().catch(()=>setError(tr('Die Wiedergabe konnte nicht gestartet werden.')));},[seek]);
   useEffect(()=>onClock({position,duration,playing}),[position,duration,playing]);
   useEffect(()=>{
@@ -46,15 +51,17 @@ export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number
       onTimeUpdate={event=>setPosition(event.currentTarget.currentTime)} onPlay={()=>setPlaying(true)}
       onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)}
       onError={()=>setError(tr('Die Aufnahme konnte nicht geladen werden.'))}/>
-    <div className={'audio-waveform '+(!peaks.length?'is-pending':'')} role="img" aria-label={tr(peaks.length?'Wellenform der Aufnahme':'Audiovorschau')}>
-      {peaks.map((value,index)=><span key={index} className={index/peaks.length<=position/(duration||1)?'played':''} style={{height:Math.max(3,value*64)+'px'}}/>)}
-      {!peaks.length&&<span className="audio-waveform-label">{tr('Audiovorschau')}</span>}
-    </div>
     <div className="audio-transport">
       <button type="button" className="primary audio-play" onClick={play} aria-label={tr(playing?'Wiedergabe pausieren':'Wiedergabe starten')}>{playing?<Pause size={18}/>:<Play size={18}/>}</button>
+      {/* The waveform shows the position; the range input on top of it is the way to move it, by pointer and by keyboard. */}
+      <div className="audio-seek">
+        <div className="audio-waveform" role="img" aria-label={tr(peaks.length?'Wellenform der Aufnahme':'Audiovorschau')}>
+          {(peaks.length?peaks:flat).map((value,index)=><span key={index} className={index/64<position/(duration||1)?'played':''} style={{height:Math.max(3,value*40)+'px'}}/>)}
+        </div>
+        <input type="range" aria-label={tr('Position in der Aufnahme')} min={0} max={duration||1} step={.1} value={position}
+          onChange={event=>{if(player.current)player.current.currentTime=Number(event.target.value);setPosition(Number(event.target.value));}}/>
+      </div>
       <span>{time(position)} / {time(duration)}</span>
-      <input type="range" aria-label={tr('Position in der Aufnahme')} min={0} max={duration||1} step={.1} value={position}
-        onChange={event=>{if(player.current)player.current.currentTime=Number(event.target.value);setPosition(Number(event.target.value));}}/>
       <select aria-label={tr('Abspielgeschwindigkeit')} value={rate} onChange={event=>{const next=Number(event.target.value);setRate(next);if(player.current)player.current.playbackRate=next;}}>
         {[.75,1,1.25,1.5,2].map(value=><option value={value} key={value}>{value}×</option>)}
       </select>
