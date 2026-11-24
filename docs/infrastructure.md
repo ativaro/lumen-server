@@ -282,7 +282,8 @@ temporäre und Kernel-Dateisysteme, Netze, Ports, Regeln, Zertifikate und Konten
 ihres Bausteins oder als Faktum, mit Frist, wenn etwas endet. Die Regel steht in Lumens Auftrag
 und in der Werkzeugbeschreibung; der Server prüft nur, dass der Bereich einer der neun und die
 Rolle eine der zwei ist. Was vor dieser Regel eingelesen wurde, gilt als System, bis sein System
-neu eingelesen wird. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
+neu eingelesen wird. Listet ein System bei vollständigem Einlesen gar kein Teil, meldet Lumen eine
+leere vollständige Liste (`complete: true`, `items: []`); früher Eingelesenes verschwindet dann. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
 eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Anleitungen und Stufe.
 
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt
