@@ -161,7 +161,21 @@ struct Start {
     /// A draft from a ready-made task (`TEMPLATES`) instead of a name in `prompt`.
     #[serde(default)]
     template: Option<String>,
+    /// `key`: the system someone is about to enter over SSH, as the dialog knows it.
+    #[serde(default)]
+    about: Option<About>,
     idempotency_key: Uuid,
+}
+
+/// A system that is not entered yet: its kind, how its SSH service names itself and the user
+/// the key is for. Lumen only explains where the key goes there; it reaches no system.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct About {
+    kind: String,
+    #[serde(default)]
+    software: String,
+    user: String,
 }
 
 /// A ready-made task an administrator usually has: its name, what it is for, whether its guide
@@ -1514,8 +1528,26 @@ pub(crate) async fn start(
         "draft" | "guide" => {
             body.parent_id.is_none() && plain(prompt, 120, true) && !prompt.contains('\n')
         }
+        // `prompt` may name the product, if the person knows it.
+        "key" => {
+            body.parent_id.is_none()
+                && plain(prompt, 120, false)
+                && !prompt.contains('\n')
+                && body.about.as_ref().is_some_and(|about| {
+                    matches!(
+                        about.kind.as_str(),
+                        "virtualization" | "storage" | "firewall" | "switch" | "server" | "cloud"
+                    ) && plain(&about.software, 200, false)
+                        && !about.software.contains('\n')
+                        && plain(&about.user, 64, true)
+                        && !about.user.contains('\n')
+                })
+        }
         _ => false,
     };
+    if body.about.is_some() != (body.kind == "key") {
+        return Err(invalid());
+    }
     // `patch` is about one system or, without one, about all that may be changed.
     if !valid
         || named != (1..=50).contains(&body.systems.len())
@@ -1531,7 +1563,8 @@ pub(crate) async fn start(
     )
     .fetch_one(tx.connection())
     .await?;
-    if !entered {
+    // Where a key goes on a system is asked before the first system is entered.
+    if !entered && body.kind != "key" {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Trage zuerst ein System ein.",
@@ -1558,7 +1591,26 @@ pub(crate) async fn start(
             .execute(tx.connection())
             .await?;
     }
-    let text = if body.kind == "guide" {
+    let text = if let Some(about) = &body.about {
+        let product = if prompt.is_empty() {
+            String::new()
+        } else {
+            format!(" Nach meiner Angabe ist es: „{prompt}“.")
+        };
+        let software = if about.software.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Sein SSH-Dienst meldet sich als „{}“.",
+                about.software.trim()
+            )
+        };
+        format!(
+            "Ich will ein System über SSH erfassen und dafür Lumens öffentlichen Schlüssel dort eintragen. Der fertige Befehl für Unix-artige Systeme passt dort nicht. Art des Systems: {}.{software}{product} Erkläre mir aus der aktuellen Doku des Herstellers Schritt für Schritt, wo ich dort für den Benutzer „{}“ einen öffentlichen SSH-Schlüssel hinterlege: Menüpunkte oder Befehle zum Kopieren, und schreibe „<Schlüssel>“ dort, wo der Schlüssel aus dem Dialog hingehört. Sag auch, wie das System seinen eigenen Host-Schlüssel anzeigt. Erkennst du das Produkt nicht sicher, sag das und frag mich danach. Das System ist noch nicht eingetragen: Rufe es nicht auf und führe nichts aus. Nenne die Seiten, die du gelesen hast.",
+            about.kind,
+            about.user.trim()
+        )
+    } else if body.kind == "guide" {
         task_text(&mut tx, prompt, &body.systems, true)
             .await?
             .ok_or(NO_SYSTEM)?

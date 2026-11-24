@@ -710,14 +710,14 @@ const startCall = { id: "start", title: "Startseite lesen", method: "GET", path:
  *  The server looks and decides what may be reached; a remote MCP connection is the other way in. */
 function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: State; canCreate: boolean; task: Task | null;
   reload: () => Promise<State | undefined>; adopt: (task: Task, asked: string) => void; close: (id?: string) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef("");
+  const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef(""), helping = useRef("");
   const [step, setStep] = useState(0), [mcp, setMcp] = useState(!state.can_add_ssh), [address, setAddress] = useState(""), [found, setFound] = useState<Probe | null>(null),
     [picked, setPicked] = useState(-1), [name, setName] = useState(""), [kind, setKind] = useState("server"), [location, setLocation] = useState(""),
     [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [source, setSource] = useState(false),
     [scanning, setScanning] = useState(false), [range, setRange] = useState(state.ranges[0] ?? ""), [fresh, setFresh] = useState(""), [seen, setSeen] = useState<Scan | null>(null),
     [chosen, setChosen] = useState<string[]>([]), [queue, setQueue] = useState<string[]>([]), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
-    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(false), [asked, setAsked] = useState(false);
+    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false), [product, setProduct] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
@@ -727,7 +727,34 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   const place = location.trim(), group = grouped && !!place, known = state.systems.some(row => row.ssh?.group === place);
   const system = state.systems.find(row => row.id === entered), learned = task?.id === learning.current ? task : null;
   const drafts = system && learned && terminal(learned.state) ? guidesOf(system).filter(note => note.state !== "approved" && !note.problem) : [];
-  const copy = (text: string) => { void navigator.clipboard?.writeText(text); setCopied(true); };
+  // A copy button stands apart from the text and says what it did; `copied` names the last one used.
+  const copy = (text: string, what = "text") => { void navigator.clipboard?.writeText(text); setCopied(what); };
+  const copyable = (text: string, what: string, label: string, main = false) => <div className="infra-copy"><code className="infra-cmd">{text}</code>
+    <button type="button" className={main ? "primary" : "secondary"} onClick={() => copy(text, what)}>{tr(copied === what ? "In der Zwischenablage" : label)}</button></div>;
+  // Entering the key is the person's own act on the system, signed in as the access's user: one command with the
+  // real key that makes the folder, appends the key and sets the rights. A key never contains a quote; if it did,
+  // only the key is offered.
+  const install = (key: string) => key.includes("'") ? "" : `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+  // Where the key goes on a system without such a shell is a question to Lumen about the vendor's documentation,
+  // asked with what the dialog knows; the system itself is not reached.
+  const helped = task?.id === helping.current && helping.current ? task : null;
+  const help = (who: string) => act(async () => {
+    const next = await api<Task>("/infrastructure/tasks", { kind: "key", idempotency_key: crypto.randomUUID(), ...(product.trim() ? { prompt: product.trim() } : {}),
+      about: { kind, software: way?.way === "ssh" ? way.detail : "", user: who } });
+    helping.current = next.id; adopt(next, tr("Wo trage ich den Schlüssel auf diesem System ein?"));
+  });
+  const keyBlock = (key: string, who: string) => <>
+    <p className="infra-text">{tr("Das machst du selbst, auf dem System: Melde dich dort an als")} <strong>{who}</strong>{tr(", füge diesen Befehl ein und bestätige ihn. Er trägt den Schlüssel in ~/.ssh/authorized_keys ein.")}</p>
+    {install(key) && copyable(install(key), "install", "Befehl kopieren", true)}
+    <p className="muted infra-sources">{tr("Der Befehl passt für Linux, BSD, macOS und ähnliche Systeme.")}</p>
+    <details className="infra-more"><summary>{tr("Anderes System?")}</summary>
+      <p className="muted infra-sources">{tr("Windows, Firewalls, Switches und andere Geräte legen den Schlüssel woanders ab, oft in ihrer Weboberfläche. Lumen liest die Doku des Herstellers und erklärt, wo er dort hingehört. Das System ruft es dabei nicht auf.")}</p>
+      {copyable(key, "key", "Schlüssel kopieren")}
+      {canCreate && <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Produkt, wenn du es kennst")} placeholder={tr("Produkt, wenn du es kennst")} onChange={e => setProduct(e.target.value)}/>
+        <button type="button" className="secondary" disabled={busy || (!!helped && !terminal(helped.state))} onClick={() => help(who)}>{tr("Lumen fragen")}</button></div>}
+      {helped && <>{!terminal(helped.state) && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
+        {helped.error && <p className="error" role="alert">{tr(helped.error)}</p>}
+        {helped.result && <Answer text={helped.result}/>}</>}</details></>;
   const lines = (rows: Command[]) => <ol className="infra-steps">{rows.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code>
     <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind === "changes" ? "ändert · System steht auf nur lesen" : "liest nur")}</span></li>)}</ol>;
   const fields = <><label>{tr("Name")}<input value={name} maxLength={80} required onChange={e => setName(e.target.value)}/></label>
@@ -742,12 +769,12 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   }
   const look = (where = address) => act(async () => {
     const next = await api<Probe>("/infrastructure/probe", { address: where.trim() });
-    setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(usable)); setCopied(false); setAsked(false); setStep(1);
+    setFound(next); setName(next.name); setUser(next.user ?? ""); setPicked(next.ways.findIndex(usable)); setCopied(""); setAsked(false); setStep(1);
   });
   // One system is done: the dialog closes, or goes on with the next device of a search.
   const leave = (id?: string) => {
     if (!queue.length) { dialog.current?.close(id); return; }
-    unused.current = ""; learning.current = ""; setAccess(null); setToken(""); setService(""); setSource(false); setError("");
+    unused.current = ""; learning.current = ""; helping.current = ""; setProduct(""); setAccess(null); setToken(""); setService(""); setSource(false); setError("");
     setQueue(queue.slice(1)); setAddress(queue[0]); setStep(0);
     void look(queue[0]);
   };
@@ -775,7 +802,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     if (way.way === "ssh" && !access) return act(async () => {
       await target();
       const made = await api<Access>("/infrastructure/accesses", { hostname: found!.host, port: way.port, user: user.trim(), ...(group ? { group: place } : {}) });
-      unused.current = made.id; setAccess(made); setCopied(false);
+      unused.current = made.id; setAccess(made); setCopied("");
     });
     if (access) return enter({ ssh: { access: access.id, fingerprint: access.fingerprint, ...(group ? { group: true } : {}) }, intro: state.intro.hash });
     return act(async () => {
@@ -873,7 +900,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       <ol className="infra-steps">{found.ways.map(row => { const [mark, text, detail] = answer(row);
         return <li key={row.origin}><span aria-hidden="true">{mark}</span><div><strong>{text}</strong>{detail && <small className="infra-text"> · {detail}</small>}</div></li>; })}</ol>
       {closed.length > 0 && <p className="muted infra-sources">{tr("Die Serververwaltung gibt Ziele unter Einstellungen → Dienstzugänge → Erlaubte Dienstziele frei. Erst danach sieht Lumen dort nach.")}
-        {" "}<button type="button" className="infra-inline" onClick={() => copy(closed.map(row => row.origin).join("\n"))}>{tr(copied ? "Kopiert" : closed.length === 1 ? "Eintrag kopieren" : "Einträge kopieren")}</button>
+        {" "}<button type="button" className="infra-inline" onClick={() => copy(closed.map(row => row.origin).join("\n"), "origins")}>{tr(copied === "origins" ? "In der Zwischenablage" : closed.length === 1 ? "Eintrag kopieren" : "Einträge kopieren")}</button>
         {" "}<button type="button" className="infra-inline" disabled={busy || asked} onClick={() => void act(async () => { await api("/infrastructure/requests", { origins: closed.map(row => row.origin) }); setAsked(true); })}>{tr(asked ? "Angefragt" : "Freigabe anfragen")}</button>
         {asked && <> {tr("Die Serververwaltung hat eine Meldung bekommen. Sieh danach noch einmal nach.")}</>}</p>}
       {picked < 0 ? <p>{tr(closed.length ? "Solange kein Ziel freigegeben ist, kann Lumen dieses System nicht erfassen." : "Dort antwortet weder SSH noch eine Web-Schnittstelle, die Lumen benutzen kann. Prüfe die Adresse, oder nenne den Port mit, zum Beispiel adresse:8006.")}</p> : <>
@@ -908,14 +935,15 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           : <p className="muted infra-sources">{tr("Mit einem Standort im Schritt davor kannst du einen Schlüssel für alle Systeme dort verwenden.")}</p>}
       </>}
       {access && <>
-        <h3>{group ? `${tr("Schlüssel der Gruppe")} „${place}“ ${tr("auf dem System eintragen")}` : tr("Lumens Schlüssel auf dem System eintragen")}</h3>
-        <code className="infra-cmd">{access.public_key}</code>
-        <p className="muted infra-sources"><button type="button" className="infra-inline" onClick={() => copy(access.public_key)}>{tr(copied ? "Kopiert" : "Zeile kopieren")}</button>
-          {" "}{tr("in ~/.ssh/authorized_keys des Benutzers")} {access.user}. {group && known && tr("Steht er dort schon, ist nichts zu tun.") + " "}{tr("Den privaten Schlüssel behält der Server; Lumen und du seht ihn nie.")}</p>
-        <h3>{tr("Host-Schlüssel des Systems")}</h3>
+        <h3>1. {group ? `${tr("Schlüssel der Gruppe")} „${place}“ ${tr("auf dem System eintragen")}` : tr("Lumens Schlüssel auf dem System eintragen")}</h3>
+        {keyBlock(access.public_key, access.user)}
+        <p className="muted infra-sources">{group && known && tr("Steht er dort schon, ist nichts zu tun.") + " "}{tr("Lumen trägt ihn nicht selbst ein: Es hat auf dem System noch keinen Zugang. Den privaten Schlüssel behält der Server; Lumen und du seht ihn nie.")}</p>
+        <h3>2. {tr("Host-Schlüssel des Systems vergleichen")}</h3>
         <code className="infra-cmd">{access.fingerprint}</code>
-        <p className="muted infra-sources">{tr("Vergleiche ihn mit dem System. Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
-        <h3>{tr("Erste Aufgabe")}: {named(state.intro.title)}</h3>
+        <p className="infra-text">{tr("So zeigt das System seine eigenen Schlüssel an. Eine der Zeilen muss mit der Zeichenfolge oben übereinstimmen:")}</p>
+        {copyable('for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done', "host", "Befehl kopieren")}
+        <p className="muted infra-sources">{tr("Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
+        <h3>3. {tr("Erste Aufgabe")}: {named(state.intro.title)}</h3>
         {lines(state.intro.commands)}
         <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
       </>}
@@ -948,13 +976,25 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       {!done && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
       {learned.error && <p className="error" role="alert">{tr(learned.error)}</p>}</>
       : <p role="status" className="muted">{tr("Lädt")} …</p>;
+    // The newest call at this system says whether it let Lumen in. The server owns the wording of a refused key.
+    const last = state.log.find(row => row.system_id === entered && row.name === "lumen_infrastructure_run");
+    const refused = done && !!last?.error?.includes("Schlüssel von Lumen abgelehnt") && system?.ssh;
+    const again = () => act(async () => {
+      const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: entered });
+      learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${system?.name ?? ""}`); await reload();
+    });
     const drafted = drafts.map(note => <div key={note.id} className="infra-card"><strong>{tr("Aufgabe")}: {note.name}</strong>
       <p className="infra-text">{note.purpose}</p>{lines(note.commands ?? [])}</div>);
     submit = finish;
     if (step === 3) {
       body = <>{head("Lumen lernt das System kennen", 3)}<div className="infra-sheet-body">
         {progress}
-        {done && <>
+        {refused && <>
+          <p className="error" role="alert">{tr("Das System hat Lumens Schlüssel abgelehnt: Er ist dort noch nicht eingetragen. Nichts wurde ausgeführt.")}</p>
+          {keyBlock(refused.public_key, refused.user)}
+          <p><button type="button" className="secondary" disabled={busy} onClick={again}>{tr("Eingetragen – erneut verbinden")}</button></p>
+        </>}
+        {done && !refused && <>
           {system && <p className="infra-card"><strong>{tr("Art")}: {tr(kinds[system.kind] ?? system.kind)}</strong>
             <small>{tr("So führt Lumen das System nach dem Kennenlernen.")}</small></p>}
           {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>

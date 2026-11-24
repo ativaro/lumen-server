@@ -868,6 +868,27 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert start(owner, "guide", template="morning", systems=[system["id"]]).status_code == 422
 
 
+def test_where_a_key_goes_on_another_system_is_asked_before_any_system_is_entered():
+    owner, _ = administrator()
+    about = dict(kind="firewall", software="SSH-2.0-ROSSSH", user="lumen-lesen")
+    # Every other request needs an entered system; this one is a question before the first.
+    assert start(owner, "ask", prompt="Was braucht meine Aufmerksamkeit?").status_code == 409
+    asked = start(owner, "key", prompt="RouterOS 7", about=about)
+    assert asked.status_code == 200, asked.text
+    prompt = asked.json()["prompt"]
+    assert "Art des Systems: firewall. Sein SSH-Dienst meldet sich als „SSH-2.0-ROSSSH“. Nach meiner Angabe ist es: „RouterOS 7“." in prompt
+    assert "für den Benutzer „lumen-lesen“" in prompt and "Rufe es nicht auf und führe nichts aus." in prompt
+    plain = start(owner, "key", about=dict(kind="server", user="root"))
+    assert plain.status_code == 200 and "Art des Systems: server. Erkläre mir" in plain.json()["prompt"]
+    with connection() as db:
+        assert db.execute("SELECT kind FROM infrastructure_tasks WHERE task_id=%s", (asked.json()["id"],)).fetchone()["kind"] == "ask"
+    # It names a kind of system and a user, on one line each; nothing else carries it.
+    for wrong in (dict(kind="key"), dict(kind="key", about={**about, "kind": "toaster"}), dict(kind="key", about={**about, "user": ""}),
+                  dict(kind="key", about={**about, "software": "a\nb"}), dict(kind="key", prompt="x" * 121, about=about),
+                  dict(kind="ask", prompt="Hallo", about=about), dict(kind="key", about=about, systems=[str(uuid4())])):
+        assert owner.post("/api/infrastructure/tasks", json=dict(idempotency_key=str(uuid4()), **wrong)).status_code == 422, wrong
+
+
 def test_a_task_runs_on_a_schedule_as_the_same_request_the_button_starts(target):
     from datetime import datetime, timedelta, timezone
     owner, _ = administrator()
