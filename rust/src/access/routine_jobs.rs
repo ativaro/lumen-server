@@ -51,6 +51,14 @@ impl Database {
         Ok(tx)
     }
 
+    /// The schedules of the Infrastructure app whose time has come, with their owners.
+    pub(crate) async fn infrastructure_due(&self, now: &str) -> Result<Vec<(Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("SELECT s.id,s.user_id FROM infrastructure_schedules s JOIN users u ON u.id=s.user_id WHERE u.active AND s.next_run<=$1::text::timestamptz ORDER BY s.next_run,s.id LIMIT 20")
+            .bind(now)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     pub(crate) async fn routine_schedule(
         &self,
         now: &str,

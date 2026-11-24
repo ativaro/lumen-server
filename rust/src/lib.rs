@@ -93,6 +93,10 @@ mod file_storage;
 mod file_upload;
 pub mod file_write;
 mod inbox_accounts;
+mod infrastructure;
+mod infrastructure_changes;
+mod infrastructure_guides;
+mod infrastructure_probe;
 // inbox-calendar
 mod inbox_attachment_upload;
 mod inbox_attachments;
@@ -243,6 +247,7 @@ mod task_read;
 mod task_rerun;
 mod task_sources;
 mod telemetry;
+mod tls_pin;
 pub mod tool;
 mod tool_contract;
 pub mod translate;

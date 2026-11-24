@@ -9,6 +9,7 @@ export const serverApps = [
   ["note", "Notes", "wissen"],
   ["projects", "Projekte", "workbench"],
   ["code", "Code & Automation", "code"],
+  ["infrastructure", "Infrastruktur", "server"],
   ["media", "Audio Studio", "meetings"],
   ["files", "Drive", "drive"],
   ["photos", "Photos", "photos"],

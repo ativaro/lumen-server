@@ -229,6 +229,11 @@ verschlüsselt. Laufzeit-Capability und verschlüsselte Konfiguration gehören z
 geschützten Wiederherstellungsbestand. Eine Rotation der Capability muss diese
 Schlüssel berücksichtigen; sie sind nicht ohne ihren bisherigen Schlüssel lesbar.
 
+Im selben Verzeichnis und mit demselben Schlüsselschutz liegen die SSH-Zugänge der App
+[Infrastruktur](../docs/infrastructure.md) (`infra-…`). Sie sind kein Buildrechner: Ein
+Code-Projekt kann sie nicht als Ausführungsziel wählen, und über sie läuft je Aufruf nur ein
+einzelner, vom API-Prozess geprüfter Lesebefehl.
+
 SSH erhält Schlüssel, Known-Hosts und Konfiguration über versiegelte anonyme
 Linux-RAM-Dateien. Keine privaten Schlüssel in Projektdateien, Umgebungsvariablen,
 API-Antworten oder temporären Plattendateien. Der vorhandene Landlock-/seccomp-

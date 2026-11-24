@@ -345,6 +345,7 @@ pub(crate) async fn rerun(
         crate::project_chat::inputs(&mut tx, id, db.origin(), &refs).await?;
         crate::project_chat::inherit(&mut tx, fresh, &scope, &refs, db.origin(), true).await?;
     }
+    crate::infrastructure::inherit(&mut tx, id, fresh).await?;
     let title = routine
         .as_ref()
         .map_or(&old["title"], |r| &r["name"])

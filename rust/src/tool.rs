@@ -224,6 +224,13 @@ pub(crate) async fn execute_with(
         };
         return result.map(|value| (value, limit));
     }
+    if call.name == "lumen_infrastructure_run" {
+        // The guard decides and ends the transaction before the system is contacted.
+        call.workflow(database).await?;
+        return crate::infrastructure_guides::run(call)
+            .await
+            .map(|value| (value, limit));
+    }
     if matches!(
         call.name.as_str(),
         "lumen_inbox_accounts"
@@ -328,6 +335,13 @@ pub(crate) async fn execute_with(
         "lumen_household_list" | "lumen_household_entries" | "lumen_household_save" => {
             call.workflow(database).await?;
             crate::mcp_household::tool(&mut call, operation).await?
+        }
+        "lumen_infrastructure_read"
+        | "lumen_infrastructure_record"
+        | "lumen_infrastructure_plan"
+        | "lumen_infrastructure_inventory"
+        | "lumen_infrastructure_propose" => {
+            crate::infrastructure::tool(database, &mut call, operation).await?
         }
         // vault2: Vault labels, proposals and request status
         "lumen_vault_entries"

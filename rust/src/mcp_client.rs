@@ -20,6 +20,11 @@ pub(crate) fn unavailable() -> ApiError {
         "Die ausgewählte MCP-Quelle konnte nicht vollständig gelesen werden.",
     )
 }
+/// A tool its service declares read-only: the MCP hint, and not destructive at the same time.
+/// Without the hint a tool counts as changing.
+pub(crate) fn read_only(tool: &Value) -> bool {
+    tool["annotations"]["readOnlyHint"] == true && tool["annotations"]["destructiveHint"] != true
+}
 enum Failure {
     Transport(ApiError),
     Rpc(Value),
@@ -233,9 +238,7 @@ impl Client {
                 if !names.insert(name.to_owned()) || !tool["inputSchema"].is_object() {
                     return Err(unavailable());
                 }
-                if tool["annotations"]["readOnlyHint"] == true
-                    && tool["annotations"]["destructiveHint"] != true
-                {
+                if read_only(tool) {
                     tools.push(json!({"name":name,"description":tool.get("description"),"inputSchema":tool["inputSchema"]}));
                 }
                 if names.len() > 200 {

@@ -86,8 +86,11 @@ fn receipt(row: Value) -> Value {
         .map(|id| format!("m_{}", &id.simple().to_string()[..12]))
         .unwrap_or_else(|| "remote_mcp".into());
     json!({"id":row["id"],"state":row["state"],"created":row["created"],"finished":row["finished"],
-        "name":format!("{alias}_{tool}"),"source":"receipt","uncertain":uncertain,
-        "error":truthy(&row["error"]).then_some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar.")})
+    "name":format!("{alias}_{tool}"),"source":"receipt","uncertain":uncertain,
+    "error":match row["error"].as_str() {
+        Some(crate::mcp_receipts::REFUSED) => Some(crate::mcp_receipts::REFUSED),
+        _ => truthy(&row["error"]).then_some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar."),
+    }})
 }
 
 /// Public lifecycle metadata only; never project tool input, output or model text.

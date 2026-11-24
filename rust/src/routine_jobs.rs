@@ -363,6 +363,8 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
             ),
         }
     }
+    // The scheduled tasks of the Infrastructure app share this clock and its one ticker.
+    count += crate::infrastructure::due(db, now).await?;
     Ok(count)
 }
 

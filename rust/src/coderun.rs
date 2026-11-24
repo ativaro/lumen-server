@@ -1,5 +1,6 @@
 //! Project runtime service. No database, account configuration or service keys are mounted.
 #![allow(dead_code)] // code-runtime: until the HTTP service uses every part
+pub(crate) mod access;
 pub(crate) mod broker;
 pub(crate) mod browsers;
 pub(crate) mod evidence;

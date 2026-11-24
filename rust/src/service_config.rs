@@ -212,6 +212,61 @@ pub(crate) async fn approved(
     Ok(())
 }
 
+/// The approved-target name of an SSH destination, `ssh://host:port`: SSH targets stand in the
+/// same list as the HTTPS service targets. `None` unless it is exactly a host name or address
+/// (IPv6 in brackets) and a port.
+pub(crate) fn ssh_target(origin: &str) -> Option<(&str, u16)> {
+    let (host, port) = origin.strip_prefix("ssh://")?.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok().filter(|port| *port > 0)?;
+    let bare = match host.strip_prefix('[') {
+        Some(rest) => rest.strip_suffix(']').filter(|inner| inner.contains(':'))?,
+        None => host,
+    };
+    let named = !bare.is_empty()
+        && bare.len() <= 253
+        && bare.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && bare
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | ':' | '-'))
+        && bare.contains(':') == host.starts_with('[');
+    (named && origin == ssh_origin(bare, port)).then_some((bare, port))
+}
+
+/// How an SSH destination is written in the list of approved targets.
+pub(crate) fn ssh_origin(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("ssh://[{host}]:{port}")
+    } else {
+        format!("ssh://{host}:{port}")
+    }
+}
+
+/// A network the administration lets the Infrastructure app search, `scan://a.b.c.d/length`: an
+/// IPv4 network of at most 256 addresses, written with its network address, in which every
+/// address is one a service target may have. It stands in the same list as the service targets.
+pub(crate) fn scan_range(origin: &str) -> Option<Vec<std::net::Ipv4Addr>> {
+    let (network, length) = origin.strip_prefix("scan://")?.split_once('/')?;
+    let length = length
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (24..=32).contains(n))?;
+    let first = u32::from(network.parse::<std::net::Ipv4Addr>().ok()?);
+    let size = 1u32 << (32 - length);
+    if first % size != 0 || origin != format!("scan://{network}/{length}") {
+        return None;
+    }
+    let all: Vec<_> = (first..=first + (size - 1))
+        .map(std::net::Ipv4Addr::from)
+        .collect();
+    all.iter()
+        .all(|address| permitted_ip((*address).into()))
+        // A network's own address and its broadcast address are no devices.
+        .then(|| match all.len() {
+            1 | 2 => all,
+            n => all[1..n - 1].to_vec(),
+        })
+}
+
 pub(crate) async fn allowed(
     tx: &mut crate::access::RequestTransaction,
 ) -> Result<std::collections::HashSet<String>, ApiError> {
@@ -399,6 +454,70 @@ mod tests {
             "fd00::1",
         ] {
             assert!(permitted_ip(value.parse().unwrap()), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_scan_range_is_a_small_network_of_permitted_addresses() {
+        let devices = |origin| scan_range(origin).map(|all| all.len());
+        assert_eq!(devices("scan://192.168.110.0/24"), Some(254));
+        assert_eq!(devices("scan://10.1.2.64/26"), Some(62));
+        assert_eq!(devices("scan://192.168.110.20/32"), Some(1));
+        assert_eq!(devices("scan://192.168.110.20/31"), Some(2));
+        assert_eq!(
+            scan_range("scan://192.168.110.8/30"),
+            Some(vec![
+                "192.168.110.9".parse().unwrap(),
+                "192.168.110.10".parse().unwrap()
+            ])
+        );
+        for wrong in [
+            "scan://192.168.0.0/16",
+            "scan://192.168.110.1/24",
+            "scan://127.0.0.0/24",
+            "scan://169.254.1.0/24",
+            "scan://0.0.0.0/24",
+            "scan://224.0.0.0/24",
+            "scan://192.168.010.0/24",
+            "scan://192.168.110.0/024",
+            "scan://192.168.110.0/33",
+            "scan://192.168.110.0",
+            "scan://fd00::/120",
+            "192.168.110.0/24",
+        ] {
+            assert_eq!(scan_range(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn ssh_targets_are_a_host_and_a_port_and_nothing_else() {
+        assert_eq!(
+            ssh_target("ssh://speicher-04.intern.example:22"),
+            Some(("speicher-04.intern.example", 22))
+        );
+        assert_eq!(
+            ssh_target("ssh://192.168.120.30:2222"),
+            Some(("192.168.120.30", 2222))
+        );
+        assert_eq!(ssh_target("ssh://[fd00::1]:22"), Some(("fd00::1", 22)));
+        assert_eq!(ssh_origin("fd00::1", 22), "ssh://[fd00::1]:22");
+        for wrong in [
+            "ssh://host",
+            "ssh://host:0",
+            "ssh://host:022",
+            "ssh://host:70000",
+            "ssh://user@host:22",
+            "ssh://host:22/path",
+            "ssh://Host:22",
+            "ssh://-oProxyCommand=x:22",
+            "ssh://fd00::1:22",
+            "ssh://[host]:22",
+            "ssh://:22",
+            "ssh://a b:22",
+            "https://host:22",
+            "ssh://host:22 ",
+        ] {
+            assert_eq!(ssh_target(wrong), None, "{wrong}");
         }
     }
 

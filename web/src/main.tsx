@@ -70,6 +70,7 @@ const Documents = React.lazy(() => import("./knowledge").then(module => ({defaul
 const Files = React.lazy(() => import("./files").then(module => ({default: module.Files})));
 const SettingsPage = React.lazy(() => import("./settings").then(module => ({default: module.SettingsPage})));
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
+const Infrastructure = React.lazy(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -704,6 +705,7 @@ function App() {
               setSelected(task);
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
+            else if(origin.kind==='infrastructure'){go(origin.item_id==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='inbox_draft'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
@@ -1210,6 +1212,7 @@ function App() {
               initialKind={routineKind}
             />
           )}
+          {page === "infrastructure" && <Infrastructure key={profile.user.id} canCreate={canCreate}/>}
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}

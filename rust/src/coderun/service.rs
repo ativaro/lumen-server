@@ -313,6 +313,41 @@ async fn handle(
                 },
             );
         }
+        "system-access" => {
+            // The Infrastructure app's SSH accesses: made, used and removed for their owner only.
+            let request = payload(body, None).await?;
+            let (parts, method) = (parts.clone(), method.clone());
+            let value = blocking(move || {
+                let part = |index: usize| parts.get(index).map(String::as_str).unwrap_or_default();
+                let registry = &projects.registry;
+                let owner = request["owner"].as_str().unwrap_or_default();
+                match (method.as_str(), parts.len(), part(2)) {
+                    ("POST", 1, _) => registry.access_create(&request),
+                    ("POST", 3, "read") if keys(&request, &["owner"]) => {
+                        registry.access_read(owner, part(1))
+                    }
+                    ("POST", 3, "run")
+                        if keys(
+                            &request,
+                            &["owner", "address", "command", "seconds", "whole"],
+                        ) =>
+                    {
+                        registry.access_run(owner, part(1), &request)
+                    }
+                    ("DELETE", 2, _) if keys(&request, &["owner"]) => registry
+                        .access_remove(owner, part(1))
+                        .map(|()| json!({"removed":true})),
+                    _ => Err(http(422, "Ungültiger Verwaltungsauftrag.")),
+                }
+            })
+            .await
+            .map_err(|failure| match failure {
+                Failure::Missing => http(404, "SSH-Zugang nicht gefunden."),
+                Failure::Value(detail) => Failure::Http(422, detail),
+                other => other,
+            })?;
+            return Ok(reply(200, &value));
+        }
         "reconcile" if parts.len() == 1 && method == Method::POST => {
             let stop = payload(body, None).await?["stop"]
                 .as_array()

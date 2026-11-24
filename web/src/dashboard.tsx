@@ -30,7 +30,7 @@ const appIcons: Record<string, string> = {
   code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
   inbox: "inbox", translate: "translate", projects: "workbench",
   notifications: "notification", household: "household", media: "meetings",
-  reader: "reader", "desktop-system": "system", backups: "backups",
+  reader: "reader", "desktop-system": "system", backups: "backups", infrastructure: "server",
 };
 
 const apps = [
@@ -72,6 +72,7 @@ const apps = [
     icon: GitBranch,
     text: "Projekte, Vorhaben und Aufgaben.",
   },
+  { id: "infrastructure", name: "Infrastruktur", icon: Cpu, text: "Fremde IT-Systeme im Blick. Lumen ändert nur mit deinem Ja." },
 ];
 export function AppCatalog({
   go,

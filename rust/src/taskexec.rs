@@ -348,6 +348,13 @@ impl Body {
                 .await
                 .map_err(hidden)?;
         }
+        let infrastructure = if assistant {
+            crate::infrastructure::instruction(&mut tx, self.id)
+                .await
+                .map_err(hidden)?
+        } else {
+            None
+        };
         let tooled = connected || project.is_some();
         if assistant && !tooled && self.watch().is_none() {
             let recalled = crate::memory_sources::recall(&mut tx, &task)
@@ -378,6 +385,7 @@ impl Body {
         let mut text = project
             .as_ref()
             .map(project_instruction)
+            .or(infrastructure)
             .unwrap_or_default();
         let mut length = text.chars().count();
         let mut delivered = vec![];
@@ -790,6 +798,14 @@ impl Body {
             device,
             mobile,
             delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
+            infrastructure: {
+                let mut tx = self.actor().await?;
+                let run = crate::infrastructure::run(&mut tx, self.id)
+                    .await
+                    .map_err(hidden)?;
+                tx.commit().await?;
+                run
+            },
             // Without a captured view no preparation can be bound; the owner refuses it.
             code,
             watch: self.watch().map(|watch| {

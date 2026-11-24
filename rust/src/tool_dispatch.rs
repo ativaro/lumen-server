@@ -84,6 +84,8 @@ pub(crate) struct Tools {
     pub watch: Option<(crate::taskexec_watch::Watch, String)>,
     /// The Code turn this run belongs to: only the project's own capabilities exist.
     pub code: Option<Code>,
+    /// A run of the Infrastructure app: it reads, records what it found and changes nothing else.
+    pub infrastructure: bool,
 }
 
 /// A Code turn: its project, whether it builds or only plans, and the MCP commands of the
@@ -193,6 +195,8 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_drive_pdf_export" => ("pdf-export", 420),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
+        // One command on a system: the runtime cuts it off after 30 seconds.
+        "lumen_infrastructure_run" => ("tool", 50),
         "lumen_media_script" => ("tool", 45),
         _ if name.starts_with("lumen_browser_")
             || name.starts_with("lumen_code_process_")
@@ -438,6 +442,18 @@ impl Tools {
                     "Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.",
                 );
             }
+        }
+        if self.infrastructure && !crate::infrastructure::TOOLS.contains(&name) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "In der Infrastruktur-App liest Lumen die Systeme, hält fest, was es gefunden hat, und entwirft Notizen in ihren Sammlungen.",
+            ));
+        }
+        if !self.infrastructure && crate::infrastructure::RECORDING.contains(&name) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
+            ));
         }
         if self.delegated_only && name != "lumen_wait" {
             return Err(ApiError(
@@ -936,7 +952,11 @@ impl Tools {
                 4 * 1024 * 1024
             } else if matches!(
                 name,
-                "lumen_files_read" | "lumen_projects_list" | "lumen_conversation_read"
+                "lumen_files_read"
+                    | "lumen_projects_list"
+                    | "lumen_conversation_read"
+                    // Its systems and their guides are what an infrastructure run works from.
+                    | "lumen_infrastructure_read"
             ) || name.starts_with("lumen_project_")
                 || name.starts_with("lumen_code_")
             {

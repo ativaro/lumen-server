@@ -40,7 +40,7 @@ pub(crate) struct Remote {
     pub relays: BTreeMap<String, Relay>,
 }
 
-fn alias(id: &str) -> String {
+pub(crate) fn alias(id: &str) -> String {
     format!(
         "m_{}",
         id.replace('-', "").chars().take(12).collect::<String>()
@@ -193,6 +193,8 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
         };
     let rows = rows(&mut tx, None).await?;
     let owner = personal(&tx);
+    // A run of the Infrastructure app is offered its systems and no other connection.
+    let systems = crate::infrastructure::connections(&mut tx, run.task).await?;
     tx.commit().await?;
     let mut remote = Remote::default();
     for row in rows {
@@ -201,6 +203,12 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
             continue;
         }
         let id = row["id"].as_str().ok_or_else(invalid)?;
+        if systems
+            .as_ref()
+            .is_some_and(|systems| !systems.iter().any(|system| system.to_string() == id))
+        {
+            continue;
+        }
         if row["data_owner"] != owner || remote.entries.contains_key(&alias(id)) {
             return Err(ApiError(
                 StatusCode::CONFLICT,

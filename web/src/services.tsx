@@ -122,6 +122,9 @@ export function Services({
           <p>
             {tr(
               "HTTPS empfohlen. HTTP nur nach ausdrücklicher Risikobestätigung für Vault-Abläufe. Die Zielfreigabe gibt keine Zugangsdaten frei.",
+            )}{" "}
+            {tr(
+              "Für SSH-Systeme der Infrastruktur das Ziel als ssh://adresse:port freigeben; danach kann jedes Konto dorthin ein System mit eigenem Schlüssel erfassen.",
             )}
           </p>
           {origins.map((o) => (
