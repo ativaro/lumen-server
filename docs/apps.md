@@ -51,7 +51,7 @@ unveränderlichen Datei-ID/Version; das Original wird nicht verändert. Leser d�
 sie ansehen, Bearbeiter/Verwalter anlegen oder entfernen. MCP kann freigegebene
 Markierungen im privaten Gerätebereich lesen (`lumen_reader_marks`).
 
-PDF.js 6.4.299 läuft bei Bedarf im Browser-Worker. Keine PDF-Skripting-/XFA-Schicht,
+PDF.js 6.5.438 läuft bei Bedarf im Browser-Worker. Keine PDF-Skripting-/XFA-Schicht,
 keine automatisch geöffneten Links/Anhänge, keine externen Ressourcenquellen.
 CMaps, Standardfonts, Farbprofile, WASM-Decoder und deren Lizenztexte werden lokal
 mitgeliefert. Browser-Canvas ist auf 8 Millionen Pixel/4096 Pixel Kantenlänge
@@ -60,7 +60,7 @@ werden; Bildscans enthalten ohne OCR keinen auslesbaren Text. Die Markierung ist
 ein gespeicherter Textauszug bzw. Seitenverweis, keine Veränderung im PDF.
 
 Quellen: [PDF.js-Beispiel/API](https://mozilla.github.io/pdf.js/examples/),
-[gepinntes Release](https://github.com/mozilla/pdf.js/releases/tag/v6.4.299),
+[gepinntes Release](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438),
 [Lizenz](https://github.com/mozilla/pdf.js/blob/master/LICENSE).
 Eigener Code bleibt unter Lumen-EULA, PDF.js und mitgelieferte Komponenten behalten
 ihre ursprünglichen Bedingungen in `licenses/web/pdfjs-dist/`.

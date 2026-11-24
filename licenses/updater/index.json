@@ -1,15 +1,15 @@
 [
   {
     "name": "anyhow",
-    "version": "1.0.104",
+    "version": "1.0.105",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "anyhow-1.0.104/LICENSE-APACHE",
+        "path": "anyhow-1.0.105/LICENSE-APACHE",
         "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
       },
       {
-        "path": "anyhow-1.0.104/LICENSE-MIT",
+        "path": "anyhow-1.0.105/LICENSE-MIT",
         "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
       }
     ]
@@ -95,26 +95,26 @@
   },
   {
     "name": "bytes",
-    "version": "1.12.1",
+    "version": "1.12.2",
     "license": "MIT",
     "files": [
       {
-        "path": "bytes-1.12.1/LICENSE",
+        "path": "bytes-1.12.2/LICENSE",
         "sha256": "45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42"
       }
     ]
   },
   {
     "name": "cc",
-    "version": "1.11.1",
+    "version": "1.11.3",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "cc-1.11.1/LICENSE-APACHE",
+        "path": "cc-1.11.3/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "cc-1.11.1/LICENSE-MIT",
+        "path": "cc-1.11.3/LICENSE-MIT",
         "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
       }
     ]
@@ -162,15 +162,15 @@
   },
   {
     "name": "errno",
-    "version": "0.3.14",
+    "version": "0.3.15",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "errno-0.3.14/LICENSE-APACHE",
+        "path": "errno-0.3.15/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "errno-0.3.14/LICENSE-MIT",
+        "path": "errno-0.3.15/LICENSE-MIT",
         "sha256": "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2"
       }
     ]
@@ -192,15 +192,15 @@
   },
   {
     "name": "form_urlencoded",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "form_urlencoded-1.2.2/LICENSE-APACHE",
+        "path": "form_urlencoded-1.2.3/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "form_urlencoded-1.2.2/LICENSE-MIT",
+        "path": "form_urlencoded-1.2.3/LICENSE-MIT",
         "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e"
       }
     ]
@@ -334,11 +334,11 @@
   },
   {
     "name": "hyper",
-    "version": "1.12.0",
+    "version": "1.13.0",
     "license": "MIT",
     "files": [
       {
-        "path": "hyper-1.12.0/LICENSE",
+        "path": "hyper-1.13.0/LICENSE",
         "sha256": "2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89"
       }
     ]
@@ -512,15 +512,15 @@
   },
   {
     "name": "itoa",
-    "version": "1.0.18",
+    "version": "1.0.19",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "itoa-1.0.18/LICENSE-APACHE",
+        "path": "itoa-1.0.19/LICENSE-APACHE",
         "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
       },
       {
-        "path": "itoa-1.0.18/LICENSE-MIT",
+        "path": "itoa-1.0.19/LICENSE-MIT",
         "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
       }
     ]
@@ -583,11 +583,11 @@
   },
   {
     "name": "mio",
-    "version": "1.2.4",
+    "version": "1.2.5",
     "license": "MIT",
     "files": [
       {
-        "path": "mio-1.2.4/LICENSE",
+        "path": "mio-1.2.5/LICENSE",
         "sha256": "07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b"
       }
     ]
@@ -654,15 +654,15 @@
   },
   {
     "name": "pin-project-lite",
-    "version": "0.2.17",
+    "version": "0.2.18",
     "license": "Apache-2.0 OR MIT",
     "files": [
       {
-        "path": "pin-project-lite-0.2.17/LICENSE-APACHE",
+        "path": "pin-project-lite-0.2.18/LICENSE-APACHE",
         "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
       },
       {
-        "path": "pin-project-lite-0.2.17/LICENSE-MIT",
+        "path": "pin-project-lite-0.2.18/LICENSE-MIT",
         "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
       }
     ]
@@ -786,15 +786,15 @@
   },
   {
     "name": "rustls-pki-types",
-    "version": "1.15.1",
+    "version": "1.16.0",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "rustls-pki-types-1.15.1/LICENSE-APACHE",
+        "path": "rustls-pki-types-1.16.0/LICENSE-APACHE",
         "sha256": "45fd05c4865e7c350b98ad7ac50e1b15462d49af4a91e9b0c9dd933dc9a69742"
       },
       {
-        "path": "rustls-pki-types-1.15.1/LICENSE-MIT",
+        "path": "rustls-pki-types-1.16.0/LICENSE-MIT",
         "sha256": "9117d922e667125508dde62b02c1f57ed22f5ad21eb536aa2e2d99e1c796e639"
       }
     ]
@@ -816,11 +816,11 @@
   },
   {
     "name": "rustls-webpki",
-    "version": "0.103.16",
+    "version": "0.103.17",
     "license": "ISC",
     "files": [
       {
-        "path": "rustls-webpki-0.103.16/LICENSE",
+        "path": "rustls-webpki-0.103.17/LICENSE",
         "sha256": "5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a"
       }
     ]
@@ -928,15 +928,15 @@
   },
   {
     "name": "smallvec",
-    "version": "1.16.4",
+    "version": "1.16.6",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "smallvec-1.16.4/LICENSE-APACHE",
+        "path": "smallvec-1.16.6/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "smallvec-1.16.4/LICENSE-MIT",
+        "path": "smallvec-1.16.6/LICENSE-MIT",
         "sha256": "0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9"
       }
     ]
@@ -984,15 +984,15 @@
   },
   {
     "name": "syn",
-    "version": "3.0.9",
+    "version": "3.0.10",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "syn-3.0.9/LICENSE-APACHE",
+        "path": "syn-3.0.10/LICENSE-APACHE",
         "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
       },
       {
-        "path": "syn-3.0.9/LICENSE-MIT",
+        "path": "syn-3.0.10/LICENSE-MIT",
         "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
       }
     ]
@@ -1176,15 +1176,15 @@
   },
   {
     "name": "url",
-    "version": "2.5.8",
+    "version": "2.5.9",
     "license": "MIT OR Apache-2.0",
     "files": [
       {
-        "path": "url-2.5.8/LICENSE-APACHE",
+        "path": "url-2.5.9/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "url-2.5.8/LICENSE-MIT",
+        "path": "url-2.5.9/LICENSE-MIT",
         "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5"
       }
     ]
@@ -1295,15 +1295,15 @@
   },
   {
     "name": "zeroize",
-    "version": "1.9.1",
+    "version": "1.9.2",
     "license": "Apache-2.0 OR MIT",
     "files": [
       {
-        "path": "zeroize-1.9.1/LICENSE-APACHE",
+        "path": "zeroize-1.9.2/LICENSE-APACHE",
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
       {
-        "path": "zeroize-1.9.1/LICENSE-MIT",
+        "path": "zeroize-1.9.2/LICENSE-MIT",
         "sha256": "8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
       }
     ]

@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:c0df3dac-5864-402a-9f96-0cf95f7ea4bb",
+  "serialNumber": "urn:uuid:007ee70a-9ea1-421f-9da0-4e748e3cd02c",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-19T08:45:23.630Z",
+    "timestamp": "2026-11-24T17:06:16.299Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -15,7 +15,7 @@
       {
         "vendor": "npm",
         "name": "cli",
-        "version": "11.19.1"
+        "version": "11.16.0"
       }
     ],
     "component": {
@@ -150,23 +150,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas@1.0.10",
+      "bom-ref": "@napi-rs/canvas@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "57eaa9b73b069cf305c446e1c1ce9e0cd31ee5e0eb7e2048a7ca86a6e463015217e0a9f6cf1bf04355dca3a1707beded6087b788b5bc2ccf43f92be3c8986a6d"
+          "content": "e8ba49af453d047fc8cf9ff3d8485ead84ad9ac8f2470982a7cc30620d107c49e26ff8a9d7d7f225dd58d4e15b9fc0dbc8840a082a52aa0635b6b5e421b2dd12"
         }
       ],
       "licenses": [
@@ -178,23 +178,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-android-arm64@1.0.10",
+      "bom-ref": "@napi-rs/canvas-android-arm64@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-android-arm64",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-android-arm64@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-android-arm64@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-android-arm64/-/canvas-android-arm64-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-android-arm64/-/canvas-android-arm64-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "d2c0ccbe67beedf8fa6c711151a06ce52bc4c9668e45cf7555491a07846bb46ee9e9d06b04d1b2d687fc73210a0f1ca07751651ed5be4e1ba78fc9528b1cd8ec"
+          "content": "61ad836f806bc0ce569d0b5d980da23b0e4edb267dbdc7797ee5fd1a396443793cee25b30d4c678a3573d75209ac5f1cfb1071507cc4804357980d723dd9d9da"
         }
       ],
       "licenses": [
@@ -206,23 +206,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-darwin-arm64@1.0.10",
+      "bom-ref": "@napi-rs/canvas-darwin-arm64@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-darwin-arm64",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-darwin-arm64@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-darwin-arm64@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "a5d1cbd5311f14cae7721458aa63d65ca37b851e17b4e626cc9aa78785e1a5f583e3f79e4a890e195ceb7453ff890dec7ebdab7f4f77f60386abdb82a7c0469a"
+          "content": "ed1ab887627863e24aab1687f597f43c6398ddab137806dc1b9d4c91035a51307bbac85b86e120639e02591c30e562bcbfc55807c7a9bf86cb174188f083e5c5"
         }
       ],
       "licenses": [
@@ -234,23 +234,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-darwin-x64@1.0.10",
+      "bom-ref": "@napi-rs/canvas-darwin-x64@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-darwin-x64",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-darwin-x64@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-darwin-x64@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "8aeba4e69946c40731babc6fdb2705db2476d32e73bda059e217907613e983710c143db53e1958d55f98c124666115b36ef28be3be1461dc37588836a9f69fcb"
+          "content": "2c77aa5ed105a8ed430e7291592bf2ec2fa45d04dc88abd9cd285565dd1a4e7bd5c16b24a5b8fd87059cf25c13a639ba1ac812ee810a08d0118fcc4b235a9cc3"
         }
       ],
       "licenses": [
@@ -262,23 +262,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-linux-arm-gnueabihf@1.0.10",
+      "bom-ref": "@napi-rs/canvas-linux-arm-gnueabihf@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-linux-arm-gnueabihf",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-linux-arm-gnueabihf@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-linux-arm-gnueabihf@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm-gnueabihf/-/canvas-linux-arm-gnueabihf-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm-gnueabihf/-/canvas-linux-arm-gnueabihf-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "907ec6151e549e99bbee929212c9a4aafcde402443eff310eeea6678b2e38385e943ad9d5ff47a4c716ca7abe41753e4728d9a294abd2a1a0b3385b9b70764ee"
+          "content": "7abda14bd28b056485332cfa5020003398187c57c20242d75dd3e7149f122fc72535afa1c79a280b98911182ae685c487e1b04f3a3878a279edc78c8bafb73e7"
         }
       ],
       "licenses": [
@@ -290,23 +290,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-linux-arm64-gnu@1.0.10",
+      "bom-ref": "@napi-rs/canvas-linux-arm64-gnu@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-linux-arm64-gnu",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-linux-arm64-gnu@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-linux-arm64-gnu@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "d3f1e3ec8c0cf699b3770c62aa4a7860b27c74aa80481ad643763b75651253fe1d82f08bf4ee9836f5fbc555098e89d0bdd0f7204f44492fe75dae6cad0aa857"
+          "content": "c307e023f0d03978e943eb8b0d5ed1d9687a3b494bbd6456cf7999343e7c72c4c7f5f4e7ebe1f66df58122edfb05c83c72324b3c4e412a3a8afdaed63987aac4"
         }
       ],
       "licenses": [
@@ -318,23 +318,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-linux-arm64-musl@1.0.10",
+      "bom-ref": "@napi-rs/canvas-linux-arm64-musl@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-linux-arm64-musl",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-linux-arm64-musl@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-linux-arm64-musl@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "7e68ca3343f630b17d3ba5f3090b118e107e8e52f369fead150537ea130f32c62ea7e553858be98e386a34b39cfc47b7b47504debd771f6052271ff25f3e2914"
+          "content": "7ed24570f64801eaf6c47310d015df19356a136001e6d977f9d9bdd7762e9ca9ec1be95c4bdd6914a35a78ce72be9ee46d32cf94cc643298be44a5ce5c4c258f"
         }
       ],
       "licenses": [
@@ -346,23 +346,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-linux-riscv64-gnu@1.0.10",
+      "bom-ref": "@napi-rs/canvas-linux-riscv64-gnu@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-linux-riscv64-gnu",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-linux-riscv64-gnu@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-linux-riscv64-gnu@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-riscv64-gnu/-/canvas-linux-riscv64-gnu-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-riscv64-gnu/-/canvas-linux-riscv64-gnu-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "3bf054ac6c2bb37a553fd3e90ffdfef9988ea631cc2659a207b68182cc0ff2b6dee1e80f7e216417199c09cce82ef65aef64da417e6527c51d79d6faadcfc7be"
+          "content": "3457d7bfd13722ecc78b744adca8416e33b86c2752f0fbd9914cd5be44d60422e7570e2774d3475022b8ebf95c38c727b8a83cab142c2b95fb530a7f48f180d2"
         }
       ],
       "licenses": [
@@ -374,23 +374,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-linux-x64-gnu@1.0.10",
+      "bom-ref": "@napi-rs/canvas-linux-x64-gnu@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-linux-x64-gnu",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-linux-x64-gnu@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-linux-x64-gnu@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "e3c1e464f41e00dfd1fbd34fa58eb8b5c7a8c82516e71618b472999c2f811b5d6a8a28572426c7fb17db80653e39d629d50e2cf381c397d20b5342812ba48139"
+          "content": "f91b1d865500f2146892d800e491b55d1eec919e8f0958cd7e8767a839c15757935fb7605416072bb3bbc8a75019a73fe39079b7cb9f83271e404ab745f93a24"
         }
       ],
       "licenses": [
@@ -402,23 +402,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-linux-x64-musl@1.0.10",
+      "bom-ref": "@napi-rs/canvas-linux-x64-musl@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-linux-x64-musl",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-linux-x64-musl@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-linux-x64-musl@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "4181d58bb599f6ff969bd390c872cc4e727c42204f557f780606c21c5242ff86c214c7ef5fb7d1ce8e0524f82444fd084b3dee958368c3f1426d038f8f38588e"
+          "content": "1bb3baa4b75bfb069a8917c254a351ca6a8536e95f538b5fc912af5a6396b7b561fd596d1cbbd4e3ea1618c30acd67a132bc4b9ef99e2d2364596a73319032fb"
         }
       ],
       "licenses": [
@@ -430,23 +430,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-win32-arm64-msvc@1.0.10",
+      "bom-ref": "@napi-rs/canvas-win32-arm64-msvc@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-win32-arm64-msvc",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-win32-arm64-msvc@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-win32-arm64-msvc@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "6d62be61a8ccffcb0bd263202edba0dacd3adc55413f3155e10027f7cec242898c2a59b3ac163a4ebcf8dca63edb886aec839adea36150080ffd7304179d1911"
+          "content": "f3107d0c7612705b04ba438d64a7dce396d36095007c4a8be9d694c68dd8a96ad40bd60c7d4e8dd99c771c2253ab42f08678e345749c65b6ac69ac6f89a038b9"
         }
       ],
       "licenses": [
@@ -458,23 +458,23 @@
       ]
     },
     {
-      "bom-ref": "@napi-rs/canvas-win32-x64-msvc@1.0.10",
+      "bom-ref": "@napi-rs/canvas-win32-x64-msvc@1.2.0",
       "type": "library",
       "name": "@napi-rs/canvas-win32-x64-msvc",
-      "version": "1.0.10",
+      "version": "1.2.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40napi-rs/canvas-win32-x64-msvc@1.0.10",
+      "purl": "pkg:npm/%40napi-rs/canvas-win32-x64-msvc@1.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-1.0.10.tgz"
+          "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-1.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "f56b735bce4f68886d076ee25da47ff51acb0aa1cb6ea0f767c43e921d7b363171c105c55d4e6f59b607e2f107f9daccdf4ed34f22b7862759829b74f46e53de"
+          "content": "189d032f2893bcbc39c4db5d509d27711bae4f862ff733579ebaef7ef2abd7f334f266efb4554ba0a8b04006968b111c4ec0a1d14f78fe73319094cb1fb64c7f"
         }
       ],
       "licenses": [
@@ -486,23 +486,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/core@3.32.0",
+      "bom-ref": "@tiptap/core@3.35.0",
       "type": "library",
       "name": "@tiptap/core",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/core@3.32.0",
+      "purl": "pkg:npm/%40tiptap/core@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/core/-/core-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/core/-/core-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1a1876874d86292ab3cad40670b5787aca58386e041f18e3d0cb2b501d959ebe3bc669596117faafb936274f47f89a4175a1ab5b0ad39320448b98b7737cb2d9"
+          "content": "8ebb51ac07e02fb6d777679ccb44fb1b86faa33c335bd87aec1de242c0e682eecf5b2b64a9bad43c5ae48ba2e3cb2b2bc5910ae23aa044c342bdf7b6631d9f2a"
         }
       ],
       "licenses": [
@@ -514,23 +514,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-blockquote@3.32.0",
+      "bom-ref": "@tiptap/extension-blockquote@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-blockquote",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-blockquote@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-blockquote@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-blockquote/-/extension-blockquote-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-blockquote/-/extension-blockquote-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "c26bad84476561502b36851ba853c7df9822bad040045bbb7ea101d254c3d64d145c952ce1d16f71b4721965a09c715980fdd34f8bbc7bec626b2630d1e43435"
+          "content": "8be1a649358c8e2567be300f7305fed9056057862a200ade891818413b9617b4a7c915f0da04c5e4e079cd9d52ff03d280d2640148fd8051cb9b966c55996915"
         }
       ],
       "licenses": [
@@ -542,23 +542,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-bold@3.32.0",
+      "bom-ref": "@tiptap/extension-bold@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-bold",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-bold@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-bold@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-bold/-/extension-bold-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-bold/-/extension-bold-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "49061ec27603a0804dfbca07e77203703f29f8fcfe267caade1af18f2fc5028e5cb5cfbde9ddd92dda9cf60ccb552a85168fd250836fd85546a2af4fbd4ef2ab"
+          "content": "8d12e8fdbda8f31e9754d41764b1c58298c3ee26da5600998ef1b195b4fd3ce7ae1e0560bde254625b8bba45d5c45406bdc3e610a1cdd993b2375d2766572697"
         }
       ],
       "licenses": [
@@ -570,23 +570,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-bubble-menu@3.32.0",
+      "bom-ref": "@tiptap/extension-bubble-menu@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-bubble-menu",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40tiptap/extension-bubble-menu@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-bubble-menu@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-bubble-menu/-/extension-bubble-menu-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-bubble-menu/-/extension-bubble-menu-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "5f7965f22f59f1036fb7bfad72a970a29246fbaf2e80ed7702fd0ec7821ca3e8d77139c5743b8a40905223db0bb8c479bd340e7931e12985e18c5f3c69a84c48"
+          "content": "b09250adb9d72877ff9ef0fc8d7ac85a04638c4bac6f405c0ac7db136fbd76b3ac1e73ffd1da0da7a9053717ea03cac96a4b68ccd92687f3e92c9b94102bcbcc"
         }
       ],
       "licenses": [
@@ -598,23 +598,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-bullet-list@3.32.0",
+      "bom-ref": "@tiptap/extension-bullet-list@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-bullet-list",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-bullet-list@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-bullet-list@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-bullet-list/-/extension-bullet-list-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-bullet-list/-/extension-bullet-list-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "6393ff974ea9542506e3abd7a41977cf47d6d9be89a52317e02bebfb9b1f421f330774f1c1288b41a68fc08dd1e4c143d4a7d193702388f462784c9775670d1f"
+          "content": "de8a256725edd62176647c9982d1761121fed013aed0af51e1a3a447d4a33afe4645e2cc9798283c855875530b076186f3d0b2dd708e66cbef0f310a06d29c75"
         }
       ],
       "licenses": [
@@ -626,23 +626,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-code@3.32.0",
+      "bom-ref": "@tiptap/extension-code@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-code",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-code@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-code@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-code/-/extension-code-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-code/-/extension-code-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "23e684565d1d4e691f9d4e87cc118479f6fd53b8dad8c92e730041c2b9a833053eb882a90b8c70f0d7070bd5fab2301ca26dcfc6cd875fef16128e15a75dd1fd"
+          "content": "41e8516c8d6a1441b284f89c6fb0156f61b547706c187d16f729dd46ec347c7334f85cb984318672cdae9ae66c13d4cca325e8decc5abbbb33621359d192b34c"
         }
       ],
       "licenses": [
@@ -654,23 +654,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-code-block@3.32.0",
+      "bom-ref": "@tiptap/extension-code-block@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-code-block",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-code-block@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-code-block@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-code-block/-/extension-code-block-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-code-block/-/extension-code-block-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "f4d656ff25cff63f572abfa1452e66e7cc62c9923eb50a353c9ede2c75e318d156685eb4d4d1bf87aef8d666ca879b82639d57b1bcaa1beeeab9ef916af9e03c"
+          "content": "c79b7259919a97eebb7d91f4e1ed69dd5b24176dfdf12c4b0e0f5459eb81b971d98ca721bf3ca1e42e34551fd0d42d3c00d09198edef10eea6754eada88d62cd"
         }
       ],
       "licenses": [
@@ -682,23 +682,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-document@3.32.0",
+      "bom-ref": "@tiptap/extension-document@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-document",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-document@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-document@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-document/-/extension-document-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-document/-/extension-document-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1ae81e284e809d90e5b915c950d06e5f8dd33dc689c72e70724eaf4f62786b4fc49ca4ad278decb926597f520f7dbd628fd10bf5b62f03083d0ce72bbdd1334d"
+          "content": "0cec80dbb0a124ca458e6203a40df755d7f853271f5a8a6cf051db7b304206436d66ffce83bf852c69e9726a355f44220523a91f9a7bc11980fe944fcfe75a67"
         }
       ],
       "licenses": [
@@ -710,23 +710,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-dropcursor@3.32.0",
+      "bom-ref": "@tiptap/extension-dropcursor@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-dropcursor",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-dropcursor@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-dropcursor@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-dropcursor/-/extension-dropcursor-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-dropcursor/-/extension-dropcursor-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "b78520f2114bb77d1dc3062fae1eb705552de8dd588393d5237b4c96584298ddd0ebca03e3bbf8301fe2e6719fcc8b10a8cc9750e7adc07256719e0ca0b4f1e1"
+          "content": "c5650aa581426537af8680f10ca58c2c631a596a75dd940d7f7101236f1beb9bc77d828507c4a9de4ce8503d46e048c789e3ffaafc20747f42c2bdfbe74efefb"
         }
       ],
       "licenses": [
@@ -738,23 +738,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-floating-menu@3.32.0",
+      "bom-ref": "@tiptap/extension-floating-menu@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-floating-menu",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "optional",
-      "purl": "pkg:npm/%40tiptap/extension-floating-menu@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-floating-menu@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-floating-menu/-/extension-floating-menu-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-floating-menu/-/extension-floating-menu-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "03328259c78bfb8435a5373c5a1c3590fa8dfda6063d0ef4fe35cfb1b956979d35b7fa578ba2b3d0f8bf36080a92ebbbdd51a3ca487af1861ffdd70e27f98f65"
+          "content": "4745145dc79176a0eb87b8a7007e4218aee2cec6f42ace633b627082514eaa945bd5c50de233a227e3b8fb10f3cb4ef3a2115796df1f02e0528ef7ff75cc25b7"
         }
       ],
       "licenses": [
@@ -766,23 +766,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-gapcursor@3.32.0",
+      "bom-ref": "@tiptap/extension-gapcursor@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-gapcursor",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-gapcursor@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-gapcursor@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-gapcursor/-/extension-gapcursor-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-gapcursor/-/extension-gapcursor-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1d4a4a29624bb6d867a506392c88c794924e9a1e7ad91bac98e3087bfe223ff1fbcbe59447d6458998c4b353419118e283d7f08fc17705fb2b54f6019cce272c"
+          "content": "75561a6c2d6ef7561652bd7bb6f3436845861b56277e8aef3dd17c92bb1cc3ec6fa259a9273eff53d759c9be76372554772835e1727f0d75eef3f84875ecd9c6"
         }
       ],
       "licenses": [
@@ -794,23 +794,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-hard-break@3.32.0",
+      "bom-ref": "@tiptap/extension-hard-break@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-hard-break",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-hard-break@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-hard-break@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-hard-break/-/extension-hard-break-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-hard-break/-/extension-hard-break-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "20a518bcaf9b3b6846ac35a1853560d024a1f42d9b7a55a0f46c8bcefa72777499c90f4481d71c2dfa32b4d8ce04a6c013f4d0e0ea379123fe5c5e91b1420a3c"
+          "content": "498e3e1aa232f73d7e1e5823143219f00d5e41b7fbbda5f514064f6ee2ef9a5309206b68d975b2b77269956109fd9800b7d541b7ffaf4aff52c74b35cdd4bafb"
         }
       ],
       "licenses": [
@@ -822,23 +822,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-heading@3.32.0",
+      "bom-ref": "@tiptap/extension-heading@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-heading",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-heading@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-heading@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-heading/-/extension-heading-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-heading/-/extension-heading-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "5d1899c59ba17e3bdb8300afa011e3d3880eb0f00d117c71470ac509056e162e727931d82333048a873cd63ea2007f6957b6907890b02f1ba1e951cdcf775711"
+          "content": "55e84121f3a46ec814ca42abbc530050bfc8ae803875682bb98ea46901df412588c49179f0b387aa71b81252bf6a89113800bf63059bf359c68310f88790a52e"
         }
       ],
       "licenses": [
@@ -850,23 +850,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-horizontal-rule@3.32.0",
+      "bom-ref": "@tiptap/extension-horizontal-rule@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-horizontal-rule",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-horizontal-rule@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-horizontal-rule@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-horizontal-rule/-/extension-horizontal-rule-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-horizontal-rule/-/extension-horizontal-rule-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "22bcbbca7b06e3181cc671f5726fae5c99c4b54ce8a29e2c180d7435437d23ed3c4ce8e18ff1ab0e244a3101ca022548fd1eedd8c55abf530997115fd857731b"
+          "content": "b13dc37d87ffb9d3108d15f366edd010500491351a95369ddfd5e932d9bb9bc82b751a9ded5c5f81b7dbbc57fe3f6979ef156cea7def8b8d332a3a172da0e3e4"
         }
       ],
       "licenses": [
@@ -878,23 +878,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-italic@3.32.0",
+      "bom-ref": "@tiptap/extension-italic@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-italic",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-italic@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-italic@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-italic/-/extension-italic-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-italic/-/extension-italic-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "281fe2d71a078a56c119c43e528b435a18bad0aa5d09d7b7473448a65da76b4628978cf815ed8845683c96322b96cb2c0d1c1e97f7ec1c96c6edad7710ff2828"
+          "content": "140260581d0b7c81702cf75d6c59040bdd9d82b9b23ca8fd3f9d818acd5f87e469b299af0677aa826029d1abdec8327412d03c2c9d9be45c4937d4bc6fb1c336"
         }
       ],
       "licenses": [
@@ -906,23 +906,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-link@3.32.0",
+      "bom-ref": "@tiptap/extension-link@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-link",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-link@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-link@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-link/-/extension-link-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-link/-/extension-link-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "0d17504a058f4848eb0e0e440c1079cb1472807b5454b85c7951b302c4f3f11ce2885caf73002fcc11c23bd85df63bad8c25d0d832c8b9907c3fe6878455a7a6"
+          "content": "b37c912372728331eb662946caec01f99f3bd13614ac7f0b8c3877576e5e3afb3053c4379de6af4a9ebde54354ce0574fb399a96b221188992a782b74cb57e7b"
         }
       ],
       "licenses": [
@@ -934,23 +934,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-list@3.32.0",
+      "bom-ref": "@tiptap/extension-list@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-list",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-list@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-list@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-list/-/extension-list-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-list/-/extension-list-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "41dcd2e67173f5a80042106022e425ba86d689bdfd5b670c2b1d5707ab584ae7bb6c73097603c53f412719f15a8da7955f8d821ba457b505ab35fc9018a841be"
+          "content": "d66e8b8a2d8b3219037bd5abe0e53452425931204b37d9c4c9618c540e807c8ff3d03b7bca2c939cac13492652e48b3cdec18f600c60582a33ed39e50e6c6d5a"
         }
       ],
       "licenses": [
@@ -962,23 +962,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-list-item@3.32.0",
+      "bom-ref": "@tiptap/extension-list-item@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-list-item",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-list-item@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-list-item@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-list-item/-/extension-list-item-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-list-item/-/extension-list-item-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "15d2530807802e2c73cb21924849aba179a42047256e8ff8b763e5d37691111aa93ce48f25c0b77af0ed2212dacd3b8feaff858c2989fa95cdaa5ea8bfbaa2b4"
+          "content": "cc7e16755811f492ad5ecaae65405f32f1624ca200d400c02eb93d6592f9132300d455409759d58cf283e34343dbf8f915c094ffe5f5a28a4ca01c385d0340bb"
         }
       ],
       "licenses": [
@@ -990,23 +990,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-list-keymap@3.32.0",
+      "bom-ref": "@tiptap/extension-list-keymap@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-list-keymap",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-list-keymap@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-list-keymap@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-list-keymap/-/extension-list-keymap-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-list-keymap/-/extension-list-keymap-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "bd716b7b5f039369b937f823a38d3c0b4d864aba2567c6487f4c33ebf53c94d0b815c60e212819163dc1343eae69b567b4687618248fad516e36954f8459e7fc"
+          "content": "a560f5a5057394d5a3e56462dcfe095ecd243e3f815ec7bb2f4e81451a1d31c5be82201564addc5fc556a4b37e303ab4034258e2a7f53a164ffe3e0c40159f76"
         }
       ],
       "licenses": [
@@ -1018,23 +1018,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-ordered-list@3.32.0",
+      "bom-ref": "@tiptap/extension-ordered-list@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-ordered-list",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-ordered-list@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-ordered-list@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-ordered-list/-/extension-ordered-list-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-ordered-list/-/extension-ordered-list-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "86d67986830b0641a20cfe8ce6619e9a33a86819a4ae3f75d70886a1398c30acceeea26af50c540642d8ec82cf68a95458bf14ddc70b7435764c1fe7caca7826"
+          "content": "7120910c2c165b273a20a3b2ffe98181a15975d902f1ce257e8ef1096e279692ceaecf4f06ace29d7ac57a1f74da0b0b6ed7a3938d1da2dce8a3db7534023249"
         }
       ],
       "licenses": [
@@ -1046,23 +1046,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-paragraph@3.32.0",
+      "bom-ref": "@tiptap/extension-paragraph@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-paragraph",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-paragraph@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-paragraph@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-paragraph/-/extension-paragraph-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-paragraph/-/extension-paragraph-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "69f28b31cedf58c9246abf47e458a58b34ad49b845cd4a02cddc307597fa0c3b27dcb52df2d2651470022bbf1c032c7f4f3309068d0df3ff13d6ef5b2fe37aed"
+          "content": "ddea7a1cf2488a990f352378f42ca509eab9f6e4337f3af165712269dd4d937e420479c80814b06b0633fa1f0bf85561f539fe5c140364053834b101447d0422"
         }
       ],
       "licenses": [
@@ -1074,23 +1074,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-strike@3.32.0",
+      "bom-ref": "@tiptap/extension-strike@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-strike",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-strike@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-strike@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-strike/-/extension-strike-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-strike/-/extension-strike-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "27d570eb09a1ff057a4b14ac37d461babbc019c5d2639277a78110ad1383e4f011065d153a70c58bbfd4568cf546449da8e28f8008aa0d9a5a2d182d7413bd46"
+          "content": "c4e2cb8113b4c83f6063131da797c3e2c270e0324d4c6ae8c78ccb3923bdf49e8f7fcfbc19d08f6406fd1c1bb86876c28edfb5eafbb58b6b969a690d9e66c3d4"
         }
       ],
       "licenses": [
@@ -1102,23 +1102,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-table@3.32.0",
+      "bom-ref": "@tiptap/extension-table@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-table",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-table@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-table@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-table/-/extension-table-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-table/-/extension-table-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "b8ea82cd6cf15ef31c71aa59a3ed420f1a772467a0c6a365d752e3f178a258bc709a0f3507f6cac0c256efe62521d7df8063582444e4e58c0bf13d085410f641"
+          "content": "e179d2857a949a54d94d469444ac837efa1d590c45f8f24dba43dd1a0aaba847d9bc1deffcdd913ae00667735531a6ae94279ebdedc6457cda0329fe669f6677"
         }
       ],
       "licenses": [
@@ -1130,23 +1130,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-task-item@3.32.0",
+      "bom-ref": "@tiptap/extension-task-item@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-task-item",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-task-item@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-task-item@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-task-item/-/extension-task-item-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-task-item/-/extension-task-item-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "94294ee5096a0adb184a66d56c5517b1acc1805f75bcf1072d57a1593ed86840f5521fc46322ac6be63f06e4bdfb2dab865ecdc7823a89a9a54c0af73d005d9f"
+          "content": "2f692b63791e40ad9c1fbcf4a0d41b1991a89609797a0c7ab6d99870bd39607d67b1b4d0629456abb594a31fc8e641a60d22153d3542e6918d33822ce39b15ef"
         }
       ],
       "licenses": [
@@ -1158,23 +1158,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-task-list@3.32.0",
+      "bom-ref": "@tiptap/extension-task-list@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-task-list",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-task-list@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-task-list@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-task-list/-/extension-task-list-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-task-list/-/extension-task-list-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "f462baedd2f4b6399525ded2d6f4e0fb714ed369ec722e86ac56eb2341351977bd9119e1303132e8bf6e7f77c9ce60920079117e2547551083c3a65cdd5f85f2"
+          "content": "29a9c784bf1d89c7ebb38e11088f84c1b2ca2bed3a9c84847e1bcfec624dd987c2192633fced85ba9cac8a1a16dda8355785805625bca0e38a2045f5458c0975"
         }
       ],
       "licenses": [
@@ -1186,23 +1186,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-text@3.32.0",
+      "bom-ref": "@tiptap/extension-text@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-text",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-text@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-text@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-text/-/extension-text-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-text/-/extension-text-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "b05d2320aebb207759327cefda6cf9bcf4f22bb474ba2ebf61980583efdb2e7142366c1e540a1870764b942ec84919f0bb49aa26bf9ea4db7325ea58d590c28e"
+          "content": "835965344f40d50034c42469588cc1894b7301562812550085901c17534d6317ed3ecfa95ba5f3ddfdd07ddbc54258da085e6d0a57d7fc2f698ed7d3e587d63d"
         }
       ],
       "licenses": [
@@ -1214,23 +1214,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extension-underline@3.32.0",
+      "bom-ref": "@tiptap/extension-underline@3.35.0",
       "type": "library",
       "name": "@tiptap/extension-underline",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extension-underline@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extension-underline@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extension-underline/-/extension-underline-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extension-underline/-/extension-underline-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "acc2dd778be0eac79dfc99da5e76aea4b6c2b588968a44e743caa2afd22d28e5f07f5522f4fd58e06d1b614e3e81c9ccb05cda486b6b3a132a1b8fdceba02881"
+          "content": "38b4257261dcc2f8754839aa2c35f48325c869c6834be8e9c1764e2938a9b9a9e14a94999c2cc84eabe67f90915be3615457cc82cae50be9ca82efcef12b75d1"
         }
       ],
       "licenses": [
@@ -1242,23 +1242,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/extensions@3.32.0",
+      "bom-ref": "@tiptap/extensions@3.35.0",
       "type": "library",
       "name": "@tiptap/extensions",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/extensions@3.32.0",
+      "purl": "pkg:npm/%40tiptap/extensions@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/extensions/-/extensions-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/extensions/-/extensions-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "a8efa774dbe53a3cd4d8c582b501e8460d6d228aed0972efa8f8c3c79f05d6951814d08e5597a05e2fa3a8b183383500df57abf93573ebaba6cd16db3756ced5"
+          "content": "b315c0225100414a4d1945c765e5519847db52442ac8468aa57c173f7c0e35eed974a40be563ba976772777faf6c263b1faecd5b2106e7534a17a9709a996b78"
         }
       ],
       "licenses": [
@@ -1270,23 +1270,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/markdown@3.32.0",
+      "bom-ref": "@tiptap/markdown@3.35.0",
       "type": "library",
       "name": "@tiptap/markdown",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/markdown@3.32.0",
+      "purl": "pkg:npm/%40tiptap/markdown@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/markdown/-/markdown-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/markdown/-/markdown-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "cbea4602ee103245c1331841a0bbdce855ae710d44588a0f8be0237f8ac08793a566d495dc28c1c322baff14f03bb9af431b6851fec30f6dc2cd26a3e6709304"
+          "content": "901d6a7212cf1f9c01c2717db90f5943bb01056d474e85457c7f8ed18a8e5ef004f2387c9dda5eede96f3ab46beeefb6b458a343ea406ce6d911fd7b0b908cc8"
         }
       ],
       "licenses": [
@@ -1298,23 +1298,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/pm@3.32.0",
+      "bom-ref": "@tiptap/pm@3.35.0",
       "type": "library",
       "name": "@tiptap/pm",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/pm@3.32.0",
+      "purl": "pkg:npm/%40tiptap/pm@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/pm/-/pm-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/pm/-/pm-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1fd78dfb11c56e82726c4eca3c656cbb6e12f1a065088818cf7f2f0874529cdbf5ee7c26aa6d3aa30abf210e6c7336b49f763b21f51fa603ceb66f5281e1e635"
+          "content": "6e28d397f6e1c22f8a628d17b5ef3bd89c0997aad3b33e79ef3e4d4eeb9ff1fe68aa5a1c2044902cb1472c7b08236b7752badfefc3929d96867b4a89fe4114d1"
         }
       ],
       "licenses": [
@@ -1326,23 +1326,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/react@3.32.0",
+      "bom-ref": "@tiptap/react@3.35.0",
       "type": "library",
       "name": "@tiptap/react",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/react@3.32.0",
+      "purl": "pkg:npm/%40tiptap/react@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/react/-/react-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/react/-/react-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "fa24bd44a8fa55ef125ea278f71a6d0e289f17b3d05e650e87872332ef810975ea2a985092251c72f6d660078e2424dc78cd35c1680586ba5fcbca86f821c963"
+          "content": "f5a0a94d4d588e964362108dddf8a816074aa24f24d9536ac1d42af1c8abcc9e590b7e78ceedbaae7ef0b45595a03cff348bb5b022f94734b5105daf33497e8d"
         }
       ],
       "licenses": [
@@ -1354,23 +1354,23 @@
       ]
     },
     {
-      "bom-ref": "@tiptap/starter-kit@3.32.0",
+      "bom-ref": "@tiptap/starter-kit@3.35.0",
       "type": "library",
       "name": "@tiptap/starter-kit",
-      "version": "3.32.0",
+      "version": "3.35.0",
       "scope": "required",
-      "purl": "pkg:npm/%40tiptap/starter-kit@3.32.0",
+      "purl": "pkg:npm/%40tiptap/starter-kit@3.35.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@tiptap/starter-kit/-/starter-kit-3.32.0.tgz"
+          "url": "https://registry.npmjs.org/@tiptap/starter-kit/-/starter-kit-3.35.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "68f63169ebdc8b83e032b4cbb20f9b6a2a88eccd4809de15f47fb34d376baacf0e51921b02f8ffa4d0ee1d4f2e599c8a32edc387bdadd83e9976a46effa6925b"
+          "content": "f3e44281706523aaea0110abe513fd267ef70b134522e1b2877bb69f172cf3b40dd79c7308acd95a52010c4e1f6fd63689e597d3a419f4bc77e188dbcf0a062d"
         }
       ],
       "licenses": [
@@ -1410,23 +1410,23 @@
       ]
     },
     {
-      "bom-ref": "@types/estree@1.0.9",
+      "bom-ref": "@types/estree@1.0.10",
       "type": "library",
       "name": "@types/estree",
-      "version": "1.0.9",
+      "version": "1.0.10",
       "scope": "required",
-      "purl": "pkg:npm/%40types/estree@1.0.9",
+      "purl": "pkg:npm/%40types/estree@1.0.10",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/@types/estree/-/estree-1.0.9.tgz"
+          "url": "https://registry.npmjs.org/@types/estree/-/estree-1.0.10.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1a174f832d5e978fc898fd395f4e54c38730dbf33ddc10949a712f599352b650b310a304e05924f98a680393a21cd426a12ec269f6fc5dadcfc9af26d50af37a"
+          "content": "953c8e32739c991073742bfaff8cd4642ac4855d31aea422519059b5571b98b1c15ca2e737cabcf6fff029117f4341dbc15b2a6c81b7a391c3a0597db1db8cfa"
         }
       ],
       "licenses": [
@@ -1629,6 +1629,34 @@
         {
           "license": {
             "id": "ISC"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "@xmldom/xmldom@0.8.15",
+      "type": "library",
+      "name": "@xmldom/xmldom",
+      "version": "0.8.15",
+      "scope": "required",
+      "purl": "pkg:npm/%40xmldom/xmldom@0.8.15",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@xmldom/xmldom/-/xmldom-0.8.15.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "ff9355fef0c02d51435e02e67eccbd4d108194ac0ed8b341173a73bdbf62223fa347e79273a0cb618bd539d8af4ff8e6eccb54e9379b62e466cc4388ef0e3450"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
           }
         }
       ]
@@ -2082,23 +2110,23 @@
       ]
     },
     {
-      "bom-ref": "hash-wasm@4.12.0",
+      "bom-ref": "hash-wasm@4.13.0",
       "type": "library",
       "name": "hash-wasm",
-      "version": "4.12.0",
+      "version": "4.13.0",
       "scope": "required",
-      "purl": "pkg:npm/hash-wasm@4.12.0",
+      "purl": "pkg:npm/hash-wasm@4.13.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/hash-wasm/-/hash-wasm-4.12.0.tgz"
+          "url": "https://registry.npmjs.org/hash-wasm/-/hash-wasm-4.13.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "fbfd81dab60b6f8f08fdebdd38884ff8afc30f671ad9f8018e9e8ef860449c20e4d9ee2ba5e5c82bc1af23244f8d37b38265a7f6098ac244238f1e81b6a0c755"
+          "content": "1ab5a5ef0b15e3a7ca21741907979bb242d92c098a2fa77d452d1fb290b10de4328e836ed407d325330b3ce2727f36909b495d162c05376d7fc3eb04fe480415"
         }
       ],
       "licenses": [
@@ -2110,23 +2138,23 @@
       ]
     },
     {
-      "bom-ref": "hast-util-to-jsx-runtime@2.3.6",
+      "bom-ref": "hast-util-to-jsx-runtime@2.3.7",
       "type": "library",
       "name": "hast-util-to-jsx-runtime",
-      "version": "2.3.6",
+      "version": "2.3.7",
       "scope": "required",
-      "purl": "pkg:npm/hast-util-to-jsx-runtime@2.3.6",
+      "purl": "pkg:npm/hast-util-to-jsx-runtime@2.3.7",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/hast-util-to-jsx-runtime/-/hast-util-to-jsx-runtime-2.3.6.tgz"
+          "url": "https://registry.npmjs.org/hast-util-to-jsx-runtime/-/hast-util-to-jsx-runtime-2.3.7.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "ce5eacf0bc0dca8d4ff6ec3e5c91af66d74517519d0243a0f2e8cec3ee0fc9befaf3be1f2e9b38b9e1d70e15d6764e981d0e8e814b629e5886ed1b18bc26db06"
+          "content": "17b0cd57634c713c40e06a8f5479d7cd7fa6a683c700863dac90151f7099d4574164e7015048d4baf3243291d5b3fb22704b739e1f6d3068f959447d4b8136ae"
         }
       ],
       "licenses": [
@@ -2194,23 +2222,23 @@
       ]
     },
     {
-      "bom-ref": "inline-style-parser@0.2.7",
+      "bom-ref": "inline-style-parser@0.2.9",
       "type": "library",
       "name": "inline-style-parser",
-      "version": "0.2.7",
+      "version": "0.2.9",
       "scope": "required",
-      "purl": "pkg:npm/inline-style-parser@0.2.7",
+      "purl": "pkg:npm/inline-style-parser@0.2.9",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/inline-style-parser/-/inline-style-parser-0.2.7.tgz"
+          "url": "https://registry.npmjs.org/inline-style-parser/-/inline-style-parser-0.2.9.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "35bd9cb4ec8d47c0ea4284743b0446f79b8d5880b40b594281fe4d6b3e47e898bbd8a67c39c1592f3d8fe6c360c25ca827c6227f5d6832e62ce690506bce9cb0"
+          "content": "22db4df01a8a2f1cd4ae74ea1c8fbf870009408b410148dda07111083bfea0eb97e3c54fe9bcd6f3e42339749fa1ebf3ab762b600c17d6e2c7a7c4ea3bdc887a"
         }
       ],
       "licenses": [
@@ -2390,51 +2418,23 @@
       ]
     },
     {
-      "bom-ref": "@xmldom/xmldom@0.8.15",
-      "type": "library",
-      "name": "@xmldom/xmldom",
-      "version": "0.8.15",
-      "scope": "required",
-      "purl": "pkg:npm/%40xmldom/xmldom@0.8.15",
-      "properties": [],
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://registry.npmjs.org/@xmldom/xmldom/-/xmldom-0.8.15.tgz"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "ff9355fef0c02d51435e02e67eccbd4d108194ac0ed8b341173a73bdbf62223fa347e79273a0cb618bd539d8af4ff8e6eccb54e9379b62e466cc4388ef0e3450"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "bom-ref": "linkifyjs@4.3.3",
+      "bom-ref": "linkifyjs@4.4.0",
       "type": "library",
       "name": "linkifyjs",
-      "version": "4.3.3",
+      "version": "4.4.0",
       "scope": "required",
-      "purl": "pkg:npm/linkifyjs@4.3.3",
+      "purl": "pkg:npm/linkifyjs@4.4.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/linkifyjs/-/linkifyjs-4.3.3.tgz"
+          "url": "https://registry.npmjs.org/linkifyjs/-/linkifyjs-4.4.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "3fc6843f953f0f5fc895363639e62c12b77087d6c6b8b137d0d717b4a12381d1dc6a1bde428430336c9936c8a8407b16173d0feca2ae762b1baf30a0474b031e"
+          "content": "2274dec6fb5b6a2fb673e74454671ce8ee8fd83315222c03f5afe2e3316ba1acce2182ce4ba152566009ee415eba69c2331ebf810a8d0246d4be032e6d5e3e30"
         }
       ],
       "licenses": [
@@ -2474,23 +2474,23 @@
       ]
     },
     {
-      "bom-ref": "lucide-react@1.52.0",
+      "bom-ref": "lucide-react@1.79.0",
       "type": "library",
       "name": "lucide-react",
-      "version": "1.52.0",
+      "version": "1.79.0",
       "scope": "required",
-      "purl": "pkg:npm/lucide-react@1.52.0",
+      "purl": "pkg:npm/lucide-react@1.79.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.52.0.tgz"
+          "url": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.79.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "4d480fb65e5923d5a0c4e71bbb8724682e41de5d6ac4f42b08c81be8e7d407da30c7f3af4897dc7fddd2320516031470e7fd570df87db88e45e623465c27060d"
+          "content": "3031cac735286cf472420b788473b5cfea5440929832f7a787cab0fa7756404d1683e1db8e58bf66b9195c11a6441accbefa83463926423d19e516de2ffa2037"
         }
       ],
       "licenses": [
@@ -2502,23 +2502,23 @@
       ]
     },
     {
-      "bom-ref": "markdown-table@3.0.4",
+      "bom-ref": "markdown-table@3.1.0",
       "type": "library",
       "name": "markdown-table",
-      "version": "3.0.4",
+      "version": "3.1.0",
       "scope": "required",
-      "purl": "pkg:npm/markdown-table@3.0.4",
+      "purl": "pkg:npm/markdown-table@3.1.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/markdown-table/-/markdown-table-3.0.4.tgz"
+          "url": "https://registry.npmjs.org/markdown-table/-/markdown-table-3.1.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "c22633e3e26b2f26ff0ea5b6864149c4fed577b26e4c39bbedfbdb33c55f11076648ca9c22659e7916c7c198c18c81648bf55a30ad818458bba1451978ce5bab"
+          "content": "c6979209d33e07ee8fde771f81a07b1680dbb49df4c407ba675f13193ec081726c1ea084942202668bd0a9d44c9bb9078294f262fdfa12ea6a7b0a0515207cbf"
         }
       ],
       "licenses": [
@@ -2558,23 +2558,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-find-and-replace@3.0.3",
+      "bom-ref": "mdast-util-find-and-replace@3.0.5",
       "type": "library",
       "name": "mdast-util-find-and-replace",
-      "version": "3.0.3",
+      "version": "3.0.5",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-find-and-replace@3.0.3",
+      "purl": "pkg:npm/mdast-util-find-and-replace@3.0.5",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-find-and-replace/-/mdast-util-find-and-replace-3.0.3.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-find-and-replace/-/mdast-util-find-and-replace-3.0.5.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "c4f8290cd974fce5c7b08ed395a22cdb69569c7dca969bd97571b5113fe6fd84f61e1764c7c94957890ba6113a97db229b233828f0c50706acd3c0601286fa27"
+          "content": "a1fdf064b1015a92bc992632f3098a9f0cb17d42a3842917c462f3e390d506a7dc6a14cfdfb2ec7022bed2801987e45e6793ae9cf0e4076cdd18c231ae88cb87"
         }
       ],
       "licenses": [
@@ -2642,23 +2642,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-gfm-autolink-literal@2.0.1",
+      "bom-ref": "mdast-util-gfm-autolink-literal@2.1.2",
       "type": "library",
       "name": "mdast-util-gfm-autolink-literal",
-      "version": "2.0.1",
+      "version": "2.1.2",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-gfm-autolink-literal@2.0.1",
+      "purl": "pkg:npm/mdast-util-gfm-autolink-literal@2.1.2",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-gfm-autolink-literal/-/mdast-util-gfm-autolink-literal-2.0.1.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-gfm-autolink-literal/-/mdast-util-gfm-autolink-literal-2.1.2.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "e4754fd8c29a3fa2fe1ba61ac4f363b8bd013ebabda2b1b74ecad9f585db037bc3c3f002238304b27a03a67e99366ec69d982d01c38d2723e138ff2d34941abd"
+          "content": "ac095b6411997efd9846bea54851874cddf4e4a90d6b039845195b95d1723c79d3947259c2519dcd5c32203bebddfc5b8516e624e499734e9cf07e4581fbbc36"
         }
       ],
       "licenses": [
@@ -2726,23 +2726,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-gfm-table@2.0.0",
+      "bom-ref": "mdast-util-gfm-table@2.0.1",
       "type": "library",
       "name": "mdast-util-gfm-table",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-gfm-table@2.0.0",
+      "purl": "pkg:npm/mdast-util-gfm-table@2.0.1",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-gfm-table/-/mdast-util-gfm-table-2.0.0.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-gfm-table/-/mdast-util-gfm-table-2.0.1.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "efc504bde6f3cffac92312ef13b66d0ddfef210d111effb7321e4347dea9edc4bb1ec0616082020c10aef1cb1335634eead0567ea5cf59e911ba3d8534e18e66"
+          "content": "7e22233eb032e24cfaf3f7856cf1e1b2258318786a5125685355ec7cb3390ec10f5f0eccc60895572ba552080545c91559e4f5297417920e6f9b792fe2831238"
         }
       ],
       "licenses": [
@@ -2754,23 +2754,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-gfm-task-list-item@2.0.0",
+      "bom-ref": "mdast-util-gfm-task-list-item@2.0.1",
       "type": "library",
       "name": "mdast-util-gfm-task-list-item",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-gfm-task-list-item@2.0.0",
+      "purl": "pkg:npm/mdast-util-gfm-task-list-item@2.0.1",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-gfm-task-list-item/-/mdast-util-gfm-task-list-item-2.0.0.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-gfm-task-list-item/-/mdast-util-gfm-task-list-item-2.0.1.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "22bb6f36f8f10b5a34ead6810152739c49e4887c4b153ce0a2751dcbc873155783ba7d2e4e3c71ad119568d16a914d70251dd104f11fb31994ea30d63e87eb4d"
+          "content": "8d754ed61bc1da1b3cda0d5eb22ec8f672090ea8a28db40b2321f68c351be6cee320064caffefd8745474aaed71ca4eaa4b011466f830cd8ddb81ed2f7ee9764"
         }
       ],
       "licenses": [
@@ -2810,23 +2810,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-mdx-jsx@3.2.0",
+      "bom-ref": "mdast-util-mdx-jsx@3.2.2",
       "type": "library",
       "name": "mdast-util-mdx-jsx",
-      "version": "3.2.0",
+      "version": "3.2.2",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-mdx-jsx@3.2.0",
+      "purl": "pkg:npm/mdast-util-mdx-jsx@3.2.2",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-mdx-jsx/-/mdast-util-mdx-jsx-3.2.0.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-mdx-jsx/-/mdast-util-mdx-jsx-3.2.2.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "963ff3f2fd2be99b6c37f70634db5e9a699fa0b0056678cc6cdc8bcc169f8f38a438cfa096b8cd1cf95fea540339371c8fd9f96f43cf8a11016e19de3321acd5"
+          "content": "ff414769932fd9f4a320bdf3fcd6265e741349dcd8c9a98fa48d415e94829e04d4aa94af30d2251116b6e80073f99e941506eb877239621ce9e38f1666c3df30"
         }
       ],
       "licenses": [
@@ -2894,23 +2894,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-to-hast@13.2.1",
+      "bom-ref": "mdast-util-to-hast@13.2.2",
       "type": "library",
       "name": "mdast-util-to-hast",
-      "version": "13.2.1",
+      "version": "13.2.2",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-to-hast@13.2.1",
+      "purl": "pkg:npm/mdast-util-to-hast@13.2.2",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-to-hast/-/mdast-util-to-hast-13.2.1.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-to-hast/-/mdast-util-to-hast-13.2.2.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "71cb6cab6c29e6f4ec2c871aca66e552b8a24dc65dd02c16b426cbbeb3b36020d9a16c8c355f2c67b92b8f4f454a7b22262dd656c1cb33893a0eaff268fc825c"
+          "content": "976a6798ebaab3e4862d5a535579d12d0bb9bf5033bc37b5f35e34e1f6d7cf3a8e6d5c6b0279d5c5aa403f6ee9530ccb04bfc00489205211a53d553b412bc816"
         }
       ],
       "licenses": [
@@ -2922,23 +2922,23 @@
       ]
     },
     {
-      "bom-ref": "mdast-util-to-markdown@2.2.0",
+      "bom-ref": "mdast-util-to-markdown@2.2.4",
       "type": "library",
       "name": "mdast-util-to-markdown",
-      "version": "2.2.0",
+      "version": "2.2.4",
       "scope": "required",
-      "purl": "pkg:npm/mdast-util-to-markdown@2.2.0",
+      "purl": "pkg:npm/mdast-util-to-markdown@2.2.4",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/mdast-util-to-markdown/-/mdast-util-to-markdown-2.2.0.tgz"
+          "url": "https://registry.npmjs.org/mdast-util-to-markdown/-/mdast-util-to-markdown-2.2.4.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "d899ff003ac7145cb29e204c8b46e77136c9a94efc2b7fd3118bf3bf0ad65b30fd3183d46bf1a6e2bde739e285420fcf0cce41b1b0d875cf1a7245b835363a34"
+          "content": "682b288286763b3d4422d0250b5d80fbfb86bb3a7e096943534c59de8e636c969ea4bb0ebb6b65c69bc7b259d7e5d461b290f5831355901b581b4c8c888a57a1"
         }
       ],
       "licenses": [
@@ -3902,23 +3902,23 @@
       ]
     },
     {
-      "bom-ref": "pdfjs-dist@6.4.299",
+      "bom-ref": "pdfjs-dist@6.5.438",
       "type": "library",
       "name": "pdfjs-dist",
-      "version": "6.4.299",
+      "version": "6.5.438",
       "scope": "required",
-      "purl": "pkg:npm/pdfjs-dist@6.4.299",
+      "purl": "pkg:npm/pdfjs-dist@6.5.438",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.4.299.tgz"
+          "url": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "015975dfccc02ed7da00fbc00ee944d0f65385b6330814bbf672f8a4e48bffa4a6ff8007e40db5043f551edf7b3a50aecc9b82a66799b40b648a78ac17855bd6"
+          "content": "be0f0fc35c7e0052b2e00303be1b9697970e615f1debdf14a0400da0516173bf61a970e7650aa7397a31c371c6f74ed61ce8352583af2e13fbe7a6e875d171a4"
         }
       ],
       "licenses": [
@@ -3958,23 +3958,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-changeset@2.4.4",
+      "bom-ref": "prosemirror-changeset@2.4.6",
       "type": "library",
       "name": "prosemirror-changeset",
-      "version": "2.4.4",
+      "version": "2.4.6",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-changeset@2.4.4",
+      "purl": "pkg:npm/prosemirror-changeset@2.4.6",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-changeset/-/prosemirror-changeset-2.4.4.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-changeset/-/prosemirror-changeset-2.4.6.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1b2bb3f6361dac0780f48ec086897239eb3d2949affe5130b02e4ef6ce71179541dc48133ec5cc194c73e3e1f507ec0a54f7596ef45c8350a9df1f2a5fef287c"
+          "content": "3f4718dc348b9b83366e850e0a61c3c9a203e68e8781699bdb506fb3da7c94ba9f2632810441c6e4c6b9a96e520a6c0e61a9ad58e2dfda4fb2bedeb4efbce54e"
         }
       ],
       "licenses": [
@@ -4070,23 +4070,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-history@1.5.1",
+      "bom-ref": "prosemirror-history@1.5.2",
       "type": "library",
       "name": "prosemirror-history",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-history@1.5.1",
+      "purl": "pkg:npm/prosemirror-history@1.5.2",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-history/-/prosemirror-history-1.5.1.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-history/-/prosemirror-history-1.5.2.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "a279709ea2af82d160eacad93a60ce021940cb51481d0a4e131391c9b5f44be0ef25ea44e6d3c02eb07d8867adff6b2aaaaade9529c1d743a888e26a02fbb60c"
+          "content": "fd5088f4e50f4faf4fcf3a0a98b27ac4b4e43025e6a6dfccebfb4e95cb51e438d20229e7898823930e80a3f39b9aafdfe661b972c4d08ba6bd0168701552d234"
         }
       ],
       "licenses": [
@@ -4098,23 +4098,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-inputrules@1.5.1",
+      "bom-ref": "prosemirror-inputrules@1.7.0",
       "type": "library",
       "name": "prosemirror-inputrules",
-      "version": "1.5.1",
+      "version": "1.7.0",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-inputrules@1.5.1",
+      "purl": "pkg:npm/prosemirror-inputrules@1.7.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-inputrules/-/prosemirror-inputrules-1.5.1.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-inputrules/-/prosemirror-inputrules-1.7.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "ef08f8b8c8ca69758043508383137336d47d025b2ec331df7451f5ca01070362871760ce11a5e5d4225f34f00a0a0f6a344878aee9bdef940b6828903f263a17"
+          "content": "f28b1b8a3a930fd06d1566ed59bac9e3bcefc30882e3ff98f7ddd5cc22916233f0de32be0a2c6f46516eed4813ea6131a8f9eed7658e87e205f65ebddb5bea84"
         }
       ],
       "licenses": [
@@ -4154,23 +4154,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-model@1.25.12",
+      "bom-ref": "prosemirror-model@1.25.13",
       "type": "library",
       "name": "prosemirror-model",
-      "version": "1.25.12",
+      "version": "1.25.13",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-model@1.25.12",
+      "purl": "pkg:npm/prosemirror-model@1.25.13",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-model/-/prosemirror-model-1.25.12.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-model/-/prosemirror-model-1.25.13.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "51eda04e65cc6bb121a4b3610bb27e878fb2903f216b5d8aeabad914528a247045a2b7c84adc39809e99adfd66aaa01af4d9a9984078c29f5b2a60387945635a"
+          "content": "3250cc5868d85da60e78288ed7b8dcc9b9ed08eccf9cdfbded4d3cd3d91ed90b203edc56de7e7fb03e992b224e35480cc3588ff77a216538de2a39d127b2fa91"
         }
       ],
       "licenses": [
@@ -4182,23 +4182,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-schema-list@1.5.1",
+      "bom-ref": "prosemirror-schema-list@1.6.1",
       "type": "library",
       "name": "prosemirror-schema-list",
-      "version": "1.5.1",
+      "version": "1.6.1",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-schema-list@1.5.1",
+      "purl": "pkg:npm/prosemirror-schema-list@1.6.1",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-schema-list/-/prosemirror-schema-list-1.5.1.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-schema-list/-/prosemirror-schema-list-1.6.1.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "f76ee5171feec3241a1b02712d60994648d71b4a78f0aa4c8fab9ea188aee095f4e461ae19c833032eb675f895f1e1597ed832054bcbc7be91b0c7b6d1f265f9"
+          "content": "4222ff4238025abfb7321ba49b8f04e5ddd7082f2554421a9e2c469176d6294cb10941b2e27b557df15aa66330438bf1859c3ef22ef5d7b5b637a152caac967c"
         }
       ],
       "licenses": [
@@ -4266,23 +4266,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-transform@1.12.2",
+      "bom-ref": "prosemirror-transform@1.12.7",
       "type": "library",
       "name": "prosemirror-transform",
-      "version": "1.12.2",
+      "version": "1.12.7",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-transform@1.12.2",
+      "purl": "pkg:npm/prosemirror-transform@1.12.7",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-transform/-/prosemirror-transform-1.12.2.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-transform/-/prosemirror-transform-1.12.7.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "3c4fda6341c4638cdccef9aaae29609142bf59abad174721bccaa498cfe2379fda3c7bf0ac259a4198d2e82219a7e2bce18aef3c5aab2fe600aeb7c95fcc57ee"
+          "content": "fdef3b71bc5c339589389acbd48accf6026a3b710af0b750a0fbecfabe2cb359513b9b7941eaa45344a5983bdc8ad0920d46e6f2cfccc5b041e9db38a58e9796"
         }
       ],
       "licenses": [
@@ -4294,23 +4294,23 @@
       ]
     },
     {
-      "bom-ref": "prosemirror-view@1.42.6",
+      "bom-ref": "prosemirror-view@1.44.0",
       "type": "library",
       "name": "prosemirror-view",
-      "version": "1.42.6",
+      "version": "1.44.0",
       "scope": "required",
-      "purl": "pkg:npm/prosemirror-view@1.42.6",
+      "purl": "pkg:npm/prosemirror-view@1.44.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/prosemirror-view/-/prosemirror-view-1.42.6.tgz"
+          "url": "https://registry.npmjs.org/prosemirror-view/-/prosemirror-view-1.44.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "de0db97fa84a5766c1c68de9b87dc47185a69953521f489698db0c553eecba00d2a40d36e6382938b6ab7035abdfd49dccf8d831a898b5174db5789a94f4a311"
+          "content": "19aefcf3d0b40d8235008d33ce05c13551253d12e1e81dbe2bced72e3cdaf74066ff4d97c8419752bd209e56be39e7efee4aefa37548503c0cf981ca53dc46c6"
         }
       ],
       "licenses": [
@@ -4350,23 +4350,23 @@
       ]
     },
     {
-      "bom-ref": "react@19.3.0",
+      "bom-ref": "react@19.3.1",
       "type": "library",
       "name": "react",
-      "version": "19.3.0",
+      "version": "19.3.1",
       "scope": "required",
-      "purl": "pkg:npm/react@19.3.0",
+      "purl": "pkg:npm/react@19.3.1",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/react/-/react-19.3.0.tgz"
+          "url": "https://registry.npmjs.org/react/-/react-19.3.1.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "13c2d471bb415addb46db9766281dfc7864305dc554df38ab42667f5c0d227897afe7ba8029729201723e3bb76c19a155fc836647b8c1db892860091d53e52a2"
+          "content": "40d85676dee7ae05565901b9f10b86b004778efdc76dee266f8bf3ef0d9cb271dabdc89926075ad423cd6a5745e9e571bfdd2e7778d45e92a51cbebd80edfccb"
         }
       ],
       "licenses": [
@@ -4378,23 +4378,23 @@
       ]
     },
     {
-      "bom-ref": "react-dom@19.3.0",
+      "bom-ref": "react-dom@19.3.1",
       "type": "library",
       "name": "react-dom",
-      "version": "19.3.0",
+      "version": "19.3.1",
       "scope": "required",
-      "purl": "pkg:npm/react-dom@19.3.0",
+      "purl": "pkg:npm/react-dom@19.3.1",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/react-dom/-/react-dom-19.3.0.tgz"
+          "url": "https://registry.npmjs.org/react-dom/-/react-dom-19.3.1.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "24393c76089fe753a31680c4ef4f8e4fd202c98afeebd1e59a284dc29d7e36c7db9dadede6c22209af59264b43990e3fd5bfeb9f6ea1200476b985c332be6bd1"
+          "content": "6346c0473e77961102d4d302012b34fe3f9f681ff3aaddd1f21a6f8357bcfbad59549e142f451d0b87016d77d931c22e86b7e07882d32def9978109abd03ed29"
         }
       ],
       "licenses": [
@@ -4630,23 +4630,23 @@
       ]
     },
     {
-      "bom-ref": "stringify-entities@4.0.4",
+      "bom-ref": "stringify-entities@4.0.5",
       "type": "library",
       "name": "stringify-entities",
-      "version": "4.0.4",
+      "version": "4.0.5",
       "scope": "required",
-      "purl": "pkg:npm/stringify-entities@4.0.4",
+      "purl": "pkg:npm/stringify-entities@4.0.5",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/stringify-entities/-/stringify-entities-4.0.4.tgz"
+          "url": "https://registry.npmjs.org/stringify-entities/-/stringify-entities-4.0.5.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "2307c1a6d6ad94ef90089528d7d02abeb3cdaa554ca56f5810bd8b21563e469bf6aac8c21b16832cd460786b1058985f22d79bb8986c1922e36816cd490fa27a"
+          "content": "8cdb88d9f34dc3979cc6b5a6826f74477887d0a73ff78010c28416a12518a615b3be6500da98c51b7e07e7a67b677164bc7dc5a58c307b02806bdee84273c587"
         }
       ],
       "licenses": [
@@ -4658,51 +4658,23 @@
       ]
     },
     {
-      "bom-ref": "style-to-js@1.1.21",
-      "type": "library",
-      "name": "style-to-js",
-      "version": "1.1.21",
-      "scope": "required",
-      "purl": "pkg:npm/style-to-js@1.1.21",
-      "properties": [],
-      "externalReferences": [
-        {
-          "type": "distribution",
-          "url": "https://registry.npmjs.org/style-to-js/-/style-to-js-1.1.21.tgz"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "46341eb7126bad424b40f1db2e4bba53fa1c1adcf28db24c3fd94234aec083408d87af749d21fcc28a961fdbb5ea732360102893e8bb24ed4d3f6a4ecbc22c3d"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "bom-ref": "style-to-object@1.0.14",
+      "bom-ref": "style-to-object@2.0.2",
       "type": "library",
       "name": "style-to-object",
-      "version": "1.0.14",
+      "version": "2.0.2",
       "scope": "required",
-      "purl": "pkg:npm/style-to-object@1.0.14",
+      "purl": "pkg:npm/style-to-object@2.0.2",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/style-to-object/-/style-to-object-1.0.14.tgz"
+          "url": "https://registry.npmjs.org/style-to-object/-/style-to-object-2.0.2.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "2c837bad42c8d2306c716418692b30a6dc9d7ab95aac592343eb7bf67cedcbcb5c20071e5689845652f31f954fe029acbfa32d2a1b3ba9a022c25729f8c81ac7"
+          "content": "4266d73d4ca5a94f341c081338978439d6c0e345bd2adc668cc850cbeb6af9bf05d9aa21dda40bbb2f36861da39b6aac0bd851f5e234f9e42275333274a72a44"
         }
       ],
       "licenses": [
@@ -4882,23 +4854,23 @@
       ]
     },
     {
-      "bom-ref": "unist-util-visit@5.1.0",
+      "bom-ref": "unist-util-visit@5.2.0",
       "type": "library",
       "name": "unist-util-visit",
-      "version": "5.1.0",
+      "version": "5.2.0",
       "scope": "required",
-      "purl": "pkg:npm/unist-util-visit@5.1.0",
+      "purl": "pkg:npm/unist-util-visit@5.2.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/unist-util-visit/-/unist-util-visit-5.1.0.tgz"
+          "url": "https://registry.npmjs.org/unist-util-visit/-/unist-util-visit-5.2.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "9bebc87727823a976bfd07900aed84cf15ffa21812f0a6e73c38059e2e1d42c7d20ada73f14a83c98e468d1aeef0f0cab989fb16ad7d8f5090fa7252b0628ece"
+          "content": "7e9b18b3f555a19c5f198f7f8f7150a5998df3074b25a5753eddfc01a24d66ef6e2881dc154de16a509d06f784ab51c628ed4e11f258eb9c35cefa055756f7a9"
         }
       ],
       "licenses": [
@@ -4910,23 +4882,23 @@
       ]
     },
     {
-      "bom-ref": "unist-util-visit-parents@6.0.2",
+      "bom-ref": "unist-util-visit-parents@6.1.0",
       "type": "library",
       "name": "unist-util-visit-parents",
-      "version": "6.0.2",
+      "version": "6.1.0",
       "scope": "required",
-      "purl": "pkg:npm/unist-util-visit-parents@6.0.2",
+      "purl": "pkg:npm/unist-util-visit-parents@6.1.0",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/unist-util-visit-parents/-/unist-util-visit-parents-6.0.2.tgz"
+          "url": "https://registry.npmjs.org/unist-util-visit-parents/-/unist-util-visit-parents-6.1.0.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "828875b354c1aea4aaba449cf30ae3c1684bd21889c6003c9b8905c46950fbc1584370bf9b5d45713b386187a6ed5ebae0084756f82840b93cf744ac76caf621"
+          "content": "bca5f1cfa3b7f2c2838f59adc7f936716be490506e606c7ab86ae5cc191579609117f17cb1d2348f759b933ff9ad535146e55cf14ae045d6c2c4d86661780fdf"
         }
       ],
       "licenses": [
@@ -4994,23 +4966,23 @@
       ]
     },
     {
-      "bom-ref": "vfile-message@4.0.3",
+      "bom-ref": "vfile-message@4.0.4",
       "type": "library",
       "name": "vfile-message",
-      "version": "4.0.3",
+      "version": "4.0.4",
       "scope": "required",
-      "purl": "pkg:npm/vfile-message@4.0.3",
+      "purl": "pkg:npm/vfile-message@4.0.4",
       "properties": [],
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://registry.npmjs.org/vfile-message/-/vfile-message-4.0.3.tgz"
+          "url": "https://registry.npmjs.org/vfile-message/-/vfile-message-4.0.4.tgz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "4131f3b067751216d9b3802c436d095f5ac2ddc3a5b7f21626bba4f3ddc37cb46be7b95c9ce78c6961b82b426b46d6b89882592ad87602ede6337bb4dff2562b"
+          "content": "ebac9c46cc0890d9871fd3c792eec00edbf9455c2022b39cbafdc9f12bf3ea1e2a80646b2956bef7f9deb8ac896545f23a96302d3bd2fb0859e11daeac71e042"
         }
       ],
       "licenses": [
@@ -10124,14 +10096,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/anyhow@1.0.104",
+      "bom-ref": "pkg:cargo/anyhow@1.0.105",
       "name": "anyhow",
-      "version": "1.0.104",
-      "purl": "pkg:cargo/anyhow@1.0.104",
+      "version": "1.0.105",
+      "purl": "pkg:cargo/anyhow@1.0.105",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+          "content": "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
         }
       ],
       "licenses": [
@@ -10268,14 +10240,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/bytes@1.12.1",
+      "bom-ref": "pkg:cargo/bytes@1.12.2",
       "name": "bytes",
-      "version": "1.12.1",
-      "purl": "pkg:cargo/bytes@1.12.1",
+      "version": "1.12.2",
+      "purl": "pkg:cargo/bytes@1.12.2",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+          "content": "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
         }
       ],
       "licenses": [
@@ -10292,14 +10264,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/cc@1.11.1",
+      "bom-ref": "pkg:cargo/cc@1.11.3",
       "name": "cc",
-      "version": "1.11.1",
-      "purl": "pkg:cargo/cc@1.11.1",
+      "version": "1.11.3",
+      "purl": "pkg:cargo/cc@1.11.3",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "4ff2a8126fff0f8c839080d619675a585e61720bb12d2baceae45769fd66f155"
+          "content": "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
         }
       ],
       "licenses": [
@@ -10388,14 +10360,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/errno@0.3.14",
+      "bom-ref": "pkg:cargo/errno@0.3.15",
       "name": "errno",
-      "version": "0.3.14",
-      "purl": "pkg:cargo/errno@0.3.14",
+      "version": "0.3.15",
+      "purl": "pkg:cargo/errno@0.3.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+          "content": "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
         }
       ],
       "licenses": [
@@ -10436,14 +10408,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/form_urlencoded@1.2.2",
+      "bom-ref": "pkg:cargo/form_urlencoded@1.2.3",
       "name": "form_urlencoded",
-      "version": "1.2.2",
-      "purl": "pkg:cargo/form_urlencoded@1.2.2",
+      "version": "1.2.3",
+      "purl": "pkg:cargo/form_urlencoded@1.2.3",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+          "content": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
         }
       ],
       "licenses": [
@@ -10676,14 +10648,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/hyper@1.12.0",
+      "bom-ref": "pkg:cargo/hyper@1.13.0",
       "name": "hyper",
-      "version": "1.12.0",
-      "purl": "pkg:cargo/hyper@1.12.0",
+      "version": "1.13.0",
+      "purl": "pkg:cargo/hyper@1.13.0",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+          "content": "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
         }
       ],
       "licenses": [
@@ -11012,14 +10984,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/itoa@1.0.18",
+      "bom-ref": "pkg:cargo/itoa@1.0.19",
       "name": "itoa",
-      "version": "1.0.18",
-      "purl": "pkg:cargo/itoa@1.0.18",
+      "version": "1.0.19",
+      "purl": "pkg:cargo/itoa@1.0.19",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+          "content": "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
         }
       ],
       "licenses": [
@@ -11132,14 +11104,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/mio@1.2.4",
+      "bom-ref": "pkg:cargo/mio@1.2.5",
       "name": "mio",
-      "version": "1.2.4",
-      "purl": "pkg:cargo/mio@1.2.4",
+      "version": "1.2.5",
+      "purl": "pkg:cargo/mio@1.2.5",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
+          "content": "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
         }
       ],
       "licenses": [
@@ -11252,14 +11224,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/pin-project-lite@0.2.17",
+      "bom-ref": "pkg:cargo/pin-project-lite@0.2.18",
       "name": "pin-project-lite",
-      "version": "0.2.17",
-      "purl": "pkg:cargo/pin-project-lite@0.2.17",
+      "version": "0.2.18",
+      "purl": "pkg:cargo/pin-project-lite@0.2.18",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+          "content": "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
         }
       ],
       "licenses": [
@@ -11444,14 +11416,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/rustls-pki-types@1.15.1",
+      "bom-ref": "pkg:cargo/rustls-pki-types@1.16.0",
       "name": "rustls-pki-types",
-      "version": "1.15.1",
-      "purl": "pkg:cargo/rustls-pki-types@1.15.1",
+      "version": "1.16.0",
+      "purl": "pkg:cargo/rustls-pki-types@1.16.0",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "2f4925028c7eb5d1fcdaf196971378ed9d2c1c4efc7dc5d011256f76c99c0a96"
+          "content": "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
         }
       ],
       "licenses": [
@@ -11492,14 +11464,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/rustls-webpki@0.103.16",
+      "bom-ref": "pkg:cargo/rustls-webpki@0.103.17",
       "name": "rustls-webpki",
-      "version": "0.103.16",
-      "purl": "pkg:cargo/rustls-webpki@0.103.16",
+      "version": "0.103.17",
+      "purl": "pkg:cargo/rustls-webpki@0.103.17",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
+          "content": "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
         }
       ],
       "licenses": [
@@ -11684,14 +11656,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/smallvec@1.16.4",
+      "bom-ref": "pkg:cargo/smallvec@1.16.6",
       "name": "smallvec",
-      "version": "1.16.4",
-      "purl": "pkg:cargo/smallvec@1.16.4",
+      "version": "1.16.6",
+      "purl": "pkg:cargo/smallvec@1.16.6",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
+          "content": "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
         }
       ],
       "licenses": [
@@ -11780,14 +11752,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/syn@3.0.9",
+      "bom-ref": "pkg:cargo/syn@3.0.10",
       "name": "syn",
-      "version": "3.0.9",
-      "purl": "pkg:cargo/syn@3.0.9",
+      "version": "3.0.10",
+      "purl": "pkg:cargo/syn@3.0.10",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b"
+          "content": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
         }
       ],
       "licenses": [
@@ -12164,14 +12136,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/url@2.5.8",
+      "bom-ref": "pkg:cargo/url@2.5.9",
       "name": "url",
-      "version": "2.5.8",
-      "purl": "pkg:cargo/url@2.5.8",
+      "version": "2.5.9",
+      "purl": "pkg:cargo/url@2.5.9",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+          "content": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
         }
       ],
       "licenses": [
@@ -12380,14 +12352,14 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:cargo/zeroize@1.9.1",
+      "bom-ref": "pkg:cargo/zeroize@1.9.2",
       "name": "zeroize",
-      "version": "1.9.1",
-      "purl": "pkg:cargo/zeroize@1.9.1",
+      "version": "1.9.2",
+      "purl": "pkg:cargo/zeroize@1.9.2",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
+          "content": "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
         }
       ],
       "licenses": [
@@ -12524,22 +12496,22 @@
       "ref": "lumen-server-web@0.1.0",
       "dependsOn": [
         "@fontsource/dm-sans@5.3.0",
-        "@tiptap/core@3.32.0",
-        "@tiptap/extension-table@3.32.0",
-        "@tiptap/extension-task-item@3.32.0",
-        "@tiptap/extension-task-list@3.32.0",
-        "@tiptap/extension-underline@3.32.0",
-        "@tiptap/markdown@3.32.0",
-        "@tiptap/pm@3.32.0",
-        "@tiptap/react@3.32.0",
-        "@tiptap/starter-kit@3.32.0",
-        "hash-wasm@4.12.0",
+        "@tiptap/core@3.35.0",
+        "@tiptap/extension-table@3.35.0",
+        "@tiptap/extension-task-item@3.35.0",
+        "@tiptap/extension-task-list@3.35.0",
+        "@tiptap/extension-underline@3.35.0",
+        "@tiptap/markdown@3.35.0",
+        "@tiptap/pm@3.35.0",
+        "@tiptap/react@3.35.0",
+        "@tiptap/starter-kit@3.35.0",
+        "hash-wasm@4.13.0",
         "kdbxweb@2.1.1",
-        "lucide-react@1.52.0",
-        "pdfjs-dist@6.4.299",
+        "lucide-react@1.79.0",
+        "pdfjs-dist@6.5.438",
         "qrcode-generator@2.0.4",
-        "react@19.3.0",
-        "react-dom@19.3.0",
+        "react@19.3.1",
+        "react-dom@19.3.1",
         "react-markdown@10.1.0",
         "remark-gfm@4.0.1",
         "remark-parse@11.0.0",
@@ -12568,312 +12540,312 @@
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas@1.0.10",
+      "ref": "@napi-rs/canvas@1.2.0",
       "dependsOn": [
-        "@napi-rs/canvas-android-arm64@1.0.10",
-        "@napi-rs/canvas-darwin-arm64@1.0.10",
-        "@napi-rs/canvas-darwin-x64@1.0.10",
-        "@napi-rs/canvas-linux-arm-gnueabihf@1.0.10",
-        "@napi-rs/canvas-linux-arm64-gnu@1.0.10",
-        "@napi-rs/canvas-linux-arm64-musl@1.0.10",
-        "@napi-rs/canvas-linux-riscv64-gnu@1.0.10",
-        "@napi-rs/canvas-linux-x64-gnu@1.0.10",
-        "@napi-rs/canvas-linux-x64-musl@1.0.10",
-        "@napi-rs/canvas-win32-arm64-msvc@1.0.10",
-        "@napi-rs/canvas-win32-x64-msvc@1.0.10"
+        "@napi-rs/canvas-android-arm64@1.2.0",
+        "@napi-rs/canvas-darwin-arm64@1.2.0",
+        "@napi-rs/canvas-darwin-x64@1.2.0",
+        "@napi-rs/canvas-linux-arm-gnueabihf@1.2.0",
+        "@napi-rs/canvas-linux-arm64-gnu@1.2.0",
+        "@napi-rs/canvas-linux-arm64-musl@1.2.0",
+        "@napi-rs/canvas-linux-riscv64-gnu@1.2.0",
+        "@napi-rs/canvas-linux-x64-gnu@1.2.0",
+        "@napi-rs/canvas-linux-x64-musl@1.2.0",
+        "@napi-rs/canvas-win32-arm64-msvc@1.2.0",
+        "@napi-rs/canvas-win32-x64-msvc@1.2.0"
       ]
     },
     {
-      "ref": "@napi-rs/canvas-android-arm64@1.0.10",
+      "ref": "@napi-rs/canvas-android-arm64@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-darwin-arm64@1.0.10",
+      "ref": "@napi-rs/canvas-darwin-arm64@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-darwin-x64@1.0.10",
+      "ref": "@napi-rs/canvas-darwin-x64@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-linux-arm-gnueabihf@1.0.10",
+      "ref": "@napi-rs/canvas-linux-arm-gnueabihf@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-linux-arm64-gnu@1.0.10",
+      "ref": "@napi-rs/canvas-linux-arm64-gnu@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-linux-arm64-musl@1.0.10",
+      "ref": "@napi-rs/canvas-linux-arm64-musl@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-linux-riscv64-gnu@1.0.10",
+      "ref": "@napi-rs/canvas-linux-riscv64-gnu@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-linux-x64-gnu@1.0.10",
+      "ref": "@napi-rs/canvas-linux-x64-gnu@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-linux-x64-musl@1.0.10",
+      "ref": "@napi-rs/canvas-linux-x64-musl@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-win32-arm64-msvc@1.0.10",
+      "ref": "@napi-rs/canvas-win32-arm64-msvc@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@napi-rs/canvas-win32-x64-msvc@1.0.10",
+      "ref": "@napi-rs/canvas-win32-x64-msvc@1.2.0",
       "dependsOn": []
     },
     {
-      "ref": "@tiptap/core@3.32.0",
+      "ref": "@tiptap/core@3.35.0",
       "dependsOn": [
-        "@tiptap/pm@3.32.0"
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-blockquote@3.32.0",
+      "ref": "@tiptap/extension-blockquote@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-bold@3.32.0",
+      "ref": "@tiptap/extension-bold@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-bubble-menu@3.32.0",
+      "ref": "@tiptap/extension-bubble-menu@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0",
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0",
         "@floating-ui/dom@1.8.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-bullet-list@3.32.0",
+      "ref": "@tiptap/extension-bullet-list@3.35.0",
       "dependsOn": [
-        "@tiptap/extension-list@3.32.0"
+        "@tiptap/extension-list@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-code@3.32.0",
+      "ref": "@tiptap/extension-code@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-code-block@3.32.0",
+      "ref": "@tiptap/extension-code-block@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-document@3.32.0",
+      "ref": "@tiptap/extension-document@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-dropcursor@3.32.0",
+      "ref": "@tiptap/extension-dropcursor@3.35.0",
       "dependsOn": [
-        "@tiptap/extensions@3.32.0"
+        "@tiptap/extensions@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-floating-menu@3.32.0",
+      "ref": "@tiptap/extension-floating-menu@3.35.0",
       "dependsOn": [
         "@floating-ui/dom@1.8.0",
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-gapcursor@3.32.0",
+      "ref": "@tiptap/extension-gapcursor@3.35.0",
       "dependsOn": [
-        "@tiptap/extensions@3.32.0"
+        "@tiptap/extensions@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-hard-break@3.32.0",
+      "ref": "@tiptap/extension-hard-break@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-heading@3.32.0",
+      "ref": "@tiptap/extension-heading@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-horizontal-rule@3.32.0",
+      "ref": "@tiptap/extension-horizontal-rule@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-italic@3.32.0",
+      "ref": "@tiptap/extension-italic@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-link@3.32.0",
+      "ref": "@tiptap/extension-link@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0",
-        "linkifyjs@4.3.3"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0",
+        "linkifyjs@4.4.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-list@3.32.0",
+      "ref": "@tiptap/extension-list@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-list-item@3.32.0",
+      "ref": "@tiptap/extension-list-item@3.35.0",
       "dependsOn": [
-        "@tiptap/extension-list@3.32.0"
+        "@tiptap/extension-list@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-list-keymap@3.32.0",
+      "ref": "@tiptap/extension-list-keymap@3.35.0",
       "dependsOn": [
-        "@tiptap/extension-list@3.32.0"
+        "@tiptap/extension-list@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-ordered-list@3.32.0",
+      "ref": "@tiptap/extension-ordered-list@3.35.0",
       "dependsOn": [
-        "@tiptap/extension-list@3.32.0"
+        "@tiptap/extension-list@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-paragraph@3.32.0",
+      "ref": "@tiptap/extension-paragraph@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-strike@3.32.0",
+      "ref": "@tiptap/extension-strike@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-table@3.32.0",
+      "ref": "@tiptap/extension-table@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-task-item@3.32.0",
+      "ref": "@tiptap/extension-task-item@3.35.0",
       "dependsOn": [
-        "@tiptap/extension-list@3.32.0"
+        "@tiptap/extension-list@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-task-list@3.32.0",
+      "ref": "@tiptap/extension-task-list@3.35.0",
       "dependsOn": [
-        "@tiptap/extension-list@3.32.0"
+        "@tiptap/extension-list@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-text@3.32.0",
+      "ref": "@tiptap/extension-text@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extension-underline@3.32.0",
+      "ref": "@tiptap/extension-underline@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0"
+        "@tiptap/core@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/extensions@3.32.0",
+      "ref": "@tiptap/extensions@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/markdown@3.32.0",
+      "ref": "@tiptap/markdown@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0",
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0",
         "marked@17.0.6"
       ]
     },
     {
-      "ref": "@tiptap/pm@3.32.0",
+      "ref": "@tiptap/pm@3.35.0",
       "dependsOn": [
-        "prosemirror-changeset@2.4.4",
+        "prosemirror-changeset@2.4.6",
         "prosemirror-commands@1.7.2",
         "prosemirror-dropcursor@1.8.4",
         "prosemirror-gapcursor@1.4.1",
-        "prosemirror-history@1.5.1",
-        "prosemirror-inputrules@1.5.1",
+        "prosemirror-history@1.5.2",
+        "prosemirror-inputrules@1.7.0",
         "prosemirror-keymap@1.2.3",
-        "prosemirror-model@1.25.12",
-        "prosemirror-schema-list@1.5.1",
+        "prosemirror-model@1.25.13",
+        "prosemirror-schema-list@1.6.1",
         "prosemirror-state@1.4.4",
         "prosemirror-tables@1.8.5",
-        "prosemirror-transform@1.12.2",
-        "prosemirror-view@1.42.6"
+        "prosemirror-transform@1.12.7",
+        "prosemirror-view@1.44.0"
       ]
     },
     {
-      "ref": "@tiptap/react@3.32.0",
+      "ref": "@tiptap/react@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/pm@3.32.0",
-        "react@19.3.0",
-        "react-dom@19.3.0",
+        "@tiptap/core@3.35.0",
+        "@tiptap/pm@3.35.0",
+        "react@19.3.1",
+        "react-dom@19.3.1",
         "@types/use-sync-external-store@0.0.6",
         "fast-equals@5.4.5",
         "use-sync-external-store@1.7.0",
-        "@tiptap/extension-bubble-menu@3.32.0",
-        "@tiptap/extension-floating-menu@3.32.0"
+        "@tiptap/extension-bubble-menu@3.35.0",
+        "@tiptap/extension-floating-menu@3.35.0"
       ]
     },
     {
-      "ref": "@tiptap/starter-kit@3.32.0",
+      "ref": "@tiptap/starter-kit@3.35.0",
       "dependsOn": [
-        "@tiptap/core@3.32.0",
-        "@tiptap/extension-blockquote@3.32.0",
-        "@tiptap/extension-bold@3.32.0",
-        "@tiptap/extension-bullet-list@3.32.0",
-        "@tiptap/extension-code@3.32.0",
-        "@tiptap/extension-code-block@3.32.0",
-        "@tiptap/extension-document@3.32.0",
-        "@tiptap/extension-dropcursor@3.32.0",
-        "@tiptap/extension-gapcursor@3.32.0",
-        "@tiptap/extension-hard-break@3.32.0",
-        "@tiptap/extension-heading@3.32.0",
-        "@tiptap/extension-horizontal-rule@3.32.0",
-        "@tiptap/extension-italic@3.32.0",
-        "@tiptap/extension-link@3.32.0",
-        "@tiptap/extension-list@3.32.0",
-        "@tiptap/extension-list-item@3.32.0",
-        "@tiptap/extension-list-keymap@3.32.0",
-        "@tiptap/extension-ordered-list@3.32.0",
-        "@tiptap/extension-paragraph@3.32.0",
-        "@tiptap/extension-strike@3.32.0",
-        "@tiptap/extension-text@3.32.0",
-        "@tiptap/extension-underline@3.32.0",
-        "@tiptap/extensions@3.32.0",
-        "@tiptap/pm@3.32.0"
+        "@tiptap/core@3.35.0",
+        "@tiptap/extension-blockquote@3.35.0",
+        "@tiptap/extension-bold@3.35.0",
+        "@tiptap/extension-bullet-list@3.35.0",
+        "@tiptap/extension-code@3.35.0",
+        "@tiptap/extension-code-block@3.35.0",
+        "@tiptap/extension-document@3.35.0",
+        "@tiptap/extension-dropcursor@3.35.0",
+        "@tiptap/extension-gapcursor@3.35.0",
+        "@tiptap/extension-hard-break@3.35.0",
+        "@tiptap/extension-heading@3.35.0",
+        "@tiptap/extension-horizontal-rule@3.35.0",
+        "@tiptap/extension-italic@3.35.0",
+        "@tiptap/extension-link@3.35.0",
+        "@tiptap/extension-list@3.35.0",
+        "@tiptap/extension-list-item@3.35.0",
+        "@tiptap/extension-list-keymap@3.35.0",
+        "@tiptap/extension-ordered-list@3.35.0",
+        "@tiptap/extension-paragraph@3.35.0",
+        "@tiptap/extension-strike@3.35.0",
+        "@tiptap/extension-text@3.35.0",
+        "@tiptap/extension-underline@3.35.0",
+        "@tiptap/extensions@3.35.0",
+        "@tiptap/pm@3.35.0"
       ]
     },
     {
@@ -12883,13 +12855,13 @@
       ]
     },
     {
-      "ref": "@types/estree@1.0.9",
+      "ref": "@types/estree@1.0.10",
       "dependsOn": []
     },
     {
       "ref": "@types/estree-jsx@1.0.5",
       "dependsOn": [
-        "@types/estree@1.0.9"
+        "@types/estree@1.0.10"
       ]
     },
     {
@@ -12918,6 +12890,10 @@
     },
     {
       "ref": "@ungap/structured-clone@1.4.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "@xmldom/xmldom@0.8.15",
       "dependsOn": []
     },
     {
@@ -12991,13 +12967,13 @@
       "dependsOn": []
     },
     {
-      "ref": "hash-wasm@4.12.0",
+      "ref": "hash-wasm@4.13.0",
       "dependsOn": []
     },
     {
-      "ref": "hast-util-to-jsx-runtime@2.3.6",
+      "ref": "hast-util-to-jsx-runtime@2.3.7",
       "dependsOn": [
-        "@types/estree@1.0.9",
+        "@types/estree@1.0.10",
         "@types/hast@3.0.5",
         "@types/unist@3.0.3",
         "comma-separated-tokens@2.0.3",
@@ -13005,13 +12981,13 @@
         "estree-util-is-identifier-name@3.0.0",
         "hast-util-whitespace@3.0.0",
         "mdast-util-mdx-expression@2.0.1",
-        "mdast-util-mdx-jsx@3.2.0",
+        "mdast-util-mdx-jsx@3.2.2",
         "mdast-util-mdxjs-esm@2.0.1",
         "property-information@7.2.0",
         "space-separated-tokens@2.0.2",
-        "style-to-js@1.1.21",
+        "style-to-object@2.0.2",
         "unist-util-position@5.0.0",
-        "vfile-message@4.0.3"
+        "vfile-message@4.0.4"
       ]
     },
     {
@@ -13025,7 +13001,7 @@
       "dependsOn": []
     },
     {
-      "ref": "inline-style-parser@0.2.7",
+      "ref": "inline-style-parser@0.2.9",
       "dependsOn": []
     },
     {
@@ -13059,11 +13035,7 @@
       ]
     },
     {
-      "ref": "@xmldom/xmldom@0.8.15",
-      "dependsOn": []
-    },
-    {
-      "ref": "linkifyjs@4.3.3",
+      "ref": "linkifyjs@4.4.0",
       "dependsOn": []
     },
     {
@@ -13071,13 +13043,13 @@
       "dependsOn": []
     },
     {
-      "ref": "lucide-react@1.52.0",
+      "ref": "lucide-react@1.79.0",
       "dependsOn": [
-        "react@19.3.0"
+        "react@19.3.1"
       ]
     },
     {
-      "ref": "markdown-table@3.0.4",
+      "ref": "markdown-table@3.1.0",
       "dependsOn": []
     },
     {
@@ -13085,12 +13057,12 @@
       "dependsOn": []
     },
     {
-      "ref": "mdast-util-find-and-replace@3.0.3",
+      "ref": "mdast-util-find-and-replace@3.0.5",
       "dependsOn": [
         "@types/mdast@4.0.4",
         "escape-string-regexp@5.0.0",
         "unist-util-is@6.0.1",
-        "unist-util-visit-parents@6.0.2"
+        "unist-util-visit-parents@6.1.0"
       ]
     },
     {
@@ -13114,21 +13086,21 @@
       "ref": "mdast-util-gfm@3.1.0",
       "dependsOn": [
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-gfm-autolink-literal@2.0.1",
+        "mdast-util-gfm-autolink-literal@2.1.2",
         "mdast-util-gfm-footnote@2.1.0",
         "mdast-util-gfm-strikethrough@2.0.1",
-        "mdast-util-gfm-table@2.0.0",
-        "mdast-util-gfm-task-list-item@2.0.0",
-        "mdast-util-to-markdown@2.2.0"
+        "mdast-util-gfm-table@2.0.1",
+        "mdast-util-gfm-task-list-item@2.0.1",
+        "mdast-util-to-markdown@2.2.4"
       ]
     },
     {
-      "ref": "mdast-util-gfm-autolink-literal@2.0.1",
+      "ref": "mdast-util-gfm-autolink-literal@2.1.2",
       "dependsOn": [
         "@types/mdast@4.0.4",
         "ccount@2.0.1",
         "devlop@1.1.0",
-        "mdast-util-find-and-replace@3.0.3",
+        "mdast-util-find-and-replace@3.0.5",
         "micromark-util-character@2.1.1"
       ]
     },
@@ -13138,7 +13110,7 @@
         "@types/mdast@4.0.4",
         "devlop@1.1.0",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0",
+        "mdast-util-to-markdown@2.2.4",
         "micromark-util-normalize-identifier@2.0.1"
       ]
     },
@@ -13147,26 +13119,28 @@
       "dependsOn": [
         "@types/mdast@4.0.4",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0"
+        "mdast-util-to-markdown@2.2.4"
       ]
     },
     {
-      "ref": "mdast-util-gfm-table@2.0.0",
+      "ref": "mdast-util-gfm-table@2.0.1",
       "dependsOn": [
         "@types/mdast@4.0.4",
         "devlop@1.1.0",
-        "markdown-table@3.0.4",
+        "markdown-table@3.1.0",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0"
+        "mdast-util-to-markdown@2.2.4",
+        "mdast-util-to-string@4.0.0",
+        "unist-util-visit@5.2.0"
       ]
     },
     {
-      "ref": "mdast-util-gfm-task-list-item@2.0.0",
+      "ref": "mdast-util-gfm-task-list-item@2.0.1",
       "dependsOn": [
         "@types/mdast@4.0.4",
         "devlop@1.1.0",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0"
+        "mdast-util-to-markdown@2.2.4"
       ]
     },
     {
@@ -13177,11 +13151,11 @@
         "@types/mdast@4.0.4",
         "devlop@1.1.0",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0"
+        "mdast-util-to-markdown@2.2.4"
       ]
     },
     {
-      "ref": "mdast-util-mdx-jsx@3.2.0",
+      "ref": "mdast-util-mdx-jsx@3.2.2",
       "dependsOn": [
         "@types/estree-jsx@1.0.5",
         "@types/hast@3.0.5",
@@ -13190,11 +13164,11 @@
         "ccount@2.0.1",
         "devlop@1.1.0",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0",
+        "mdast-util-to-markdown@2.2.4",
         "parse-entities@4.0.2",
-        "stringify-entities@4.0.4",
+        "stringify-entities@4.0.5",
         "unist-util-stringify-position@4.0.0",
-        "vfile-message@4.0.3"
+        "vfile-message@4.0.4"
       ]
     },
     {
@@ -13205,7 +13179,7 @@
         "@types/mdast@4.0.4",
         "devlop@1.1.0",
         "mdast-util-from-markdown@2.1.0",
-        "mdast-util-to-markdown@2.2.0"
+        "mdast-util-to-markdown@2.2.4"
       ]
     },
     {
@@ -13216,7 +13190,7 @@
       ]
     },
     {
-      "ref": "mdast-util-to-hast@13.2.1",
+      "ref": "mdast-util-to-hast@13.2.2",
       "dependsOn": [
         "@types/hast@3.0.5",
         "@types/mdast@4.0.4",
@@ -13225,12 +13199,12 @@
         "micromark-util-sanitize-uri@2.0.1",
         "trim-lines@3.0.1",
         "unist-util-position@5.0.0",
-        "unist-util-visit@5.1.0",
+        "unist-util-visit@5.2.0",
         "vfile@6.0.3"
       ]
     },
     {
-      "ref": "mdast-util-to-markdown@2.2.0",
+      "ref": "mdast-util-to-markdown@2.2.4",
       "dependsOn": [
         "@types/mdast@4.0.4",
         "@types/unist@3.0.3",
@@ -13241,7 +13215,7 @@
         "micromark-util-classify-character@2.0.1",
         "micromark-util-decode-string@2.0.1",
         "micromark-util-html-tag-name@2.0.1",
-        "unist-util-visit@5.1.0",
+        "unist-util-visit@5.2.0",
         "zwitch@2.0.4"
       ]
     },
@@ -13529,9 +13503,9 @@
       "dependsOn": []
     },
     {
-      "ref": "pdfjs-dist@6.4.299",
+      "ref": "pdfjs-dist@6.5.438",
       "dependsOn": [
-        "@napi-rs/canvas@1.0.10"
+        "@napi-rs/canvas@1.2.0"
       ]
     },
     {
@@ -13539,50 +13513,50 @@
       "dependsOn": []
     },
     {
-      "ref": "prosemirror-changeset@2.4.4",
+      "ref": "prosemirror-changeset@2.4.6",
       "dependsOn": [
-        "prosemirror-transform@1.12.2"
+        "prosemirror-transform@1.12.7"
       ]
     },
     {
       "ref": "prosemirror-commands@1.7.2",
       "dependsOn": [
-        "prosemirror-model@1.25.12",
+        "prosemirror-model@1.25.13",
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2"
+        "prosemirror-transform@1.12.7"
       ]
     },
     {
       "ref": "prosemirror-dropcursor@1.8.4",
       "dependsOn": [
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2",
-        "prosemirror-view@1.42.6"
+        "prosemirror-transform@1.12.7",
+        "prosemirror-view@1.44.0"
       ]
     },
     {
       "ref": "prosemirror-gapcursor@1.4.1",
       "dependsOn": [
         "prosemirror-keymap@1.2.3",
-        "prosemirror-model@1.25.12",
+        "prosemirror-model@1.25.13",
         "prosemirror-state@1.4.4",
-        "prosemirror-view@1.42.6"
+        "prosemirror-view@1.44.0"
       ]
     },
     {
-      "ref": "prosemirror-history@1.5.1",
+      "ref": "prosemirror-history@1.5.2",
       "dependsOn": [
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2",
-        "prosemirror-view@1.42.6",
+        "prosemirror-transform@1.12.7",
+        "prosemirror-view@1.44.0",
         "rope-sequence@1.3.4"
       ]
     },
     {
-      "ref": "prosemirror-inputrules@1.5.1",
+      "ref": "prosemirror-inputrules@1.7.0",
       "dependsOn": [
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2"
+        "prosemirror-transform@1.12.7"
       ]
     },
     {
@@ -13593,49 +13567,49 @@
       ]
     },
     {
-      "ref": "prosemirror-model@1.25.12",
+      "ref": "prosemirror-model@1.25.13",
       "dependsOn": [
         "orderedmap@2.1.1"
       ]
     },
     {
-      "ref": "prosemirror-schema-list@1.5.1",
+      "ref": "prosemirror-schema-list@1.6.1",
       "dependsOn": [
-        "prosemirror-model@1.25.12",
+        "prosemirror-model@1.25.13",
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2"
+        "prosemirror-transform@1.12.7"
       ]
     },
     {
       "ref": "prosemirror-state@1.4.4",
       "dependsOn": [
-        "prosemirror-model@1.25.12",
-        "prosemirror-transform@1.12.2",
-        "prosemirror-view@1.42.6"
+        "prosemirror-model@1.25.13",
+        "prosemirror-transform@1.12.7",
+        "prosemirror-view@1.44.0"
       ]
     },
     {
       "ref": "prosemirror-tables@1.8.5",
       "dependsOn": [
         "prosemirror-keymap@1.2.3",
-        "prosemirror-model@1.25.12",
+        "prosemirror-model@1.25.13",
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2",
-        "prosemirror-view@1.42.6"
+        "prosemirror-transform@1.12.7",
+        "prosemirror-view@1.44.0"
       ]
     },
     {
-      "ref": "prosemirror-transform@1.12.2",
+      "ref": "prosemirror-transform@1.12.7",
       "dependsOn": [
-        "prosemirror-model@1.25.12"
+        "prosemirror-model@1.25.13"
       ]
     },
     {
-      "ref": "prosemirror-view@1.42.6",
+      "ref": "prosemirror-view@1.44.0",
       "dependsOn": [
-        "prosemirror-model@1.25.12",
+        "prosemirror-model@1.25.13",
         "prosemirror-state@1.4.4",
-        "prosemirror-transform@1.12.2"
+        "prosemirror-transform@1.12.7"
       ]
     },
     {
@@ -13643,30 +13617,30 @@
       "dependsOn": []
     },
     {
-      "ref": "react@19.3.0",
+      "ref": "react@19.3.1",
       "dependsOn": []
     },
     {
-      "ref": "react-dom@19.3.0",
+      "ref": "react-dom@19.3.1",
       "dependsOn": [
-        "react@19.3.0",
+        "react@19.3.1",
         "scheduler@0.28.0"
       ]
     },
     {
       "ref": "react-markdown@10.1.0",
       "dependsOn": [
-        "react@19.3.0",
+        "react@19.3.1",
         "@types/hast@3.0.5",
         "@types/mdast@4.0.4",
         "devlop@1.1.0",
-        "hast-util-to-jsx-runtime@2.3.6",
+        "hast-util-to-jsx-runtime@2.3.7",
         "html-url-attributes@3.0.1",
-        "mdast-util-to-hast@13.2.1",
+        "mdast-util-to-hast@13.2.2",
         "remark-parse@11.0.0",
         "remark-rehype@11.1.2",
         "unified@11.0.5",
-        "unist-util-visit@5.1.0",
+        "unist-util-visit@5.2.0",
         "vfile@6.0.3"
       ]
     },
@@ -13695,7 +13669,7 @@
       "dependsOn": [
         "@types/hast@3.0.5",
         "@types/mdast@4.0.4",
-        "mdast-util-to-hast@13.2.1",
+        "mdast-util-to-hast@13.2.2",
         "unified@11.0.5",
         "vfile@6.0.3"
       ]
@@ -13704,7 +13678,7 @@
       "ref": "remark-stringify@11.0.0",
       "dependsOn": [
         "@types/mdast@4.0.4",
-        "mdast-util-to-markdown@2.2.0",
+        "mdast-util-to-markdown@2.2.4",
         "unified@11.0.5"
       ]
     },
@@ -13721,22 +13695,16 @@
       "dependsOn": []
     },
     {
-      "ref": "stringify-entities@4.0.4",
+      "ref": "stringify-entities@4.0.5",
       "dependsOn": [
         "character-entities-html4@2.1.0",
         "character-entities-legacy@3.0.0"
       ]
     },
     {
-      "ref": "style-to-js@1.1.21",
+      "ref": "style-to-object@2.0.2",
       "dependsOn": [
-        "style-to-object@1.0.14"
-      ]
-    },
-    {
-      "ref": "style-to-object@1.0.14",
-      "dependsOn": [
-        "inline-style-parser@0.2.7"
+        "inline-style-parser@0.2.9"
       ]
     },
     {
@@ -13778,15 +13746,15 @@
       ]
     },
     {
-      "ref": "unist-util-visit@5.1.0",
+      "ref": "unist-util-visit@5.2.0",
       "dependsOn": [
         "@types/unist@3.0.3",
         "unist-util-is@6.0.1",
-        "unist-util-visit-parents@6.0.2"
+        "unist-util-visit-parents@6.1.0"
       ]
     },
     {
-      "ref": "unist-util-visit-parents@6.0.2",
+      "ref": "unist-util-visit-parents@6.1.0",
       "dependsOn": [
         "@types/unist@3.0.3",
         "unist-util-is@6.0.1"
@@ -13795,18 +13763,18 @@
     {
       "ref": "use-sync-external-store@1.7.0",
       "dependsOn": [
-        "react@19.3.0"
+        "react@19.3.1"
       ]
     },
     {
       "ref": "vfile@6.0.3",
       "dependsOn": [
         "@types/unist@3.0.3",
-        "vfile-message@4.0.3"
+        "vfile-message@4.0.4"
       ]
     },
     {
-      "ref": "vfile-message@4.0.3",
+      "ref": "vfile-message@4.0.4",
       "dependsOn": [
         "@types/unist@3.0.3",
         "unist-util-stringify-position@4.0.0"
@@ -14037,20 +14005,20 @@
         "pkg:golang/google.golang.org/grpc@v1.84.0",
         "pkg:golang/gopkg.in/ini.v1@v1.67.3",
         "pkg:golang/gotest.tools/v3@v3.5.2",
-        "pkg:cargo/anyhow@1.0.104",
+        "pkg:cargo/anyhow@1.0.105",
         "pkg:cargo/atomic-waker@1.1.2",
         "pkg:cargo/autocfg@1.5.1",
         "pkg:cargo/base64@0.22.1",
         "pkg:cargo/base64@0.23.1",
         "pkg:cargo/bitflags@2.13.2",
-        "pkg:cargo/bytes@1.12.1",
-        "pkg:cargo/cc@1.11.1",
+        "pkg:cargo/bytes@1.12.2",
+        "pkg:cargo/cc@1.11.3",
         "pkg:cargo/cfg-if@1.0.5",
         "pkg:cargo/chrono@0.4.45",
         "pkg:cargo/displaydoc@0.2.7",
-        "pkg:cargo/errno@0.3.14",
+        "pkg:cargo/errno@0.3.15",
         "pkg:cargo/find-msvc-tools@0.1.15",
-        "pkg:cargo/form_urlencoded@1.2.2",
+        "pkg:cargo/form_urlencoded@1.2.3",
         "pkg:cargo/futures-channel@0.3.34",
         "pkg:cargo/futures-core@0.3.34",
         "pkg:cargo/futures-task@0.3.34",
@@ -14060,7 +14028,7 @@
         "pkg:cargo/http-body@1.1.0",
         "pkg:cargo/http-body-util@0.1.5",
         "pkg:cargo/httparse@1.10.1",
-        "pkg:cargo/hyper@1.12.0",
+        "pkg:cargo/hyper@1.13.0",
         "pkg:cargo/hyper-rustls@0.27.10",
         "pkg:cargo/hyper-util@0.1.21",
         "pkg:cargo/iana-time-zone@0.1.65",
@@ -14074,17 +14042,17 @@
         "pkg:cargo/idna@1.1.0",
         "pkg:cargo/idna_adapter@1.2.2",
         "pkg:cargo/ipnet@2.12.2",
-        "pkg:cargo/itoa@1.0.18",
+        "pkg:cargo/itoa@1.0.19",
         "pkg:cargo/libc@0.2.191",
         "pkg:cargo/litemap@0.8.3",
         "pkg:cargo/log@0.4.35",
         "pkg:cargo/memchr@2.8.3",
-        "pkg:cargo/mio@1.2.4",
+        "pkg:cargo/mio@1.2.5",
         "pkg:cargo/num-traits@0.2.19",
         "pkg:cargo/once_cell@1.21.4",
         "pkg:cargo/openssl-probe@0.2.2",
         "pkg:cargo/percent-encoding@2.3.2",
-        "pkg:cargo/pin-project-lite@0.2.17",
+        "pkg:cargo/pin-project-lite@0.2.18",
         "pkg:cargo/potential_utf@0.1.6",
         "pkg:cargo/proc-macro2@1.0.107",
         "pkg:cargo/quote@1.0.47",
@@ -14092,9 +14060,9 @@
         "pkg:cargo/ring@0.17.14",
         "pkg:cargo/rustls@0.23.46",
         "pkg:cargo/rustls-native-certs@0.8.5",
-        "pkg:cargo/rustls-pki-types@1.15.1",
+        "pkg:cargo/rustls-pki-types@1.16.0",
         "pkg:cargo/rustls-platform-verifier@0.7.1",
-        "pkg:cargo/rustls-webpki@0.103.16",
+        "pkg:cargo/rustls-webpki@0.103.17",
         "pkg:cargo/serde@1.0.229",
         "pkg:cargo/serde_core@1.0.229",
         "pkg:cargo/serde_derive@1.0.229",
@@ -14102,11 +14070,11 @@
         "pkg:cargo/shlex@2.0.1",
         "pkg:cargo/signal-hook-registry@1.4.8",
         "pkg:cargo/slab@0.4.12",
-        "pkg:cargo/smallvec@1.16.4",
+        "pkg:cargo/smallvec@1.16.6",
         "pkg:cargo/socket2@0.6.5",
         "pkg:cargo/stable_deref_trait@1.2.1",
         "pkg:cargo/subtle@2.6.1",
-        "pkg:cargo/syn@3.0.9",
+        "pkg:cargo/syn@3.0.10",
         "pkg:cargo/sync_wrapper@1.0.2",
         "pkg:cargo/synstructure@0.14.0",
         "pkg:cargo/tinystr@0.8.5",
@@ -14122,7 +14090,7 @@
         "pkg:cargo/try-lock@0.2.5",
         "pkg:cargo/unicode-ident@1.0.27",
         "pkg:cargo/untrusted@0.9.0",
-        "pkg:cargo/url@2.5.8",
+        "pkg:cargo/url@2.5.9",
         "pkg:cargo/utf8_iter@1.1.0",
         "pkg:cargo/utf_types@1.0.0",
         "pkg:cargo/want@0.3.2",
@@ -14131,7 +14099,7 @@
         "pkg:cargo/yoke-derive@0.8.4",
         "pkg:cargo/zerofrom@0.1.8",
         "pkg:cargo/zerofrom-derive@0.1.8",
-        "pkg:cargo/zeroize@1.9.1",
+        "pkg:cargo/zeroize@1.9.2",
         "pkg:cargo/zerotrie@0.2.5",
         "pkg:cargo/zerovec@0.11.9",
         "pkg:cargo/zerovec-derive@0.11.7",
