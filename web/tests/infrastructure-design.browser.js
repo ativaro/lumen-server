@@ -220,6 +220,7 @@ async (page, screenshot) => {
     }
     const unplanned = /^\/infrastructure\/schedules\/([^/]+)$/.exec(path);
     if (unplanned && method === "DELETE") { state.schedules = state.schedules.filter(row => row.id !== unplanned[1]); return send({ok: true}); }
+    if (/^\/infrastructure\/systems\/[^/]+\/renew$/.test(path) && method === "POST") return send({id: path.split("/")[3]});
     const removed = /^\/infrastructure\/(systems|plans|accesses)\/([^/]+)$/.exec(path);
     if (removed && method === "DELETE") { const rows = removed[1] === "plans" ? plans : removed[1] === "systems" ? systems : []; rows.splice(rows.findIndex(row => row.id === removed[2]), 1); return send({ok: true}); }
     // A task: the fixture plays the engine, the page only shows what the server reports.
@@ -378,7 +379,11 @@ async (page, screenshot) => {
   await enter("virt-aussen");
   assert(await view.innerText().then(text => text.includes("Entferne es und erfasse es neu.") && text.includes("An den alten Notizen wird dabei nichts verändert; du löschst sie in Notes selbst.")
     && text.includes("Zu diesem System liegt keine Notiz in der Sammlung „Infrastruktur“.")), "A system of the old layout says what to do and what stays untouched");
+  assert(await view.getByRole("button", {name: "Neu einrichten"}).count() === 1 && await view.getByRole("button", {name: "System entfernen"}).count() === 2
+    && await view.getByRole("button", {name: "Neu kennenlernen"}).count() === 0, "At a system of the old layout the two things to do stand with the notice");
   await shot("system-alter-aufbau");
+  await view.getByRole("button", {name: "Neu einrichten"}).click();
+  await until(() => calls.at(-1).path === "/infrastructure/systems/" + id("1", 2) + "/renew" && JSON.stringify(calls.at(-1).input) === "{}", "Setting up again names the system and carries nothing else");
   Object.assign(systems[1], {old: false, notes: [{id: id("8", 20), title: "virt-aussen", kind: "profile"}, learned(21)], approved: 1});
   await page.reload();
   await tab("Bestand").click();

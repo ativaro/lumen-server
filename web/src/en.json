@@ -6698,5 +6698,9 @@
   "Dieses System wurde erfasst, bevor es die eine Sammlung „Infrastruktur“ gab. Es hat dort keine Notiz und keine Aufgaben, und Lumen führt an ihm nichts aus. Entferne es und erfasse es neu.": "This system was entered before the one collection “Infrastruktur” existed. It has no note and no tasks there, and Lumen runs nothing on it. Remove it and enter it again.",
   "An den alten Notizen wird dabei nichts verändert; du löschst sie in Notes selbst.": "Nothing of the old notes is changed by that; you delete them in Notes yourself.",
   "Notiz in „Infrastruktur“, Abschnitt für": "Note in “Infrastruktur”, section for",
-  "Neu erfassen": "Enter again"
+  "Neu erfassen": "Enter again",
+  "„Neu einrichten“ behält Zugang und Befunde und legt die Notiz des Systems neu an; die erste Aufgabe gibst du danach wieder frei.": "“Set up again” keeps access and findings and makes the system's note anew; you approve the first task again afterwards.",
+  "Neu einrichten": "Set up again",
+  "Dieses System aus der Infrastruktur entfernen? Die Notizen bleiben in Notes.": "Remove this system from Infrastructure? The notes stay in Notes.",
+  "Neu kennenlernen": "Get to know again"
 }

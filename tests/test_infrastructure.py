@@ -996,6 +996,23 @@ def test_one_collection_holds_a_note_per_system_and_one_per_task(target):
     old = page()["systems"][0]
     assert (old["old"], old["notes"], old["approved"]) == (True, [], 0)
     assert start(owner, "guide", prompt="Kennenlernen", systems=[alpha["id"]]).status_code == 409
+    # Set up in place instead: the system gets its note and a section in the first task, which waits for the owner's approval.
+    with connection() as db:
+        db.execute("UPDATE infrastructure_systems SET collection='Infrastruktur/beta',note_id=NULL WHERE id=%s", (beta["id"],))
+    assert page()["systems"][1]["old"] is True
+    assert owner.post(f"/api/infrastructure/systems/{uuid4()}/renew").status_code == 404
+    assert owner.post(f"/api/infrastructure/systems/{beta['id']}/renew").status_code == 200
+    renewed = page()["systems"][1]
+    assert (renewed["old"], renewed["collection"], renewed["approved"]) == (False, "Infrastruktur", 0)
+    assert [(note_["title"], note_.get("state")) for note_ in renewed["notes"]] == [("beta", None), ("Kennenlernen", "draft"), ("Laufzeit", "draft")]
+    assert start(owner, "guide", prompt="Kennenlernen", systems=[beta["id"]]).status_code == 409
+    known = guide(page(), "Kennenlernen", 1)
+    assert owner.post("/api/infrastructure/guides", json=dict(system_id=beta["id"], note_id=known["id"], hash=known["hash"])).status_code == 200
+    assert start(owner, "guide", prompt="Kennenlernen", systems=[beta["id"]]).status_code == 200
+    # A system of the new layout is not set up again.
+    assert owner.post(f"/api/infrastructure/systems/{beta['id']}/renew").status_code == 404
+    with connection() as db:
+        before = db.execute("SELECT count(*) AS n FROM documents WHERE kind='note' AND NOT deleted").fetchone()["n"]
     assert owner.delete("/api/infrastructure/systems/" + alpha["id"]).status_code == 200
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM documents WHERE kind='note' AND NOT deleted").fetchone()["n"] == before

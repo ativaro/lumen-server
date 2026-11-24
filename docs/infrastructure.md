@@ -496,7 +496,12 @@ Notizen „Steckbrief“, „Anleitung: …“, „Änderungsprotokoll“) werde
 (Nutzerentscheidung „neu erfassen“). Sie erscheinen in der App mit „Neu erfassen“ und dem Satz,
 dass man sie entfernt und neu erfasst; sie haben keine Notiz und keine Aufgaben, Lumen führt an
 ihnen nichts aus. An ihren alten Notizen ändert die App nichts – auch das Entfernen eines Systems
-löscht keine Notiz und keine Sammlung; der Besitzer räumt sie in Notes selbst weg.
+löscht keine Notiz und keine Sammlung; der Besitzer räumt sie in Notes selbst weg. Am Hinweis stehen
+zwei Knöpfe: „Neu einrichten“ (`POST /api/infrastructure/systems/{id}/renew`, nur im Browser) stellt
+das System an Ort und Stelle um – es bekommt seine Notiz in der Sammlung und einen Abschnitt in
+„Kennenlernen“ als Entwurf, den der Besitzer wie üblich freigibt; Zugang, Befunde und Bestand
+bleiben, die alten Freigaben entfallen – und „System entfernen“. Jedes eingerichtete System hat in
+seiner Kopfzeile „Neu kennenlernen“.
 
 Der Text einer **Aufgabe** (`infrastructure_guides::part` liest, was für ein System gilt: was über
 den Abschnitten steht und die Zeilen seines Abschnitts; `parse` liest daraus die Befehle):
