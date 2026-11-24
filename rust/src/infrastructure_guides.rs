@@ -20,17 +20,64 @@ use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-/// A note with this title prefix in a system's collection is a guide.
-pub(crate) const TITLE: &str = "Anleitung: ";
-pub(crate) const PROFILE: &str = "Steckbrief";
-/// The fixed first guide of an SSH system. The owner sees it in the dialog and approves it by
-/// adding the system; like every guide it is a note and stops holding when the note changes.
-/// The name of a guide as people read it: its note's title without the prefix.
-pub(crate) fn name(title: &str) -> &str {
-    title.strip_prefix(TITLE).unwrap_or(title)
+/// The one Notes collection of the app. A system has a note there titled with its name; every
+/// other note is a task: its title is the task's name, and a section `## <system>[, <system>]`
+/// holds the lines for exactly the systems it names.
+pub(crate) const COLLECTION: &str = "Infrastruktur";
+/// The fixed first task. The owner sees it in the dialog and approves it by adding the system;
+/// like every task it is a note and stops holding for a system when its part of the note changes.
+pub(crate) const INTRO_TITLE: &str = "Kennenlernen";
+/// What stands above the sections of the first task.
+pub(crate) const INTRO_HEAD: &str = "Zweck: Erkennt Produkt und Version des Systems. Alle Zeilen lesen nur.\n\nQuelle: Erste Aufgabe von Lumen, mit dem Hinzufügen des Systems freigegeben.";
+/// The lines of the first task for a system reached over SSH.
+pub(crate) const INTRO_LINES: &str =
+    "- liest: `uname -a`\n- liest: `cat /etc/os-release`\n- liest: `show version`";
+
+/// What a task's note says for one system: what stands above the sections and the lines of the
+/// section that names the system. A note without such a section is no task of that system. An
+/// approval holds for exactly this text; another system's section is not part of it.
+pub(crate) fn part(body: &str, system: &str) -> Option<String> {
+    let (mut head, mut own, mut found, mut inside) = (vec![], vec![], false, None::<bool>);
+    for line in body.lines() {
+        if let Some(names) = line.trim().strip_prefix("## ") {
+            let named = names.split(',').any(|name| name.trim() == system);
+            // A system stands in one section; a second one that names it is not read.
+            inside = Some(named && !found);
+            found |= named;
+        } else {
+            match inside {
+                None => head.push(line),
+                Some(true) => own.push(line),
+                Some(false) => {}
+            }
+        }
+    }
+    found.then(|| joined(&head.join("\n"), &own.join("\n")))
 }
-pub(crate) const INTRO_TITLE: &str = "Anleitung: Kennenlernen";
-pub(crate) const INTRO: &str = "Zweck: Erkennt Produkt und Version des Systems. Alle Befehle lesen nur.\n\n- liest: `uname -a`\n- liest: `cat /etc/os-release`\n- liest: `show version`\n\nQuelle: Feste erste Aufgabe von Lumen, mit dem Hinzufügen des Systems freigegeben.\n";
+
+/// A part as `part` reads it: the head, an empty line, the lines.
+pub(crate) fn joined(head: &str, lines: &str) -> String {
+    format!("{}\n\n{}", head.trim(), lines.trim())
+}
+
+/// A task's note with one more system: its name joins the section that has exactly these lines,
+/// or it gets a section of its own at the end. Nothing else of the note changes.
+pub(crate) fn with_system(body: &str, system: &str, lines: &str) -> String {
+    let rows: Vec<&str> = body.lines().collect();
+    let heads: Vec<usize> = (0..rows.len())
+        .filter(|at| rows[*at].trim().starts_with("## "))
+        .collect();
+    for (n, at) in heads.iter().enumerate() {
+        let end = heads.get(n + 1).copied().unwrap_or(rows.len());
+        if rows[at + 1..end].join("\n").trim() == lines.trim() {
+            let mut next = rows.clone();
+            let heading = format!("{}, {system}", rows[*at].trim_end());
+            next[*at] = &heading;
+            return next.join("\n") + "\n";
+        }
+    }
+    format!("{}\n\n## {system}\n{}\n", body.trim_end(), lines.trim())
+}
 
 const fn refused(text: &'static str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, text)
@@ -84,11 +131,131 @@ const OUTSIDE: ApiError =
 /// What a call's answer may bring into the conversation, in characters.
 const OUTPUT: usize = 12 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Command {
     /// `reads` or `changes`, as the guide marks the line.
     pub kind: String,
     pub command: String,
+    /// What the line does for a part in the app (`ACTIONS`), if the line says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// The kind of part the action is for, as the inventory names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// What the output of the line that reads the operation contains when the part runs …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+    /// … and when it is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+}
+
+/// The task whose lines are the actions of the parts a system carries.
+pub(crate) const STEER: &str = "Steuern";
+/// What a part can be told to do in the app, in Lumen's own fixed words, and the reading line
+/// that says whether it runs. No vendor stands here: the lines are the approved task's.
+pub(crate) const ACTIONS: [(&str, &str); 4] = [
+    ("start", "Starten"),
+    ("stop", "Stoppen"),
+    ("restart", "Neu starten"),
+    ("status", "Betrieb lesen"),
+];
+
+/// What a line says after its command: nothing, or the action it is and the kind of part it is
+/// for, as ``· Aktion: Stoppen · Art: VM``. The line that reads the operation also says what its
+/// output contains when the part runs and when it is stopped: ``· läuft: `…` · gestoppt: `…` ``.
+/// Such a line has the placeholder `<name>` and no other: the server fills in the part's name.
+fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], &'static str> {
+    const UNCLEAR: &str = "Eine Zeile für eine Aktion ist nicht lesbar. Schreibe „- ändert: `Befehl mit <name>` · Aktion: Starten · Art: VM“ (ebenso Stoppen, Neu starten) oder „- liest: `Befehl mit <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `Text` · gestoppt: `Text`“.";
+    let mut found: [Option<String>; 4] = Default::default();
+    if tail.is_empty() {
+        return Ok(found);
+    }
+    for field in tail.strip_prefix('·').ok_or(UNCLEAR)?.split('·') {
+        let (key, value) = field.split_once(':').ok_or(UNCLEAR)?;
+        let value = value.trim();
+        let (at, value) = match key.trim() {
+            "Aktion" => (
+                0,
+                ACTIONS
+                    .iter()
+                    .find(|(_, word)| *word == value)
+                    .ok_or(UNCLEAR)?
+                    .0,
+            ),
+            "Art" => (1, value),
+            key @ ("läuft" | "gestoppt") => (
+                if key == "läuft" { 2 } else { 3 },
+                value
+                    .strip_prefix('`')
+                    .and_then(|value| value.strip_suffix('`'))
+                    .ok_or(UNCLEAR)?,
+            ),
+            _ => return Err(UNCLEAR),
+        };
+        if found[at].is_some() || !(1..=80).contains(&value.chars().count()) {
+            return Err(UNCLEAR);
+        }
+        found[at] = Some(value.to_owned());
+    }
+    let reads = found[0].as_deref() == Some("status");
+    let named = command.contains("<name>")
+        && fill(command, |name| (name == "name").then(String::new)).is_some();
+    let sound = found[0].is_some()
+        && found[1]
+            .as_ref()
+            .is_some_and(|part| part.chars().count() <= 40)
+        && reads == (kind == "reads")
+        && reads == found[2].is_some()
+        && reads == found[3].is_some()
+        && (!reads || found[2] != found[3])
+        && named;
+    if sound { Ok(found) } else { Err(UNCLEAR) }
+}
+
+/// Whether a part runs, read from the output of the line „Betrieb lesen“ with the two texts the
+/// approved task gives for it. Nothing here knows a system: the task says what to look for. An
+/// output that shows neither or both is `unknown`.
+pub(crate) fn operation(output: &str, running: &str, stopped: &str) -> &'static str {
+    // A text that is part of the other one (active, inactive) counts only where the other is not.
+    let shows = |text: &str, other: &str| {
+        if other.contains(text) {
+            output.replace(other, "").contains(text)
+        } else {
+            output.contains(text)
+        }
+    };
+    match (shows(running, stopped), shows(stopped, running)) {
+        (true, false) => "running",
+        (false, true) => "stopped",
+        _ => "unknown",
+    }
+}
+
+/// The line of a system's approved task „Steuern“ for an action at a kind of part, among the
+/// notes of that system (`notes`).
+pub(crate) fn action_line<'a>(notes: &'a [Value], action: &str, kind: &str) -> Option<&'a Value> {
+    notes
+        .iter()
+        .filter(|note| note["name"] == STEER && note["state"] == "approved")
+        .flat_map(|note| note["commands"].as_array().into_iter().flatten())
+        .find(|line| {
+            line["action"] == action
+                && line["part"]
+                    .as_str()
+                    .is_some_and(|part| part.to_lowercase() == kind.to_lowercase())
+        })
+}
+
+/// The actions a part of this kind has: those with a line in the system's approved task
+/// „Steuern“, which also has the line that reads the operation afterwards.
+pub(crate) fn actions(notes: &[Value], kind: &str) -> Vec<&'static str> {
+    let has = |action| action_line(notes, action, kind).is_some();
+    ACTIONS[..3]
+        .iter()
+        .map(|(action, _)| *action)
+        .filter(|action| has("status") && has(action))
+        .collect()
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -123,17 +290,20 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
             .map(|rest| ("reads", rest))
             .or_else(|| line.strip_prefix("ändert:").map(|rest| ("changes", rest)));
         if let Some((kind, rest)) = marked {
-            let command = rest
+            // The command stands between backticks; what follows names an action or is nothing.
+            let (command, tail) = rest
                 .trim()
                 .strip_prefix('`')
-                .and_then(|rest| rest.strip_suffix('`'))
-                .filter(|command| {
+                .and_then(|rest| rest.split_once('`'))
+                .filter(|(command, tail)| {
                     !command.is_empty()
                         && command.trim() == *command
                         && command.chars().count() <= 500
-                        && !command.chars().any(|c| c == '`' || c.is_control())
+                        && !command.chars().any(char::is_control)
+                        && (tail.is_empty() || tail.trim_start().starts_with('·'))
                 })
                 .ok_or("Eine Befehlszeile ist nicht lesbar. Schreibe je Zeile „- liest: `Befehl`“ oder „- ändert: `Befehl`“.")?;
+            let [action, part, running, stopped] = labels(kind, command, tail.trim())?;
             match (way, kind, call(command)) {
                 (Way::Ssh, "reads", _) if !simple(command) => {
                     return Err(
@@ -163,6 +333,10 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
             guide.commands.push(Command {
                 kind: kind.into(),
                 command: command.into(),
+                action,
+                part,
+                running,
+                stopped,
             });
         } else if let Some(rest) = line.strip_prefix("Zweck:") {
             if guide.purpose.is_empty() {
@@ -193,10 +367,7 @@ pub(crate) fn api_intro(service: &Value) -> Option<String> {
         .filter_map(|operation| operation["path"].as_str())
         .map(|path| format!("- liest: `GET {path}`"))
         .collect();
-    let text = format!(
-        "Zweck: Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.\n\n{}\n\nQuelle: Dienstzugang, mit dem Hinzufügen des Systems freigegeben.\n",
-        lines.join("\n")
-    );
+    let text = joined(INTRO_HEAD, &lines.join("\n"));
     (!lines.is_empty() && parse(&text, Way::Api).is_ok()).then_some(text)
 }
 
@@ -319,64 +490,69 @@ pub(crate) fn hash(title: &str, body: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The notes of the systems' collections as the app and Lumen see them: the profile, the guides
-/// with their state (`approved`, `changed`, `draft`) and commands, and other notes. No note text.
+/// The notes of the app's collection as the app and Lumen see them, per system: its own note
+/// (`profile`) and the tasks whose note has a section that names it, each with its state
+/// (`approved`, `changed`, `draft`) and the lines of that section. No note text. A system entered
+/// before the one collection has none.
 pub(crate) async fn notes(
     tx: &mut RequestTransaction,
     system: Option<Uuid>,
 ) -> Result<Vec<Value>, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection<>'' AND ($2::uuid IS NULL OR s.id=$2) ORDER BY d.title<>'Steckbrief',d.title,d.id LIMIT 500")
+    // every note of the collection is read once per system; a table of sections if an owner ever has thousands of pairs.
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
         .bind(owner)
         .bind(system)
+        .bind(COLLECTION)
         .fetch_all(tx.connection())
         .await?;
     Ok(rows
         .into_iter()
-        .map(|SqlJson(row)| {
+        .filter_map(|SqlJson(row)| {
             let (title, body) = (
                 row["title"].as_str().unwrap_or_default(),
                 row["body"].as_str().unwrap_or_default(),
             );
             let mut note = json!({"system_id":row["system_id"],"id":row["id"],"title":title,"revision":row["revision"],
-                "updated":row["updated"],"kind":if title == PROFILE { "profile" } else { "note" }});
-            // A system reached over MCP has no guides: its service says what reads.
-            if let Some(name) = title
-                .strip_prefix(TITLE)
-                .filter(|_| row["guides"] == true)
-            {
-                let way = if row["api"] == true {
-                    Way::Api
-                } else {
-                    Way::Ssh
-                };
-                let current = hash(title, body);
-                let approval = &row["approval"];
-                note["kind"] = json!("guide");
-                note["name"] = json!(name);
-                note["hash"] = json!(current);
-                match parse(body, way) {
-                    Ok(guide) => {
-                        note["purpose"] = json!(guide.purpose);
-                        note["commands"] = json!(guide.commands);
-                        note["sources"] = json!(guide.sources);
-                    }
-                    Err(problem) => note["problem"] = json!(problem),
-                }
-                note["state"] = json!(if approval.is_null() {
-                    "draft"
-                } else if approval["hash"] == current {
-                    // The stored commands are the ones read from exactly this content.
-                    note["commands"] = approval["commands"].clone();
-                    note["approval_id"] = approval["id"].clone();
-                    note["approved"] = approval["approved"].clone();
-                    "approved"
-                } else {
-                    note["approval_id"] = approval["id"].clone();
-                    "changed"
-                });
+                "updated":row["updated"],"kind":"profile"});
+            if row["own"] == true {
+                return Some(note);
             }
-            note
+            // A system reached over MCP has no tasks: its service says what reads. Any other
+            // system has the tasks whose note names it in a section.
+            let text = part(body, row["system"].as_str().unwrap_or_default())
+                .filter(|_| row["guides"] == true)?;
+            let way = if row["api"] == true {
+                Way::Api
+            } else {
+                Way::Ssh
+            };
+            let current = hash(title, &text);
+            let approval = &row["approval"];
+            note["kind"] = json!("guide");
+            note["name"] = json!(title);
+            note["hash"] = json!(current);
+            match parse(&text, way) {
+                Ok(guide) => {
+                    note["purpose"] = json!(guide.purpose);
+                    note["commands"] = json!(guide.commands);
+                    note["sources"] = json!(guide.sources);
+                }
+                Err(problem) => note["problem"] = json!(problem),
+            }
+            note["state"] = json!(if approval.is_null() {
+                "draft"
+            } else if approval["hash"] == current {
+                // The stored lines are the ones read from exactly this part.
+                note["commands"] = approval["commands"].clone();
+                note["approval_id"] = approval["id"].clone();
+                note["approved"] = approval["approved"].clone();
+                "approved"
+            } else {
+                note["approval_id"] = approval["id"].clone();
+                "changed"
+            });
+            Some(note)
         })
         .collect())
 }
@@ -423,20 +599,20 @@ pub(crate) async fn approve(
         .await?;
     person(&tx)?;
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
-    let note: Option<(String, String, i32, bool)> = sqlx::query_as("SELECT d.title,d.body,d.revision,s.service_id IS NOT NULL FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$3::text::lumen_data_owner AND d.collection=s.collection WHERE s.id=$1 AND s.user_id=lumen_uid() AND s.connection_id IS NULL AND s.collection<>'' AND d.id=$2")
+    let note: Option<(String, String, i32, bool, String)> = sqlx::query_as("SELECT d.title,d.body,d.revision,s.service_id IS NOT NULL,s.name FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$3::text::lumen_data_owner AND d.collection=s.collection WHERE s.id=$1 AND s.user_id=lumen_uid() AND s.connection_id IS NULL AND s.collection=$4 AND d.id=$2 AND s.note_id IS DISTINCT FROM d.id")
         .bind(body.system_id)
         .bind(body.note_id)
         .bind(owner)
+        .bind(COLLECTION)
         .fetch_optional(tx.connection())
         .await?;
-    let (title, text, revision, api) =
+    let (title, text, revision, api, system) =
         note.ok_or(ApiError(StatusCode::NOT_FOUND, "Aufgabe nicht gefunden."))?;
-    if !title.starts_with(TITLE) {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Diese Notiz ist keine Aufgabe.",
-        ));
-    }
+    // What is approved is the part of the note that holds for this system, nothing else of it.
+    let text = part(&text, &system).ok_or(ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Diese Notiz hat keinen Abschnitt für dieses System.",
+    ))?;
     if hash(&title, &text) != body.hash {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -854,7 +1030,7 @@ pub(crate) async fn run(mut call: ToolCall) -> Result<Value, ApiError> {
 }
 
 /// In a run of the app, Notes is the documentation of the systems and nothing else: a note is
-/// read, drafted or proposed only inside the collection of an entered system.
+/// read, drafted or proposed only inside the app's one collection of the caller.
 pub(crate) async fn note_scope(
     call: &mut ToolCall,
     collection: Option<&str>,
@@ -867,9 +1043,11 @@ pub(crate) async fn note_scope(
     if !crate::infrastructure::run(tx, task).await? {
         return Ok(());
     }
-    let inside: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.user_id=lumen_uid() AND s.collection<>'' AND ($1::text IS NULL OR s.collection=$1) AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM documents d WHERE d.id=$2 AND d.kind='note' AND NOT d.deleted AND d.collection=s.collection)))")
+    // The app's one collection, and only for someone who has a system in it.
+    let inside: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($1::text IS NULL OR $1=$3) AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM documents d WHERE d.id=$2 AND d.kind='note' AND NOT d.deleted AND d.collection=s.collection)))")
         .bind(collection)
         .bind(note)
+        .bind(COLLECTION)
         .fetch_one(tx.connection())
         .await?;
     if inside { Ok(()) } else { Err(NOTES) }
@@ -889,7 +1067,7 @@ mod tests {
 
     #[test]
     fn a_guide_is_purpose_marked_commands_and_sources() {
-        let guide = parse(INTRO, Way::Ssh).unwrap();
+        let guide = parse(&joined(INTRO_HEAD, INTRO_LINES), Way::Ssh).unwrap();
         assert_eq!(
             commands(&guide),
             [
@@ -1169,7 +1347,172 @@ mod tests {
         assert_eq!(hash("a", "bc").len(), 64);
         assert_ne!(hash("a", "bc"), hash("ab", "c"));
         assert_ne!(hash("a", "b"), hash("a", "b "));
-        // The fixed first guide can be approved as it is.
-        assert!(INTRO_TITLE.starts_with(TITLE) && parse(INTRO, Way::Ssh).is_ok());
+        // The fixed first task can be approved as it is.
+        assert!(parse(&joined(INTRO_HEAD, INTRO_LINES), Way::Ssh).is_ok());
+    }
+
+    #[test]
+    fn a_task_holds_for_a_system_what_its_section_says() {
+        let note = "Zweck: Zustand lesen.\nQuelle: https://vendor.example/a (gelesen 2026-11-24)\n\n## alpha, beta\n- liest: `uptime`\n\n## gamma\n- liest: `GET /api/v1/status`\n- ändert: `POST /api/v1/restart`\n\n## alpha\n- ändert: `reboot`\n";
+        let alpha = part(note, "alpha").unwrap();
+        // What stands above the sections and the lines of the one section that names the system.
+        assert_eq!(
+            alpha,
+            "Zweck: Zustand lesen.\nQuelle: https://vendor.example/a (gelesen 2026-11-24)\n\n- liest: `uptime`"
+        );
+        assert_eq!(part(note, "beta"), Some(alpha.clone()));
+        assert_eq!(
+            commands(&parse(&alpha, Way::Ssh).unwrap()),
+            [("reads", "uptime")]
+        );
+        assert_eq!(
+            parse(&part(note, "gamma").unwrap(), Way::Api)
+                .unwrap()
+                .commands
+                .len(),
+            2
+        );
+        // A system no section names does not have the task; a name is matched whole.
+        assert_eq!(part(note, "delta"), None);
+        assert_eq!(part(note, "alph"), None);
+        assert_eq!(part("Zweck: x\n- liest: `uptime`\n", "alpha"), None);
+        // Another system's section is not part of an approval: changing it keeps the hash.
+        let other = note.replace("POST /api/v1/restart", "POST /api/v1/halt");
+        assert_eq!(
+            hash("Zustand", &part(&other, "alpha").unwrap()),
+            hash("Zustand", &alpha)
+        );
+        assert_ne!(
+            hash("Zustand", &part(&other, "gamma").unwrap()),
+            hash("Zustand", &part(note, "gamma").unwrap())
+        );
+        // What stands above the sections holds for all of them.
+        let purpose = note.replace("Zustand lesen.", "Alles lesen.");
+        assert_ne!(
+            hash("Zustand", &part(&purpose, "alpha").unwrap()),
+            hash("Zustand", &alpha)
+        );
+    }
+
+    #[test]
+    fn a_line_can_be_an_action_for_a_kind_of_part() {
+        let text = "Zweck: Steuert, was das System trägt.\n- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM\n- ändert: `vmctl stop <name>` · Aktion: Stoppen · Art: VM\n- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `state: on` · gestoppt: `state: off`\n- liest: `vmctl list`";
+        let guide = parse(text, Way::Ssh).unwrap();
+        let line = &guide.commands[2];
+        assert_eq!(
+            (
+                line.action.as_deref(),
+                line.part.as_deref(),
+                line.running.as_deref(),
+                line.stopped.as_deref()
+            ),
+            (
+                Some("status"),
+                Some("VM"),
+                Some("state: on"),
+                Some("state: off")
+            )
+        );
+        assert_eq!(guide.commands[1].action.as_deref(), Some("stop"));
+        assert_eq!(
+            guide.commands[3],
+            Command {
+                kind: "reads".into(),
+                command: "vmctl list".into(),
+                ..Command::default()
+            }
+        );
+        // A line without labels is stored as before: no new field.
+        assert_eq!(
+            json!(guide.commands[3]),
+            json!({"kind":"reads","command":"vmctl list"})
+        );
+        // An action is one of the fixed words, for a kind, marked as it is, with <name> and no other placeholder.
+        for unclear in [
+            "- ändert: `vmctl start <name>` · Aktion: Zerstören · Art: VM",
+            "- ändert: `vmctl start <name>` · Aktion: Starten",
+            "- ändert: `vmctl start <name>` · Art: VM",
+            "- liest: `vmctl start <name>` · Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start all` · Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start <name> <host>` · Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM · läuft: `on`",
+            "- ändert: `vmctl start <name>` Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM · Aktion: Stoppen",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `on` · gestoppt: `on`",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: on · gestoppt: off",
+            "- ändert: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `on` · gestoppt: `off`",
+        ] {
+            assert!(
+                parse(&format!("Zweck: x\n{unclear}"), Way::Ssh).is_err(),
+                "{unclear}"
+            );
+        }
+        // A call of a web interface can be an action too.
+        assert!(
+            parse(
+                "Zweck: x\n- ändert: `POST /api/v1/vms/<name>/start` · Aktion: Starten · Art: VM",
+                Way::Api
+            )
+            .is_ok()
+        );
+
+        // Whether a part runs is what the task's two texts say about the output, nothing else.
+        assert_eq!(
+            operation("vm-a state: on\n", "state: on", "state: off"),
+            "running"
+        );
+        assert_eq!(
+            operation("state: off", "state: on", "state: off"),
+            "stopped"
+        );
+        assert_eq!(
+            operation("state: paused", "state: on", "state: off"),
+            "unknown"
+        );
+        assert_eq!(
+            operation("state: on, was state: off", "state: on", "state: off"),
+            "unknown"
+        );
+        assert_eq!(operation("inactive", "active", "inactive"), "stopped");
+        assert_eq!(operation("active", "active", "inactive"), "running");
+        assert_eq!(operation("", "active", "inactive"), "unknown");
+
+        // The actions of a part come from the approved task „Steuern“ of its system, for its kind.
+        let note = |state: &str| json!({"name":STEER,"state":state,"commands":guide.commands});
+        let approved = [note("approved")];
+        assert_eq!(actions(&approved, "vm"), ["start", "stop"]);
+        assert_eq!(
+            action_line(&approved, "stop", "VM").unwrap()["command"],
+            "vmctl stop <name>"
+        );
+        assert!(
+            actions(&approved, "Container").is_empty()
+                && actions(&[note("draft")], "VM").is_empty()
+        );
+        // Without the line that reads the operation there is no action: nothing could be checked afterwards.
+        let blind = [json!({"name":STEER,"state":"approved","commands":guide.commands[..2]})];
+        assert!(actions(&blind, "VM").is_empty());
+    }
+
+    #[test]
+    fn a_system_joins_the_section_with_its_lines_or_gets_its_own() {
+        let first = format!("{INTRO_HEAD}\n\n## alpha\n{INTRO_LINES}\n");
+        assert_eq!(part(&first, "alpha"), Some(joined(INTRO_HEAD, INTRO_LINES)));
+        // The same lines: the name joins the heading, and alpha's part stays what it was.
+        let second = with_system(&first, "beta", INTRO_LINES);
+        assert!(second.contains("## alpha, beta\n") && second.matches("uname -a").count() == 1);
+        assert_eq!(part(&second, "alpha"), part(&first, "alpha"));
+        assert_eq!(part(&second, "beta"), part(&first, "alpha"));
+        // Other lines: a section of its own at the end.
+        let third = with_system(&second, "gamma", "- liest: `GET /`");
+        assert!(
+            third.ends_with("## gamma\n- liest: `GET /`\n")
+                && part(&third, "alpha") == part(&first, "alpha")
+        );
+        assert_eq!(
+            part(&third, "gamma"),
+            Some(joined(INTRO_HEAD, "- liest: `GET /`"))
+        );
     }
 }
