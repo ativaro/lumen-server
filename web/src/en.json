@@ -6756,5 +6756,7 @@
   "„Neu einrichten“ behält Zugang und Befunde und legt die Notiz des Systems neu an; die erste Aufgabe gibst du danach wieder frei.": "“Set up again” keeps access and findings and makes the system's note anew; you approve the first task again afterwards.",
   "Neu einrichten": "Set up again",
   "Dieses System aus der Infrastruktur entfernen? Die Notizen bleiben in Notes.": "Remove this system from Infrastructure? The notes stay in Notes.",
-  "Neu kennenlernen": "Get to know again"
+  "Neu kennenlernen": "Get to know again",
+  "Zeitplan ungültig – bitte korrigieren": "Schedule invalid – please correct it",
+  "Zeitplan ungültig – bitte korrigieren. Die Routine startet erst wieder mit einem neuen Zeitplan.": "Schedule invalid – please correct it. The routine only starts again with a new schedule."
 }

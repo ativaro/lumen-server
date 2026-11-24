@@ -365,7 +365,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
         {saved && (
           <div className="routine-flow-step">
             <h2>{tr(external ? "Mit deinem Haus verbinden" : "Gespeichert")}</h2>
-            {!external && <p role="status">{tr(saved.enabled ? "Die Routine ist aktiv." : "Die Routine ist gespeichert und pausiert.")} {saved.enabled && saved.next_run ? tr("Nächster Lauf: ") + new Date(saved.next_run).toLocaleString() : ""}</p>}
+            {!external && <p role="status">{tr(saved.enabled && saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren. Die Routine startet erst wieder mit einem neuen Zeitplan." : saved.enabled ? "Die Routine ist aktiv." : "Die Routine ist gespeichert und pausiert.")} {saved.enabled && !saved.schedule_invalid && saved.next_run ? tr("Nächster Lauf: ") + new Date(saved.next_run).toLocaleString() : ""}</p>}
             {external && (
               <>
                 <div className="routine-flow-secrets">
@@ -430,7 +430,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
           <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{fixed ? tr(label(kinds, form.kind)) : form.prompt}</span></dd>
           <dt>{tr("Darf benutzen")}</dt><dd>{fixed ? tr("Nichts, fertiger Bericht ohne KI") : used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
           <dt>{tr("Ruhezeit")}</dt><dd>{quiet[0] === quiet[1] ? tr("Rund um die Uhr") : quiet[0] + "–" + quiet[1] + " " + tr("Uhr")}</dd>
-          <dt>{tr("Stand")}</dt><dd>{tr(!saved ? "Noch nicht gespeichert" : !saved.enabled ? "Gespeichert, pausiert" : external ? (arrived ? "Aktiv, Ereignis angekommen" : "Aktiv, wartet auf ein Ereignis") : "Aktiv")}</dd>
+          <dt>{tr("Stand")}</dt><dd>{tr(!saved ? "Noch nicht gespeichert" : !saved.enabled ? "Gespeichert, pausiert" : saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : external ? (arrived ? "Aktiv, Ereignis angekommen" : "Aktiv, wartet auf ein Ereignis") : "Aktiv")}</dd>
         </dl>
       </aside>
     </section>

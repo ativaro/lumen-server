@@ -12,7 +12,7 @@ export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
   id: string; name: string; kind: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
   timezone: string; quiet_start: number; quiet_end: number; source_ids: string[]; service_refs: { id: string }[];
-  enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean;
+  enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean;
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
 };
@@ -122,9 +122,9 @@ export function Routines({ canCreate, action, initialKind, openCode, ask, onDirt
                         <td>
                           {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
                           <small>{event ? new Date(event.at).toLocaleString() : r.last_run ? new Date(r.last_run.created).toLocaleString()
-                            : ""}{!isEvent(r) && r.enabled && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : ""}</small>
+                            : ""}{!isEvent(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : ""}</small>
                         </td>
-                        <td><span className="routine-status" data-on={r.enabled && !waiting}>{tr(waiting ? "Nicht verbunden" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
+                        <td><span className="routine-status" data-on={r.enabled && !waiting && !r.schedule_invalid}>{tr(waiting ? "Nicht verbunden" : r.enabled && r.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
                         <td>
                           <div className="routine-row-actions">
                             <button type="button" onClick={() => setPage({ kind: "detail", id: r.id })}>{tr("Öffnen")}</button>

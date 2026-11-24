@@ -156,6 +156,14 @@ pub(crate) fn valid_clock(clock: &Value) -> bool {
         && int("minutes", 15..=525600)
 }
 
+/// A stored routine whose own schedule `next` reads but cannot parse (a pattern saved under older rules).
+pub(crate) fn schedule_unreadable(row: &Value) -> bool {
+    row.get("code_plan").and_then(|v| v.get("clock")).is_none()
+        && row["watch_project"] != true
+        && row["trigger"] == "schedule"
+        && row["cron"].as_str().is_none_or(|v| cron(v).is_err())
+}
+
 pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, ApiError> {
     let timezone = zone(row)?;
     if let Some(clock) = row.get("code_plan").and_then(|v| v.get("clock")) {

@@ -370,3 +370,26 @@ def test_one_unwritable_routine_does_not_stop_the_clock_for_other_accounts(clock
         assert db.execute("SELECT count(*) n FROM tasks WHERE routine_id=%s", (blocked["id"],)).fetchone()["n"] == 0
         assert db.execute("SELECT next_run<=now() due FROM routines WHERE id=%s", (blocked["id"],)).fetchone()["due"]
         db.execute("UPDATE routines SET enabled=false WHERE id=%s", (blocked["id"],))  # leave no due leftover behind
+
+
+def test_native_unreadable_schedule_tells_the_owner_once_and_keeps_the_routine(clock):
+    client, user = account()
+    row = ready(client, trigger="schedule", cron="0 9 * * *", timezone="Europe/Berlin")
+    with connection() as db:  # a pattern saved under older parser rules
+        db.execute("UPDATE routines SET cron='61 9 * * *' WHERE id=%s", (row["id"],))
+    assert [clock(), clock(), clock()] == [0, 0, 0]
+    with connection() as db:
+        notices = db.execute(
+            "SELECT title,body,kind,origin FROM notifications WHERE user_id=%s AND source_key=%s",
+            (user["id"], "routine.schedule:" + str(row["id"])),
+        ).fetchall()
+        kept = db.execute("SELECT cron,enabled,next_run<=now() due FROM routines WHERE id=%s", (row["id"],)).fetchone()
+        assert db.execute("SELECT count(*) n FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()["n"] == 0
+    assert len(notices) == 1 and notices[0]["kind"] == "problem"
+    assert notices[0]["title"] == "Routine „Clock fixture“ läuft nicht" and "Zeitplan" in notices[0]["body"]
+    assert notices[0]["origin"] == {"kind": "routine", "id": str(row["id"])}
+    assert kept == {"cron": "61 9 * * *", "enabled": True, "due": True}
+    listed = next(r for r in client.get("/api/routines").json() if r["id"] == str(row["id"]))
+    assert listed["schedule_invalid"] is True and listed["enabled"] is True
+    with connection() as db:
+        db.execute("UPDATE routines SET enabled=false WHERE id=%s", (row["id"],))  # leave no due leftover behind

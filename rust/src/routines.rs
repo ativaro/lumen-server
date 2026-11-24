@@ -672,7 +672,14 @@ pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, Api
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
-        rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()
+        rows.into_iter()
+            .map(|v| {
+                let unreadable = crate::routine_clock::schedule_unreadable(&v.0);
+                let mut row = public(v.0);
+                row["schedule_invalid"] = json!(unreadable);
+                row
+            })
+            .collect::<Vec<_>>()
     ))
 }
 pub(crate) async fn list(

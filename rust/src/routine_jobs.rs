@@ -398,6 +398,32 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         tx.commit().await?;
         return Ok(0);
     }
+    if crate::routine_clock::schedule_unreadable(&row) {
+        // The routine and its pattern stay as saved: it stays due, and the owner is told once
+        // (the same notice under the same key is not published again) until they choose a new schedule.
+        // such a routine is re-read every tick; give it a far next_run if many ever pile up.
+        let name = row["name"].as_str().unwrap_or_default();
+        let title = format!("Routine „{name}“ läuft nicht");
+        let prefs = crate::notification_delivery::settings(&mut tx).await?;
+        crate::notification_delivery::publish(
+            &mut tx,
+            crate::notification_delivery::Notice {
+                task_id: None,
+                title: &title,
+                body: "Lumen kann den Zeitplan dieser Routine nicht lesen und startet sie deshalb nicht. Öffne sie unter Routinen und wähle den Zeitplan neu.",
+                kind: "problem",
+                key: &format!("routine.schedule:{id}"),
+                origin: json!({"kind":"routine","id":id}),
+                attention: true,
+                proactive: false,
+                visible: now,
+            },
+            &prefs,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(0);
+    }
     let next = crate::routine_clock::next(&row, now)?;
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id)
