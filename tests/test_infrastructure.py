@@ -817,6 +817,10 @@ def test_a_full_listing_removes_the_parts_a_system_no_longer_lists(monkeypatch, 
     # A full listing without any part removes what was recorded before; an empty batch that is no full listing is refused.
     assert listing([], complete=True) == ({"recorded": 0, "removed": 3}, [])
     assert listing([part("proxy")]) == ({"recorded": 1, "removed": 0}, ["proxy"])
+    # What was recorded earlier and is no part is taken out by kind and name, without a full listing.
+    assert listing([part("chat")], remove=[dict(kind="Container", name="proxy"), dict(kind="Container", name="gibt-es-nicht")]) == ({"recorded": 1, "removed": 1}, ["chat"])
+    assert listing([], remove=[dict(kind="Container", name="chat")]) == ({"recorded": 0, "removed": 1}, [])
+    assert listing([part("proxy")]) == ({"recorded": 1, "removed": 0}, ["proxy"])
     # Removing the system removes its parts.
     assert owner.delete("/api/infrastructure/systems/" + system["id"]).status_code == 200
     assert owner.get("/api/infrastructure").json()["objects"] == []

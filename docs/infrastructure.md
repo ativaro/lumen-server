@@ -283,7 +283,8 @@ ihres Bausteins oder als Faktum, mit Frist, wenn etwas endet. Die Regel steht in
 und in der Werkzeugbeschreibung; der Server prüft nur, dass der Bereich einer der neun und die
 Rolle eine der zwei ist. Was vor dieser Regel eingelesen wurde, gilt als System, bis sein System
 neu eingelesen wird. Listet ein System bei vollständigem Einlesen gar kein Teil, meldet Lumen eine
-leere vollständige Liste (`complete: true`, `items: []`); früher Eingelesenes verschwindet dann. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
+leere vollständige Liste (`complete: true`, `items: []`); früher Eingelesenes verschwindet dann. Einzelnes, das früher eingelesen wurde und nach der Regel kein Teil ist,
+nimmt Lumen mit `remove` (Art und Name) heraus, ohne vollständiges Einlesen. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
 eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Aufgaben und Stufe.
 
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt
