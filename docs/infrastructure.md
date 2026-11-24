@@ -659,7 +659,10 @@ Felder, die der Dienstzugang schon kennt; der Dialog reicht sie durch. „Wie ni
 einen Token?“ fragt Lumen (`kind:"key"`, `about.way:"api"`, mit dem, was das Nachsehen von der
 Startseite zeigte, und dem genannten Produkt): Es liest die Doku des Herstellers und nennt Art,
 Kopfzeile und einen lesenden JSON-Aufruf; der Mensch trägt es ein. Kein Wissen je Hersteller im
-Code.
+Code. Nimmt das System den Schlüssel nicht an (der neueste Aufruf an ihm endete mit HTTP 401 oder
+403; das Protokoll der Seite trägt dafür `http`), sagt der letzte Schritt des Dialogs und die
+Ansicht des Systems genau das und führt zum Dienstzugang; nach der Korrektur dort genügt
+„Korrigiert – erneut verbinden“, das System wird nicht neu angelegt.
 
 **Zeitplan.** `POST /api/infrastructure/schedules` mit `{guide, systems, every, timezone}`
 (`every`: `daily`, `weekly`, `monthly`; nur eine Person im Browser, nur mit freigegebener Aufgabe

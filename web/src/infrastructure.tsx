@@ -39,7 +39,9 @@ type Finding = { id: string; due?: string | null; kind: "finding" | "fact"; area
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
 type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
-  system_id: string | null; command: string | null; error: string | null };
+  system_id: string | null; command: string | null; error: string | null;
+  // How a web interface answered the call: its HTTP status.
+  http?: number | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
   last_check: { task_id: string; state: string; started: string; checked: string | null } | null; schedules: Schedule[]; templates: Template[] };
 // A ready-made task a draft can start from: Lumen finds the lines for each chosen system, the owner approves them.
@@ -96,6 +98,9 @@ const rules = [
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
 // The note of a task keeps the title prefix its collection in Notes knows it by; the page shows the name alone.
 const named = (title: string) => title.replace(/^Anleitung: /, "");
+// The newest call at a web system that it answered with 401 or 403: the key or the way it is sent is wrong.
+const unaccepted = (log: Entry[], id: string) => { const last = log.find(row => row.system_id === id && row.name === "lumen_infrastructure_run");
+  return last?.http === 401 || last?.http === 403 ? last.http : 0; };
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
 /** What Lumen read beneath a source, by kind of thing: the group and the names in it. */
 const beneath = (things: Thing[], id: string) => [...things.filter(row => row.system_id === id)
@@ -338,6 +343,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
                   <small>{tr("Beim Erfassen festgehalten. Zeigt das System später einen anderen, führt Lumen nichts aus.")}</small></div></li>
               </> : <li className="infra-row"><div><strong>{tr("Dienstzugang")}: „{(shown.service ?? shown.connection)?.title ?? ""}“</strong>
                 <small>{tr("Lumen benutzt den Zugang, sieht die Zugangsdaten aber nie.")} {shown.via === "api" && open}
+                  {shown.via === "api" && unaccepted(state.log, shown.id) > 0 && <> <strong>{tr("Der letzte Aufruf wurde abgelehnt")} (HTTP {unaccepted(state.log, shown.id)}):</strong> {tr("Prüfe beim Dienstzugang den Schlüssel und wie er gesendet wird.")} <a href="/?app=settings&section=connections">{tr("Dienstzugang korrigieren")}</a></>}
                   {shown.via === "api" && shown.service && !shown.service.usable && <> {tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></>}
                   {shown.via === "api" && !shown.service && <> {tr("Der Dienstzugang wurde widerrufen oder entfernt.")}</>}</small></div>{shown.via === "api" && lock}</li>}
               {shown.pin && <li className="infra-row"><div><strong>{tr("Zertifikat")}: {shownPin(shown.pin)}</strong>
@@ -1008,6 +1014,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     // The newest call at this system says whether it let Lumen in. The server owns the wording of a refused key.
     const last = state.log.find(row => row.system_id === entered && row.name === "lumen_infrastructure_run");
     const refused = done && !!last?.error?.includes("Schlüssel von Lumen abgelehnt") && system?.ssh;
+    const wrong = done && system?.via === "api" ? unaccepted(state.log, entered) : 0;
     const again = () => act(async () => {
       const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: entered, ...(product.trim() ? { prompt: product.trim() } : {}) });
       learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${system?.name ?? ""}`); await reload();
@@ -1023,7 +1030,12 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           {keyBlock(refused.public_key, refused.user)}
           <p><button type="button" className="secondary" disabled={busy} onClick={again}>{tr("Eingetragen – erneut verbinden")}</button></p>
         </>}
-        {done && !refused && <>
+        {wrong > 0 && <>
+          <p className="error" role="alert">{tr("Das System hat den Schlüssel nicht angenommen")} (HTTP {wrong}). {tr("Prüfe den Schlüssel und wie er gesendet wird: als Bearer-Token, in einer eigenen Kopfzeile oder als Kennung mit Secret.")}</p>
+          <p className="infra-bar"><a className="secondary" href="/?app=settings&section=connections">{tr("Dienstzugang korrigieren")}</a>
+            <button type="button" className="secondary" disabled={busy} onClick={again}>{tr("Korrigiert – erneut verbinden")}</button></p>
+        </>}
+        {done && !refused && !wrong && <>
           {system && <p className="infra-card"><strong>{tr("Art")}: {tr(kinds[system.kind] ?? system.kind)}</strong>
             <small>{tr("So führt Lumen das System nach dem Kennenlernen.")}</small></p>}
           {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>

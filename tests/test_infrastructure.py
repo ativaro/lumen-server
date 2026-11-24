@@ -1310,6 +1310,9 @@ def test_a_web_system_that_takes_its_key_in_a_header_of_its_own(monkeypatch, dev
     # The device answers only to its own header; sent as a bearer token the same key is refused. The key is in no answer.
     assert (seen["keyed"]["http_status"], seen["bearer"]["http_status"]) == (200, 401) and "Keyed Device" in json.dumps(seen["keyed"])
     assert SECRET not in json.dumps(seen)
+    # The page's log says how the device answered: the refused key is a 401 at that system, so the app can say what to correct.
+    log = {row["system_id"]: row["http"] for row in owner.get("/api/infrastructure").json()["log"] if row["name"] == "lumen_infrastructure_run"}
+    assert log == {first["id"]: 200, second["id"]: 401} and SECRET not in owner.get("/api/infrastructure").text
 
 
 def test_a_search_runs_only_for_the_administration_in_a_network_it_allowed():

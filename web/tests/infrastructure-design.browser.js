@@ -820,8 +820,21 @@ async (page, screenshot) => {
   await sheet.getByLabel("Erster lesender Aufruf (Pfad, der mit JSON antwortet)").fill("/proxy/api/v1/info");
   assert((await sheet.innerText()).includes("GET /proxy/api/v1/info") && await box() === addBox, "The first task shows the call the person entered");
   await shot("hinzufuegen-token-kopfzeile");
+  // The device does not accept the key (wrong key or wrong way to send it): the last step says so and leads to the
+  // service access; the system need not be entered again.
+  unknown = true;
   await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
   await step("Lumen lernt das System kennen");
+  await until(() => calls.at(-1).path === "/infrastructure/tasks" && calls.at(-1).input.kind === "learn", "Getting to know the new system started");
+  const added = calls.at(-1).input.system_id;
+  log.unshift({id: id("5", 31), at: now, name: "lumen_infrastructure_run", state: "completed", refused: false, tool: null, connection_id: null, system_id: added, command: "GET /proxy/api/v1/info", error: null, http: 401});
+  await sheet.getByRole("button", {name: "Korrigiert – erneut verbinden"}).waitFor();
+  assert((await sheet.innerText()).includes("Das System hat den Schlüssel nicht angenommen (HTTP 401). Prüfe den Schlüssel und wie er gesendet wird")
+    && await sheet.getByRole("link", {name: "Dienstzugang korrigieren"}).getAttribute("href") === "/?app=settings&section=connections" && !(await sheet.innerText()).includes("Produkt nennen") && await box() === addBox,
+    "A key the system does not accept is named, with the way to correct it");
+  await shot("hinzufuegen-schluessel-nicht-angenommen");
+  log.shift(); unknown = false;
+  await sheet.getByRole("button", {name: "Korrigiert – erneut verbinden"}).click();
   const keyed = calls.findLast(call => call.path === "/services").input;
   assert(keyed.auth === "api_key" && keyed.header === "X-API-KEY" && keyed.operations[0].path === "/proxy/api/v1/info" && keyed.token_secret === "synthetic-token-789", "The access carries the header and the first call");
   assert(calls.findLast(call => call.path === "/infrastructure/systems").input.pin === "SHA256:" + "ab".repeat(32), "The system is entered with the fingerprint that was shown");
