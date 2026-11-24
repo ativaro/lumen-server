@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "3372b9150c3d2662caa30f496b088eed46a856240a51acd0b2289cef0a07ea6a",
+  "cargo_lock_sha256": "7c8adaf08536ba76dd9ae03105ec4478325e07574abaa553dd5e78b4d8af4888",
   "scope": "Every package locked for the photo models (lumen-photo-ai); original notice texts. dlib and ONNX Runtime: licenses/photos.",
   "packages": [
     {
@@ -81,7 +81,7 @@
     },
     {
       "name": "cc",
-      "version": "1.11.3",
+      "version": "1.11.2",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-lang/cc-rs",
       "notices": [
@@ -153,7 +153,7 @@
     },
     {
       "name": "crc32fast",
-      "version": "1.5.6",
+      "version": "1.5.5",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/srijs/rust-crc32fast",
       "notices": [
@@ -551,7 +551,7 @@
     },
     {
       "name": "pin-project-lite",
-      "version": "0.2.18",
+      "version": "0.2.17",
       "license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/taiki-e/pin-project-lite",
       "notices": [
@@ -798,9 +798,9 @@
     },
     {
       "name": "smallvec",
-      "version": "1.16.6",
+      "version": "1.16.5",
       "license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/smallvec/smallvec",
+      "repository": "https://github.com/servo/rust-smallvec",
       "notices": [
         {
           "upstream_path": "LICENSE-APACHE",
@@ -924,7 +924,7 @@
     },
     {
       "name": "zlib-rs",
-      "version": "0.6.9",
+      "version": "0.6.8",
       "license": "Zlib",
       "repository": "https://github.com/trifectatechfoundation/zlib-rs",
       "notices": [
