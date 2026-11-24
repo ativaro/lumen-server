@@ -109,9 +109,14 @@ async (page, screenshot) => {
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") {
       // An execution the owner started ends a moment later; the page learns it by asking again.
-      for (const row of proposals) if (row.state === "executing" && ++row.polls >= 2)
+      for (const row of proposals) if (row.state === "executing" && ++row.polls >= 2) {
         Object.assign(row, {state: "completed", detail: "beendet mit 0", finished: now, result: {ended: 0, output: "<i>ok</i> neu gestartet", truncated: false, logged: true},
           steps: row.steps.map(step => ({...step, state: "completed", detail: "beendet mit 0", output: step.kind === "reads" ? "<i>0</i> Einheiten fehlgeschlagen" : ""}))});
+        // An action ends with its check: the part shows the operation the server read.
+        if (row.action) { const now = row.action === "stop" ? "stopped" : "running", word = now === "stopped" ? "gestoppt" : "läuft";
+          state.objects.find(item => item.id === row.object_id).operation = now;
+          Object.assign(row, {detail: "Nachprüfung bestanden: " + word, steps: row.steps.map((step, n) => n ? {...step, detail: "Nachprüfung bestanden: " + word, output: "<i>state</i>: " + (now === "stopped" ? "off" : "on")} : {...step, output: ""})}); }
+      }
       return send(state);
     }
     // What answers at an address: the fixture plays the server's look.
@@ -153,6 +158,20 @@ async (page, screenshot) => {
       assert(series && JSON.stringify(input) === "{}", "The yes for a run names one of its plans and carries nothing else");
       taken.forEach((row, index) => Object.assign(row, {state: "executing", queued: index > 0, polls: -index, decided_name: "Infra QA", decided: now}));
       return send({plans: taken.length, state: "executing"});
+    }
+    // An action at a part: without a line the answer shows what would run; with the line and the content shown, it is the yes.
+    if (path === "/infrastructure/actions" && method === "POST") {
+      const part = state.objects.find(item => item.id === input.object_id), verb = {start: "start", stop: "stop", restart: "restart"}[input.action];
+      assert(part && verb && part.actions?.includes(input.action), "An action names a part that has it");
+      const line = `vmctl ${verb} ${part.name}`, check = `vmctl state ${part.name}`, hash = "f".repeat(64);
+      if (Object.keys(input).join() === "object_id,action")
+        return send({object_id: part.id, action: input.action, name: part.name, kind: part.kind, system_id: part.system_id, system: "virt-hauptsitz", guide: "Steuern", approved: earlier, line, check, hash,
+          expected: input.action === "stop" ? "stopped" : "running", stopped: state.stopped});
+      assert(Object.keys(input).join() === "object_id,action,line,hash" && input.line === line && input.hash === hash && !state.stopped, "The yes carries exactly the line and the content that were shown");
+      const made = {...proposed(50 + proposals.length, part.name, "executing", {decided_name: "Infra QA", decided: now}), guide: "Steuern", line, reason: "", action: input.action, object_id: part.id, part: part.name, polls: 0,
+        steps: [{kind: "changes", line, guide: "Steuern", state: "running"}, {kind: "reads", line: check, guide: "Steuern", state: "waiting"}]};
+      proposals.unshift(made);
+      return send({id: made.id, state: "executing"});
     }
     const decision = /^\/infrastructure\/proposals\/([^/]+)\/(approve|decline)$/.exec(path);
     if (decision && method === "POST") {
@@ -319,7 +338,7 @@ async (page, screenshot) => {
     assert(await page.locator(".infra-view button:disabled").count() === 0, name + " has no dead button");
   }
   await more(view, "Feste Regeln");
-  assert(await view.locator(".infra-rules li").count() === 15 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
+  assert(await view.locator(".infra-rules li").count() === 16 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
     && (await view.innerText()).includes("Werkzeuge noch nicht eingelesen") && (await view.innerText()).includes("gibt es nicht")
     && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Aufgaben")
     && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Aufgaben"), "The rules name what is fixed and count each system's tools and approved commands and calls");
@@ -349,7 +368,7 @@ async (page, screenshot) => {
   // Part 5: the systems. The list names access way, access entry and approved guides; a row opens the system.
   await tab("Bestand").click();
   await area("Alles").click();
-  assert(await view.locator(".infra-stock thead th").allInnerTexts().then(texts => texts.join() === "Name,Art,Standort,Zustand"), "The columns of the draft");
+  assert(await view.locator(".infra-stock thead th").allInnerTexts().then(texts => texts.map(text => text.trim()).join() === "Name,Betrieb,Zustand,Aktionen"), "The columns of the draft: kind and location stand under the name");
   const first = await reach("virt-hauptsitz");
   assert(first.includes("SSH · Lumen darf: mit Ja ändern") && first.includes("3 von 6 Aufgaben freigegeben"), "An SSH system says how Lumen reaches it and how many guides are approved: " + first);
   assert(await reach("schnell-01").then(text => text.includes("MCP · Lumen darf") && !text.includes("Aufgaben freigegeben")), "An MCP system has no guides");
@@ -1042,6 +1061,94 @@ async (page, screenshot) => {
   const secure = await view.innerText();
   assert(secure.includes("Hierher gehören: Firewalls, Proxys und VPN-Gateways.") && secure.includes("fw-01") && secure.includes("Firewall") && secure.includes("proxy-01"), "The area Sicherheit holds the firewalls: " + secure.slice(0, 300));
   await shot("sicherheit");
+
+  // Actions at a part: start, stop and restart are lines of the approved task „Steuern“ of the system that carries
+  // it. The list says whether a part runs, the row and the side column carry the actions, the dialog shows the exact
+  // line, and the click on „Ausführen“ is the yes. No conversation is involved.
+  const steer = guide(18, "Steuern", "approved", "Startet, stoppt und startet neu, was das System trägt.", [["changes", "vmctl start <name>"], ["changes", "vmctl stop <name>"], ["changes", "vmctl restart <name>"], ["reads", "vmctl state <name>"]]);
+  steer.commands.forEach((line, n) => Object.assign(line, {action: ["start", "stop", "restart", "status"][n], part: "Virtuelle Maschinen"}));
+  const vms = state.objects.filter(item => item.kind === "Virtuelle Maschinen"), able = on => vms.forEach(item => { item.actions = on ? ["start", "stop", "restart"] : []; });
+  vms.forEach((item, n) => { item.operation = n === 1 ? "stopped" : n === 2 ? "unknown" : "running"; });
+  able(true);
+  // One part of a kind the task has no lines for.
+  Object.assign(vms[3], {kind: "Vorlagen", operation: "unknown", actions: []});
+  systems[0].notes.push(steer); systems[0].approved++;
+  const held0 = proposals.length;
+  await page.reload();
+  await tab("Bestand").click();
+  await area("Compute").click();
+  await shelf.locator("tbody tr").first().waitFor();
+  const quickAct = async name => (await row(name).locator(".infra-quick button").allInnerTexts()).join("|");
+  assert((await shelf.locator("thead").innerText()).replace(/\s+/g, " ").startsWith("Name Betrieb Zustand"), "The list says for each part whether it runs: " + await shelf.locator("thead").innerText());
+  assert((await row("vm-001").innerText()).includes("läuft") && await quickAct("vm-001") === "Neu starten|Stoppen", "A running part can be restarted and stopped at its row: " + await quickAct("vm-001"));
+  assert((await row("vm-002").innerText()).includes("gestoppt") && await quickAct("vm-002") === "Starten", "A stopped part can be started: " + await quickAct("vm-002"));
+  assert((await row("vm-003").innerText()).includes("unbekannt") && await quickAct("vm-003") === "Starten|Stoppen", "A part whose operation is unknown can be started or stopped: " + await quickAct("vm-003"));
+  assert(await row("vm-004").locator(".infra-quick button").count() === 0 && !(await row("vm-004").innerText()).includes("unbekannt"), "A part without actions has no buttons and no guess about its operation");
+  assert(await page.evaluate(() => [...document.querySelectorAll(".infra-run")].every(node => /^[●○?] \S/.test(node.textContent))), "Operation is a sign and a word, not colour alone");
+  await shot("aktionen-liste");
+  // The row's button opens the dialog: the exact line, the check afterwards, where both come from and what hangs on the part.
+  await row("vm-007").getByRole("button", {name: "Stoppen: vm-007"}).click();
+  const actDialog = page.locator("dialog.infra-dialog[open]");
+  await actDialog.getByText("vmctl stop vm-007").waitFor();
+  const shownAct = await actDialog.innerText();
+  assert(shownAct.includes("Stoppen: vm-007") && shownAct.includes("vmctl state vm-007") && shownAct.includes("erwartet: gestoppt") && shownAct.includes("Aufgabe „Steuern“ von virt-hauptsitz")
+    && shownAct.includes("Lumen setzt nur den Namen aus dem Bestand ein.") && shownAct.includes("Währenddessen nicht erreichbar") && shownAct.includes("db-1, db-2, db-3, db-4")
+    && shownAct.includes("auf eine Antwort des Modells wartet dabei niemand"), "The dialog shows what runs and what it affects: " + shownAct);
+  assert(calls.at(-1).path === "/infrastructure/actions" && Object.keys(calls.at(-1).input).join() === "object_id,action" && proposals.length === held0, "Looking at an action runs nothing");
+  await shot("aktion-ausfuehren");
+  await actDialog.getByRole("button", {name: "Ausführen"}).click();
+  await until(() => proposals.length === held0 + 1, "The click on „Ausführen“ is the yes for the line that was shown");
+  await actDialog.getByText("Nachprüfung bestanden: gestoppt").first().waitFor();
+  const endedAct = await actDialog.innerText();
+  assert(endedAct.includes("Stoppen: vm-007") && endedAct.includes("ausgeführt") && endedAct.includes("vmctl stop vm-007") && endedAct.includes("vmctl state vm-007") && endedAct.includes("deinen Klick im Bestand")
+    && !endedAct.includes("Begründung von Lumen") && endedAct.includes("Änderungsprotokoll") && await page.evaluate(() => !document.querySelector("dialog[open] i")), "The outcome names the action, both lines and the check: " + endedAct);
+  assert((await row("vm-007").innerText()).includes("gestoppt") && await quickAct("vm-007") === "Starten", "After the action the list says what the check read: " + await row("vm-007").innerText());
+  await shot("aktion-ergebnis");
+  await actDialog.getByRole("button", {name: "Im Verlauf ansehen"}).click();
+  const historyAct = await view.innerText();
+  assert(historyAct.includes("virt-hauptsitz: vmctl stop vm-007") && historyAct.includes("dein Klick") && historyAct.includes("Nachprüfung bestanden: gestoppt"), "The historyAct says that the owner clicked: " + historyAct.slice(0, 400));
+  // The side column carries every action that fits; the emergency stop blocks „Ausführen“.
+  state.stopped = true;
+  await page.reload();
+  await tab("Bestand").click();
+  await area("Compute").click();
+  await row("vm-001").getByRole("button", {name: "vm-001", exact: true}).click();
+  await side.getByRole("heading", {name: "vm-001"}).waitFor();
+  assert((await side.locator(".infra-acts button").allInnerTexts()).join("|") === "Stoppen|Neu starten" && (await side.innerText()).includes("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von virt-hauptsitz."), "The side column has the part's actions: " + await side.innerText());
+  await side.getByRole("button", {name: "Neu starten"}).click();
+  await actDialog.getByText("vmctl restart vm-001").waitFor();
+  assert(await actDialog.getByRole("button", {name: "Ausführen"}).isDisabled() && (await actDialog.innerText()).includes("Not-Aus ist an") && (await actDialog.innerText()).includes("erwartet: läuft"), "With the emergency stop on, nothing can be run");
+  await actDialog.getByRole("button", {name: "Abbrechen"}).click();
+  await actDialog.waitFor({state: "detached"});
+  state.stopped = false;
+  // A system on „nur lesen“ gives its parts no action; the side column says why.
+  systems[0].level = "read";
+  await page.reload();
+  await tab("Bestand").click();
+  await area("Compute").click();
+  await row("vm-001").getByRole("button", {name: "vm-001", exact: true}).click();
+  await side.getByRole("heading", {name: "vm-001"}).waitFor();
+  assert(await shelf.locator(".infra-quick button").count() === 0 && await side.locator(".infra-acts button.secondary").count() === 0
+    && (await side.innerText()).includes("Keine Aktionen: virt-hauptsitz steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Ja ändern“."), "Read only: no action, and the reason: " + await side.innerText());
+  await shot("aktion-nur-lesen");
+  await side.getByRole("button", {name: "Zu den Regeln"}).click();
+  assert(await tab("Regeln").getAttribute("aria-pressed") === "true", "The reason leads to the rules");
+  systems[0].level = "confirm";
+  // Without an approved task „Steuern“ Lumen cannot do it yet: a draft of the task is one click away.
+  systems[0].notes.pop(); systems[0].approved--; able(false);
+  await page.reload();
+  await tab("Bestand").click();
+  await area("Compute").click();
+  await row("vm-001").getByRole("button", {name: "vm-001", exact: true}).click();
+  await side.getByRole("heading", {name: "vm-001"}).waitFor();
+  assert((await side.innerText()).includes("Für virt-hauptsitz gibt es noch keine freigegebene Aufgabe „Steuern“.") && await shelf.locator(".infra-quick button").count() === 0, "No approved task, no action: " + await side.innerText());
+  await shot("aktion-fehlt");
+  await side.getByRole("button", {name: "Lumen kann das noch nicht – Aufgabe entwerfen lassen"}).click();
+  await until(() => calls.at(-1).path === "/infrastructure/tasks", "The draft of the task is shownAct of Lumen");
+  assert(calls.at(-1).input.kind === "draft" && calls.at(-1).input.template === "steer" && calls.at(-1).input.systems.join() === id("1", 1) && !("prompt" in calls.at(-1).input), "The draft names the ready-made task and the system that carries the part");
+  await side.getByRole("heading", {name: "Lumen"}).waitFor();
+  vms.forEach(item => { delete item.operation; delete item.actions; item.kind = "Virtuelle Maschinen"; });
+  proposals.splice(0, proposals.length - held0);
   state.objects.length = 0; state.objects.push(...kept);
   await page.reload();
 

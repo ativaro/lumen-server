@@ -872,7 +872,7 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert start(owner, "draft", prompt="Update einspielen", system_id=system["id"]).status_code == 422
     # A ready-made task: the draft carries its goal, whether the guide may change anything and a hint; never a name beside it.
     templates = {row["id"]: row for row in owner.get("/api/infrastructure").json()["templates"]}
-    assert len(templates) == 17 and templates["morning"] == dict(id="morning", name="Morgenrunde", goal="Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes=False, every="daily")
+    assert len(templates) == 18 and templates["morning"] == dict(id="morning", name="Morgenrunde", goal="Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes=False, every="daily")
     assert {row["every"] for row in templates.values()} == {"daily", "weekly", "monthly", ""} and templates["patch"]["changes"] is True
     reads = start(owner, "draft", template="morning", systems=[system["id"]])
     assert reads.status_code == 200, reads.text
@@ -1934,3 +1934,140 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
         assert SECRET not in json.dumps(kept, default=str)
     assert "[redacted]" in done["result"]["output"] and 'Aufruf: `POST /api/v1/update/install {"version":"1.10.0","reboot":false}`' in body
     assert "Ausgang: ausgeführt, HTTP 200" in body and "Ausgang: unklar. HTTP 500" in body and body.count("\n### ") == 3
+
+
+ACTIONS = "/api/infrastructure/actions"
+
+
+def test_an_action_at_a_part_is_the_owners_click_on_a_line_of_the_approved_task(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = account()
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    # A synthetic carrier: a part runs while its file is there. Stopping takes a moment, like a real shutdown, and
+    # the line that reads the operation ends with an error for a stopped part.
+    place = tmp_path / "running"
+    place.mkdir()
+    tool = tmp_path / "vmctl"
+    tool.write_text(f"""#!/bin/sh
+case "$1" in
+ start) touch {place}/$2;;
+ stop) (sleep 2; rm -f {place}/$2) >/dev/null 2>&1 &;;
+ restart) echo restarted >> {place}/$2;;
+ state) if [ -e {place}/$2 ]; then echo "state: on"; else echo "state: off"; exit 3; fi;;
+esac
+""")
+    tool.chmod(0o755)
+
+    def record(items):
+        def respond(task, context, check, progress):
+            value(call(task["_native"], "lumen_infrastructure_inventory", dict(system_id=system["id"], items=items), 20))
+            check()
+            return "Eingelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        assert run(start(owner, "ask", prompt="Lies den Bestand ein.").json()["id"])[1]["state"] == "completed"
+
+    part = lambda name, kind="VM", **more: dict(name=name, kind=kind, area="compute", **more)  # noqa: E731
+    record([part("vm-a"), part("vm-b", kind="vm", operation="running"), part("ct-1", kind="Container"), part("vm mit leerzeichen")])
+    parts = lambda: {row["name"]: row for row in owner.get("/api/infrastructure").json()["objects"]}  # noqa: E731
+    act = lambda client, name, action, **seen: client.post(ACTIONS, json=dict(object_id=parts()[name]["id"], action=action, **seen))  # noqa: E731
+    made = lambda: [row for row in owner.get("/api/infrastructure").json()["proposals"] if row["action"]]  # noqa: E731
+    # What the system said about a part is kept; nothing else is guessed. Without the task „Steuern“ no part has an action.
+    assert {name: (row["operation"], row["actions"]) for name, row in parts().items()} == {
+        "vm-a": ("unknown", []), "vm-b": ("running", []), "ct-1": ("unknown", []), "vm mit leerzeichen": ("unknown", [])}
+    assert act(owner, "vm-a", "start").status_code == 403
+
+    text = sectioned("Zweck: Steuert, was das System trägt.\n\n"
+                     f"- ändert: `{tool} start <name>` · Aktion: Starten · Art: VM\n"
+                     f"- ändert: `{tool} stop <name>` · Aktion: Stoppen · Art: VM\n"
+                     f"- ändert: `{tool} restart <name>` · Aktion: Neu starten · Art: VM\n"
+                     f"- liest: `{tool} state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `state: on` · gestoppt: `state: off`\n", system["name"])
+    note = owner.post("/api/documents", json=dict(kind="note", title="Steuern", body=text, collection=system["collection"], ai_allowed=True)).json()
+
+    def release():
+        current = guide(owner.get("/api/infrastructure").json(), "Steuern")
+        owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=current["id"], hash=current["hash"])).raise_for_status()
+
+    # A draft gives nothing. Approved, every part of the kind the lines name has the actions; the kind is matched whatever its case.
+    assert guide(owner.get("/api/infrastructure").json(), "Steuern")["commands"][3]["action"] == "status" and parts()["vm-a"]["actions"] == []
+    release()
+    assert {name: row["actions"] for name, row in parts().items()} == {
+        "vm-a": ["start", "stop", "restart"], "vm-b": ["start", "stop", "restart"], "ct-1": [], "vm mit leerzeichen": ["start", "stop", "restart"]}
+    # The system stands on „nur lesen“: nothing is shown as runnable and nothing runs.
+    refused = act(owner, "vm-a", "start")
+    assert refused.status_code == 403 and "nur lesen" in refused.text
+    owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
+
+    # Looking at an action shows the exact line with the part's name from the inventory, and runs nothing.
+    shown = act(owner, "vm-a", "start")
+    assert shown.status_code == 200, shown.text
+    shown = shown.json()
+    assert (shown["line"], shown["check"], shown["guide"], shown["system"], shown["expected"], shown["stopped"]) == (
+        f"{tool} start vm-a", f"{tool} state vm-a", "Steuern", system["name"], "running", False)
+    assert not list(place.iterdir()) and made() == []
+    # Only the owner, as a person in the browser. An action is one of the fixed three; a part is one of the inventory.
+    stranger, _ = account()
+    device = owner.post("/api/devices", json={"name": "Agent", "capabilities": ["tasks", "services"]}).json()
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    agent = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    seen = dict(line=shown["line"], hash=shown["hash"])
+    assert stranger.post(ACTIONS, json=dict(object_id=parts()["vm-a"]["id"], action="start", **seen)).status_code == 404
+    assert agent.post(ACTIONS, json=dict(object_id=parts()["vm-a"]["id"], action="start", **seen)).status_code in (401, 403)
+    assert act(owner, "vm-a", "delete").status_code == 422 and owner.post(ACTIONS, json=dict(object_id=str(uuid4()), action="start")).status_code == 404
+    assert act(owner, "ct-1", "start").status_code == 403                       # no line for this kind of part
+    refused = act(owner, "vm mit leerzeichen", "start")
+    assert refused.status_code == 403 and "Platzhalterwert" in refused.text     # a name the server does not fill in
+    # The yes is for the line that was shown: another line or another content runs nothing.
+    for other in (dict(seen, line=f"{tool} start vm-b"), dict(seen, hash="0" * 64)):
+        refused = act(owner, "vm-a", "start", **other)
+        assert refused.status_code == 409 and "nicht mehr die, die du gesehen hast" in refused.text
+    assert not list(place.iterdir()) and made() == []
+
+    # The click on „Ausführen“: the server sends the line at once, reads the operation afterwards and keeps it.
+    answer = act(owner, "vm-a", "start", **seen)
+    assert answer.status_code == 200 and answer.json()["state"] == "executing", answer.text
+    done = settled(owner, answer.json()["id"])
+    assert (done["state"], done["detail"], done["action"], done["part"], done["decided_name"], done["result"]["logged"]) == (
+        "completed", "Nachprüfung bestanden: läuft", "start", "vm-a", "Test", True)
+    assert [(step["kind"], step["line"], step["state"]) for step in done["steps"]] == [
+        ("changes", f"{tool} start vm-a", "completed"), ("reads", f"{tool} state vm-a", "completed")]
+    assert [path.name for path in place.iterdir()] == ["vm-a"] and parts()["vm-a"]["operation"] == "running"
+    # Stopping takes a moment: the check reads again until the part is where the action sends it. The line that
+    # reads ends with an error for a stopped part; what counts is what its output shows.
+    shown = act(owner, "vm-a", "stop").json()
+    assert (shown["line"], shown["expected"]) == (f"{tool} stop vm-a", "stopped")
+    done = settled(owner, act(owner, "vm-a", "stop", line=shown["line"], hash=shown["hash"]).json()["id"], seconds=40)
+    assert (done["state"], done["detail"]) == ("completed", "Nachprüfung bestanden: gestoppt"), done
+    assert not list(place.iterdir()) and parts()["vm-a"]["operation"] == "stopped"
+    # The change log says who clicked what, with both lines; the server told nobody, the owner was there.
+    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
+    body = owner.get("/api/documents/" + log["id"]).json()["body"]
+    for said in ("Zugestimmt: Test (im Browser), mit dem Klick auf „Ausführen“ für die Aktion „Stoppen“ an „vm-a“", f"Befehl: `{tool} stop vm-a` · ändert · ausgeführt",
+                 f"Befehl: `{tool} state vm-a` · liest · ausgeführt, Nachprüfung bestanden: gestoppt", "Ausgang: ausgeführt, Nachprüfung bestanden: gestoppt"):
+        assert said in body, said
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+    # Reading the inventory again without a word about the operation keeps what the check read.
+    record([part("vm-a")])
+    assert parts()["vm-a"]["operation"] == "stopped" and len(made()) == 2
+
+    # The emergency stop blocks the yes; the task changed after its approval gives no action until it is approved again.
+    shown = act(owner, "vm-a", "start").json()
+    owner.post("/api/infrastructure/stop", json={"stopped": True}).raise_for_status()
+    assert act(owner, "vm-a", "start").json()["stopped"] is True
+    refused = act(owner, "vm-a", "start", line=shown["line"], hash=shown["hash"])
+    assert refused.status_code == 403 and "Not-Aus" in refused.text
+    owner.post("/api/infrastructure/stop", json={"stopped": False}).raise_for_status()
+    current = owner.get("/api/documents/" + note["id"]).json()
+    owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], body=text.replace(" stop <name>", " stop <name> --force"), revision=current["revision"])).raise_for_status()
+    assert parts()["vm-a"]["actions"] == [] and act(owner, "vm-a", "start", line=shown["line"], hash=shown["hash"]).status_code == 403
+    release()
+    # Approved again it is another content than the one that was shown.
+    refused = act(owner, "vm-a", "start", line=shown["line"], hash=shown["hash"])
+    assert refused.status_code == 409 and "nicht mehr die, die du gesehen hast" in refused.text
+    assert not list(place.iterdir()) and len(made()) == 2

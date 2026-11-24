@@ -203,3 +203,19 @@ a.infra-row:hover { background: var(--soft); }
 .infra-copy { display: flex; align-items: flex-start; gap: 8px; }
 .infra-copy > button { flex: none; }
 .infra-more > :is(.infra-copy, .infra-big, .answer) { margin-top: 8px; }
+/* Whether a part runs: a sign and a word. Actions stand at the row and beside the list. */
+.infra-run { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.infra-run.running { color: var(--success); }
+.infra-run:is(.stopped, .unknown) { color: var(--muted); }
+.infra-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.infra-stock thead th:nth-child(2) { width: 120px; }
+.infra-stock thead th:nth-child(4) { width: 1%; }
+.infra-table td.infra-quick { padding-block: 6px; text-align: right; white-space: nowrap; vertical-align: middle; }
+.infra-quick button { display: inline-flex; margin-left: 8px; }
+.infra-acts { display: grid; gap: 8px; margin: 12px 0; }
+.infra-acts p { margin: 0; font-size: 13px; }
+.infra-acts .infra-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.infra-dashed { border-style: dashed; justify-self: start; }
+.infra-steps li > div > small { display: block; color: var(--muted); }
+/* At a phone's width the row keeps name, operation and state; the actions stand in the part's column. */
+@media (max-width: 760px) { .infra-quick, .infra-stock thead th:nth-child(4) { display: none; } }

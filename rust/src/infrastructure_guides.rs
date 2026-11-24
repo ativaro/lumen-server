@@ -131,11 +131,131 @@ const OUTSIDE: ApiError =
 /// What a call's answer may bring into the conversation, in characters.
 const OUTPUT: usize = 12 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Command {
     /// `reads` or `changes`, as the guide marks the line.
     pub kind: String,
     pub command: String,
+    /// What the line does for a part in the app (`ACTIONS`), if the line says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// The kind of part the action is for, as the inventory names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// What the output of the line that reads the operation contains when the part runs …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+    /// … and when it is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+}
+
+/// The task whose lines are the actions of the parts a system carries.
+pub(crate) const STEER: &str = "Steuern";
+/// What a part can be told to do in the app, in Lumen's own fixed words, and the reading line
+/// that says whether it runs. No vendor stands here: the lines are the approved task's.
+pub(crate) const ACTIONS: [(&str, &str); 4] = [
+    ("start", "Starten"),
+    ("stop", "Stoppen"),
+    ("restart", "Neu starten"),
+    ("status", "Betrieb lesen"),
+];
+
+/// What a line says after its command: nothing, or the action it is and the kind of part it is
+/// for, as ``· Aktion: Stoppen · Art: VM``. The line that reads the operation also says what its
+/// output contains when the part runs and when it is stopped: ``· läuft: `…` · gestoppt: `…` ``.
+/// Such a line has the placeholder `<name>` and no other: the server fills in the part's name.
+fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], &'static str> {
+    const UNCLEAR: &str = "Eine Zeile für eine Aktion ist nicht lesbar. Schreibe „- ändert: `Befehl mit <name>` · Aktion: Starten · Art: VM“ (ebenso Stoppen, Neu starten) oder „- liest: `Befehl mit <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `Text` · gestoppt: `Text`“.";
+    let mut found: [Option<String>; 4] = Default::default();
+    if tail.is_empty() {
+        return Ok(found);
+    }
+    for field in tail.strip_prefix('·').ok_or(UNCLEAR)?.split('·') {
+        let (key, value) = field.split_once(':').ok_or(UNCLEAR)?;
+        let value = value.trim();
+        let (at, value) = match key.trim() {
+            "Aktion" => (
+                0,
+                ACTIONS
+                    .iter()
+                    .find(|(_, word)| *word == value)
+                    .ok_or(UNCLEAR)?
+                    .0,
+            ),
+            "Art" => (1, value),
+            key @ ("läuft" | "gestoppt") => (
+                if key == "läuft" { 2 } else { 3 },
+                value
+                    .strip_prefix('`')
+                    .and_then(|value| value.strip_suffix('`'))
+                    .ok_or(UNCLEAR)?,
+            ),
+            _ => return Err(UNCLEAR),
+        };
+        if found[at].is_some() || !(1..=80).contains(&value.chars().count()) {
+            return Err(UNCLEAR);
+        }
+        found[at] = Some(value.to_owned());
+    }
+    let reads = found[0].as_deref() == Some("status");
+    let named = command.contains("<name>")
+        && fill(command, |name| (name == "name").then(String::new)).is_some();
+    let sound = found[0].is_some()
+        && found[1]
+            .as_ref()
+            .is_some_and(|part| part.chars().count() <= 40)
+        && reads == (kind == "reads")
+        && reads == found[2].is_some()
+        && reads == found[3].is_some()
+        && (!reads || found[2] != found[3])
+        && named;
+    if sound { Ok(found) } else { Err(UNCLEAR) }
+}
+
+/// Whether a part runs, read from the output of the line „Betrieb lesen“ with the two texts the
+/// approved task gives for it. Nothing here knows a system: the task says what to look for. An
+/// output that shows neither or both is `unknown`.
+pub(crate) fn operation(output: &str, running: &str, stopped: &str) -> &'static str {
+    // A text that is part of the other one (active, inactive) counts only where the other is not.
+    let shows = |text: &str, other: &str| {
+        if other.contains(text) {
+            output.replace(other, "").contains(text)
+        } else {
+            output.contains(text)
+        }
+    };
+    match (shows(running, stopped), shows(stopped, running)) {
+        (true, false) => "running",
+        (false, true) => "stopped",
+        _ => "unknown",
+    }
+}
+
+/// The line of a system's approved task „Steuern“ for an action at a kind of part, among the
+/// notes of that system (`notes`).
+pub(crate) fn action_line<'a>(notes: &'a [Value], action: &str, kind: &str) -> Option<&'a Value> {
+    notes
+        .iter()
+        .filter(|note| note["name"] == STEER && note["state"] == "approved")
+        .flat_map(|note| note["commands"].as_array().into_iter().flatten())
+        .find(|line| {
+            line["action"] == action
+                && line["part"]
+                    .as_str()
+                    .is_some_and(|part| part.to_lowercase() == kind.to_lowercase())
+        })
+}
+
+/// The actions a part of this kind has: those with a line in the system's approved task
+/// „Steuern“, which also has the line that reads the operation afterwards.
+pub(crate) fn actions(notes: &[Value], kind: &str) -> Vec<&'static str> {
+    let has = |action| action_line(notes, action, kind).is_some();
+    ACTIONS[..3]
+        .iter()
+        .map(|(action, _)| *action)
+        .filter(|action| has("status") && has(action))
+        .collect()
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -170,17 +290,20 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
             .map(|rest| ("reads", rest))
             .or_else(|| line.strip_prefix("ändert:").map(|rest| ("changes", rest)));
         if let Some((kind, rest)) = marked {
-            let command = rest
+            // The command stands between backticks; what follows names an action or is nothing.
+            let (command, tail) = rest
                 .trim()
                 .strip_prefix('`')
-                .and_then(|rest| rest.strip_suffix('`'))
-                .filter(|command| {
+                .and_then(|rest| rest.split_once('`'))
+                .filter(|(command, tail)| {
                     !command.is_empty()
                         && command.trim() == *command
                         && command.chars().count() <= 500
-                        && !command.chars().any(|c| c == '`' || c.is_control())
+                        && !command.chars().any(char::is_control)
+                        && (tail.is_empty() || tail.trim_start().starts_with('·'))
                 })
                 .ok_or("Eine Befehlszeile ist nicht lesbar. Schreibe je Zeile „- liest: `Befehl`“ oder „- ändert: `Befehl`“.")?;
+            let [action, part, running, stopped] = labels(kind, command, tail.trim())?;
             match (way, kind, call(command)) {
                 (Way::Ssh, "reads", _) if !simple(command) => {
                     return Err(
@@ -210,6 +333,10 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
             guide.commands.push(Command {
                 kind: kind.into(),
                 command: command.into(),
+                action,
+                part,
+                running,
+                stopped,
             });
         } else if let Some(rest) = line.strip_prefix("Zweck:") {
             if guide.purpose.is_empty() {
@@ -1265,6 +1392,107 @@ mod tests {
             hash("Zustand", &part(&purpose, "alpha").unwrap()),
             hash("Zustand", &alpha)
         );
+    }
+
+    #[test]
+    fn a_line_can_be_an_action_for_a_kind_of_part() {
+        let text = "Zweck: Steuert, was das System trägt.\n- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM\n- ändert: `vmctl stop <name>` · Aktion: Stoppen · Art: VM\n- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `state: on` · gestoppt: `state: off`\n- liest: `vmctl list`";
+        let guide = parse(text, Way::Ssh).unwrap();
+        let line = &guide.commands[2];
+        assert_eq!(
+            (
+                line.action.as_deref(),
+                line.part.as_deref(),
+                line.running.as_deref(),
+                line.stopped.as_deref()
+            ),
+            (
+                Some("status"),
+                Some("VM"),
+                Some("state: on"),
+                Some("state: off")
+            )
+        );
+        assert_eq!(guide.commands[1].action.as_deref(), Some("stop"));
+        assert_eq!(
+            guide.commands[3],
+            Command {
+                kind: "reads".into(),
+                command: "vmctl list".into(),
+                ..Command::default()
+            }
+        );
+        // A line without labels is stored as before: no new field.
+        assert_eq!(
+            json!(guide.commands[3]),
+            json!({"kind":"reads","command":"vmctl list"})
+        );
+        // An action is one of the fixed words, for a kind, marked as it is, with <name> and no other placeholder.
+        for unclear in [
+            "- ändert: `vmctl start <name>` · Aktion: Zerstören · Art: VM",
+            "- ändert: `vmctl start <name>` · Aktion: Starten",
+            "- ändert: `vmctl start <name>` · Art: VM",
+            "- liest: `vmctl start <name>` · Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start all` · Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start <name> <host>` · Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM · läuft: `on`",
+            "- ändert: `vmctl start <name>` Aktion: Starten · Art: VM",
+            "- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM · Aktion: Stoppen",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `on` · gestoppt: `on`",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: on · gestoppt: off",
+            "- ändert: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `on` · gestoppt: `off`",
+        ] {
+            assert!(
+                parse(&format!("Zweck: x\n{unclear}"), Way::Ssh).is_err(),
+                "{unclear}"
+            );
+        }
+        // A call of a web interface can be an action too.
+        assert!(
+            parse(
+                "Zweck: x\n- ändert: `POST /api/v1/vms/<name>/start` · Aktion: Starten · Art: VM",
+                Way::Api
+            )
+            .is_ok()
+        );
+
+        // Whether a part runs is what the task's two texts say about the output, nothing else.
+        assert_eq!(
+            operation("vm-a state: on\n", "state: on", "state: off"),
+            "running"
+        );
+        assert_eq!(
+            operation("state: off", "state: on", "state: off"),
+            "stopped"
+        );
+        assert_eq!(
+            operation("state: paused", "state: on", "state: off"),
+            "unknown"
+        );
+        assert_eq!(
+            operation("state: on, was state: off", "state: on", "state: off"),
+            "unknown"
+        );
+        assert_eq!(operation("inactive", "active", "inactive"), "stopped");
+        assert_eq!(operation("active", "active", "inactive"), "running");
+        assert_eq!(operation("", "active", "inactive"), "unknown");
+
+        // The actions of a part come from the approved task „Steuern“ of its system, for its kind.
+        let note = |state: &str| json!({"name":STEER,"state":state,"commands":guide.commands});
+        let approved = [note("approved")];
+        assert_eq!(actions(&approved, "vm"), ["start", "stop"]);
+        assert_eq!(
+            action_line(&approved, "stop", "VM").unwrap()["command"],
+            "vmctl stop <name>"
+        );
+        assert!(
+            actions(&approved, "Container").is_empty()
+                && actions(&[note("draft")], "VM").is_empty()
+        );
+        // Without the line that reads the operation there is no action: nothing could be checked afterwards.
+        let blind = [json!({"name":STEER,"state":"approved","commands":guide.commands[..2]})];
+        assert!(actions(&blind, "VM").is_empty());
     }
 
     #[test]

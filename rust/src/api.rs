@@ -547,6 +547,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_changes::decline),
         )
         .route(
+            "/api/infrastructure/actions",
+            axum::routing::post(crate::infrastructure_changes::act),
+        )
+        .route(
             "/api/infrastructure/accesses",
             axum::routing::post(crate::infrastructure::access_add),
         )

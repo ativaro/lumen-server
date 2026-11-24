@@ -222,6 +222,85 @@ Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Regeln sagen es
 möglich. Eine bereits gesendete Ausführung holt der Not-Aus nicht zurück: Sie läuft bis zu ihrem
 Ende oder Zeitlimit.
 
+## Aktionen am Baustein
+
+Seit dem 24.11.2026 (Runde 1: Starten, Stoppen, Neu starten für die Bausteine, die ein System
+trägt, zum Beispiel die virtuellen Maschinen eines Hypervisors). Der Besitzer löst eine **Aktion**
+im Bestand aus, an der Zeile oder in der rechten Spalte, ohne Gespräch.
+
+**Begriffe.** „Aktion“ ist das Tun am Baustein. „Betrieb“ ist läuft, gestoppt oder unbekannt
+(`infrastructure_objects.operation`, Migration 218); „Zustand“ bleibt In Ordnung, Hinweis, Wichtig.
+
+**Woher eine Aktion kommt.** Sie ist eine ändernde Zeile der freigegebenen Aufgabe „Steuern“ des
+Systems, das den Baustein trägt. Eine Zeile nennt hinter ihrem Befehl, welche Aktion sie ist und
+für welche Art von Baustein sie gilt; der Baustein steht als Platzhalter `<name>` darin:
+
+```
+## virt-01
+- ändert: `<Befehl> <name>` · Aktion: Starten · Art: VM
+- ändert: `<Befehl> <name>` · Aktion: Stoppen · Art: VM
+- ändert: `<Befehl> <name>` · Aktion: Neu starten · Art: VM
+- liest: `<Befehl> <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<Text>` · gestoppt: `<Text>`
+```
+
+Die vier Wörter (Starten, Stoppen, Neu starten, Betrieb lesen) sind Lumens fester Wortschatz
+(`infrastructure_guides::ACTIONS`); die Befehle und Aufrufe stehen nur in der Aufgabe. Eine solche
+Zeile hat genau den Platzhalter `<name>`, die Art ist die, unter der die Bausteine im Bestand
+stehen (Groß- und Kleinschreibung egal), „Betrieb lesen“ ist eine lesende Zeile und nennt die zwei
+Texte, an denen die Ausgabe „läuft“ und „gestoppt“ zeigt. Alles andere ist „nicht lesbar“ und
+lässt sich nicht freigeben (`infrastructure_guides::labels`). Die Angaben gehören zum Teil der
+Notiz, für den die Freigabe gilt: Wer sie ändert, muss neu freigeben. Lumen entwirft die Aufgabe
+aus der Doku des Herstellers (Vorlage „Steuern“, Regel in `RULES`). **Im Code steht kein
+Hersteller**: Welche Aktionen ein System kennt und woran „läuft“ zu erkennen ist, steht nur in
+seiner freigegebenen Aufgabe. Ohne die Zeile „Betrieb lesen“ hat eine Art keine Aktion.
+
+**Ablauf.** `POST /api/infrastructure/actions` mit `{object_id, action}` (nur Browser-Sitzung des
+Besitzers) zeigt, was liefe: die exakte Zeile mit dem Namen des Bausteins, die Zeile der
+Nachprüfung, System, Aufgabe und Zeitpunkt der Freigabe, den erwarteten Betrieb. Ausgeführt wird
+dabei nichts. Der Dialog nennt dazu aus den Zusammenhängen, was währenddessen nicht erreichbar
+ist. Derselbe Aufruf mit `line` und `hash` aus dieser Vorschau ist das Ja („Ausführen“): Der
+Server legt den Vorschlag aus dem Klick an (zwei Schritte: Aktion, Nachprüfung; `task_id` leer,
+`object_id` und `action` gesetzt), prüft ihn wie jedes Ja (`recheck`: Not-Aus, Zeile wörtlich in
+freigegebener, unveränderter Aufgabe, Platzhalterwert, Stufe „mit Ja ändern“, Sperre,
+Zielfreigabe) und sendet sofort. Stimmen Zeile oder Inhalt nicht mehr mit dem Gezeigten überein,
+läuft nichts (409). Eine Ablehnung hinterlässt keinen Vorschlag. Auf das Modell wartet dabei
+niemand, und es gibt keine Meldung: Der Besitzer sitzt davor.
+
+**Nachprüfung.** Nach der ändernden Zeile sendet der Server die Zeile „Betrieb lesen“ und liest
+den Betrieb aus ihrer Ausgabe, allein mit den zwei Texten der Aufgabe
+(`infrastructure_guides::operation`; zeigt die Ausgabe keinen oder beide, ist der Betrieb
+unbekannt). Maßgeblich ist die Ausgabe, nicht der Endcode: Eine solche Zeile darf für einen
+gestoppten Baustein mit Fehler enden. Ein Baustein braucht einen Moment: Der Server liest bis zu
+zwölfmal im Abstand von fünf Sekunden, bis der erwartete Betrieb da ist. Danach steht der gelesene
+Betrieb am Baustein; die Aktion endet mit „Nachprüfung bestanden: …“ oder als fehlgeschlagen mit
+dem gelesenen und dem erwarteten Betrieb. Lief die Nachprüfung nicht, ist der Betrieb unbekannt.
+Der Eintrag im Änderungsprotokoll nennt den Klick, die Aktion, den Baustein und beide Zeilen.
+
+**Oberfläche.** Der Bestand zeigt je Baustein den Betrieb (Zeichen und Wort) neben dem Zustand; Art
+und Standort stehen unter dem Namen. An der Zeile stehen „Neu starten“ und „Stoppen“
+beziehungsweise „Starten“, in der rechten Spalte alle passenden Aktionen. Steht das System auf
+„nur lesen“, gibt es keine Knöpfe, und die Spalte sagt warum. Fehlt die freigegebene Aufgabe
+„Steuern“ oder die Zeile für diese Art: „Lumen kann das noch nicht – Aufgabe entwerfen lassen“
+(Auftrag `draft` mit der Vorlage `steer`). Ist der Not-Aus an, bleibt „Ausführen“ gesperrt. Der
+Verlauf kennzeichnet eine Aktion mit „dein Klick“. Unter „Aufgaben“ hat „Steuern“ keinen Knopf zum
+Ausführen: Ihre Zeilen sind die Aktionen im Bestand.
+
+**Was diese Runde an den Leitplanken berührt.** (1) Ein Änderungsvorschlag entsteht hier aus dem
+Klick des Besitzers statt aus einem Lauf des Modells; das Ja je Ausführung und alle Prüfungen des
+Ja bleiben. (2) Enger als sonst: Für `<name>` setzt der Server nur den Namen ein, den der Bestand
+für diesen Baustein dieses Systems führt; einen anderen Wert kann die Anfrage nicht nennen. (3) Die
+lesende Nachprüfung läuft ohne Lauf des Modells. (4) Keine Dauerfreigabe, kein Wartungsfenster.
+
+**Grenzen.** Ein Name mit anderen Zeichen als Buchstaben, Ziffern, Punkt, Doppelpunkt und
+Bindestrich wird nicht eingesetzt (Platzhalter-Regel); Lumen soll Bausteine eines solchen Systems
+unter dem Namen festhalten, den dessen Befehle annehmen. Braucht ein System statt des Namens eine
+Nummer, muss der Baustein unter dieser Nummer im Bestand stehen. „Neu starten“ gilt als bestanden,
+sobald der Baustein läuft – auch wenn die Nachprüfung ihn noch vor dem Neustart antrifft. Je System
+läuft eine Änderung zugleich, also auch eine Aktion. Der Betrieb wird nur beim Einlesen
+(`operation` in `lumen_infrastructure_inventory`) und nach einer Aktion gesetzt, nicht laufend
+gemessen. Nicht in dieser Runde: Sicherungspunkt, Löschen, Mehrfachauswahl, Größe ändern,
+Verschieben, Klonen, Log, Bereitstellen, Aktionen an Diensten und an eingetragenen Systemen selbst.
+
 ## Netz durchsuchen
 
 `POST /api/infrastructure/scan` mit `{range}` (`rust/src/infrastructure_probe.rs`) stellt jeder
@@ -290,7 +369,8 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Au
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt
   keine Art. **Bereich** ist einer von neun: `compute`, `storage`, `network`, `services`,
   `security`, `backup`, `workplaces`, `environment`, `cloud`. Dazu Name, Standort, „Stand“ (eine
-  kurze Angabe wie die Version), Zustand (`ok`, `notice`, `important`) mit kurzem Grund.
+  kurze Angabe wie die Version), Zustand (`ok`, `notice`, `important`) mit kurzem Grund, Betrieb
+  (`operation`: `running`, `stopped`, `unknown`; nur, wenn das System es gesagt hat).
 - **Einlesen** geschieht mit `lumen_infrastructure_inventory`, bis zu 100 Teile je Aufruf. Ein Teil
   ist durch System, Art und Name bestimmt; erneut festgehalten wird es aktualisiert. `complete:
   true` beim letzten Stapel einer vollständigen Liste entfernt die Teile des Systems, die dieser
@@ -754,6 +834,8 @@ neun Bereiche für Befunde und Pläne; was als `member` festgehalten war, wird i
 werden zu Plänen mit einem Schritt. Migration
 `209_infrastructure_certificate.sql`, additiv: `pin` je System (Fingerabdruck eines festgehaltenen
 Zertifikats, nur bei Web-Schnittstelle).
+Migration `218_infrastructure_actions.sql`, additiv: `operation` je Teil (Betrieb); ein Vorschlag
+darf ohne Auftrag sein (`task_id` leer) und nennt dann Baustein und Aktion (`object_id`, `action`).
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -774,6 +856,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/proposals/{id}/approve` | das Ja des Besitzers für genau diesen Vorschlag (Browser); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
 | `POST /api/infrastructure/proposals/{id}/approve-series` | ein Ja für alle offenen Pläne desselben Laufs (Browser); sie laufen nacheinander |
 | `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |
+| `POST /api/infrastructure/actions` | `{object_id, action}`: zeigt die Zeile einer Aktion (`start`, `stop`, `restart`) an einem Baustein; mit `line` und `hash` aus dieser Vorschau das Ja (Browser): Antwort `executing`, danach Nachprüfung |
 | `POST /api/infrastructure/stop` | `{stopped}`: Not-Aus des Kontos (Browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Aufgabe freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
@@ -849,7 +932,14 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Fristen für das Lese-Werkzeug; was ein Teil braucht, Suche des Lese-Werkzeugs mit beiden
   Richtungen, mehr als zehn Namen abgelehnt. Quellen: System als Quelle
   eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen.
-- Cargo: `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
+  Aktionen: ohne freigegebene Aufgabe „Steuern“ keine Aktion; Art ohne Zeile, System auf „nur
+  lesen“, fremdes Konto, gekoppeltes Gerät, unbekannte Aktion, unbekannter Baustein und Name mit
+  Leerzeichen abgelehnt; die Vorschau führt nichts aus; andere Zeile oder anderer Inhalt als
+  gezeigt führt nichts aus; Starten und Stoppen laufen, die Nachprüfung liest erneut, bis der
+  Baustein gestoppt ist, und zählt die Ausgabe statt des Endcodes; Betrieb am Baustein; Eintrag im
+  Änderungsprotokoll; keine Meldung; erneutes Einlesen ohne Angabe lässt den Betrieb stehen;
+  Not-Aus; geänderte und neu freigegebene Aufgabe.
+- Cargo: `infrastructure_changes::tests` (Ausgang der Nachprüfung), `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
   `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
   `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
   `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash),
@@ -867,7 +957,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
   Systeme mit einem Ja für alle, Stufe,
-  Not-Aus, Sperre, Entwerfen lassen, Aufgaben (eine je Aufgabesname, Systeme wählen, ausführen,
+  Not-Aus, Sperre, Entwerfen lassen, Aktionen (Betrieb in der Liste, Knöpfe an der Zeile je nach
+  Betrieb, Ausführen-Dialog mit Zeile, Nachprüfung und Betroffenem, Ergebnis, „dein Klick“ im
+  Verlauf, Not-Aus sperrt „Ausführen“, „nur lesen“ mit Grund, fehlende Aufgabe mit Entwerfen
+  lassen), Aufgaben (eine je Aufgabesname, Systeme wählen, ausführen,
   neue Aufgabe für mehrere Systeme frei oder aus einer Vorlage, Zeitplan setzen, verschieben, wegnehmen, letzten Lauf ansehen), Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
