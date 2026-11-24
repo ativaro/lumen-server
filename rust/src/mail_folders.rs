@@ -105,6 +105,7 @@ pub(crate) enum Read {
     Search(crate::inbox_search::Search),
     Scan(crate::mail_transport::HeaderScan),
     Message(crate::mail_transport::MessagePage),
+    Messages(Vec<crate::mail_transport::MessagePage>),
     Change(crate::mail_transport::Change),
     Attachment(crate::mail_transport::AttachmentPage),
 }
@@ -312,6 +313,16 @@ pub(crate) async fn request_as(
             crate::mail_transport::message(&target, username, &password, !provider.is_empty(), page)
                 .await?
         }
+        Read::Messages(pages) => Value::Array(
+            crate::mail_transport::messages(
+                &target,
+                username,
+                &password,
+                !provider.is_empty(),
+                &pages,
+            )
+            .await?,
+        ),
     };
     let mut tx = match held {
         Some(tx) => tx,

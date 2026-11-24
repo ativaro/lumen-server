@@ -218,23 +218,8 @@ pub(crate) async fn read_as(
     mut tx: RequestTransaction,
     id: Uuid,
 ) -> Result<Value, ApiError> {
-    let selected = reference(&mut tx, id, false).await?;
+    let (account, page) = page(&reference(&mut tx, id, false).await?)?;
     tx.commit().await?;
-    let account = selected["account_id"]
-        .as_str()
-        .and_then(|v| v.parse::<Uuid>().ok())
-        .ok_or_else(invalid)?;
-    let page = crate::mail_transport::MessagePage {
-        folder: selected["folder"].as_str().ok_or_else(invalid)?.to_owned(),
-        uid: selected["uid"]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(invalid)?,
-        validity: selected["validity"]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(invalid)?,
-    };
     let (mut tx, _, mut result) = crate::mail_folders::request_as(
         db,
         principal,
@@ -245,6 +230,72 @@ pub(crate) async fn read_as(
     crate::mail_messages::remember(&mut tx, account, std::slice::from_mut(&mut result)).await?;
     tx.commit().await?;
     Ok(result)
+}
+/// Where a referenced message lives in its mailbox.
+fn page(selected: &Value) -> Result<(Uuid, crate::mail_transport::MessagePage), ApiError> {
+    let number = |key: &str| {
+        selected[key]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)
+    };
+    Ok((
+        selected["account_id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?,
+        crate::mail_transport::MessagePage {
+            folder: selected["folder"].as_str().ok_or_else(invalid)?.to_owned(),
+            uid: number("uid")?,
+            validity: number("validity")?,
+        },
+    ))
+}
+#[derive(Deserialize)]
+pub(crate) struct Ahead {
+    ids: String,
+}
+/// Up to eight listed messages of one folder, read in one mailbox session, so that opening one of them
+/// afterwards needs no mailbox. Rights are those of reading each message alone; nothing is marked read.
+pub(crate) async fn ahead(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    Query(query): Query<Ahead>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers).await?;
+    let ids = query
+        .ids
+        .split(',')
+        .map(|id| id.parse::<Uuid>().map_err(|_| invalid()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.len() > 8 {
+        return Err(invalid());
+    }
+    let mut pages = Vec::with_capacity(ids.len());
+    let mut account = None;
+    for id in ids {
+        let (owner, page) = page(&reference(&mut tx, id, false).await?)?;
+        if *account.get_or_insert(owner) != owner {
+            return Err(invalid());
+        }
+        pages.push(page);
+    }
+    tx.commit().await?;
+    let account = account.ok_or_else(invalid)?;
+    let principal = crate::mail_folders::Principal::Inbox(&headers);
+    let (mut tx, _, result) = crate::mail_folders::request_as(
+        &db,
+        principal,
+        account,
+        crate::mail_folders::Read::Messages(pages),
+    )
+    .await?;
+    let Value::Array(mut messages) = result else {
+        return Err(invalid());
+    };
+    crate::mail_messages::remember(&mut tx, account, &mut messages).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"messages":messages})))
 }
 #[derive(Deserialize)]
 pub(crate) struct Organization {

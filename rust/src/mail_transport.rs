@@ -390,6 +390,56 @@ pub(crate) struct MessagePage {
     pub validity: u32,
 }
 
+/// Several messages of one folder in one mailbox session: connecting and signing in is the costly part of a read,
+/// so messages that are likely to be opened next are read together. A message that has gone is left out.
+pub(crate) async fn messages(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    pages: &[MessagePage],
+) -> Result<Vec<Value>, ApiError> {
+    credentials(username, password)?;
+    let first = pages.first().ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "Ungültige Nachrichtenkennung.",
+    ))?;
+    let folder = mailbox_name(&first.folder)?;
+    if pages.len() > 8
+        || pages.iter().any(|page| {
+            page.uid == 0
+                || page.validity == 0
+                || page.folder != first.folder
+                || page.validity != first.validity
+        })
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Ungültige Nachrichtenkennung.",
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut session = login(connect(target).await?, username, password, oauth).await?;
+        let mailbox = session.examine(folder).await.map_err(|_| unavailable())?;
+        if mailbox.uid_validity != Some(first.validity) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Mailordner hat sich geändert. Bitte erneut laden.",
+            ));
+        }
+        let mut found = Vec::with_capacity(pages.len());
+        for page in pages {
+            match one_message(&mut session, page).await {
+                Ok(value) => found.push(value),
+                Err(ApiError(StatusCode::NOT_FOUND, _)) if pages.len() > 1 => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(found)
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
 pub(crate) async fn message(
     target: &Value,
     username: &str,
@@ -397,48 +447,106 @@ pub(crate) async fn message(
     oauth: bool,
     page: MessagePage,
 ) -> Result<Value, ApiError> {
-    credentials(username, password)?;
-    let folder = mailbox_name(&page.folder)?;
-    if page.uid == 0 || page.validity == 0 {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Ungültige Nachrichtenkennung.",
-        ));
-    }
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let mut session=login(connect(target).await?,username,password,oauth).await?;
-        let mailbox=session.examine(folder).await.map_err(|_|unavailable())?;
-        if mailbox.uid_validity!=Some(page.validity) {return Err(ApiError(StatusCode::CONFLICT,"Der Mailordner hat sich geändert. Bitte erneut laden."));}
-        let (mut value,parts)={
-            let mut response=session.uid_fetch(page.uid.to_string(),"(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
-            let row=response.try_next().await.map_err(|_|unavailable())?.ok_or(ApiError(StatusCode::NOT_FOUND,"Diese Nachricht ist nicht mehr vorhanden."))?;
-            if row.uid!=Some(page.uid){return Err(unavailable());}
-            let mut value=crate::mail_headers::parse(row.header().ok_or_else(unavailable)?)?;
-            let flags=row.flags().collect::<Vec<_>>();
-            value["unread"]=json!(!flags.contains(&async_imap::types::Flag::Seen));
-            value["favorite"]=json!(flags.contains(&async_imap::types::Flag::Flagged));
-            let parts=crate::mail_body::parts(row.bodystructure().ok_or_else(unavailable)?)?;
-            if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}
-            (value,parts)
-        };
-        let requested=crate::mail_body::selected(&parts);
-        let mut bodies=Vec::new();
-        if !requested.is_empty(){
-            let query=format!("(UID {})",requested.iter().map(|p|format!("BODY.PEEK[{}]<0.{}>",crate::mail_body::section(p),p.size.min(crate::mail_body::TEXT_LIMIT))).collect::<Vec<_>>().join(" "));
-            let mut response=session.uid_fetch(page.uid.to_string(),query).await.map_err(|_|unavailable())?;
-            let row=response.try_next().await.map_err(|_|unavailable())?.ok_or(ApiError(StatusCode::NOT_FOUND,"Diese Nachricht ist nicht mehr vorhanden."))?;
-            if row.uid!=Some(page.uid){return Err(unavailable());}
-            for part in requested{
-                let key=async_imap::imap_proto::SectionPath::Part(part.section.clone(),None);
-                let raw=row.section(&key).filter(|raw|raw.len()<=part.size.min(crate::mail_body::TEXT_LIMIT)).ok_or_else(unavailable)?;
-                bodies.push(raw.to_vec());
-            }
-            if response.try_next().await.map_err(|_|unavailable())?.is_some(){return Err(unavailable());}
+    messages(
+        target,
+        username,
+        password,
+        oauth,
+        std::slice::from_ref(&page),
+    )
+    .await?
+    .pop()
+    .ok_or_else(unavailable)
+}
+async fn one_message<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<T>,
+    page: &MessagePage,
+) -> Result<Value, ApiError> {
+    let (mut value, parts) = {
+        let mut response=session.uid_fetch(page.uid.to_string(),"(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
+        let row = response
+            .try_next()
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "Diese Nachricht ist nicht mehr vorhanden.",
+            ))?;
+        if row.uid != Some(page.uid) {
+            return Err(unavailable());
         }
-        value.as_object_mut().ok_or_else(unavailable)?.extend(crate::mail_body::render(&parts,&bodies)?.as_object().ok_or_else(unavailable)?.clone());
-        value["uid"]=json!(page.uid);value["validity"]=json!(page.validity.to_string());value["folder"]=json!(page.folder);
-        Ok(value)
-    }).await.map_err(|_|unavailable())?
+        let mut value = crate::mail_headers::parse(row.header().ok_or_else(unavailable)?)?;
+        let flags = row.flags().collect::<Vec<_>>();
+        value["unread"] = json!(!flags.contains(&async_imap::types::Flag::Seen));
+        value["favorite"] = json!(flags.contains(&async_imap::types::Flag::Flagged));
+        let parts = crate::mail_body::parts(row.bodystructure().ok_or_else(unavailable)?)?;
+        if response
+            .try_next()
+            .await
+            .map_err(|_| unavailable())?
+            .is_some()
+        {
+            return Err(unavailable());
+        }
+        (value, parts)
+    };
+    let requested = crate::mail_body::selected(&parts);
+    let mut bodies = Vec::new();
+    if !requested.is_empty() {
+        let query = format!(
+            "(UID {})",
+            requested
+                .iter()
+                .map(|p| format!(
+                    "BODY.PEEK[{}]<0.{}>",
+                    crate::mail_body::section(p),
+                    p.size.min(crate::mail_body::TEXT_LIMIT)
+                ))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let mut response = session
+            .uid_fetch(page.uid.to_string(), query)
+            .await
+            .map_err(|_| unavailable())?;
+        let row = response
+            .try_next()
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "Diese Nachricht ist nicht mehr vorhanden.",
+            ))?;
+        if row.uid != Some(page.uid) {
+            return Err(unavailable());
+        }
+        for part in requested {
+            let key = async_imap::imap_proto::SectionPath::Part(part.section.clone(), None);
+            let raw = row
+                .section(&key)
+                .filter(|raw| raw.len() <= part.size.min(crate::mail_body::TEXT_LIMIT))
+                .ok_or_else(unavailable)?;
+            bodies.push(raw.to_vec());
+        }
+        if response
+            .try_next()
+            .await
+            .map_err(|_| unavailable())?
+            .is_some()
+        {
+            return Err(unavailable());
+        }
+    }
+    value.as_object_mut().ok_or_else(unavailable)?.extend(
+        crate::mail_body::render(&parts, &bodies)?
+            .as_object()
+            .ok_or_else(unavailable)?
+            .clone(),
+    );
+    value["uid"] = json!(page.uid);
+    value["validity"] = json!(page.validity.to_string());
+    value["folder"] = json!(page.folder);
+    Ok(value)
 }
 
 pub(crate) fn mailbox_name(identity: &str) -> Result<String, ApiError> {

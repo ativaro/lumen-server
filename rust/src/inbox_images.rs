@@ -253,12 +253,17 @@ where
         .await?;
     let address = source(&mut tx, id, index).await?;
     tx.commit().await?;
-    let _slot = IMAGE_IO.try_acquire().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Bilder werden geladen. Bitte erneut versuchen.",
-        )
-    })?;
+    // A mail with many images asks for them together: they wait for one of the four slots instead of
+    // being refused at once, which showed most images of a newsletter as unavailable.
+    let _slot = tokio::time::timeout(Duration::from_secs(20), IMAGE_IO.acquire())
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Bilder werden geladen. Bitte erneut versuchen.",
+            )
+        })?
+        .map_err(|_| unavailable())?;
     let (kind, bytes) = tokio::time::timeout(Duration::from_secs(30), load(address.clone()))
         .await
         .map_err(|_| unavailable())??;

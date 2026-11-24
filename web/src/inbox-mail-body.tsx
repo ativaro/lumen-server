@@ -72,11 +72,40 @@ export function InboxMailBody({ html, text, images, message, showImages, cache, 
       const details=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent=tr('Zitierten Text anzeigen');details.className='li-quoted';
       block.replaceWith(details);details.append(summary,block);
     }}
-    let available = 0;
+    // The mail uses the reading column. One built for a fixed width (most newsletters: a centred 600px table) is
+    // enlarged until it fills the column, at most 1.5 times; one without reads at its own size up to a comfortable
+    // line length; one wider than the column shrinks to fit, as before.
+    let available = 0, scale = 1;
+    function fit() {
+      const body = doc.body;
+      body.style.zoom = "1"; body.style.maxWidth = "";
+      if (body.scrollWidth > available + 1) return available / body.scrollWidth;
+      // Where the text really sits: the blocks that hold it. Text that spans the column means "no fixed width".
+      let left = Infinity, right = -Infinity, seen = 0;
+      const texts = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      for (let node = texts.nextNode(); node && seen < 400; node = texts.nextNode()) {
+        // Newsletters open with a hidden preview line and invisible filler; neither says where the mail sits.
+        if (!node.nodeValue?.replace(/[\s\u00ad\u034f\u200b-\u200f\u2060\ufeff]/g, "") || !node.parentElement) continue;
+        let block: Element = node.parentElement, shown = true;
+        for (let at: Element | null = block; at && at !== body && shown; at = at.parentElement) { const style = getComputedStyle(at); shown = style.opacity !== "0" && style.visibility !== "hidden"; }
+        if (!shown) continue;
+        while (block !== body && block.parentElement && getComputedStyle(block).display.startsWith("inline")) block = block.parentElement;
+        let box = block.getBoundingClientRect();
+        if (block === body) { const range = doc.createRange(); range.selectNodeContents(node); box = range.getBoundingClientRect(); }
+        if (!box.width || !box.height) continue;
+        seen++; left = Math.min(left, box.left); right = Math.max(right, box.right);
+      }
+      if (!seen || right - left >= available * .85) { if (available > 820) body.style.maxWidth = "820px"; return 1; }
+      // The narrowest layout the mail can take without being cut is what must still fit after enlarging.
+      body.style.width = "1px"; const least = body.scrollWidth; body.style.width = "";
+      return Math.max(1, Math.min(1.5, available / Math.max(right - left + 32, least)));
+    }
     const resize = () => {
-      if (available !== element.clientWidth) { available = element.clientWidth; doc.body.style.zoom = "1"; }
-      const scale = Math.min(1, available / Math.max(1, doc.body.scrollWidth));
-      if (Math.abs(Number(doc.body.style.zoom || 1) - scale) > .001) doc.body.style.zoom = String(scale);
+      if (available !== element.clientWidth) { available = element.clientWidth; scale = fit(); doc.body.style.zoom = String(scale); }
+      else if (scale <= 1) {
+        const late = Math.min(1, available / Math.max(1, doc.body.scrollWidth));
+        if (Math.abs(scale - late) > .001) { scale = late; doc.body.style.zoom = String(scale); }
+      }
       const next = Math.min(100000, Math.max(100, Math.ceil(doc.body.getBoundingClientRect().height)));
       setHeight(old => old === next ? old : next);
     };

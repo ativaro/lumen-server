@@ -1273,6 +1273,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_messages::thread).head(not_allowed),
         )
         .route(
+            "/api/inbox/messages/ahead",
+            get(crate::inbox_messages::ahead).head(not_allowed),
+        )
+        .route(
             "/api/inbox/messages/{id}/reference",
             get(crate::inbox_messages::read_reference).head(not_allowed),
         )

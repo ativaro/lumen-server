@@ -125,8 +125,8 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
     const removing=new Set(items.map(row=>row.reference_id)),index=visible.findIndex(row=>row.reference_id===selected?.reference_id);
     const successor=action==='move'&&preferences?.auto_next&&selected&&removing.has(selected.reference_id)?visible.slice(index+1).find(row=>!removing.has(row.reference_id))||visible.slice(0,index).reverse().find(row=>!removing.has(row.reference_id)):null;
     for (let i = 0; i < items.length; i += 200) {
-      const result = await api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action,
-        messages: items.slice(i, i + 200).map(m => ({ id: m.reference_id, revision: m.reference_revision })), ...(destination ? { destination } : {}) });
+      const result = await mailCache.provider(()=>api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action,
+        messages: items.slice(i, i + 200).map(m => ({ id: m.reference_id, revision: m.reference_revision })), ...(destination ? { destination } : {}) }));
       update(result.results);
       if (result.state !== "accepted") throw Error(result.detail || tr("Ausführung unklar. Postfach neu laden. Die Aktion wird nicht automatisch wiederholt."));
       if (action === "move") {
@@ -143,27 +143,39 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
     try {
       const known=rows.find(row=>row.reference_id===item.reference_id)||item;
       const cached=mailCache.read(item.reference_id);
-      let message = cached?{...cached,...known,...await api<InboxMessage>("/inbox/messages/"+item.reference_id+"/reference")}:await mailCache.provider(()=>api<InboxMessage>("/inbox/messages/" + item.reference_id));
+      // A mail read before or ahead shows at once; its stored state (labels, reminders) follows from the server.
+      if(cached){setSelected({...cached,...known});setReading(false);}
+      let message = cached?{...cached,...known,...await api<InboxMessage>("/inbox/messages/"+item.reference_id+"/reference")}:await mailCache.provider(async()=>mailCache.read(item.reference_id)||api<InboxMessage>("/inbox/messages/" + item.reference_id));
       mailCache.put(message);
       if (token !== selection.current) return;
-      setSelected(message); update([message]);void saveOfflineMail(userId,message).catch(()=>setNotice(tr("Offlinekopie konnte nicht gespeichert werden. Die Servermail bleibt erhalten.")));onSelected?.(message.reference_id);
+      setSelected(message); setReading(false); update([message]);void saveOfflineMail(userId,message).catch(()=>setNotice(tr("Offlinekopie konnte nicht gespeichert werden. Die Servermail bleibt erhalten.")));onSelected?.(message.reference_id);
       if (message.unread) {
-        const result = await api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action: "read", messages: [{ id: message.reference_id, revision: message.reference_revision }] });
+        // Marking as read is one more mailbox round trip; the mail is already on screen while it runs.
+        const result = await mailCache.provider(()=>api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action: "read", messages: [{ id: message.reference_id, revision: message.reference_revision }] }));
         if (token === selection.current && result.state === "accepted") update(result.results);
       }
     } catch (e) { if(token===selection.current){if((e as {status:number}).status===409){mailCache.clear();images.clear();setSelected(null);setError((e as Error).message);}else failed(e);} }
     finally { if (token === selection.current) setReading(false); }
   }
+  // Read ahead: connecting to the mailbox costs about a second per read, so the mails most likely to be opened
+  // next (from the open one downwards, else the top of the list) are read five per mailbox session, in the
+  // background and after anything the user asked for. Opening one of them then needs no mailbox at all.
+  const asked=useRef(new Set<string>()),[aheadRound,setAheadRound]=useState(0);
+  useEffect(()=>{asked.current=new Set();},[mailCache]);
   useEffect(()=>{
-    if(!selected||reading||locked||busy)return;
-    const index=rows.findIndex(row=>row.reference_id===selected.reference_id);
-    if(index<0)return;
-    const next=rows[index+1]||rows[index-1];
-    if(!next||mailCache.read(next.reference_id))return;
+    if(reading||locked||busy||accessDenied||!rows.length)return;
+    const start=Math.max(0,rows.findIndex(row=>row.reference_id===selected?.reference_id));
+    const near=[...rows.slice(start),...rows.slice(0,start).reverse()].slice(0,25).filter(row=>!mailCache.has(row.reference_id)&&!asked.current.has(row.reference_id));
+    const batch=near.filter(row=>row.folder===near[0].folder&&row.validity===near[0].validity).slice(0,5);
+    if(!batch.length)return;
     let cancelled=false;
-    const timer=setTimeout(()=>{void mailCache.provider(async()=>{if(cancelled)return null;return api<InboxMessage>("/inbox/messages/"+next.reference_id);},true).then(value=>{if(value&&!cancelled)mailCache.put(value);}).catch(e=>{if([401,403].includes(e.status)){mailCache.clear();images.clear();}});},750);
+    const timer=setTimeout(()=>{void mailCache.provider(async()=>{
+      if(cancelled)return null;
+      for(const row of batch)asked.current.add(row.reference_id);
+      return api<{messages:InboxMessage[]}>("/inbox/messages/ahead?ids="+batch.map(row=>row.reference_id).join(","));
+    },true).then(value=>{if(!value)return;for(const message of value.messages)if(!mailCache.has(message.reference_id))mailCache.put(message);setAheadRound(round=>round+1);}).catch(e=>{if([401,403].includes(e.status)){mailCache.clear();images.clear();}});},200);
     return()=>{cancelled=true;clearTimeout(timer);};
-  },[selected?.reference_id,reading,locked,busy,rows,mailCache]);
+  },[selected?.reference_id,reading,locked,busy,accessDenied,rows,mailCache,aheadRound]);
   const visible = rows.filter(m => (box !== "inbox" || !m.snoozed_until || new Date(m.snoozed_until) <= new Date()) &&
     (!organized || !query || (m.subject + " " + m.sender).toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   const messageIndex=visible.findIndex(row=>row.reference_id===selected?.reference_id);

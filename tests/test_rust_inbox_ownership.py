@@ -7,7 +7,7 @@ def test_r16_routes_are_native_and_require_authority(rust_server):
     paths={
         'GET':['destinations','drafts','drafts/{id}','drafts/{id}/attachments/{id}',
                'drive','drive/{id}/link','labels','message-actions/{id}','messages/{id}',
-               'messages/{id}/compose','messages/{id}/images/0','messages/{id}/links','messages/{id}/reference',
+               'messages/ahead','messages/{id}/compose','messages/{id}/images/0','messages/{id}/links','messages/{id}/reference',
                'messages/{id}/thread','organized','preferences','projects','rule-templates','rules','rules/{id}','task-templates'],
         'POST':['drafts','drafts/{id}/approve','drafts/{id}/attachments/{id}',
                 'drafts/{id}/cancel','drafts/{id}/decline','drafts/{id}/drive-attachments/{id}',

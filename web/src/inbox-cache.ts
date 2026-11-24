@@ -5,6 +5,7 @@ import {ProviderQueue} from './provider-queue.ts';
 export class InboxMessageCache extends ProviderQueue{
  private messages=new Map<string,{value:InboxMessage;bytes:number}>();
  private bytes=0;
+ has(id:string){return this.messages.has(id);}
  read(id:string){const row=this.messages.get(id);if(row){this.messages.delete(id);this.messages.set(id,row);}return row?.value;}
  put(value:InboxMessage){
   if(value.body===undefined)return;

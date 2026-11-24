@@ -21,12 +21,17 @@ async page => {
   assert(!first.unsafe && !first.sandbox.includes('allow-scripts'), 'Mail can contain no active content');
   assert(first.columns && first.originalFont === 'Georgia' && first.hidden === 'none', 'Original layout, font and hidden preheader must survive');
   assert(first.loaded === 1 && first.links.join() === 'https:' && first.width === first.scroll, 'Images and links must remain safe and the layout must fit');
+  // The list's next mails are read ahead in one request; opening one of them asks the mailbox for nothing.
+  await page.waitForFunction(() => Number(document.documentElement.dataset.aheadReads) >= 1);
   await page.locator('.li-message-open').nth(1).click();
+  await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.marker')?.textContent === 'Mail 1');
   await page.waitForFunction(() => Number(document.documentElement.dataset.imageReads) === 2);
+  await page.waitForFunction(() => Number(document.documentElement.dataset.actions) === 1);
   await page.locator('.li-message-open').nth(0).click();
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('img')?.naturalWidth);
   const returned = await read();
-  assert(returned.imageReads === 2 && returned.mailReads === 2, 'Returning to a mail must reuse body and image bytes');
+  assert(returned.imageReads === 2 && returned.mailReads === 1, 'A mail read ahead opens without a mailbox read, and returning to a mail reuses body and image bytes');
+  assert(Number(await page.evaluate(() => document.documentElement.dataset.aheadReads)) <= 2, 'Eight listed mails are read ahead in at most two requests');
   await page.goto('http://localhost:18891/tests/inbox-reading.html');
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.lumen-ph'));
   const hidden = await page.evaluate(() => { const box = document.querySelector('.li-mail-frame').contentDocument.querySelector('.lumen-ph').getBoundingClientRect(); return { width: box.width, height: box.height, images: document.querySelector('.li-mail-frame').contentDocument.images.length, reads: Number(document.documentElement.dataset.imageReads || 0) }; });
@@ -45,7 +50,9 @@ async page => {
     await page.waitForFunction(() => document.querySelector('#geometry')?.textContent);
     const geometry = JSON.parse(await page.locator('#geometry').textContent());
     assert(geometry.page <= geometry.viewport && geometry.bodyInset === geometry.titleInset && geometry.bodyInset === geometry.metaInset, 'Mail frame and header must align without page overflow');
-    assert(geometry.frame <= 760 && (size === 'mobile') === !geometry.list && geometry.toolsInList, 'Mail reads in one column of at most 760px; list tools stay with the list, which stays beside the mail on wide windows');
+    assert(geometry.frame <= 1040 && (size === 'mobile') === !geometry.list && geometry.toolsInList, 'Mail reads in one column of at most 1040px; list tools stay with the list, which stays beside the mail on wide windows');
+    assert(size === 'mobile' ? geometry.zoom < 1 : geometry.zoom > 1.2 && geometry.shown > 900, 'A mail built 680px wide is enlarged to fill a wide reading column and still shrinks to fit a phone');
+    assert(geometry.inner <= geometry.frame + 1, 'The enlarged mail is not cut off');
   }
   await page.goto('http://localhost:18891/tests/inbox-reading.html');
   await page.locator('.li-mail-links a').first().waitFor({ state: 'visible' });

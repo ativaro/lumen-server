@@ -18,7 +18,12 @@ bleibt die Liste neben der geöffneten Mail; unter 1000 Pixeln ist eine Ansicht
 zur Zeit zu sehen, mit „Nachrichten“ als Rückweg.
 
 Betreff, Absender, Aktionen und Mail teilen eine mittige Spalte von höchstens
-760 Pixeln. Vorne stehen „Antworten“ (daneben „Allen antworten“ und
+1040 Pixeln (seit 24.11.2026; vorher 760). Eine Mail mit fester Breite, etwa ein
+Newsletter mit 600 Pixeln, wird vergrößert, bis sie die Spalte füllt, höchstens
+1,5-fach und nie so weit, dass etwas abgeschnitten würde. Eine Mail ohne feste
+Breite und eine Textmail lesen sich in ihrer eigenen Größe mit höchstens rund
+820 Pixeln Zeilenlänge. Ist die Mail breiter als die Spalte, wird sie wie bisher
+verkleinert. Vorne stehen „Antworten“ (daneben „Allen antworten“ und
 „Weiterleiten“), „Mit Lumen besprechen“, Archivieren, Papierkorb und
 „Später / Nachfassen“; alles Weitere steht im Menü „Mehr“. Ausgeblendete und
 fehlgeschlagene Bilder behalten ihren Platz als ruhige Fläche; „Bilder laden“
@@ -36,6 +41,23 @@ unter „Verknüpft“ die aus der Mail angelegten Aufgaben, Termine, Notizen,
 Projektverweise, Projektaufgaben, Gespräche und abgelegten Anhänge. Übergaben
 werden aus ihren Belegen gelesen; ein später gelöschtes Ziel bleibt deshalb als
 Verweis stehen. Geräte ohne Code-Recht sehen die Verweise ohne die Regelzeile.
+
+## Öffnen ohne Wartezeit (24.11.2026)
+
+Jeder Abruf beim Mailserver kostet Verbindung, Anmeldung und Ordnerwahl, auf
+Prod gemessen rund 1,2 Sekunden. Die Liste holt deshalb die Mails, die als
+Nächstes geöffnet werden dürften (ab der offenen Mail abwärts, sonst vom Anfang
+der Liste, bis 25 Stück), im Hintergrund voraus: je fünf in einer
+Mailserver-Sitzung über `GET /api/inbox/messages/ahead?ids=…` (höchstens acht
+Verweise eines Ordners, Rechte wie beim Einzelabruf, nichts wird als gelesen
+markiert). Sie liegen nur im Arbeitsspeicher der geöffneten Seite (höchstens 64
+Mails und 16 MB, wie bisher); es gibt keinen neuen Speicher auf dem Server.
+Eine so vorgehaltene Mail erscheint beim Klick sofort, ihr Zustand (Labels,
+Wiedervorlage) wird danach vom Server nachgezogen. „Als gelesen markieren“ läuft
+nach dem Anzeigen und hält die Mail nicht mehr auf. Alles, was das Postfach
+anspricht, läuft im Browser in einer Reihe, Nutzeraktionen vor dem Vorausholen.
+Bilder einer Mail warten am Server auf einen der vier Abrufplätze (bis 20
+Sekunden), statt beim fünften gleichzeitigen Abruf sofort abgelehnt zu werden.
 
 ## Im Gespräch
 
