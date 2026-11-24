@@ -710,14 +710,14 @@ const startCall = { id: "start", title: "Startseite lesen", method: "GET", path:
  *  The server looks and decides what may be reached; a remote MCP connection is the other way in. */
 function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: State; canCreate: boolean; task: Task | null;
   reload: () => Promise<State | undefined>; adopt: (task: Task, asked: string) => void; close: (id?: string) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef("");
+  const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef(""), helping = useRef("");
   const [step, setStep] = useState(0), [mcp, setMcp] = useState(!state.can_add_ssh), [address, setAddress] = useState(""), [found, setFound] = useState<Probe | null>(null),
     [picked, setPicked] = useState(-1), [name, setName] = useState(""), [kind, setKind] = useState("server"), [location, setLocation] = useState(""),
     [user, setUser] = useState(""), [share, setShare] = useState(true), [grouped, setGrouped] = useState(false), [source, setSource] = useState(false),
     [scanning, setScanning] = useState(false), [range, setRange] = useState(state.ranges[0] ?? ""), [fresh, setFresh] = useState(""), [seen, setSeen] = useState<Scan | null>(null),
     [chosen, setChosen] = useState<string[]>([]), [queue, setQueue] = useState<string[]>([]), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
-    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false);
+    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false), [product, setProduct] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
@@ -729,17 +729,32 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   const drafts = system && learned && terminal(learned.state) ? guidesOf(system).filter(note => note.state !== "approved" && !note.problem) : [];
   // A copy button stands apart from the text and says what it did; `copied` names the last one used.
   const copy = (text: string, what = "text") => { void navigator.clipboard?.writeText(text); setCopied(what); };
-  const copyable = (text: string, what: string, label: string) => <div className="infra-copy"><code className="infra-cmd">{text}</code>
-    <button type="button" className="secondary" onClick={() => copy(text, what)}>{tr(copied === what ? "In der Zwischenablage" : label)}</button></div>;
-  // Entering the key is the person's own act on the system, signed in as the access's user: one line that makes
-  // the folder, appends the key and sets the rights. A key never contains a quote; if it did, only the key is offered.
+  const copyable = (text: string, what: string, label: string, main = false) => <div className="infra-copy"><code className="infra-cmd">{text}</code>
+    <button type="button" className={main ? "primary" : "secondary"} onClick={() => copy(text, what)}>{tr(copied === what ? "In der Zwischenablage" : label)}</button></div>;
+  // Entering the key is the person's own act on the system, signed in as the access's user: one command with the
+  // real key that makes the folder, appends the key and sets the rights. A key never contains a quote; if it did,
+  // only the key is offered.
   const install = (key: string) => key.includes("'") ? "" : `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+  // Where the key goes on a system without such a shell is a question to Lumen about the vendor's documentation,
+  // asked with what the dialog knows; the system itself is not reached.
+  const helped = task?.id === helping.current && helping.current ? task : null;
+  const help = (who: string) => act(async () => {
+    const next = await api<Task>("/infrastructure/tasks", { kind: "key", idempotency_key: crypto.randomUUID(), ...(product.trim() ? { prompt: product.trim() } : {}),
+      about: { kind, software: way?.way === "ssh" ? way.detail : "", user: who } });
+    helping.current = next.id; adopt(next, tr("Wo trage ich den Schlüssel auf diesem System ein?"));
+  });
   const keyBlock = (key: string, who: string) => <>
-    <p className="infra-text">{tr("Das machst du selbst, auf dem System: Melde dich dort an als")} <strong>{who}</strong> {tr("und führe diese Zeile aus. Sie hängt den Schlüssel an ~/.ssh/authorized_keys an.")}</p>
-    {install(key) && copyable(install(key), "install", "Zeile kopieren")}
-    <details className="infra-more"><summary>{tr("Nur der Schlüssel")}</summary>
-      <p className="muted infra-sources">{tr("Für Geräte ohne Shell oder eine eigene Schlüsselverwaltung: Trage diesen öffentlichen Schlüssel dort beim Benutzer ein.")}</p>
-      {copyable(key, "key", "Schlüssel kopieren")}</details></>;
+    <p className="infra-text">{tr("Das machst du selbst, auf dem System: Melde dich dort an als")} <strong>{who}</strong>{tr(", füge diesen Befehl ein und bestätige ihn. Er trägt den Schlüssel in ~/.ssh/authorized_keys ein.")}</p>
+    {install(key) && copyable(install(key), "install", "Befehl kopieren", true)}
+    <p className="muted infra-sources">{tr("Der Befehl passt für Linux, BSD, macOS und ähnliche Systeme.")}</p>
+    <details className="infra-more"><summary>{tr("Anderes System?")}</summary>
+      <p className="muted infra-sources">{tr("Windows, Firewalls, Switches und andere Geräte legen den Schlüssel woanders ab, oft in ihrer Weboberfläche. Lumen liest die Doku des Herstellers und erklärt, wo er dort hingehört. Das System ruft es dabei nicht auf.")}</p>
+      {copyable(key, "key", "Schlüssel kopieren")}
+      {canCreate && <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Produkt, wenn du es kennst")} placeholder={tr("Produkt, wenn du es kennst")} onChange={e => setProduct(e.target.value)}/>
+        <button type="button" className="secondary" disabled={busy || (!!helped && !terminal(helped.state))} onClick={() => help(who)}>{tr("Lumen fragen")}</button></div>}
+      {helped && <>{!terminal(helped.state) && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
+        {helped.error && <p className="error" role="alert">{tr(helped.error)}</p>}
+        {helped.result && <Answer text={helped.result}/>}</>}</details></>;
   const lines = (rows: Command[]) => <ol className="infra-steps">{rows.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code>
     <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind === "changes" ? "ändert · System steht auf nur lesen" : "liest nur")}</span></li>)}</ol>;
   const fields = <><label>{tr("Name")}<input value={name} maxLength={80} required onChange={e => setName(e.target.value)}/></label>
@@ -759,7 +774,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   // One system is done: the dialog closes, or goes on with the next device of a search.
   const leave = (id?: string) => {
     if (!queue.length) { dialog.current?.close(id); return; }
-    unused.current = ""; learning.current = ""; setAccess(null); setToken(""); setService(""); setSource(false); setError("");
+    unused.current = ""; learning.current = ""; helping.current = ""; setProduct(""); setAccess(null); setToken(""); setService(""); setSource(false); setError("");
     setQueue(queue.slice(1)); setAddress(queue[0]); setStep(0);
     void look(queue[0]);
   };
@@ -926,7 +941,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         <h3>2. {tr("Host-Schlüssel des Systems vergleichen")}</h3>
         <code className="infra-cmd">{access.fingerprint}</code>
         <p className="infra-text">{tr("So zeigt das System seine eigenen Schlüssel an. Eine der Zeilen muss mit der Zeichenfolge oben übereinstimmen:")}</p>
-        {copyable('for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done', "host", "Zeile kopieren")}
+        {copyable('for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done', "host", "Befehl kopieren")}
         <p className="muted infra-sources">{tr("Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
         <h3>3. {tr("Erste Aufgabe")}: {named(state.intro.title)}</h3>
         {lines(state.intro.commands)}

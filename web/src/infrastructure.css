@@ -202,3 +202,4 @@ a.infra-row:hover { background: var(--soft); }
 /* A line to copy: the text and its button side by side; the button says what it did. */
 .infra-copy { display: flex; align-items: flex-start; gap: 8px; }
 .infra-copy > button { flex: none; }
+.infra-more > :is(.infra-copy, .infra-big, .answer) { margin-top: 8px; }

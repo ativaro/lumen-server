@@ -343,9 +343,13 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
    `authorized_keys` einzutragen; ein Konto, das nur lesen darf, genügt), den Fingerabdruck zum
    Vergleichen und die erste Aufgabe „Kennenlernen“ mit ihren drei Lesebefehlen.
    Der Schritt sagt, dass das der Mensch selbst auf dem Zielsystem tut, angemeldet als der Benutzer
-   des Zugangs, und gibt dafür eine fertige Zeile (`mkdir -p ~/.ssh … >> ~/.ssh/authorized_keys …`)
-   und den Befehl, der dort die Host-Schlüssel anzeigt, je mit eigenem Kopierknopf; „Nur der
-   Schlüssel“ ist für Geräte ohne Shell. Lumen prüft den Schlüssel erst mit dem ersten Befehl des
+   des Zugangs, und gibt dafür einen fertigen Befehl mit dem echten Schlüssel
+   (`mkdir -p ~/.ssh … echo '<Schlüssel>' >> ~/.ssh/authorized_keys …`, Hauptknopf „Befehl
+   kopieren“) und den Befehl, der dort die Host-Schlüssel anzeigt. Der Befehl passt für Linux, BSD,
+   macOS und Ähnliche. „Anderes System?“ gibt den Schlüssel allein zum Kopieren und fragt Lumen
+   (`kind:"key"`, `about:{kind, software, user}`, optional das Produkt in `prompt`): Lumen liest die
+   Doku des Herstellers und erklärt, wo der Schlüssel dort hingehört, ohne das System aufzurufen;
+   diese Frage geht auch, bevor ein System eingetragen ist. Lumen prüft den Schlüssel erst mit dem ersten Befehl des
    Kennenlernens: Lehnt das System ihn ab, steht im letzten Schritt genau das, mit der Zeile und
    „Eingetragen – erneut verbinden“ (derselbe Auftrag noch einmal; kein eigener Prüfweg).
 3. „Eingetragen – verbinden“ (`POST /api/infrastructure/systems` mit `ssh.access`,
@@ -620,7 +624,7 @@ eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der 
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch", prompt?, parent_id?, system_id?, systems?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key", prompt?, parent_id?, system_id?, systems?, template?, about?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
