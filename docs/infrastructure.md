@@ -17,15 +17,27 @@ ein Zustand bedeutet, entscheidet das Modell; gebaut sind nur Regeln und Werkzeu
 
 Die App steht in der App-Navigation des Servers direkt hinter „Code & Automation“
 (`?app=infrastructure`); ab 1920 Pixel Fensterbreite ist sie in der Leiste zu sehen, darunter
-unter „Alle Apps“ oder solange sie die geöffnete App ist. Kopf, Bereiche und
-die beiden Spalten haben feste Maße: Ein Bereichswechsel tauscht den Inhalt der linken Spalte,
-lange Inhalte rollen in ihrer Spalte.
+unter „Alle Apps“ oder solange sie die geöffnete App ist. Kopf, die vier Ansichten und
+die beiden Spalten haben feste Maße: Ein Wechsel der Ansicht tauscht den Inhalt der linken Spalte,
+lange Inhalte rollen in ihrer Spalte. Die Seite zeigt zuerst das Wenige, das zählt; Einzelheiten
+klappen auf Wunsch auf.
 
-- **Überblick:** je Bereich der schwerste offene Befund, was Lumen zuerst eingelesen hat, die
-  Befunde nach Schwere, die vorgelegten Pläne und die gelesenen Doku-Seiten.
-- **Systeme:** die Liste mit Name, Art, Standort, Zugriff (SSH, Web-Schnittstelle oder MCP), Zugang (nur der Name
-  des Eintrags), „Lumen darf“ und der Zahl freigegebener Anleitungen. Ein Klick öffnet das
-  System: Zugang, Doku in Notes, Anleitungen und „Was Lumen hier noch nicht kann“.
+- **Heute:** „Braucht dich“ (Vorschläge, die auf dein Ja warten; Befunde der Schwere „Wichtig“ und
+  „Hinweis“; je System die Anleitungen, die auf deine Freigabe warten), „Steht an“ (Fristen, die
+  abgelaufen sind oder in 60 Tagen enden, und die vorgelegten Pläne; „Alle Fristen“ klappt die
+  ganze Liste nach Datum auf) und „Bereiche“: eine Zeile mit den neun Bereichen, je mit Zeichen
+  und Zahl. Der Reiter trägt die Zahl dessen, was dich braucht. Ein Plan öffnet sich an Ort und
+  Stelle: Dauer, Risiko, Rückweg, Schritte (jeweils „liest nur“ oder „ändert“) und Quellen; er
+  wird nur angezeigt und lässt sich entfernen.
+- **Bestand:** links die Bereiche (Alles, Compute, Storage, Netzwerk, Sicherheit, Dienste,
+  Sicherung, Arbeitsplätze, Umgebung, Cloud) mit der Zahl ihrer Bausteine, daneben die Liste mit
+  Name, Art, Standort und Zustand, zu je 50, mit Suche und „Nur Auffälliges“. Ein Baustein steht
+  in dem Bereich, für den er da ist (siehe „Bestand“ unten); die eingetragenen Systeme stehen
+  selbst in der Liste. Ein Klick öffnet den Baustein in der rechten Spalte: Zustand, Art, Standort,
+  Stand und Frist; „Zugang“, „Zusammenhänge“ und bei einem System „Befunde“ klappen auf. Von dort
+  führt „Zugang und Anleitungen“ in die Ansicht des Systems: Zugang, Doku in Notes, Anleitungen
+  und „Was Lumen hier noch nicht kann“. Unter der Liste klappen die Befunde und die eingelesenen
+  Fakten des Bereichs auf, mit System, Zeit und Quellen.
   „System hinzufügen“ ist ein Dialog mit fester Größe: Adresse eingeben, Lumen sieht nach, was
   dort antwortet (nächster Abschnitt), Zugang, Kennenlernen. Er trägt ein System über SSH oder
   über seine Web-Schnittstelle ein; eine vorhandene persönliche
@@ -35,23 +47,13 @@ lange Inhalte rollen in ihrer Spalte.
   [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
   die Notizen bleiben.
-- **Bestand:** alle Bausteine in einer Liste: die eingetragenen Systeme und was Lumen über sie
-  eingelesen hat (erscheint, sobald es etwas gibt).
-- **Bereiche:** Compute, Storage, Netzwerk, Sicherheit, Dienste, Sicherung, Arbeitsplätze, Umgebung
-  und Cloud sind immer da. Ein Baustein steht in dem Bereich, für den er da ist (siehe „Bestand“);
-  ein eingetragenes System steht dort selbst als Zeile („eigener Zugang“), ein Klick öffnet es.
-  Jeder Reiter trägt die Zahl seiner Bausteine, jeder Bereich sagt in einer Zeile, was hierher
-  gehört. Im Bereich: die Arten mit Anzahl zur Auswahl, Suche,
-  „Nur Auffälliges“, „Nach System ordnen“, die Teile zu je 50, darunter Befunde und eingelesene
-  Fakten des Bereichs mit System, Zeit und Quellen. Ein Klick auf ein Teil zeigt, über welches
-  System Lumen es liest.
-- **Patches & Upgrades:** vorgelegte Pläne mit Dauer, Risiko, Rückweg, Schritten (jeweils
-  „liest nur“ oder „ändert“) und Quellen. Ein Plan wird nur angezeigt. Er lässt sich entfernen.
-- **Leitplanken:** was Lumen darf, je System die Zahl der lesenden und ändernden Werkzeuge
-  aus der letzten Werkzeugliste des Dienstes, und das Protokoll der Aufrufe aus den Gesprächen
-  der App, einschließlich abgelehnter.
-- **Kopfzeile:** „Not-Aus“ hält alles Ändernde an (siehe unten). Wartet ein Vorschlag, steht im
-  Überblick und in der Ansicht des Systems „Wartet auf dein Ja“; ein Klick zeigt die Vorschau.
+- **Verlauf:** Vorschläge und was aus ihnen wurde, das Protokoll der Aufrufe aus den Gesprächen
+  der App, einschließlich abgelehnter, und zum Aufklappen die gelesenen Doku-Seiten.
+- **Regeln:** was Lumen darf, der Stand des Not-Aus, die festen Regeln zum Aufklappen und je
+  System die Zahl der lesenden und ändernden Befehle, Aufrufe oder Werkzeuge.
+- **Kopfzeile:** „Not-Aus“ hält alles Ändernde an (siehe unten). Wartet ein Vorschlag, steht er
+  unter „Heute“ und in der Ansicht des Systems; ein Klick zeigt die Vorschau. „Mit Lumen
+  besprechen“ öffnet die Lumen-Spalte bei der Frage; in schmalen Fenstern ist das ihr Zugang.
 - **Lumen-Spalte:** „Jetzt prüfen“ startet eine Zustandsprüfung, darunter Fragen an Lumen. Beides
   sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen.
 
@@ -139,7 +141,7 @@ jedes späteren fragt der Server die Schranke erneut. Endet ein Plan nicht mit E
 Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein früherer Plan dieses Laufs
 endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Pläne davor fertig sind“;
 bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
-„Alle Systeme patchen · nacheinander“ (Reiter „Patches & Upgrades“, ab zwei Systemen auf „mit Ja
+„Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Ja
 ändern“) startet den Auftrag `patch` ohne System: Lumen schlägt je System einen Plan mit derselben
 `series` vor.
 
@@ -190,12 +192,12 @@ das System; die Seite zeigt den Ausgang, sobald er da ist.
 Eintrag in die Notiz „Änderungsprotokoll“ der Sammlung des Systems: Zeit, wer zugestimmt hat,
 Anleitung, exakte Zeile, Ausgang und ein Auszug der Ausgabe (höchstens 4.000 Zeichen, als
 Code-Block, als ungeprüfte Daten gekennzeichnet). Abgelehnte, verfallene und geschlossene
-Vorschläge stehen im Protokoll der App (Leitplanken → „Vorschläge und Änderungen“), nicht in der
+Vorschläge stehen im Protokoll der App (Verlauf → „Vorschläge und Änderungen“), nicht in der
 Notiz.
 
 **Not-Aus.** Ein Schalter je Konto in der Kopfzeile (`POST /api/infrastructure/stop`, nur im
 Browser). Solange er an ist: Kein Vorschlag wird angenommen, kein Ja ausgeführt, alle offenen
-Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Leitplanken sagen es. Lesen bleibt
+Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Regeln sagen es. Lesen bleibt
 möglich. Eine bereits gesendete Ausführung holt der Not-Aus nicht zurück: Sie läuft bis zu ihrem
 Ende oder Zeitlimit.
 
@@ -277,7 +279,7 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen An
   nicht aufgelöst gespeichert: Ein Name, den der Bestand nicht kennt, bleibt reiner Text.
 - **Fristen.** Ein Teil und ein Befund oder Faktum können einen Tag tragen, an dem etwas endet
   (`due`, `JJJJ-MM-TT`): ein Zertifikat läuft ab, eine Domain oder Lizenz läuft aus, Garantie oder
-  Pflege des Herstellers endet. Der Reiter „Fristen“ erscheint, sobald es solche Tage gibt, und
+  Pflege des Herstellers endet. „Heute“ nennt unter „Steht an“, was abgelaufen ist oder in 60 Tagen endet; „Alle Fristen“
   listet sie nach Datum, Abgelaufenes und die nächsten 30 Tage hervorgehoben; das Lese-Werkzeug
   nennt die nächsten 40 (`deadlines`). Woher ein Tag stammt, entscheidet das Modell aus dem, was
   das System oder die Doku des Herstellers sagt; die App rechnet nur die Tage bis dahin.
@@ -517,7 +519,7 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    ungeprüfte Daten sind.
 4. **Protokoll.** Jeder Aufruf steht mit System und Befehl in `assistant_tool_calls`, bevor er
    läuft, und danach mit Ergebnis oder Ablehnungsgrund; die App zeigt ihn unter
-   Leitplanken → Protokoll und in den Arbeitsschritten.
+   Verlauf → Protokoll und in den Arbeitsschritten.
 5. **Kein anderes Lumen-Werkzeug.** Der Lauf sieht nur `lumen_infrastructure_read`,
    `lumen_infrastructure_record`, `lumen_infrastructure_plan`, `lumen_infrastructure_run`,
    `lumen_infrastructure_propose`,
@@ -735,14 +737,14 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
   `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash),
   `infrastructure::tests`.
-- `web/tests/infrastructure-design.browser.js`: feste Flächen beim Bereichswechsel, in der Ansicht
+- `web/tests/infrastructure-design.browser.js`: feste Flächen beim Wechsel der Ansicht, in der Ansicht
   eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
   „System hinzufügen“ in seinen Schritten (SSH mit eigenem und mit Gruppenschlüssel,
   Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
   Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Bestand mit 136
-  Teilen (Reiter je Bereich mit Zahl, Arten aus den Daten, Nachladen, Suche, „Nur Auffälliges“,
-  Teil mit seinem System, alles als reiner Text), „Braucht“ und „Wird gebraucht von“ mit Sprung zum Teil oder System, Fristen nach Datum mit
+  Teilen (Bereiche mit Zahl, Nachladen, Suche, „Nur Auffälliges“, Baustein in der rechten Spalte
+  mit aufklappbaren Einzelheiten, alles als reiner Text), „Heute“ mit dem, was wartet und ansteht, „Braucht“ und „Wird gebraucht von“ mit Sprung zum Teil oder System, Fristen nach Datum mit
   Abgelaufenem und Nahem,
   Anleitung ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines

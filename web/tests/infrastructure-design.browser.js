@@ -234,44 +234,52 @@ async (page, screenshot) => {
   // A tab carries the number of parts in its area once Lumen read some.
   const tab = name => page.locator(".infra-tabs button").filter({hasText: new RegExp("^" + name + "( \\d+)?$")});
   const view = page.locator(".infra-view"), side = page.locator(".infra-side");
+  // The inventory: an area beside the list, a row opens the component in the side column, its details open on request.
+  const area = name => view.locator(".infra-areas button").filter({hasText: new RegExp("^" + name)});
+  const row = name => view.locator(".infra-stock tbody tr").filter({has: page.getByRole("button", {name, exact: true})});
+  const more = (where, name) => where.locator("summary").filter({hasText: name}).click();
+  const reach = async name => { await row(name).click(); await side.getByRole("heading", {name, exact: true}).waitFor(); await more(side, "Zugang"); return side.innerText(); };
+  const enter = async name => { await row(name).click(); await side.getByRole("button", {name: "Zugang und Anleitungen"}).click(); };
   const parts = [".server-nav", ".infra-head", ".infra-head h1", ".infra-head .secondary", ".infra-head .primary", ".infra-stop", ".infra-tabs", ".infra-body", ".infra-view", ".infra-side", ".statusbar"];
   const geometry = () => page.evaluate(selectors => JSON.stringify(selectors.map(selector => {
     const box = document.querySelector(selector).getBoundingClientRect();
     return [selector, Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)];
   })), parts);
-  const names = ["Überblick", "Systeme", "Compute", "Storage", "Netzwerk", "Patches & Upgrades", "Leitplanken"];
+  const names = ["Heute", "Bestand", "Verlauf", "Regeln"];
   // What the page sent is known here, not in the page: wait for it without guessing a time.
   const until = async (condition, message) => { for (let n = 0; n < 100 && !condition(); n++) await page.waitForTimeout(50); assert(condition(), message); };
   const still = async (frame, message) => { const now = await geometry(); assert(now === frame, message + ": " + now + " / " + frame); };
 
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(origin + "/?app=infrastructure");
-  await page.locator(".infra-tiles").waitFor();
+  await page.locator(".infra-strip").waitFor();
   await page.evaluate(() => { document.documentElement.dataset.theme = "graphite"; });
   assert(await page.locator(".panorama-apps button[aria-current=page]").innerText() === "Infrastruktur", "The app is part of the existing app navigation");
-  // Every area of an environment is there from the start; a tab carries the number of its components.
-  assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+\d+$/, "")).join()
-    === "Überblick,Systeme,Bestand,Compute,Storage,Netzwerk,Sicherheit,Dienste,Sicherung,Arbeitsplätze,Umgebung,Cloud,Patches & Upgrades,Leitplanken"), "The areas, in the order of the draft");
+  // Four views; the areas of an environment are a line of today and a list beside the inventory.
+  assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+\d+$/, "")).join() === "Heute,Bestand,Verlauf,Regeln"), "The views of the draft");
+  assert(await view.locator(".infra-strip button").allInnerTexts().then(texts => texts.map(text => text.replace(/[^A-Za-zäöü]/g, "")).join() === "Compute,Storage,Netzwerk,Sicherheit,Dienste,Sicherung,Arbeitsplätze,Umgebung,Cloud"), "Every area of an environment is there from the start");
 
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
-  assert((await view.innerText()).includes("Wartet auf dein Ja") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
-    && (await view.innerText()).includes("systemctl restart nginx"), "The overview says what waits for the owner's yes");
+  assert((await view.innerText()).includes("Braucht dich") && (await view.innerText()).includes("Dein Ja") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
+    && (await view.innerText()).includes("systemctl restart nginx") && (await view.innerText()).includes("virt-hauptsitz: 3 Anleitungen warten auf deine Freigabe."), "Today says what waits for the owner");
   await shot("ueberblick");
-  for (const name of [...names.slice(1), "Überblick"]) {
+  for (const name of [...names.slice(1), "Heute"]) {
     await tab(name).click();
     assert(await tab(name).getAttribute("aria-pressed") === "true", name + " is chosen");
     assert(await geometry() === frame, name + " must not move or resize a frame: " + await geometry() + " / " + frame);
     assert(await page.evaluate(() => document.scrollingElement.scrollHeight <= innerHeight && document.scrollingElement.scrollWidth <= innerWidth), name + ": the page itself never scrolls");
     assert(await view.evaluate(node => node.scrollTop === 0), name + " starts at its top");
-    if (name !== "Überblick") await shot({Systeme: "systeme", Compute: "compute", Storage: "storage", Netzwerk: "netzwerk", "Patches & Upgrades": "plaene", Leitplanken: "leitplanken"}[name]);
+    if (name !== "Heute") await shot({Bestand: "bestand", Verlauf: "verlauf", Regeln: "regeln"}[name]);
   }
-  await tab("Netzwerk").click();
+  await tab("Regeln").click();
+  await more(view, "Feste Regeln");
   assert(await view.evaluate(node => node.scrollHeight > node.clientHeight), "Long content scrolls inside the column");
   await still(frame, "A long list keeps every frame");
 
   // Part 2: what systems, logs and pages said is shown as the plain text it is.
-  await tab("Storage").click();
+  await tab("Bestand").click();
+  await area("Storage").click();
   const text = await view.locator(".infra-row").filter({hasText: "ist zu 86 % voll"}).locator(".infra-text").innerText();
   assert(text.includes("<img src=x onerror=") && text.includes("<b>fett</b>") && text.includes("[Link](javascript:alert(1))"), "Recorded text is shown literally: " + text);
   assert(await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra img, .infra-view b, .infra a[href^='javascript']")), "Nothing from a system is interpreted");
@@ -287,24 +295,27 @@ async (page, screenshot) => {
     assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select):not(.infra-find *)").count() === 0, name + " has no switch without a function");
     assert(await page.locator(".infra-view button:disabled").count() === 0, name + " has no dead button");
   }
+  await more(view, "Feste Regeln");
   assert(await view.locator(".infra-rules li").count() === 15 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
     && (await view.innerText()).includes("Werkzeuge noch nicht eingelesen") && (await view.innerText()).includes("gibt es nicht")
     && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Anleitungen")
-    && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Anleitungen"), "Guard rails name the rules and count each system's tools and approved commands and calls");
+    && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Anleitungen"), "The rules name what is fixed and count each system's tools and approved commands and calls");
+  assert((await view.innerText()).includes("Not-Aus ist aus") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Ja"))
+    && await view.locator("tbody tr").nth(1).innerText().then(row => !row.includes("mit Ja")), "The rules say which system may be changed with a yes, and the state of the emergency stop");
+  await tab("Verlauf").click();
   assert((await view.innerText()).includes("schnell-01: delete_snapshot") && (await view.innerText()).includes("abgelehnt, nichts gesendet"), "The log shows a refused call");
   assert((await view.innerText()).includes("virt-hauptsitz: pveversion --verbose") && (await view.innerText()).includes("virt-hauptsitz: reboot")
     && (await view.innerText()).includes("kennzeichnet diesen Befehl als ändernd"), "The log shows each command that ran and each that was refused, with the reason");
-  assert((await view.innerText()).includes("Not-Aus ist aus") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Ja"))
-    && await view.locator("tbody tr").nth(1).innerText().then(row => !row.includes("mit Ja")), "Guard rails say which system may be changed with a yes, and the state of the emergency stop");
-  const record = await view.locator("section").nth(1).innerText();
+  const record = await view.locator("section").first().innerText();
   assert(record.includes("Vorschläge und Änderungen") && record.includes("virt-hauptsitz: systemctl restart druck-01") && record.includes("ausgeführt · Infra QA")
     && record.includes("virt-hauptsitz: systemctl restart kamera-01") && record.includes("abgelehnt") && record.includes("wartet auf dein Ja"), "Proposals and what became of them are in the app's record: " + record.slice(0, 600));
 
   // Part 4: a plan is shown, with what each step would do.
-  await tab("Überblick").click();
+  await tab("Heute").click();
   await view.getByRole("button", {name: /Virtualisierung 8\.0\.2/}).click();
-  assert(await tab("Patches & Upgrades").getAttribute("aria-pressed") === "true" && await geometry() === frame, "A plan opens in its area without moving a frame");
   const card = view.locator(".infra-card");
+  await card.waitFor();
+  assert(await tab("Heute").getAttribute("aria-pressed") === "true" && await geometry() === frame, "A plan opens in place without moving a frame");
   assert(await card.locator(".infra-steps li").count() === 4 && await card.locator(".infra-kind.changes").count() === 2 && (await card.innerText()).includes("liest nur"), "Each step says whether it reads or changes");
   assert((await card.innerText()).includes("Ausgeführt wird nichts") && await card.getByRole("button").count() === 1, "The plan offers nothing to run");
   await shot("plan");
@@ -313,18 +324,19 @@ async (page, screenshot) => {
   assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === "/infrastructure/plans/" + id("4", 1), "Removing a plan is the only action on it");
 
   // Part 5: the systems. The list names access way, access entry and approved guides; a row opens the system.
-  await tab("Systeme").click();
-  assert(await view.locator("thead th").allInnerTexts().then(texts => texts.join() === "Name,Art,Standort,Zugriff,Zugang,Lumen darf,Anleitungen,Zustand"), "The columns of the draft");
-  const first = await view.locator("tbody tr").first().innerText();
-  assert(first.includes("SSH") && first.includes("Schlüssel von Lumen · lumen-lesen") && first.includes("3 von 6") && first.includes("mit Ja ändern"), "An SSH system shows its key's user and its approved guides: " + first);
-  assert(await view.locator("tbody tr").nth(2).innerText().then(row => row.includes("MCP") && row.includes("schnell-01 MCP") && row.includes("–")), "An MCP system shows its connection and has no guides");
-  assert(await view.locator("tbody tr").nth(3).innerText().then(row => row.includes("Web-Schnittstelle") && row.includes("Lesekonto daten-02") && row.includes("1 von 2") && !row.includes("https://")), "A system over a web interface shows the name of its service access and its approved guides");
-  assert(!(await view.innerText()).includes("ssh-ed25519") && !(await view.innerText()).includes("PRIVATE"), "The list shows the name of an access, never a key");
-  await view.getByRole("button", {name: "virt-hauptsitz"}).click();
+  await tab("Bestand").click();
+  await area("Alles").click();
+  assert(await view.locator(".infra-stock thead th").allInnerTexts().then(texts => texts.join() === "Name,Art,Standort,Zustand"), "The columns of the draft");
+  const first = await reach("virt-hauptsitz");
+  assert(first.includes("SSH · Lumen darf: mit Ja ändern") && first.includes("3 von 6 Anleitungen freigegeben"), "An SSH system says how Lumen reaches it and how many guides are approved: " + first);
+  assert(await reach("schnell-01").then(text => text.includes("MCP · Lumen darf") && !text.includes("Anleitungen freigegeben")), "An MCP system has no guides");
+  assert(await reach("daten-02").then(text => text.includes("Web-Schnittstelle · Lumen darf") && text.includes("1 von 2 Anleitungen freigegeben") && !text.includes("https://")), "A system over a web interface shows its approved guides");
+  assert(!(await page.locator(".infra").innerText()).includes("ssh-ed25519") && !(await page.locator(".infra").innerText()).includes("PRIVATE"), "The list and the side column never show a key");
+  await enter("virt-hauptsitz");
   await view.getByRole("heading", {name: "Doku in Notes"}).waitFor();
   await still(frame, "A system's view keeps every frame");
   const shown = await view.innerText();
-  for (const part of ["Alle Systeme", "lumen-lesen@virt-hauptsitz.intern.example:22", "Schlüssel von Lumen: „lumen-infra-000000000000000000000001“", "SHA256:SyntheticFingerprint1", "Lumen darf: mit Ja ändern", "Auf nur lesen stellen", "Wartet auf dein Ja", "systemctl restart nginx",
+  for (const part of ["Zurück zum Bestand", "lumen-lesen@virt-hauptsitz.intern.example:22", "Schlüssel von Lumen: „lumen-infra-000000000000000000000001“", "SHA256:SyntheticFingerprint1", "Lumen darf: mit Ja ändern", "Auf nur lesen stellen", "Wartet auf dein Ja", "systemctl restart nginx",
     "Sammlung „Infrastruktur / virt-hauptsitz“", "Störungstagebuch", "Anleitungen", "Kennenlernen", "freigegeben", "Entwurf", "geändert, neu freigeben", "Der Anleitung fehlt die Zeile",
     "Was Lumen hier noch nicht kann", "3 Anleitungen warten auf deine Freigabe."])
     assert(shown.includes(part), "The system's view shows: " + part);
@@ -438,7 +450,7 @@ async (page, screenshot) => {
   const drafted = calls.find(call => call.input?.kind === "draft").input;
   assert(JSON.stringify(Object.keys(drafted).sort()) === '["idempotency_key","kind","prompt","system_id"]' && drafted.prompt === "Wiederherstellung testen" && drafted.system_id === id("1", 1), "The draft names the system and the purpose");
   await still(frame, "A drafting run keeps every frame");
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
   await view.locator("table").waitFor();
   await still(frame, "Back at the list every frame is where it was");
 
@@ -476,7 +488,7 @@ async (page, screenshot) => {
   await until(() => proposals.filter(row => row.series === "t:lauf").every(row => row.state === "completed"), "Both plans of the run end");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
-  await tab("Systeme").click();
+  await tab("Bestand").click();
 
   // Part 5b: one dialog. The address, what answers there, the access, getting to know the system.
   const step = name => sheet.getByRole("heading", {name}).waitFor();
@@ -523,7 +535,7 @@ async (page, screenshot) => {
   assert(!calls.some(call => call.method === "DELETE" && call.path.startsWith("/infrastructure/accesses/")), "An entered access is kept");
   await view.getByText("Alle Anleitungen sind freigegeben.").waitFor();
   await still(frame, "Adding a system keeps every frame");
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
   // One key for a group: the location names it. Closing the dialog after the access was made drops the unused access.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
@@ -600,20 +612,20 @@ async (page, screenshot) => {
   assert(!web.includes("Host-Schlüssel") && !web.includes("Schlüssel von Lumen"), "A web interface has no SSH key");
   await still(frame, "A system over a web interface keeps every frame");
   await shot("system-ansicht-web");
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
-  await view.getByRole("button", {name: "daten-02"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
+  await enter("daten-02");
   await view.locator(".infra-row").filter({hasText: "Zustand prüfen"}).getByRole("button", {name: "Ansehen"}).click();
   assert(await box() === guideBox && (await sheet.innerText()).includes("Aufrufe der Web-Schnittstelle") && (await sheet.innerText()).includes("POST /api/v1/update/install")
     && await sheet.locator(".infra-kind.changes").count() === 1, "A guide of a web interface lists calls");
   await shot("anleitung-web");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
   // A web interface entered with a token: the administrator approves the target in the same dialog, and the token becomes a service access.
   state.admin = true;
   await page.reload();
-  await tab("Systeme").click();
+  await tab("Bestand").click();
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   await sheet.getByLabel("Adresse").fill("neu-05.intern.example:8443");
   await sheet.getByRole("button", {name: "Nachsehen"}).click();
@@ -637,7 +649,7 @@ async (page, screenshot) => {
   await sheet.waitFor({state: "detached"});
   await view.getByRole("heading", {name: "neu-05"}).waitFor();
   state.admin = false;
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
   // A web interface with a certificate no authority vouches for: the fingerprint is shown, compared and held fast.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
@@ -660,7 +672,7 @@ async (page, screenshot) => {
   await sheet.waitFor({state: "detached"});
   await view.getByRole("heading", {name: "geraet-07"}).waitFor();
   assert((await view.innerText()).includes("Zertifikat: " + pinned) && (await view.innerText()).includes("sendet Lumen nichts"), "The system shows the certificate that is held fast");
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
   // A source: one read access, and what lies beneath it appears under it.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
@@ -692,16 +704,17 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "cluster", exact: true}).waitFor();
   const below = await view.innerText();
   assert(below.includes("Darunter") && below.includes("4 Knoten") && await view.getByRole("button", {name: "Neu einlesen"}).count() === 1, "The system shows what lies beneath it and can read it in again");
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
-  const child = await view.locator("tr.infra-child").allInnerTexts();
-  assert(child.length === 2 && child[0].includes("4 Knoten") && child[0].includes("über die Quelle") && (await view.locator("table").innerText()).includes("Virtualisierung · Quelle"), "The list shows the source and, beneath it, what was read in");
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
+  const under = await reach("knoten-01");
+  assert(under.includes("Gelesen über: cluster") && await row("knoten-04").count() === 1 && await row("cluster").count() === 1, "The inventory lists the source and what was read through it: " + under);
+  await side.getByRole("button", {name: "Schließen"}).click();
   await shot("quelle-liste");
 
   // Searching a network: only the administration, only in a range it allowed; what answers is a list to tick,
   // and each ticked device goes through the same steps as a single address.
   state.admin = true; state.ranges.push("192.168.110.0/24");
   await page.reload();
-  await tab("Systeme").click();
+  await tab("Bestand").click();
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   await sheet.getByRole("button", {name: /^Netz durchsuchen/}).click();
   await step("Netz durchsuchen");
@@ -734,7 +747,7 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Abbrechen"}).click();
   await sheet.waitFor({state: "detached"});
   state.admin = false; state.ranges.length = 0;
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
   // Part 5d: a system over an existing connection; no credential is entered here.
   await view.getByRole("button", {name: "System hinzufügen"}).click();
@@ -749,7 +762,7 @@ async (page, screenshot) => {
   assert(JSON.stringify(calls.at(-1).input) === JSON.stringify({name: "virt-lager", kind: "virtualization", location: "Lager", connection_id: id("2", 20)}), "The system is entered as chosen");
   assert(await view.innerText().then(text => text.includes("nur lesen") && text.includes("Noch nicht geprüft") && text.includes("Werkzeuge des Dienstes") && !text.includes("Entwerfen lassen")), "A new MCP system reads only, is not checked yet and has no guides");
   await still(frame, "Adding a system keeps every frame");
-  await view.getByRole("button", {name: "Alle Systeme"}).click();
+  await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
   // The inventory at the size of a real environment: areas appear with what was read, kinds come from the data,
   // the list is searched and filtered, and a part says through which system it is read.
@@ -767,61 +780,67 @@ async (page, screenshot) => {
   await page.reload();
   await tab("Bestand").waitFor();
   const labels = (await page.locator(".infra-tabs button").allInnerTexts()).map(text => text.replace(/\s+/g, " "));
-  assert(labels.map(text => text.replace(/ \d+$/, "")).join("|") === "Überblick|Systeme|Bestand|Compute|Storage|Netzwerk|Sicherheit|Dienste|Sicherung|Arbeitsplätze|Umgebung|Cloud|Fristen|Patches & Upgrades|Leitplanken"
-    && labels.some(text => /^Compute 12\d$/.test(text)) && labels.some(text => /^Sicherheit \d+$/.test(text)), "Every area is there, each with the number of its components: " + labels.join("|"));
-  assert((await view.locator(".infra-tile").allInnerTexts()).some(text => text.includes("100 Virtuelle Maschinen · 20 Container")), "The overview counts what each area holds");
-  await tab("Compute").click();
+  assert(labels.some(text => /^Bestand 1[45]\d$/.test(text)), "The inventory carries the number of its components: " + labels.join("|"));
+  // Today: what ends within sixty days stands under "Steht an"; every day is a list on request.
+  const today = await view.innerText();
+  assert(today.includes("Steht an") && today.includes("vpn-alt") && today.includes("seit 3 Tagen abgelaufen") && today.includes("proxy-01") && today.includes("in 12 Tagen"), "Today names what ends soon: " + today.slice(0, 600));
+  assert((await view.locator(".infra-strip button").allInnerTexts()).some(text => /Compute\s*12\d$/.test(text)), "Each area says how much it holds");
+  await shot("heute");
+  await more(view, "Alle Fristen");
+  const due = await view.locator(".infra-more tbody tr").allInnerTexts();
+  assert(due.length === 3 && due[0].includes("seit 3 Tagen abgelaufen") && due[0].includes("vpn-alt") && due[1].includes("12 Tagen") && due[1].includes("Erneuerung gescheitert")
+    && due[2].includes("200 Tagen") && due[2].includes("Domains"), "What ends is listed by its day, the nearest first: " + due.join(" / "));
+  assert(await view.locator(".infra-more .infra-status.bad").count() === 1 && await view.locator(".infra-more .infra-status.warn").count() === 1, "Past and near days stand out, not by colour alone");
+  await shot("fristen");
+  await view.locator(".infra-more tbody tr").nth(1).click();
+  assert((await side.innerText()).includes("proxy-01") && (await side.innerText()).includes("Frist:"), "A day leads to its part");
+  await side.getByRole("button", {name: "Schließen"}).click();
+  await side.getByRole("heading", {name: "Lumen"}).waitFor();
+  await tab("Bestand").click();
   const shelf = view.locator(".infra-stock");
-  assert((await shelf.locator(".infra-chips button").allInnerTexts()).join("|").includes("|Virtuelle Maschinen 100|Container 20") && await shelf.locator("tbody tr").count() === 50
-    && /50 von 12\d angezeigt/.test(await shelf.innerText()) && (await view.innerText()).includes("Hierher gehören: Hosts, virtuelle Maschinen und Container."), "The kinds come from the data, and the list shows fifty at a time");
+  assert(await shelf.locator("tbody tr").count() === 50 && /50 von 1[45]\d angezeigt/.test(await shelf.innerText()), "The whole inventory in one calm list, fifty at a time");
+  await shot("bestand-alles");
+  await area("Compute").click();
+  assert(/50 von 12\d angezeigt/.test(await shelf.innerText()) && (await view.innerText()).includes("Hierher gehören: Hosts, virtuelle Maschinen und Container."), "An area narrows the list and says what belongs there");
   await shelf.getByRole("button", {name: "Weitere 50 laden"}).click();
   assert(await shelf.locator("tbody tr").count() === 100, "More are loaded on request");
-  await shelf.getByRole("button", {name: "Container 20"}).click();
-  assert(await shelf.locator("tbody tr").count() === 20 && (await shelf.innerText()).includes("20 von 20 angezeigt"), "A kind narrows the list");
-  await shelf.getByRole("button", {name: /^Alle 12\d$/}).click();
+  await shelf.getByLabel("Im Bestand suchen").fill("container");
+  assert(await shelf.locator("tbody tr").count() === 20 && (await shelf.innerText()).includes("20 von 20 angezeigt"), "The search looks at the kind");
   await shelf.getByLabel("Im Bestand suchen").fill("windows");
-  assert(await shelf.locator("tbody tr").count() === 50 && (await shelf.innerText()).includes("50 von 60 angezeigt"), "The search looks at name, state and place");
+  assert(await shelf.locator("tbody tr").count() === 50 && (await shelf.innerText()).includes("50 von 60 angezeigt"), "The search looks at what was read, too");
   await shelf.getByLabel("Im Bestand suchen").fill("");
   await shelf.getByLabel("Nur Auffälliges").check();
   assert(await shelf.locator("tbody tr").count() <= 3 && (await shelf.innerText()).includes("<b>startet</b> immer neu") && await page.evaluate(() => !document.querySelector(".infra-stock b")), "Only what is not in order, as plain text");
   await shot("bestand-compute");
+  // A row opens the component beside the list; what it is stands there, the rest opens on request.
   await shelf.locator("tbody tr").filter({hasText: "vm-007"}).click();
-  const single = await sheet.innerText();
-  assert(await box() === guideBox && single.includes("vm-007") && single.includes("Gelesen über: virt-hauptsitz") && single.includes("Stand: Debian 12") && single.includes("keinen eigenen Zugang"), "A part says through which system it is read: " + single);
-  // What needs this part, and what it needs: both lead on to the other part or to the system.
-  assert(single.includes("Wird gebraucht von 4 Teilen") && single.includes("db-1") && single.includes("betrifft das diese Teile"), "A part says what needs it");
+  await side.getByRole("heading", {name: "vm-007"}).waitFor();
+  await still(frame, "A component beside the list keeps every frame");
+  assert(await shelf.locator("tr.current").count() === 1 && (await side.innerText()).includes("Debian 12") && !(await side.innerText()).includes("keinen eigenen Zugang"), "The side column says what the part is; the rest stays closed");
+  await more(side, "Zugang");
+  await more(side, "Zusammenhänge");
+  const single = await side.innerText();
+  assert(single.includes("Gelesen über: virt-hauptsitz") && single.includes("keinen eigenen Zugang") && single.includes("Wird gebraucht von 4 Teilen") && single.includes("db-1") && single.includes("betrifft das diese Teile"), "A part says through which system it is read and what needs it: " + single);
   await shot("bestand-teil");
-  await sheet.getByRole("button", {name: "db-1"}).click();
-  const needing = await sheet.innerText();
-  assert(needing.includes("db-1") && needing.includes("Braucht") && needing.includes("nicht-im-bestand") && await sheet.getByRole("button", {name: "vm-007"}).count() === 1
-    && await sheet.getByRole("button", {name: "virt-hauptsitz", exact: true}).count() === 1 && await sheet.getByRole("button", {name: "nicht-im-bestand"}).count() === 0 && await box() === guideBox,
-    "What a part needs is linked where the inventory or the systems know it: " + needing);
+  // What needs this part, and what it needs: both lead on to the other part or to the system.
+  await side.getByRole("button", {name: "db-1"}).click();
+  await side.getByRole("heading", {name: "db-1"}).waitFor();
+  await more(side, "Zusammenhänge");
+  const needing = await side.innerText();
+  assert(needing.includes("Braucht") && needing.includes("nicht-im-bestand") && await side.getByRole("button", {name: "vm-007"}).count() === 1
+    && await side.getByRole("button", {name: "virt-hauptsitz", exact: true}).count() === 1 && await side.getByRole("button", {name: "nicht-im-bestand"}).count() === 0,
+    "What a part needs is linked where the inventory knows it: " + needing);
   await shot("bestand-braucht");
-  await sheet.getByRole("button", {name: "vm-007"}).click();
-  assert((await sheet.innerText()).includes("vm-007") && (await sheet.innerText()).includes("Wird gebraucht von 4 Teilen"), "The link leads back to the part");
-  await sheet.getByRole("button", {name: "System öffnen"}).click();
+  await side.getByRole("button", {name: "virt-hauptsitz", exact: true}).click();
+  await side.getByRole("button", {name: "Zugang und Anleitungen"}).click();
   await view.getByRole("heading", {name: "virt-hauptsitz"}).waitFor();
-  assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter"), "The system shows what was read through it");
-  await tab("Bestand").click();
-  assert(await view.locator(".infra-stock tbody tr").count() === 50 && (await view.locator(".infra-stock thead").innerText()).includes("Bereich") && /50 von 1[45]\d angezeigt/.test(await view.locator(".infra-stock").innerText()), "The whole inventory in one list, with the area of each part");
-  await shot("bestand-alles");
+  assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter") && await side.getByRole("heading", {name: "Lumen"}).count() === 1, "The system shows what was read through it, and the side column is Lumen's again");
   // A firewall is a security component: the entered system stands in that area, beside what was read there.
-  await tab("Sicherheit").click();
+  await tab("Bestand").click();
+  await area("Sicherheit").click();
   const secure = await view.innerText();
-  assert(secure.includes("Hierher gehören: Firewalls, Proxys und VPN-Gateways.") && secure.includes("fw-01") && secure.includes("eigener Zugang") && secure.includes("Firewall"), "The area Sicherheit holds the firewalls: " + secure.slice(0, 300));
+  assert(secure.includes("Hierher gehören: Firewalls, Proxys und VPN-Gateways.") && secure.includes("fw-01") && secure.includes("Firewall") && secure.includes("proxy-01"), "The area Sicherheit holds the firewalls: " + secure.slice(0, 300));
   await shot("sicherheit");
-  await view.locator(".infra-stock tbody tr").filter({hasText: "fw-01"}).click();
-  await view.getByRole("heading", {name: "fw-01"}).waitFor();
-  await tab("Fristen").click();
-  const due = await view.locator("tbody tr").allInnerTexts();
-  assert(due.length === 3 && due[0].includes("seit 3 Tagen abgelaufen") && due[0].includes("vpn-alt") && due[1].includes("12 Tagen") && due[1].includes("Erneuerung gescheitert")
-    && due[2].includes("200 Tagen") && due[2].includes("Domains"), "What ends is listed by its day, the nearest first: " + due.join(" / "));
-  assert(await view.locator(".infra-status.bad").count() === 1 && await view.locator(".infra-status.warn").count() === 1, "Past and near days stand out, not by colour alone");
-  await shot("fristen");
-  await view.locator("tbody tr").nth(1).click();
-  assert((await sheet.innerText()).includes("proxy-01") && (await sheet.innerText()).includes("Frist:"), "A day leads to its part");
-  await sheet.getByRole("button", {name: "Schließen"}).click();
-  await sheet.waitFor({state: "detached"});
   state.objects.length = 0; state.objects.push(...kept);
   await page.reload();
 
@@ -846,7 +865,7 @@ async (page, screenshot) => {
   // Part 7: other themes and a narrow window; the Lumen column becomes a sheet.
   for (const theme of ["glass", "atelier", "midnight"]) {
     await page.evaluate(name => { document.documentElement.dataset.theme = name; }, theme);
-    await tab("Überblick").click();
+    await tab("Heute").click();
     assert(await geometry() === frame, theme + " keeps every frame");
     await shot("theme-" + theme);
   }
@@ -880,7 +899,7 @@ async (page, screenshot) => {
   await shot("leer");
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   assert(await dialog.getByRole("button", {name: "Nachsehen"}).count() === 0 && await dialog.getByRole("button", {name: "Zurück"}).count() === 0 && (await dialog.innerText()).includes("Systeme über SSH oder Web-Schnittstelle trägst du im Browser ein"), "Outside a browser session only MCP is offered");
-  assert(await tab("Systeme").getAttribute("aria-pressed") === "true" && (await dialog.innerText()).includes("Keine freie Verbindung")
+  assert(await tab("Bestand").getAttribute("aria-pressed") === "true" && (await dialog.innerText()).includes("Keine freie Verbindung")
     && await dialog.getByRole("link", {name: "Dienstzugänge öffnen"}).getAttribute("href") === "/?app=settings&section=connections"
     && await dialog.getByRole("button", {name: "Eintragen"}).count() === 0, "Without a free connection the dialog leads to the service connections");
   await dialog.getByRole("button", {name: "Abbrechen"}).click();
