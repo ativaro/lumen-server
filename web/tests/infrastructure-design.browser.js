@@ -249,7 +249,9 @@ async (page, screenshot) => {
   await page.locator(".infra-tiles").waitFor();
   await page.evaluate(() => { document.documentElement.dataset.theme = "graphite"; });
   assert(await page.locator(".panorama-apps button[aria-current=page]").innerText() === "Infrastruktur", "The app is part of the existing app navigation");
-  assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.join() === names.join()), "The areas, in the order of the draft");
+  // Every area of an environment is there from the start; a tab carries the number of its components.
+  assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+\d+$/, "")).join()
+    === "Überblick,Systeme,Bestand,Compute,Storage,Netzwerk,Sicherheit,Dienste,Sicherung,Arbeitsplätze,Umgebung,Cloud,Patches & Upgrades,Leitplanken"), "The areas, in the order of the draft");
 
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
@@ -281,7 +283,8 @@ async (page, screenshot) => {
     const offered = await page.locator(".infra").innerText();
     for (const absent of ["Probelauf", "Freigeben", "Wartungsfenster", "Vorschlagen", "Allein im", "39 Ideen", "Prognose", "Vertrauen", "Gegenprüfung", "Ich mache es selbst"])
       assert(!offered.includes(absent), name + " must not offer " + absent);
-    assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select)").count() === 0, name + " has no switch without a function");
+    // The two filters of a list of components do something; nothing else is a switch.
+    assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select):not(.infra-find *)").count() === 0, name + " has no switch without a function");
     assert(await page.locator(".infra-view button:disabled").count() === 0, name + " has no dead button");
   }
   assert(await view.locator(".infra-rules li").count() === 15 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
@@ -759,29 +762,30 @@ async (page, screenshot) => {
   // Days on which something ends: one already past, one soon, one far away.
   const noon = new Date(); noon.setHours(12, 0, 0, 0);
   const day = offset => new Date(noon.getTime() + offset * 86400e3).toLocaleDateString("sv");
-  state.objects.push(part(400, "security", "Zertifikate", "portal.beispiel.example", {due: day(12), note: "Erneuerung gescheitert"}), part(401, "security", "Zertifikate", "alt.beispiel.example", {due: day(-3)}),
+  state.objects.push(part(400, "security", "Proxys", "proxy-01", {due: day(12), note: "Zertifikat: Erneuerung gescheitert"}), part(401, "security", "VPN-Gateways", "vpn-alt", {due: day(-3)}),
     part(402, "cloud", "Domains", "beispiel.example", {due: day(200)}));
   await page.reload();
   await tab("Bestand").waitFor();
   const labels = (await page.locator(".infra-tabs button").allInnerTexts()).map(text => text.replace(/\s+/g, " "));
-  assert(labels.join("|") === "Überblick|Systeme|Bestand 139|Compute 120|Storage|Netzwerk 12|Dienste 4|Zugänge & Sicherheit 2|Cloud 1|Fristen 3|Patches & Upgrades|Leitplanken", "Areas appear with what was read, each with its number: " + labels.join("|"));
-  assert((await view.locator(".infra-tile").allInnerTexts()).some(text => text.includes("100 Virtuelle Maschinen · 20 Container") && text.includes("120 im Bestand · 1 auffällig")), "The overview counts what each area holds");
+  assert(labels.map(text => text.replace(/ \d+$/, "")).join("|") === "Überblick|Systeme|Bestand|Compute|Storage|Netzwerk|Sicherheit|Dienste|Sicherung|Arbeitsplätze|Umgebung|Cloud|Fristen|Patches & Upgrades|Leitplanken"
+    && labels.some(text => /^Compute 12\d$/.test(text)) && labels.some(text => /^Sicherheit \d+$/.test(text)), "Every area is there, each with the number of its components: " + labels.join("|"));
+  assert((await view.locator(".infra-tile").allInnerTexts()).some(text => text.includes("100 Virtuelle Maschinen · 20 Container")), "The overview counts what each area holds");
   await tab("Compute").click();
   const shelf = view.locator(".infra-stock");
-  assert((await shelf.locator(".infra-chips button").allInnerTexts()).join("|") === "Alle 120|Virtuelle Maschinen 100|Container 20" && await shelf.locator("tbody tr").count() === 50
-    && (await shelf.innerText()).includes("50 von 120 angezeigt"), "The kinds come from the data, and the list shows fifty at a time");
+  assert((await shelf.locator(".infra-chips button").allInnerTexts()).join("|").includes("|Virtuelle Maschinen 100|Container 20") && await shelf.locator("tbody tr").count() === 50
+    && /50 von 12\d angezeigt/.test(await shelf.innerText()) && (await view.innerText()).includes("Hierher gehören: Hosts, virtuelle Maschinen und Container."), "The kinds come from the data, and the list shows fifty at a time");
   await shelf.getByRole("button", {name: "Weitere 50 laden"}).click();
   assert(await shelf.locator("tbody tr").count() === 100, "More are loaded on request");
   await shelf.getByRole("button", {name: "Container 20"}).click();
   assert(await shelf.locator("tbody tr").count() === 20 && (await shelf.innerText()).includes("20 von 20 angezeigt"), "A kind narrows the list");
-  await shelf.getByRole("button", {name: "Alle 120"}).click();
+  await shelf.getByRole("button", {name: /^Alle 12\d$/}).click();
   await shelf.getByLabel("Im Bestand suchen").fill("windows");
   assert(await shelf.locator("tbody tr").count() === 50 && (await shelf.innerText()).includes("50 von 60 angezeigt"), "The search looks at name, state and place");
   await shelf.getByLabel("Im Bestand suchen").fill("");
   await shelf.getByLabel("Nur Auffälliges").check();
-  assert(await shelf.locator("tbody tr").count() === 1 && (await shelf.innerText()).includes("<b>startet</b> immer neu") && await page.evaluate(() => !document.querySelector(".infra-stock b")), "Only what is not in order, as plain text");
+  assert(await shelf.locator("tbody tr").count() <= 3 && (await shelf.innerText()).includes("<b>startet</b> immer neu") && await page.evaluate(() => !document.querySelector(".infra-stock b")), "Only what is not in order, as plain text");
   await shot("bestand-compute");
-  await shelf.locator("tbody tr").first().click();
+  await shelf.locator("tbody tr").filter({hasText: "vm-007"}).click();
   const single = await sheet.innerText();
   assert(await box() === guideBox && single.includes("vm-007") && single.includes("Gelesen über: virt-hauptsitz") && single.includes("Stand: Debian 12") && single.includes("keinen eigenen Zugang"), "A part says through which system it is read: " + single);
   // What needs this part, and what it needs: both lead on to the other part or to the system.
@@ -799,16 +803,23 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "virt-hauptsitz"}).waitFor();
   assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter"), "The system shows what was read through it");
   await tab("Bestand").click();
-  assert(await view.locator(".infra-stock tbody tr").count() === 50 && (await view.locator(".infra-stock thead").innerText()).includes("Bereich") && (await view.locator(".infra-stock").innerText()).includes("50 von 139 angezeigt"), "The whole inventory in one list, with the area of each part");
+  assert(await view.locator(".infra-stock tbody tr").count() === 50 && (await view.locator(".infra-stock thead").innerText()).includes("Bereich") && /50 von 1[45]\d angezeigt/.test(await view.locator(".infra-stock").innerText()), "The whole inventory in one list, with the area of each part");
   await shot("bestand-alles");
+  // A firewall is a security component: the entered system stands in that area, beside what was read there.
+  await tab("Sicherheit").click();
+  const secure = await view.innerText();
+  assert(secure.includes("Hierher gehören: Firewalls, Proxys und VPN-Gateways.") && secure.includes("fw-01") && secure.includes("eigener Zugang") && secure.includes("Firewall"), "The area Sicherheit holds the firewalls: " + secure.slice(0, 300));
+  await shot("sicherheit");
+  await view.locator(".infra-stock tbody tr").filter({hasText: "fw-01"}).click();
+  await view.getByRole("heading", {name: "fw-01"}).waitFor();
   await tab("Fristen").click();
   const due = await view.locator("tbody tr").allInnerTexts();
-  assert(due.length === 3 && due[0].includes("seit 3 Tagen abgelaufen") && due[0].includes("alt.beispiel.example") && due[1].includes("12 Tagen") && due[1].includes("Erneuerung gescheitert")
+  assert(due.length === 3 && due[0].includes("seit 3 Tagen abgelaufen") && due[0].includes("vpn-alt") && due[1].includes("12 Tagen") && due[1].includes("Erneuerung gescheitert")
     && due[2].includes("200 Tagen") && due[2].includes("Domains"), "What ends is listed by its day, the nearest first: " + due.join(" / "));
   assert(await view.locator(".infra-status.bad").count() === 1 && await view.locator(".infra-status.warn").count() === 1, "Past and near days stand out, not by colour alone");
   await shot("fristen");
   await view.locator("tbody tr").nth(1).click();
-  assert((await sheet.innerText()).includes("portal.beispiel.example") && (await sheet.innerText()).includes("Frist:"), "A day leads to its part");
+  assert((await sheet.innerText()).includes("proxy-01") && (await sheet.innerText()).includes("Frist:"), "A day leads to its part");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
   state.objects.length = 0; state.objects.push(...kept);

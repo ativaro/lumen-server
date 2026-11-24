@@ -35,10 +35,13 @@ lange Inhalte rollen in ihrer Spalte.
   [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
   die Notizen bleiben.
-- **Bestand:** alles, was Lumen eingelesen hat, in einer Liste (erscheint, sobald es Teile gibt).
-- **Bereiche:** Compute, Storage und Netzwerk sind immer da; Dienste, Zugänge & Sicherheit,
-  Sicherung, Arbeitsplätze, Umgebung und Cloud erscheinen, sobald Lumen dort etwas eingelesen hat.
-  Jeder Reiter trägt die Zahl seiner Teile. Im Bereich: die Arten mit Anzahl zur Auswahl, Suche,
+- **Bestand:** alle Bausteine in einer Liste: die eingetragenen Systeme und was Lumen über sie
+  eingelesen hat (erscheint, sobald es etwas gibt).
+- **Bereiche:** Compute, Storage, Netzwerk, Sicherheit, Dienste, Sicherung, Arbeitsplätze, Umgebung
+  und Cloud sind immer da. Ein Baustein steht in dem Bereich, für den er da ist (siehe „Bestand“);
+  ein eingetragenes System steht dort selbst als Zeile („eigener Zugang“), ein Klick öffnet es.
+  Jeder Reiter trägt die Zahl seiner Bausteine, jeder Bereich sagt in einer Zeile, was hierher
+  gehört. Im Bereich: die Arten mit Anzahl zur Auswahl, Suche,
   „Nur Auffälliges“, „Nach System ordnen“, die Teile zu je 50, darunter Befunde und eingelesene
   Fakten des Bereichs mit System, Zeit und Quellen. Ein Klick auf ein Teil zeigt, über welches
   System Lumen es liest.
@@ -240,10 +243,16 @@ Eine Inventarliste als Datei und das Erkennen einer Quelle durch Lumen beim Nach
 
 ## Bestand
 
-Der Bestand ist jedes Teil der Umgebung, das Lumen eingelesen hat: Server, virtuelle Maschinen,
-Container, Datenträger, Freigaben, Switches, Access Points, Netze, Datenbanken, Anwendungen,
-Konten, Zertifikate, Sicherungsaufträge, Rechner, Drucker, Notstrom, Cloud-Konten, Domains
-(`infrastructure_objects`). Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
+Der Bestand sind die Bausteine der Umgebung, die Lumen eingelesen hat: Geräte, Hosts, virtuelle
+Maschinen, Container und Systeme, die einen Dienst bereitstellen (`infrastructure_objects`). Der
+Bereich folgt der Aufgabe des Bausteins: Hosts, Hypervisoren, virtuelle Maschinen und Container
+sind Compute; Systeme, die Speicher bereitstellen (NAS, Dateiserver für CIFS oder NFS,
+Objektspeicher für S3), sind Storage; Switches, Router, Access Points und ihre Controller sind
+Netzwerk; Firewalls, Proxys und VPN-Gateways sind Sicherheit. Was ein Baustein nur bereitstellt
+oder enthält, ist kein eigener Baustein: Freigaben, Exporte, Buckets, Datenträger, Dateisysteme,
+Netze, Ports, Regeln, Zertifikate und Konten stehen im „Stand“ ihres Bausteins oder als Faktum,
+mit Frist, wenn etwas endet. Die Regel steht in Lumens Auftrag und in der Werkzeugbeschreibung;
+der Server prüft nur, dass der Bereich einer der neun ist. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
 eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Anleitungen und Stufe.
 
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt

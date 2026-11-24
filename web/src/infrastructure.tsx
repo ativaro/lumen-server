@@ -53,10 +53,15 @@ type Thing = { id: string; system_id: string; area: Area; kind: string; name: st
 type Deadline = { due: string; what: string; name: string; system_id: string | null; note: string; thing?: string };
 const days = (due: string) => Math.round((new Date(due + "T00:00:00").getTime() - new Date(new Date().toDateString()).getTime()) / 86400e3);
 
-// The areas of an IT environment in a fixed order. The first three are always there; another one
-// appears as soon as Lumen recorded something in it.
-const areas: [Area, string][] = [["compute", "Compute"], ["storage", "Storage"], ["network", "Netzwerk"], ["services", "Dienste"], ["security", "Zugänge & Sicherheit"],
+// The areas of an IT environment in a fixed order, always all of them. An area holds the components that are
+// there for it: what each is for decides, not what it happens to list.
+const areas: [Area, string][] = [["compute", "Compute"], ["storage", "Storage"], ["network", "Netzwerk"], ["security", "Sicherheit"], ["services", "Dienste"],
   ["backup", "Sicherung"], ["workplaces", "Arbeitsplätze"], ["environment", "Umgebung"], ["cloud", "Cloud"]];
+const belongs: Record<Area, string> = { compute: "Hosts, virtuelle Maschinen und Container.", storage: "Systeme, die Speicher bereitstellen, zum Beispiel für S3, CIFS oder NFS. Freigaben und Datenträger stehen beim System.",
+  network: "Switches, Router und Access Points.", security: "Firewalls, Proxys und VPN-Gateways.", services: "Anwendungen und Datenbanken.", backup: "Sicherungssysteme.",
+  workplaces: "Rechner, Drucker und Telefone.", environment: "Notstrom und Raumfühler.", cloud: "Cloud-Konten und Mandanten." };
+// An entered system is a component too: its kind says which area it is there for.
+const systemArea: Record<string, Area> = { virtualization: "compute", server: "compute", storage: "storage", firewall: "security", switch: "network", cloud: "cloud" };
 const thingStates = { ok: ["ok", "In Ordnung"], notice: ["warn", "Hinweis"], important: ["bad", "Wichtig"] } as const;
 const kinds: Record<string, string> = { virtualization: "Virtualisierung", storage: "Speichersystem", firewall: "Firewall", switch: "Switches",
   server: "Server", cloud: "Cloud-Konto" };
@@ -84,7 +89,7 @@ const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide"
 /** What Lumen read beneath a source, by kind of thing: the group and the names in it. */
 const beneath = (things: Thing[], id: string) => [...things.filter(row => row.system_id === id)
   .reduce((groups, row) => groups.set(row.kind, [...(groups.get(row.kind) ?? []), row.name]), new Map<string, string[]>())];
-const byKind = (things: Thing[]) => [...things.reduce((kinds, row) => kinds.set(row.kind, (kinds.get(row.kind) ?? 0) + 1), new Map<string, number>())];
+const byKind = (things: Thing[]) => [...things.reduce((kinds, row) => kinds.set(row.kind, (kinds.get(row.kind) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
 const proposalStates: Record<Proposal["state"], [keyof typeof symbols, string]> = { pending: ["warn", "wartet auf dein Ja"], executing: ["info", "wird ausgeführt"],
   completed: ["ok", "ausgeführt"], failed: ["bad", "fehlgeschlagen"], uncertain: ["bad", "Ausgang unklar"], declined: ["info", "abgelehnt"], expired: ["info", "verfallen"] };
 const ways: Record<Way, string> = { ssh: "SSH", api: "Web-Schnittstelle", mcp: "MCP" };
@@ -180,13 +185,19 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {error ? <p className="error" role="alert">{error}</p> : <p role="status" className="muted">{tr("Lädt")} …</p>}</div>;
 
   const { systems, findings, plans, objects, last_check: last } = state;
-  const count = (id: Area) => objects.filter(row => row.area === id).length;
-  const shownAreas = areas.filter(([id], index) => index < 3 || count(id) > 0 || findings.some(row => row.area === id));
+  // The components of the environment: the entered systems themselves and the parts Lumen read through them.
+  const own: Thing[] = systems.map(row => { const [mark, text] = condition(findings.filter(item => item.system_id === row.id), true);
+    return { id: "system:" + row.id, system_id: row.id, area: systemArea[row.kind] ?? "compute", kind: tr(kinds[row.kind] ?? row.kind), name: row.name, site: row.location, detail: tr(ways[row.via]),
+      state: mark === "bad" ? "important" : mark === "warn" ? "notice" : "ok", note: mark === "bad" || mark === "warn" ? text : "", seen: "" }; });
+  const parts = [...objects, ...own];
+  const count = (id: Area) => parts.filter(row => row.area === id).length;
+  const shownAreas = areas;
+  const openPart = (id: string) => { if (id.startsWith("system:")) { setTab("systems"); setOpened(id.slice(7)); if (view.current) view.current.scrollTop = 0; } else setLooking(id); };
   // What ends when, the nearest first: parts and records that carry a day.
   const deadlines: Deadline[] = [...objects.filter(row => row.due).map(row => ({ due: row.due!, what: row.kind, name: row.name, system_id: row.system_id, note: row.note, thing: row.id })),
     ...findings.filter(row => row.due).map(row => ({ due: row.due!, what: tr(row.kind === "finding" ? "Befund" : "Eingelesen"), name: row.title, system_id: row.system_id, note: "" }))]
     .sort((a, b) => a.due.localeCompare(b.due));
-  const tabs: [Tab, string, number][] = [["overview", "Überblick", 0], ["systems", "Systeme", 0], ...(objects.length ? [["inventory", "Bestand", objects.length] as [Tab, string, number]] : []),
+  const tabs: [Tab, string, number][] = [["overview", "Überblick", 0], ["systems", "Systeme", 0], ...(parts.length ? [["inventory", "Bestand", parts.length] as [Tab, string, number]] : []),
     ...shownAreas.map(([id, label]) => [id, label, count(id)] as [Tab, string, number]), ...(deadlines.length ? [["deadlines", "Fristen", deadlines.length] as [Tab, string, number]] : []),
     ["plans", "Patches & Upgrades", 0], ["guard", "Leitplanken", 0]];
   const looked = objects.find(row => row.id === looking);
@@ -214,7 +225,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     : <>
       <div className="infra-tiles">{shownAreas.map(([id, label]) => {
         const rows = findings.filter(row => row.area === id), [kind, text] = condition(rows, checked), facts = rows.filter(row => row.kind === "fact");
-        const things = objects.filter(row => row.area === id), odd = things.filter(row => row.state !== "ok").length;
+        const things = parts.filter(row => row.area === id), odd = things.filter(row => row.state !== "ok").length;
         return <button key={id} className="infra-tile" onClick={() => go(id)}>
           <span><strong>{tr(label)}</strong><Status kind={kind}>{text}</Status></span>
           <b>{things.length ? byKind(things).slice(0, 3).map(([name, count]) => `${count} ${name}`).join(" · ") : facts[0]?.title ?? tr("Noch nichts eingelesen")}</b>
@@ -397,11 +408,12 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <td><Status kind={left < 0 ? "bad" : left <= 30 ? "warn" : "info"}>{left < 0 ? `${tr("seit")} ${-left} ${tr("Tagen abgelaufen")}` : left === 0 ? tr("heute") : `${left} ${tr("Tagen")}`}</Status></td>
           <td>{new Date(row.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</td><td>{row.what}</td>
           <th scope="row">{row.thing ? <button className="infra-name">{row.name}</button> : row.name}</th><td>{system(row.system_id)?.name ?? ""}</td><td>{row.note}</td></tr>; })}</tbody></table></>;
-  else if (tab === "inventory") content = <Inventory key={tab} rows={objects} systems={systems} wide open={setLooking}/>;
+  else if (tab === "inventory") content = <Inventory key={tab} rows={parts} systems={systems} wide open={openPart}/>;
   else {
-    const facts = findings.filter(row => row.area === tab && row.kind === "fact"), open = found.filter(row => row.area === tab), things = objects.filter(row => row.area === tab);
+    const facts = findings.filter(row => row.area === tab && row.kind === "fact"), open = found.filter(row => row.area === tab), things = parts.filter(row => row.area === tab);
     content = <>
-      {things.length > 0 && <Inventory key={tab} rows={things} systems={systems} open={setLooking}/>}
+      <p className="muted infra-lead">{tr("Hierher gehören")}: {tr(belongs[tab])}</p>
+      {things.length > 0 ? <Inventory key={tab} rows={things} systems={systems} open={openPart}/> : <p className="muted">{tr("In diesem Bereich ist noch nichts eingetragen oder eingelesen.")}</p>}
       <h2>{tr("Befunde")}</h2>
       {open.length ? <ul className="infra-rows">{open.map(finding)}</ul>
         : <p className="muted">{tr(checked ? "Kein Befund in diesem Bereich." : "Noch nicht geprüft.")}</p>}
@@ -473,7 +485,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
 /** The inventory of one area or of everything: the kinds with their numbers, a search, and the parts fifty at a time. */
 function Inventory({ rows, systems, wide, open }: { rows: Thing[]; systems: System[]; wide?: boolean; open: (id: string) => void }) {
   const [kind, setKind] = useState(""), [query, setQuery] = useState(""), [odd, setOdd] = useState(false), [sorted, setSorted] = useState(false), [shown, setShown] = useState(50);
-  const via = (row: Thing) => systems.find(item => item.id === row.system_id)?.name ?? "";
+  const via = (row: Thing) => row.id.startsWith("system:") ? tr("eigener Zugang") : systems.find(item => item.id === row.system_id)?.name ?? "";
   const needle = query.trim().toLowerCase();
   let found = rows.filter(row => (!kind || row.kind === kind) && (!odd || row.state !== "ok")
     && (!needle || [row.name, row.kind, row.site, row.detail, row.note, via(row)].join(" ").toLowerCase().includes(needle)));

@@ -6551,7 +6551,6 @@
   "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht.": "This is Lumen’s statement, not a verified fact. What runs is only the lines above, in this order. If a step does not end well, the server stops and does not send the following ones.",
   "Dein Ja gilt einmal für genau diesen Plan. Der Vorschlag verfällt um": "Your yes holds once for exactly this plan. The proposal expires at",
   "Ja – Plan ausführen": "Yes – run the plan",
-  "Zugänge & Sicherheit": "Access & security",
   "Arbeitsplätze": "Workplaces",
   "Cloud": "Cloud",
   "Bestand": "Inventory",
@@ -6594,5 +6593,17 @@
   "Braucht": "Needs",
   "Wird gebraucht von": "Needed by",
   "1 Teil": "1 part",
-  "Fällt dieses Teil aus oder wird es geändert, betrifft das diese Teile.": "If this part fails or is changed, these parts are affected."
+  "Fällt dieses Teil aus oder wird es geändert, betrifft das diese Teile.": "If this part fails or is changed, these parts are affected.",
+  "Hierher gehören": "This is the place for",
+  "In diesem Bereich ist noch nichts eingetragen oder eingelesen.": "Nothing has been entered or read in this area yet.",
+  "eigener Zugang": "own access",
+  "Hosts, virtuelle Maschinen und Container.": "Hosts, virtual machines and containers.",
+  "Systeme, die Speicher bereitstellen, zum Beispiel für S3, CIFS oder NFS. Freigaben und Datenträger stehen beim System.": "Systems that provide storage, for example for S3, CIFS or NFS. Shares and volumes stand with the system.",
+  "Switches, Router und Access Points.": "Switches, routers and access points.",
+  "Firewalls, Proxys und VPN-Gateways.": "Firewalls, proxies and VPN gateways.",
+  "Anwendungen und Datenbanken.": "Applications and databases.",
+  "Sicherungssysteme.": "Backup systems.",
+  "Rechner, Drucker und Telefone.": "Computers, printers and phones.",
+  "Notstrom und Raumfühler.": "Backup power and room sensors.",
+  "Cloud-Konten und Mandanten.": "Cloud accounts and tenants."
 }
