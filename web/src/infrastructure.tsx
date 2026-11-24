@@ -134,7 +134,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const [state, setState] = useState<State | null>(null), [tab, setTab] = useState<Tab>("today"), [error, setError] = useState(""),
     [task, setTask] = useState<Task | null>(null), [asked, setAsked] = useState(""), [prompt, setPrompt] = useState(""), [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(""), [adding, setAdding] = useState(false), [side, setSide] = useState(false),
-    [opened, setOpened] = useState(""), [area, setArea] = useState<Area | "">(""), [viewing, setViewing] = useState(""), [drafting, setDrafting] = useState<string[] | null>(null), [deciding, setDeciding] = useState(""), [looking, setLooking] = useState("");
+    [opened, setOpened] = useState(""), [area, setArea] = useState<Area | "">(""), [viewing, setViewing] = useState(""), [drafting, setDrafting] = useState<string[] | null>(null), [deciding, setDeciding] = useState(""), [looking, setLooking] = useState(""), [product, setProduct] = useState("");
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null);
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
@@ -183,6 +183,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const start = (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch", text = "", about?: { id: string; name: string }, on: System[] = [], template = "") => run(async () => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}),
       ...(on.length ? { systems: on.map(row => row.id), ...(template ? { template } : { prompt: text.trim() }) } : {}),
+      ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
     setTask(next); setPrompt(""); setSide(true); setLooking("");
@@ -204,7 +205,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     const next = await api<Task>("/tasks/" + id);
     if (alive.current) { setTask(next); setPrompt(""); setAsked(name); setSide(true); setLooking(""); }
   });
-  const go = (next: Tab) => { setTab(next); setOpened(""); setSelected(""); setLooking(""); if (view.current) view.current.scrollTop = 0; };
+  const go = (next: Tab) => { setProduct(""); setTab(next); setOpened(""); setSelected(""); setLooking(""); if (view.current) view.current.scrollTop = 0; };
   if (!state) return <div className="infra"><header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1></header>
     {error ? <p className="error" role="alert">{error}</p> : <p role="status" className="muted">{tr("Lädt")} …</p>}</div>;
 
@@ -374,6 +375,11 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
                 <Status kind={guideStates[note.state!][0]}>{tr(guideStates[note.state!][1])}</Status>
                 <button className="secondary" onClick={() => setViewing(note.id)}>{tr("Ansehen")}</button></li>)}</ul>
                 : <p className="muted">{tr("Noch keine Aufgabe. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
+              {/* Only the first task so far: Lumen did not get to know the product. Naming it is the way on. */}
+              {guides.every(note => note.name === "Kennenlernen") && <>
+                <p className="muted infra-lead">{tr("Lumen kennt das Produkt noch nicht. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.")}</p>
+                <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Hersteller und Produkt")} placeholder={tr("Hersteller und Produkt")} onChange={e => setProduct(e.target.value)}/>
+                  <button className="secondary" disabled={busy || active || !product.trim() || !canCreate} onClick={() => void start("learn", product, shown)}>{tr("Produkt nennen")}</button></div></>}
             </> : <><h2>{tr("Werkzeuge des Dienstes")}</h2>
               <p className="muted">{shown.tools_seen ? `${shown.reading} ${tr("lesende")}, ${shown.changing} ${tr("ändernde Werkzeuge")}. ` : tr("Werkzeuge noch nicht eingelesen") + ". "}
                 {tr("Der Server lässt nur die lesenden zu.")}</p></>}
@@ -761,7 +767,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     <div className="infra-fields">
       <label>{tr("Art")}<select value={kind} onChange={e => setKind(e.target.value)}>{Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{tr(label)}</option>)}</select></label>
       <label>{tr("Standort")}<input value={location} maxLength={80} onChange={e => setLocation(e.target.value)}/></label>
-    </div></>;
+    </div>
+    <label>{tr("Hersteller und Produkt (falls bekannt)")}<input value={product} maxLength={120} onChange={e => setProduct(e.target.value)}/></label></>;
   async function act(fn: () => Promise<void>) {
     if (busy) return;
     setBusy(true); setError("");
@@ -793,7 +800,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     unused.current = ""; setEntered(saved.id);
     if (!canCreate || mcp) { await reload(); leave(saved.id); return; }
     // Getting to know the system is an ordinary Lumen request; its steps show here and in the Lumen column.
-    const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: saved.id });
+    const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: saved.id, ...(product.trim() ? { prompt: product.trim() } : {}) });
     learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${name.trim()}`); setStep(3); await reload();
   });
   const connect = () => {
@@ -980,7 +987,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     const last = state.log.find(row => row.system_id === entered && row.name === "lumen_infrastructure_run");
     const refused = done && !!last?.error?.includes("Schlüssel von Lumen abgelehnt") && system?.ssh;
     const again = () => act(async () => {
-      const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: entered });
+      const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: entered, ...(product.trim() ? { prompt: product.trim() } : {}) });
       learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${system?.name ?? ""}`); await reload();
     });
     const drafted = drafts.map(note => <div key={note.id} className="infra-card"><strong>{tr("Aufgabe")}: {note.name}</strong>
@@ -1000,8 +1007,12 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>
             <small>{tr("Was Lumen herausgefunden hat, schlägt es dort als Änderung vor.")}</small></p>}
           {drafted}
-          <p className="muted infra-sources">{tr(drafts.length ? "Mit „Passt so“ gibst du diese Aufgabe für genau diesen Inhalt frei; ändern kannst du sie später in Notes."
-            : "Lumen hat keine neue Aufgabe entworfen. Du kannst sie später beim System entwerfen lassen.")}</p>
+          {drafts.length ? <p className="muted infra-sources">{tr("Mit „Passt so“ gibst du diese Aufgabe für genau diesen Inhalt frei; ändern kannst du sie später in Notes.")}</p>
+            : <>
+              {/* No task drafted: mostly the product stayed unknown. Naming it is what the person can do now. */}
+              <p className="infra-text">{tr("Lumen hat keine Aufgabe entworfen, meist weil es das Produkt nicht erkannt hat. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.")}</p>
+              <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Hersteller und Produkt")} placeholder={tr("Hersteller und Produkt")} onChange={e => setProduct(e.target.value)}/>
+                <button type="button" className="secondary" disabled={busy || !product.trim() || !canCreate} onClick={again}>{tr("Produkt nennen")}</button></div></>}
         </>}
         {failed}</div></>;
       footer = <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>

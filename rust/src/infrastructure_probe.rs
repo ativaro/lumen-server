@@ -224,6 +224,50 @@ async fn https(host: &str, port: u16, address: SocketAddr) -> Option<Result<Stri
     timeout(WAIT, work).await.ok()
 }
 
+/// What the start page of an entered web system shows to anyone: the status, the `Server` header,
+/// where it redirects to (not followed) and the page's title, each short. One `GET /` without a
+/// credential; a held certificate is the only one accepted. `None` if it does not answer. What
+/// comes back is foreign data: the caller says so wherever it passes it on.
+pub(crate) async fn look(origin: &str, pin: Option<&str>) -> Option<String> {
+    let (url, addresses) = crate::service_config::target(&format!("{origin}/"), origin, false)
+        .await
+        .ok()?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut client = reqwest::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(url.host_str()?, &addresses);
+    if let Some(pin) = pin {
+        client = client.tls_backend_preconfigured(crate::tls_pin::pinned(pin)?);
+    }
+    let client = client.build().ok()?;
+    let work = async {
+        let mut reply = client.get(url).send().await.ok()?;
+        let header = |name: &str| {
+            reply
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(short)
+                .filter(|value| !value.is_empty())
+        };
+        let mut facts = vec![format!("Status {}", reply.status().as_u16())];
+        facts.extend(header("server").map(|value| format!("Server „{value}“")));
+        facts.extend(header("location").map(|value| format!("Weiterleitung nach „{value}“")));
+        let mut page = Vec::new();
+        while page.len() < PAGE
+            && let Ok(Some(chunk)) = reply.chunk().await
+        {
+            page.extend_from_slice(&chunk[..chunk.len().min(PAGE - page.len())]);
+        }
+        facts.extend(title(&page).map(|title| format!("Titel „{title}“")));
+        Some(facts.join("; "))
+    };
+    timeout(WAIT, work).await.ok().flatten()
+}
+
 /// What a web interface answers: `open` with valid HTTPS, `unverified` with a certificate no
 /// authority vouches for (its fingerprint comes along), `untrusted` when it speaks no TLS.
 async fn web(host: &str, port: u16, address: SocketAddr) -> (&'static str, String, Option<String>) {

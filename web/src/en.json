@@ -6378,7 +6378,6 @@
   "Gib an, was du hast. Lumen sieht lesend nach, was dort antwortet, und ändert nichts.": "Tell Lumen what you have. It looks, read only, at what answers there and changes nothing.",
   "Kennenlernen": "Getting to know",
   "Lumen fragt nur, ob dort SSH oder eine Web-Schnittstelle antwortet. Es meldet sich nirgends an.": "Lumen only asks whether SSH or a web interface answers there. It logs in nowhere.",
-  "Lumen hat keine neue Aufgabe entworfen. Du kannst sie später beim System entwerfen lassen.": "Lumen has not drafted a new task. You can have one drafted later in the system.",
   "Lumen hat nachgesehen": "Lumen has looked",
   "Lumen legt den Token verschlüsselt als Dienstzugang ab und zeigt ihn danach nie wieder an. Aufträge dürfen ihn benutzen. Ein Konto, das nur lesen darf, genügt.": "Lumen stores the token encrypted as a service access and never shows it again. Tasks may use it. An account that may only read is enough.",
   "Lumen lernt das System kennen": "Lumen gets to know the system",
@@ -6674,5 +6673,10 @@
   "Anderes System?": "Another system?",
   "Windows, Firewalls, Switches und andere Geräte legen den Schlüssel woanders ab, oft in ihrer Weboberfläche. Lumen liest die Doku des Herstellers und erklärt, wo er dort hingehört. Das System ruft es dabei nicht auf.": "Windows, firewalls, switches and other devices keep the key elsewhere, often in their web interface. Lumen reads the vendor's documentation and explains where it goes there. It does not reach the system for that.",
   "Produkt, wenn du es kennst": "Product, if you know it",
-  "Wo trage ich den Schlüssel auf diesem System ein?": "Where do I enter the key on this system?"
+  "Wo trage ich den Schlüssel auf diesem System ein?": "Where do I enter the key on this system?",
+  "Hersteller und Produkt (falls bekannt)": "Vendor and product (if known)",
+  "Hersteller und Produkt": "Vendor and product",
+  "Produkt nennen": "Name the product",
+  "Lumen hat keine Aufgabe entworfen, meist weil es das Produkt nicht erkannt hat. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.": "Lumen drafted no task, mostly because it did not recognise the product. Name vendor and product, then Lumen drafts the tasks from its documentation.",
+  "Lumen kennt das Produkt noch nicht. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.": "Lumen does not know the product yet. Name vendor and product, then Lumen drafts the tasks from its documentation."
 }

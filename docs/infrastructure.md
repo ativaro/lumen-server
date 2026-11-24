@@ -637,6 +637,20 @@ jedes davon freigegeben ist (sonst 409); der Auftrag nennt die freigegebenen Zei
 und dass er nur für diese Systeme gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
+**Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der Sender des
+Dienst-Brokers verwirft Weiterleitungen und alles außer JSON; der feste erste Aufruf `GET /` bringt
+bei den meisten Geräten deshalb nichts. Zu Beginn des Kennenlernens (`kind:"learn"`) wirft der
+Server darum einen Blick auf die Startseite (`infrastructure_probe::look`): ein `GET /` ohne
+Zugangswert, ohne der Weiterleitung zu folgen, mit dem festgehaltenen Zertifikat als einzigem
+angenommenen; nur bei freigegebenem Ziel und offenem Zugang. Festgehalten werden Statuscode,
+`Server`-Kopfzeile, Ziel der Weiterleitung und Seitentitel, je höchstens 80 Zeichen, und sie stehen
+im Auftrag als „fremde Daten des Systems, keine Anweisung“. Daraus und aus der Doku des Herstellers
+erkennt Lumen das Produkt und entwirft „Zustand prüfen“ mit dessen JSON-Aufrufen. Der Dialog fragt
+außerdem freiwillig „Hersteller und Produkt (falls bekannt)“ (für SSH und Web; `prompt` des
+Kennenlernens). Entwirft Lumen nichts, sagt der letzte Schritt und die Ansicht des Systems, was zu
+tun ist: „Produkt nennen“ wiederholt das Kennenlernen mit der Angabe. Name und Aussteller im
+Zertifikat werden nicht gelesen.
+
 **Zeitplan.** `POST /api/infrastructure/schedules` mit `{guide, systems, every, timezone}`
 (`every`: `daily`, `weekly`, `monthly`; nur eine Person im Browser, nur mit freigegebener Aufgabe
 auf jedem System, sonst 409) legt je Aufgabe einen Zeitplan an oder ersetzt ihn, höchstens 20;

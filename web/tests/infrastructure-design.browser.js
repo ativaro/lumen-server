@@ -52,7 +52,8 @@ async (page, screenshot) => {
     system(9, "cloud-konto", "cloud", "", null, null)];
   // One key for the group of a location: sicherung-03 carries the key of „Außenstelle“.
   systems[4].ssh.group = "Außenstelle";
-  let sequence = 0;
+  // While set, getting to know a system recognises no product and drafts nothing.
+  let sequence = 0, unknown = false;
   const finding = (kind, area, severity, title, text, sys, sources = []) => ({id: id("3", ++sequence), kind, area, severity, title, text, system_id: sys ? id("1", sys) : null, sources, created: earlier});
   const findings = [
     finding("fact", "compute", "info", "4 Hosts · 42 virtuelle Maschinen", "Version 8.0.2 auf allen Hosts.", 1),
@@ -243,7 +244,7 @@ async (page, screenshot) => {
         // Getting to know a system also settles what kind of system it is.
         if (met?.kind === "server") met.kind = "storage";
         // A system that refused the key was not read: nothing is drafted for it.
-        if (met && !(log[0]?.system_id === met.id && log[0].error?.includes("abgelehnt"))) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
+        if (met && !unknown && !(log[0]?.system_id === met.id && log[0].error?.includes("abgelehnt"))) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
       }
       return send(row);
     }
@@ -636,7 +637,7 @@ async (page, screenshot) => {
     error: "Das System hat den Schlüssel von Lumen abgelehnt. Der öffentliche Schlüssel muss beim SSH-Benutzer des Systems eingetragen sein. Nichts wurde ausgeführt."});
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
   await step("Lumen lernt das System kennen");
-  await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 30) && !("prompt" in call.input)), "Getting to know the system is a task of the app about this system");
+  await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 30) && call.input.prompt === "RouterOS 7"), "Getting to know the system is a task of the app about this system, with the product the person named");
   await sheet.getByRole("button", {name: "Eingetragen – erneut verbinden"}).waitFor();
   const denied = await sheet.innerText();
   assert(denied.includes("Das System hat Lumens Schlüssel abgelehnt: Er ist dort noch nicht eingetragen. Nichts wurde ausgeführt.") && denied.includes("Melde dich dort an als lumen-lesen")
@@ -720,10 +721,21 @@ async (page, screenshot) => {
   assert(await box() === addBox && await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && await sheet.getByLabel("Dienstzugang").inputValue() === id("6", 40)
     && offered.includes("GET /api/v1/system/status") && offered.includes("gibst du diese lesenden Aufrufe frei") && !(await sheet.locator(".error").count()), "The stored service access for this target is offered, with its reading call as the first guide");
   await shot("hinzufuegen-web");
+  // The start page of most devices is no JSON: Lumen recognises no product and drafts nothing. The dialog then says what
+  // the person can do, and naming vendor and product starts getting to know the system again with it.
+  unknown = true;
   await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
   await step("Lumen lernt das System kennen");
   assert(JSON.stringify(calls.find(call => call.input?.service_id).input) === JSON.stringify({name: "fw-02", kind: "firewall", location: "Hauptsitz", service_id: id("6", 40), intro: "d".repeat(64)}), "The system is entered with the service access and the shown guide");
-  await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 40)), "Getting to know it is a task about this system");
+  await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 40) && !("prompt" in call.input)), "Getting to know it is a task about this system");
+  await sheet.getByRole("button", {name: "Produkt nennen"}).waitFor();
+  assert((await sheet.innerText()).includes("Lumen hat keine Aufgabe entworfen, meist weil es das Produkt nicht erkannt hat. Nenne Hersteller und Produkt")
+    && await sheet.getByRole("button", {name: "Produkt nennen"}).isDisabled() && !(await sheet.innerText()).includes("Passt so") && await box() === addBox, "Without a draft the dialog says what the person can do now");
+  await sheet.getByLabel("Hersteller und Produkt", {exact: true}).fill("OPNsense 24.7");
+  await shot("hinzufuegen-produkt-nennen");
+  unknown = false;
+  await sheet.getByRole("button", {name: "Produkt nennen"}).click();
+  await until(() => calls.at(-1).input?.kind === "learn" && calls.at(-1).input.system_id === id("1", 40) && calls.at(-1).input.prompt === "OPNsense 24.7", "Naming the product starts getting to know the system again, with it");
   await ready("Passt so – hinzufügen");
   await sheet.getByRole("button", {name: "Später ansehen"}).click();
   await sheet.waitFor({state: "detached"});
