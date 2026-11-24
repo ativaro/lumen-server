@@ -25,8 +25,12 @@ pub(crate) const TITLE: &str = "Anleitung: ";
 pub(crate) const PROFILE: &str = "Steckbrief";
 /// The fixed first guide of an SSH system. The owner sees it in the dialog and approves it by
 /// adding the system; like every guide it is a note and stops holding when the note changes.
+/// The name of a guide as people read it: its note's title without the prefix.
+pub(crate) fn name(title: &str) -> &str {
+    title.strip_prefix(TITLE).unwrap_or(title)
+}
 pub(crate) const INTRO_TITLE: &str = "Anleitung: Kennenlernen";
-pub(crate) const INTRO: &str = "Zweck: Erkennt Produkt und Version des Systems. Alle Befehle lesen nur.\n\n- liest: `uname -a`\n- liest: `cat /etc/os-release`\n- liest: `show version`\n\nQuelle: Feste erste Anleitung von Lumen, mit dem Hinzufügen des Systems freigegeben.\n";
+pub(crate) const INTRO: &str = "Zweck: Erkennt Produkt und Version des Systems. Alle Befehle lesen nur.\n\n- liest: `uname -a`\n- liest: `cat /etc/os-release`\n- liest: `show version`\n\nQuelle: Feste erste Aufgabe von Lumen, mit dem Hinzufügen des Systems freigegeben.\n";
 
 const fn refused(text: &'static str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, text)
@@ -52,16 +56,16 @@ const LOCKED: ApiError = refused(
     "Leitplanke Infrastruktur: Der Zugang zu diesem System ist gesperrt. Nichts wurde ausgeführt. Der Besitzer kann ihn in der Infrastruktur-App entsperren.",
 );
 const UNLISTED: ApiError = refused(
-    "Leitplanke Infrastruktur: Dieser Befehl steht in keiner freigegebenen Anleitung dieses Systems. Nichts wurde ausgeführt.",
+    "Leitplanke Infrastruktur: Dieser Befehl steht in keiner freigegebenen Aufgabe dieses Systems. Nichts wurde ausgeführt.",
 );
 const STALE: ApiError = refused(
-    "Leitplanke Infrastruktur: Die Anleitung mit diesem Befehl wurde nach der Freigabe geändert. Nichts wurde ausgeführt. Der Besitzer muss sie neu freigeben.",
+    "Leitplanke Infrastruktur: Die Aufgabe mit diesem Befehl wurde nach der Freigabe geändert. Nichts wurde ausgeführt. Der Besitzer muss sie neu freigeben.",
 );
 const CHANGES: ApiError = refused(
-    "Leitplanke Infrastruktur: Die Anleitung kennzeichnet diesen Befehl als ändernd. Ändern kann nur der Besitzer mit seinem Ja: Schlage den Befehl mit lumen_infrastructure_propose vor. Nichts wurde ausgeführt.",
+    "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als ändernd. Ändern kann nur der Besitzer mit seinem Ja: Schlage den Befehl mit lumen_infrastructure_propose vor. Nichts wurde ausgeführt.",
 );
 const READS: ApiError = refused(
-    "Leitplanke Infrastruktur: Die Anleitung kennzeichnet diesen Befehl als lesend. Führe ihn mit lumen_infrastructure_run aus; vorgeschlagen werden nur ändernde Befehle.",
+    "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als lesend. Führe ihn mit lumen_infrastructure_run aus; vorgeschlagen werden nur ändernde Befehle.",
 );
 const VALUES: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Platzhalterwert fehlt, ist überzählig oder enthält unerlaubte Zeichen. Erlaubt sind bis zu 64 Buchstaben, Ziffern, Punkt, Doppelpunkt und Bindestrich, beginnend mit Buchstabe oder Ziffer.",
@@ -171,10 +175,10 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
         }
     }
     if guide.purpose.is_empty() {
-        return Err("Der Anleitung fehlt die Zeile „Zweck: …“.");
+        return Err("Der Aufgabe fehlt die Zeile „Zweck: …“.");
     }
     if !(1..=40).contains(&guide.commands.len()) {
-        return Err("Eine Anleitung nennt 1 bis 40 Befehle.");
+        return Err("Eine Aufgabe nennt 1 bis 40 Befehle.");
     }
     Ok(guide)
 }
@@ -426,11 +430,11 @@ pub(crate) async fn approve(
         .fetch_optional(tx.connection())
         .await?;
     let (title, text, revision, api) =
-        note.ok_or(ApiError(StatusCode::NOT_FOUND, "Anleitung nicht gefunden."))?;
+        note.ok_or(ApiError(StatusCode::NOT_FOUND, "Aufgabe nicht gefunden."))?;
     if !title.starts_with(TITLE) {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Diese Notiz ist keine Anleitung.",
+            "Diese Notiz ist keine Aufgabe.",
         ));
     }
     if hash(&title, &text) != body.hash {

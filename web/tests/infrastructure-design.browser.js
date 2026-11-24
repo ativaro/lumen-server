@@ -6,7 +6,11 @@ async (page, screenshot) => {
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) throw Error("Synthetic loopback browser only");
   function assert(value, message) { if (!value) throw Error(message); }
   // Button backgrounds fade; a picture waits for the settled state.
-  const shot = async name => { if (screenshot) { await page.waitForTimeout(300); await screenshot(name); } };
+  // One thing, one word: what Lumen may run is an „Aufgabe“ wherever a person reads. The notes keep the title
+  // prefix „Anleitung: “, and the page never shows it. Checked in every state that gets a picture.
+  const worded = async where => { const text = await page.locator("body").innerText(), at = text.indexOf("Anleitung");
+    assert(at < 0, where + " still says „Anleitung“: " + text.slice(Math.max(0, at - 80), at + 80)); };
+  const shot = async name => { await worded(name); if (screenshot) { await page.waitForTimeout(300); await screenshot(name); } };
   const now = new Date().toISOString(), earlier = new Date(Date.now() - 3600e3).toISOString();
   const id = (group, n) => `${group}0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
   // All devices, numbers and versions are invented, as in the approved draft.
@@ -21,7 +25,7 @@ async (page, screenshot) => {
     ...(state === "draft" ? {} : {approval_id: id("9", n)}), ...(state === "approved" ? {approved: earlier} : {}), ...extra});
   const intro = {title: "Anleitung: Kennenlernen", hash: "c".repeat(64), purpose: "Erkennt Produkt und Version des Systems. Alle Befehle lesen nur.",
     commands: [{kind: "reads", command: "uname -a"}, {kind: "reads", command: "cat /etc/os-release"}, {kind: "reads", command: "show version"}]};
-  const learned = n => guide(n, "Kennenlernen", "approved", intro.purpose, intro.commands.map(line => [line.kind, line.command]), {sources: ["Feste erste Anleitung von Lumen, mit dem Hinzufügen des Systems freigegeben."]});
+  const learned = n => guide(n, "Kennenlernen", "approved", intro.purpose, intro.commands.map(line => [line.kind, line.command]), {sources: ["Feste erste Aufgabe von Lumen, mit dem Hinzufügen des Systems freigegeben."]});
   const key = n => "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticPublicKeyOnly" + n + " lumen-infra-" + String(n).padStart(24, "0");
   // An SSH system: the key's name, the pinned fingerprint and the notes of its collection.
   const reached = (n, name, kind, location, user, notes) => ({...system(n, name, kind, location, null, null), connection_id: null, connection: undefined, via: "ssh",
@@ -36,7 +40,7 @@ async (page, screenshot) => {
       guide(12, "Zustand prüfen", "approved", "Liest Version, Auslastung, Ereignisse und den Stand der Sicherungen.", [["reads", "pveversion --verbose"], ["reads", "pvesh get /nodes/<host>/status"], ["reads", "journalctl -p warning --since -24h"]]),
       guide(13, "Update einspielen", "draft", hostile, [["reads", "pvesh get /cluster/status"], ["changes", "apt update && apt dist-upgrade"], ["changes", "reboot"], ["reads", "<img src=x onerror=\"window.__infraInjected=2\">"]]),
       guide(14, "Firmware aktualisieren", "changed", "Aktualisiert die Firmware.", [["reads", "fwupdmgr get-updates"], ["changes", "fwupdmgr update"]]),
-      {id: id("8", 15), title: "Anleitung: Unklar", kind: "guide", name: "Unklar", hash: "b".repeat(64), state: "draft", problem: "Der Anleitung fehlt die Zeile „Zweck: …“."},
+      {id: id("8", 15), title: "Anleitung: Unklar", kind: "guide", name: "Unklar", hash: "b".repeat(64), state: "draft", problem: "Der Aufgabe fehlt die Zeile „Zweck: …“."},
       guide(17, "Dienste neu starten", "approved", "Startet einen Dienst neu.", [["changes", "systemctl restart <dienst>"]]),
       {id: id("8", 16), title: "Störungstagebuch", kind: "note"}]),
     reached(2, "virt-aussen", "virtualization", "Außenstelle", "lumen-lesen", [learned(21)]),
@@ -64,7 +68,7 @@ async (page, screenshot) => {
   const plans = [
     {id: id("4", 1), area: "compute", title: "Virtualisierung 8.0.2 → 8.0.4", summary: "Behebt 2 Lücken, die deine Einrichtung betreffen.\nEine Einstellung heißt ab 8.0.4 anders.", duration: "40 Minuten", risk: "low",
       rollback: "Sicherung aus Schritt 2 zurückspielen, etwa 15 Minuten.", system_id: id("1", 1), created: earlier,
-      sources: [source("Versionshinweise Virtualisierung 8.0.4", "virt-8.0.4"), source("Upgrade-Anleitung", "virt-upgrade")],
+      sources: [source("Versionshinweise Virtualisierung 8.0.4", "virt-8.0.4"), source("Upgrade-Aufgabe", "virt-upgrade")],
       steps: [{kind: "reads", title: "Vorprüfung", text: "Alle Hosts gesund, letzte Sicherung jünger als 24 Stunden."}, {kind: "changes", title: "Sicherung als Rückweg anlegen", text: ""},
         {kind: "changes", title: "host-01 leeren, aktualisieren, prüfen", text: "Immer nur ein Host zugleich."}, {kind: "reads", title: "Nachprüfung", text: "Versionen stimmen, Anwendungen erreichbar."}]},
     {id: id("4", 2), area: "storage", title: "Speichersystem 1.9.1 → 1.10.0", summary: "Vorher muss die Virtualisierung auf 8.0.3 oder neuer sein.", duration: "90 Minuten", risk: "medium",
@@ -76,7 +80,7 @@ async (page, screenshot) => {
     {id: id("5", 3), at: earlier, name: "lumen_infrastructure_record", state: "completed", refused: false, tool: null, connection_id: null},
     {id: id("5", 4), at: earlier, name: "lumen_infrastructure_run", state: "completed", refused: false, tool: null, connection_id: null, system_id: id("1", 1), command: "pveversion --verbose", error: null},
     {id: id("5", 5), at: earlier, name: "lumen_infrastructure_run", state: "failed", refused: true, tool: null, connection_id: null, system_id: id("1", 1), command: "reboot",
-      error: "Leitplanke Infrastruktur: Die Anleitung kennzeichnet diesen Befehl als ändernd. Lumen führt hier nur lesende Befehle aus."},
+      error: "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als ändernd. Lumen führt hier nur lesende Befehle aus."},
   ];
   systems[0].level = "confirm";
   // What Lumen proposed: one line of an approved guide each, with its reason as the data it is.
@@ -253,7 +257,7 @@ async (page, screenshot) => {
   const row = name => view.locator(".infra-stock tbody tr").filter({has: page.getByRole("button", {name, exact: true})});
   const more = (where, name) => where.locator("summary").filter({hasText: name}).click();
   const reach = async name => { await row(name).click(); await side.getByRole("heading", {name, exact: true}).waitFor(); await more(side, "Zugang"); return side.innerText(); };
-  const enter = async name => { await row(name).click(); await side.getByRole("button", {name: "Zugang und Anleitungen"}).click(); };
+  const enter = async name => { await row(name).click(); await side.getByRole("button", {name: "Zugang und Aufgaben"}).click(); };
   const parts = [".server-nav", ".infra-head", ".infra-head h1", ".infra-head .secondary", ".infra-head .primary", ".infra-stop", ".infra-tabs", ".infra-body", ".infra-view", ".infra-side", ".statusbar"];
   const geometry = () => page.evaluate(selectors => JSON.stringify(selectors.map(selector => {
     const box = document.querySelector(selector).getBoundingClientRect();
@@ -276,7 +280,7 @@ async (page, screenshot) => {
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
   assert((await view.innerText()).includes("Braucht dich") && (await view.innerText()).includes("Dein Ja") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
-    && (await view.innerText()).includes("systemctl restart nginx") && (await view.innerText()).includes("4 Anleitungen warten auf deine Freigabe."), "Today says what waits for the owner");
+    && (await view.innerText()).includes("systemctl restart nginx") && (await view.innerText()).includes("4 Aufgaben warten auf deine Freigabe."), "Today says what waits for the owner");
   await shot("ueberblick");
   for (const name of [...names.slice(1), "Heute"]) {
     await tab(name).click();
@@ -302,6 +306,7 @@ async (page, screenshot) => {
   // Part 3: only what this step can do. No stop button, dry run, release, window, levels or switches.
   for (const name of names) {
     await tab(name).click();
+    await worded(name);
     const offered = await page.locator(".infra").innerText();
     for (const absent of ["Probelauf", "Freigeben", "Wartungsfenster", "Vorschlagen", "Allein im", "39 Ideen", "Prognose", "Vertrauen", "Gegenprüfung", "Ich mache es selbst"])
       assert(!offered.includes(absent), name + " must not offer " + absent);
@@ -312,8 +317,8 @@ async (page, screenshot) => {
   await more(view, "Feste Regeln");
   assert(await view.locator(".infra-rules li").count() === 15 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
     && (await view.innerText()).includes("Werkzeuge noch nicht eingelesen") && (await view.innerText()).includes("gibt es nicht")
-    && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Anleitungen")
-    && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Anleitungen"), "The rules name what is fixed and count each system's tools and approved commands and calls");
+    && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Aufgaben")
+    && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Aufgaben"), "The rules name what is fixed and count each system's tools and approved commands and calls");
   assert((await view.innerText()).includes("Not-Aus ist aus") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Ja"))
     && await view.locator("tbody tr").nth(1).innerText().then(row => !row.includes("mit Ja")), "The rules say which system may be changed with a yes, and the state of the emergency stop");
   await tab("Verlauf").click();
@@ -342,17 +347,17 @@ async (page, screenshot) => {
   await area("Alles").click();
   assert(await view.locator(".infra-stock thead th").allInnerTexts().then(texts => texts.join() === "Name,Art,Standort,Zustand"), "The columns of the draft");
   const first = await reach("virt-hauptsitz");
-  assert(first.includes("SSH · Lumen darf: mit Ja ändern") && first.includes("3 von 6 Anleitungen freigegeben"), "An SSH system says how Lumen reaches it and how many guides are approved: " + first);
-  assert(await reach("schnell-01").then(text => text.includes("MCP · Lumen darf") && !text.includes("Anleitungen freigegeben")), "An MCP system has no guides");
-  assert(await reach("daten-02").then(text => text.includes("Web-Schnittstelle · Lumen darf") && text.includes("1 von 2 Anleitungen freigegeben") && !text.includes("https://")), "A system over a web interface shows its approved guides");
+  assert(first.includes("SSH · Lumen darf: mit Ja ändern") && first.includes("3 von 6 Aufgaben freigegeben"), "An SSH system says how Lumen reaches it and how many guides are approved: " + first);
+  assert(await reach("schnell-01").then(text => text.includes("MCP · Lumen darf") && !text.includes("Aufgaben freigegeben")), "An MCP system has no guides");
+  assert(await reach("daten-02").then(text => text.includes("Web-Schnittstelle · Lumen darf") && text.includes("1 von 2 Aufgaben freigegeben") && !text.includes("https://")), "A system over a web interface shows its approved guides");
   assert(!(await page.locator(".infra").innerText()).includes("ssh-ed25519") && !(await page.locator(".infra").innerText()).includes("PRIVATE"), "The list and the side column never show a key");
   await enter("virt-hauptsitz");
   await view.getByRole("heading", {name: "Doku in Notes"}).waitFor();
   await still(frame, "A system's view keeps every frame");
   const shown = await view.innerText();
   for (const part of ["Zurück zum Bestand", "lumen-lesen@virt-hauptsitz.intern.example:22", "Schlüssel von Lumen: „lumen-infra-000000000000000000000001“", "SHA256:SyntheticFingerprint1", "Lumen darf: mit Ja ändern", "Auf nur lesen stellen", "Wartet auf dein Ja", "systemctl restart nginx",
-    "Sammlung „Infrastruktur / virt-hauptsitz“", "Störungstagebuch", "Anleitungen", "Kennenlernen", "freigegeben", "Entwurf", "geändert, neu freigeben", "Der Anleitung fehlt die Zeile",
-    "Was Lumen hier noch nicht kann", "3 Anleitungen warten auf deine Freigabe."])
+    "Sammlung „Infrastruktur / virt-hauptsitz“", "Störungstagebuch", "Aufgaben", "Kennenlernen", "freigegeben", "Entwurf", "geändert, neu freigeben", "Der Aufgabe fehlt die Zeile",
+    "Was Lumen hier noch nicht kann", "3 Aufgaben warten auf deine Freigabe."])
     assert(shown.includes(part), "The system's view shows: " + part);
   for (const absent of ["Abhängigkeiten", "Vertrauen", "Probelauf", "Wartungsfenster", "Web-Schnittstelle", "Gegenprüfung", "Allein im"])
     assert(!shown.includes(absent), "The system's view must not offer " + absent);
@@ -369,23 +374,23 @@ async (page, screenshot) => {
     && guideText.includes("liest nur") && guideText.includes("Entwurf, noch nicht freigegeben") && guideText.includes("gelesen 2026-11-22"), "Each command says whether it reads or changes: " + guideText);
   assert(guideText.includes("<img src=x onerror=") && guideText.includes("<b>fett</b>") && await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra-dialog img, .infra-dialog b")), "A guide's text is shown literally");
   assert(await sheet.getByRole("link", {name: "In Notes öffnen"}).getAttribute("href") === "/?app=note&note=" + id("8", 13), "The guide opens as the note it is");
-  await shot("anleitung-entwurf");
-  await sheet.getByRole("button", {name: "Anleitung freigeben"}).click();
+  await shot("aufgabe-entwurf");
+  await sheet.getByRole("button", {name: "Aufgabe freigeben"}).click();
   await sheet.getByRole("button", {name: "Freigabe zurücknehmen"}).waitFor();
   assert(JSON.stringify(calls.at(-1)) === JSON.stringify({method: "POST", path: "/infrastructure/guides", input: {system_id: id("1", 1), note_id: id("8", 13), hash: "13".padStart(64, "a")}}), "The approval carries the system, the note and the shown content's hash");
   assert(await box() === guideBox && (await sheet.innerText()).includes("von dir freigegeben"), "Approving changes the state, not the dialog's frame");
-  await shot("anleitung-freigegeben");
+  await shot("aufgabe-freigegeben");
   await sheet.getByRole("button", {name: "Freigabe zurücknehmen"}).click();
-  await sheet.getByRole("button", {name: "Anleitung freigeben"}).waitFor();
+  await sheet.getByRole("button", {name: "Aufgabe freigeben"}).waitFor();
   assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === "/infrastructure/guides/" + id("9", 99) && await box() === guideBox, "An approval can be taken back");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
   await view.locator(".infra-row").filter({hasText: "Unklar"}).getByRole("button", {name: "Ansehen"}).click();
-  assert(await box() === guideBox && await sheet.getByRole("button", {name: "Anleitung freigeben"}).count() === 0 && (await sheet.locator(".error").innerText()).includes("Zweck"), "A note that is not clearly a guide cannot be approved");
+  assert(await box() === guideBox && await sheet.getByRole("button", {name: "Aufgabe freigeben"}).count() === 0 && (await sheet.locator(".error").innerText()).includes("Zweck"), "A note that is not clearly a guide cannot be approved");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
   await view.locator(".infra-row").filter({hasText: "Firmware aktualisieren"}).getByRole("button", {name: "Ansehen"}).click();
-  assert((await sheet.innerText()).includes("nach deiner Freigabe geändert, gilt nicht mehr") && await sheet.getByRole("button", {name: "Anleitung freigeben"}).count() === 1, "A guide changed after its approval has to be approved again");
+  assert((await sheet.innerText()).includes("nach deiner Freigabe geändert, gilt nicht mehr") && await sheet.getByRole("button", {name: "Aufgabe freigeben"}).count() === 1, "A guide changed after its approval has to be approved again");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
 
@@ -393,7 +398,7 @@ async (page, screenshot) => {
   await view.locator(".infra-row").filter({hasText: "systemctl restart nginx"}).click();
   const change = await sheet.innerText();
   assert(await box() === guideBox, "The preview has the size of the other dialogs");
-  for (const part of ["Ausführen?", "virt-hauptsitz · aus der freigegebenen Anleitung „Dienste neu starten“", "Befehl über SSH", "systemctl restart nginx", "ändert · braucht dein Ja",
+  for (const part of ["Ausführen?", "virt-hauptsitz · aus der freigegebenen Aufgabe „Dienste neu starten“", "Befehl über SSH", "systemctl restart nginx", "ändert · braucht dein Ja",
     "Begründung von Lumen", "<img src=x onerror=", "Das ist Lumens Angabe, keine geprüfte Tatsache", "Dein Ja gilt für genau diese eine Ausführung"])
     assert(change.includes(part), "The preview shows: " + part);
   assert(await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra-dialog img, .infra-dialog b")), "The reason is shown literally");
@@ -456,9 +461,9 @@ async (page, screenshot) => {
   await view.getByRole("button", {name: "Entsperren"}).click();
   await view.getByRole("button", {name: "Sperren", exact: true}).waitFor();
 
-  // "Entwerfen lassen" is a request to Lumen about this system.
-  await view.getByRole("button", {name: "Entwerfen lassen"}).click();
-  await sheet.getByLabel("Wofür soll die Anleitung sein?").fill("Wiederherstellung testen");
+  // "Neue Aufgabe" at a system is a request to Lumen about this system.
+  await view.getByRole("button", {name: "Neue Aufgabe"}).click();
+  await sheet.getByLabel("Wofür soll die Aufgabe sein?").fill("Wiederherstellung testen");
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
   await side.locator(".answer").waitFor();
   const drafted = calls.find(call => call.input?.kind === "draft").input;
@@ -478,10 +483,10 @@ async (page, screenshot) => {
   await job("Zustand prüfen").locator("summary").click();
   assert(await job("Zustand prüfen").locator("summary").innerText().then(text => text.includes("1 ohne Freigabe")) && await job("Zustand prüfen").locator("input[type=checkbox]").count() === 1, "Only a system with the approved guide can be chosen");
   await job("Zustand prüfen").getByRole("button", {name: "Prüfen", exact: true}).click();
-  await sheet.getByRole("button", {name: "Anleitung freigeben"}).waitFor();
+  await sheet.getByRole("button", {name: "Aufgabe freigeben"}).waitFor();
   await sheet.getByRole("button", {name: "Schließen"}).first().click();
   await job("Unklar").locator("summary").click();
-  assert(await job("Unklar").getByRole("button", {name: /usführen/}).count() === 0 && (await job("Unklar").innerText()).includes("Läuft erst, wenn du die Anleitung"), "A task without an approved guide cannot run");
+  assert(await job("Unklar").getByRole("button", {name: /usführen/}).count() === 0 && (await job("Unklar").innerText()).includes("Läuft erst, wenn du die Aufgabe"), "A task without an approved guide cannot run");
   await job("Kennenlernen").locator("summary").click();
   await job("Kennenlernen").getByLabel("sw-kern-01").uncheck();
   await still(frame, "Opened tasks keep every frame");
@@ -512,7 +517,7 @@ async (page, screenshot) => {
   await job("Kennenlernen").getByLabel("virt-aussen").check();
   // A new task is a draft Lumen writes for the chosen systems.
   await view.getByRole("button", {name: "Neue Aufgabe"}).click();
-  await sheet.getByLabel("Wofür soll die Anleitung sein?").fill("Sicherungen prüfen");
+  await sheet.getByLabel("Wofür soll die Aufgabe sein?").fill("Sicherungen prüfen");
   assert(await sheet.getByRole("button", {name: "Entwerfen lassen"}).isDisabled(), "A new task needs a system");
   await sheet.getByLabel("virt-aussen").check();
   await sheet.getByLabel("sicherung-03").check();
@@ -526,7 +531,7 @@ async (page, screenshot) => {
   assert((await sheet.innerText()).includes("Ändert etwas: Lumen schlägt vor, ausgeführt wird erst nach deinem Ja."), "A changing template says so");
   await sheet.getByLabel("Vorlage").selectOption("morning");
   assert((await sheet.innerText()).includes("Zeigt Platte, Speicher, Last") && (await sheet.innerText()).includes("Liest nur. Üblich: täglich.")
-    && await sheet.getByLabel("Wofür soll die Anleitung sein?").count() === 0, "A template says what it is for and how often it usually runs");
+    && await sheet.getByLabel("Wofür soll die Aufgabe sein?").count() === 0, "A template says what it is for and how often it usually runs");
   await sheet.getByLabel("virt-hauptsitz").check();
   await shot("aufgabe-vorlage");
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
@@ -608,14 +613,14 @@ async (page, screenshot) => {
   assert(await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).isDisabled() && await box() === addBox, "Nothing is approved before Lumen is done");
   await ready("Passt so – hinzufügen");
   const drafted30 = await sheet.innerText();
-  assert(drafted30.includes("Anleitung: Zustand prüfen") && drafted30.includes("df -h") && drafted30.includes("Steckbrief") && await box() === addBox, "The drafted guide is shown as the server read it");
+  assert(drafted30.includes("Aufgabe: Zustand prüfen") && drafted30.includes("df -h") && drafted30.includes("Steckbrief") && await box() === addBox, "The drafted guide is shown as the server read it");
   await shot("hinzufuegen-4-kennenlernen");
   await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).click();
   await sheet.waitFor({state: "detached"});
   await view.getByRole("heading", {name: "speicher-04"}).waitFor();
   assert(calls.at(-1).path === "/infrastructure/guides" && calls.at(-1).input.system_id === id("1", 30) && calls.at(-1).input.hash.length === 64, "„Passt so“ approves the drafted guide for the shown content");
   assert(!calls.some(call => call.method === "DELETE" && call.path.startsWith("/infrastructure/accesses/")), "An entered access is kept");
-  await view.getByText("Alle Anleitungen sind freigegeben.").waitFor();
+  await view.getByText("Alle Aufgaben sind freigegeben.").waitFor();
   await still(frame, "Adding a system keeps every frame");
   await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
@@ -663,7 +668,7 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Weiter"}).click();
   await step("Zugang");
   const bare = await sheet.innerText();
-  assert(bare.includes("Beim Hinzufügen ruft Lumen das System nicht auf") && bare.includes("Auch nach Serverneustart automatisch nutzen dürfen") && !bare.includes("Erste Anleitung") && await box() === addBox,
+  assert(bare.includes("Beim Hinzufügen ruft Lumen das System nicht auf") && bare.includes("Auch nach Serverneustart automatisch nutzen dürfen") && !bare.includes("Erste Aufgabe") && await box() === addBox,
     "Without a reading call nothing is approved, and a service access that tasks cannot use says so");
   await sheet.getByRole("button", {name: "Zurück"}).click();
   await sheet.getByRole("button", {name: "Zurück"}).click();
@@ -689,7 +694,7 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "fw-02"}).waitFor();
   await side.locator(".answer").waitFor();
   const web = await view.innerText();
-  for (const part of ["Web-Schnittstelle", "https://fw-02.intern.example", "Dienstzugang: „Lesekonto Firewall“", "Und nur mit lesenden Aufrufen aus freigegebenen Anleitungen.", "Kennenlernen", "Sperren", "1 Anleitung wartet auf deine Freigabe."])
+  for (const part of ["Web-Schnittstelle", "https://fw-02.intern.example", "Dienstzugang: „Lesekonto Firewall“", "Und nur mit lesenden Aufrufen aus freigegebenen Aufgaben.", "Kennenlernen", "Sperren", "1 Aufgabe wartet auf deine Freigabe."])
     assert(web.includes(part), "The view of a system over a web interface shows: " + part);
   assert(!web.includes("Host-Schlüssel") && !web.includes("Schlüssel von Lumen"), "A web interface has no SSH key");
   await still(frame, "A system over a web interface keeps every frame");
@@ -699,7 +704,7 @@ async (page, screenshot) => {
   await view.locator(".infra-row").filter({hasText: "Zustand prüfen"}).getByRole("button", {name: "Ansehen"}).click();
   assert(await box() === guideBox && (await sheet.innerText()).includes("Aufrufe der Web-Schnittstelle") && (await sheet.innerText()).includes("POST /api/v1/update/install")
     && await sheet.locator(".infra-kind.changes").count() === 1, "A guide of a web interface lists calls");
-  await shot("anleitung-web");
+  await shot("aufgabe-web");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
   await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
@@ -842,7 +847,7 @@ async (page, screenshot) => {
   await dialog.getByRole("button", {name: "Eintragen"}).click();
   await view.getByRole("heading", {name: "virt-lager"}).waitFor();
   assert(JSON.stringify(calls.at(-1).input) === JSON.stringify({name: "virt-lager", kind: "virtualization", location: "Lager", connection_id: id("2", 20)}), "The system is entered as chosen");
-  assert(await view.innerText().then(text => text.includes("nur lesen") && text.includes("Noch nicht geprüft") && text.includes("Werkzeuge des Dienstes") && !text.includes("Entwerfen lassen")), "A new MCP system reads only, is not checked yet and has no guides");
+  assert(await view.innerText().then(text => text.includes("nur lesen") && text.includes("Noch nicht geprüft") && text.includes("Werkzeuge des Dienstes") && !text.includes("Neue Aufgabe")), "A new MCP system reads only, is not checked yet and has no guides");
   await still(frame, "Adding a system keeps every frame");
   await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
 
@@ -930,7 +935,7 @@ async (page, screenshot) => {
     "What a part needs is linked where the inventory knows it: " + needing);
   await shot("bestand-braucht");
   await side.getByRole("button", {name: "virt-hauptsitz", exact: true}).click();
-  await side.getByRole("button", {name: "Zugang und Anleitungen"}).click();
+  await side.getByRole("button", {name: "Zugang und Aufgaben"}).click();
   await view.getByRole("heading", {name: "virt-hauptsitz"}).waitFor();
   assert((await view.innerText()).includes("100 Virtuelle Maschinen") && (await view.innerText()).includes("Darunter") && await side.getByRole("heading", {name: "Lumen"}).count() === 1, "The system shows what was read through it, and the side column is Lumen's again");
   // A firewall is a security component: the entered system stands in that area, beside what was read there.

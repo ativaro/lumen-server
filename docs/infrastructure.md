@@ -3,7 +3,7 @@
 Stand: Bauschritt 4 vom 23.11.2026, mit dem Dialog „System hinzufügen“ in einem Zug. Lumen liest;
 **ändern kann es nur mit dem ausdrücklichen Ja des Besitzers je Ausführung**, an Systemen, die er
 dafür freigeschaltet hat. Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 Systeme über SSH, je System
-eine Notes-Sammlung und Anleitungen, die der Besitzer freigibt. Schritt 3 öffnet SSH für alle
+eine Notes-Sammlung und Aufgaben, die der Besitzer freigibt. Schritt 3 öffnet SSH für alle
 Konten zu Zielen, die die Serververwaltung freigegeben hat, und bringt die Web-Schnittstelle
 (HTTP-API) als dritten Zugriffsweg. Schritt 4 bringt ändernde Befehle und Aufrufe: Lumen schlägt
 vor, der Besitzer stimmt im Browser zu.
@@ -23,7 +23,7 @@ lange Inhalte rollen in ihrer Spalte. Die Seite zeigt zuerst das Wenige, das zä
 klappen auf Wunsch auf.
 
 - **Heute:** „Braucht dich“ (Vorschläge, die auf dein Ja warten; Befunde der Schwere „Wichtig“ und
-  „Hinweis“; eine Zeile mit der Zahl der Anleitungen, die auf deine Freigabe warten, sie führt zu
+  „Hinweis“; eine Zeile mit der Zahl der Aufgaben, die auf deine Freigabe warten, sie führt zu
   „Aufgaben“), „Steht an“ (Fristen, die
   abgelaufen sind oder in 60 Tagen enden, und die vorgelegten Pläne; „Alle Fristen“ klappt die
   ganze Liste nach Datum auf) und „Bereiche“: eine Zeile mit den neun Bereichen, je mit Zeichen
@@ -36,7 +36,7 @@ klappen auf Wunsch auf.
   in dem Bereich, für den er da ist (siehe „Bestand“ unten); die eingetragenen Systeme stehen
   selbst in der Liste. Ein Klick öffnet den Baustein in der rechten Spalte: Zustand, Art, Standort,
   Stand und Frist; „Zugang“, „Zusammenhänge“ und bei einem System „Befunde“ klappen auf. Von dort
-  führt „Zugang und Anleitungen“ in die Ansicht des Systems: Zugang, Doku in Notes, Anleitungen
+  führt „Zugang und Aufgaben“ in die Ansicht des Systems: Zugang, Doku in Notes, Aufgaben
   und „Was Lumen hier noch nicht kann“. Unter der Liste klappen die Befunde und die eingelesenen
   Fakten des Bereichs auf, mit System, Zeit und Quellen.
   „System hinzufügen“ ist ein Dialog mit fester Größe: Adresse eingeben, Lumen sieht nach, was
@@ -48,13 +48,13 @@ klappen auf Wunsch auf.
   [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
   die Notizen bleiben.
-- **Aufgaben:** Eine Aufgabe ist eine Anleitung nach ihrem Namen: Derselbe Name auf mehreren
-  Systemen ist eine Aufgabe. Die Zeile nennt, ob sie nur liest oder ändert und auf wie vielen
-  Systemen es sie gibt. Aufgeklappt stehen die Systeme mit dem Stand ihrer Anleitung; wählbar sind
-  die mit freigegebener Anleitung und offenem Zugang. „Ausführen auf n Systemen“ startet einen
+- **Aufgaben:** Eine Aufgabe ist eine Liste von Befehlen, die der Besitzer für ein System
+  freigegeben hat; derselbe Name auf mehreren Systemen ist eine Aufgabe. Die Zeile nennt, ob sie nur liest oder ändert und auf wie vielen
+  Systemen es sie gibt. Aufgeklappt stehen die Systeme mit dem Stand ihrer Aufgabe; wählbar sind
+  die mit freigegebener Aufgabe und offenem Zugang. „Ausführen auf n Systemen“ startet einen
   Auftrag (`kind:"guide"`), so oft man will: Lesende Zeilen führt Lumen aus, Änderndes schlägt es
   vor und wartet auf das Ja. Aufgaben, die noch nirgends freigegeben sind, stehen darunter unter
-  „Wartet auf deine Freigabe“. „Neue Aufgabe“ lässt Lumen eine Anleitung für die gewählten Systeme
+  „Wartet auf deine Freigabe“. „Neue Aufgabe“ lässt Lumen eine Aufgabe für die gewählten Systeme
   entwerfen (`kind:"draft"`): entweder aus einer **Vorlage** (17 fertige Aufgaben, nach üblichem
   Rhythmus geordnet: Morgenrunde, Backups gelaufen?, Speicher gesund?, Cluster gesund?, Offene
   Updates, Zertifikate, Auffälliges im Log, Firmware-Stand, Wachstum, Patchen, Aufräumen, Snapshot
@@ -79,7 +79,7 @@ klappen auf Wunsch auf.
   sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen.
 
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
-Anleitung), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
+Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
 Zug, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
 Prognose. Die Oberfläche zeigt dafür nichts an.
 
@@ -129,22 +129,22 @@ das um, nur im Browser (`POST /api/infrastructure/systems/{id}/level`); das Anhe
 Zurück auf „nur lesen“ schließt die offenen Vorschläge des Systems. MCP-Systeme bleiben lesend.
 
 **Vorschlagen.** In einem Infrastruktur-Auftrag schlägt Lumen mit `lumen_infrastructure_propose`
-genau eine Zeile vor, die eine freigegebene, unveränderte Anleitung des Systems als „ändert“
+genau eine Zeile vor, die eine freigegebene, unveränderte Aufgabe des Systems als „ändert“
 kennzeichnet, mit den Platzhalterwerten und einer kurzen Begründung. Geprüft wird wie beim Lesen
-(System, Sperre, Anleitung, Werte, Zielfreigabe, Dienstzugang), dazu: Stufe „mit Ja ändern“, Not-Aus
+(System, Sperre, Aufgabe, Werte, Zielfreigabe, Dienstzugang), dazu: Stufe „mit Ja ändern“, Not-Aus
 aus, höchstens fünf offene Vorschläge je System. Ausgeführt wird dabei nichts. Der Vorschlag
 (`infrastructure_proposals`) hält die Notiz und den Hash des freigegebenen Inhalts, die Zeile wie in
-der Anleitung, die Werte und die exakte Zeile, die gesendet würde. `lumen_infrastructure_run` lehnt
+der Aufgabe, die Werte und die exakte Zeile, die gesendet würde. `lumen_infrastructure_run` lehnt
 ändernde Zeilen weiterhin ab und verweist aufs Vorschlagen.
 
 **Plan mit einem Ja.** Ein Vorschlag ist eine ändernde Zeile (`command`) oder ein Plan (`steps`):
-bis zu zwölf Zeilen freigegebener Anleitungen in der Reihenfolge, in der sie laufen sollen, lesende
+bis zu zwölf Zeilen freigegebener Aufgaben in der Reihenfolge, in der sie laufen sollen, lesende
 für Vor- und Nachprüfung, mindestens eine ändernde. Jede Zeile wird beim Vorschlag und beim Ja wie
 eine einzelne geprüft; jeder Vorschlag hält seine Schritte (`infrastructure_proposals.steps`, eine
 einzelne Zeile ist ein Plan mit einem Schritt). Die Vorschau zeigt alle Zeilen; „Ja – Plan
 ausführen“ gilt einmal für genau diesen Plan. Der Server sendet die Schritte nacheinander über
 den Weg, den das Ja festgelegt hat (lesende mit 30 Sekunden, ändernde mit 10 Minuten), und fragt
-vor jedem weiteren Schritt die Schranke erneut: Not-Aus, Sperre, Stufe und der Inhalt der Anleitung
+vor jedem weiteren Schritt die Schranke erneut: Not-Aus, Sperre, Stufe und der Inhalt der Aufgabe
 (die Zielfreigabe gilt für den Lauf). Der erste Schritt, der nicht gut endet (Exit ungleich 0, HTTP
 ohne Erfolg, Ablehnung, unklarer Ausgang), beendet den Lauf; die folgenden werden nicht gesendet
 und als „nicht gesendet“ gezeigt. Jeder Schritt zeigt seinen Ausgang, sobald er feststeht. Ob eine
@@ -169,25 +169,25 @@ bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht 
 **Patchen auf Kommando.** „Patchen“ in der Ansicht eines Systems auf Stufe „mit Ja ändern“ (oder
 die Bitte an Lumen) startet den Auftrag `patch` zu diesem System (fester Wortlaut): Stand lesen,
 Doku des Herstellers prüfen, dann einen Plan vorschlagen (Vorprüfung, Rückweg, Änderung,
-Nachprüfung); fehlt die Anleitung mit den ändernden Zeilen, entwirft Lumen „Update einspielen“,
+Nachprüfung); fehlt die Aufgabe mit den ändernden Zeilen, entwirft Lumen „Update einspielen“,
 und der Besitzer gibt sie frei. Der Code kennt keinen Hersteller und keinen Paketmanager.
 
 **Bescheid.** Der Server legt eine Meldung an („Braucht dich“, Art `decision`, fester Wortlaut,
 Ursprung `infrastructure`; `notification_delivery::publish`). Weder die Zeile noch Lumens
 Begründung stehen in der Meldung. Mit der Entscheidung oder dem Verfall ist sie erledigt.
 
-**Ja je Ausführung.** Die Vorschau zeigt System, Anleitung, die exakte Zeile mit eingesetzten Werten
+**Ja je Ausführung.** Die Vorschau zeigt System, Aufgabe, die exakte Zeile mit eingesetzten Werten
 und Lumens Begründung als dessen Angabe. „Ausführen“ (`POST /api/infrastructure/proposals/{id}/approve`)
 und „Ablehnen“ (`…/decline`) gehen nur in einer Browser-Sitzung des Besitzers; ein Gerät, ein
 Auftrag oder das Modell hat dafür keinen Weg. Das Ja wird nicht aufbewahrt: Es **ist** die
 Ausführung dieses einen Vorschlags. Vorher prüft der Server alles noch einmal, in derselben
 Transaktion, die den Vorschlag übernimmt: nicht verfallen (15 Minuten nach dem Vorschlag, wie bei
 Dienstanfragen), Not-Aus aus, Stufe „mit Ja ändern“, nicht gesperrt, die Zeile steht weiter als
-„ändert“ in einer freigegebenen Anleitung, **Notiz und Hash sind die des Vorschlags**, die aus Zeile
+„ändert“ in einer freigegebenen Aufgabe, **Notiz und Hash sind die des Vorschlags**, die aus Zeile
 und Werten neu gebildete Zeile ist **wörtlich die vorgeschlagene**, das Ziel ist freigegeben, der
 Dienstzugang benutzbar. Trifft etwas nicht zu, wird der Vorschlag mit dem Grund geschlossen und
 nichts ausgeführt; ein geschlossener Vorschlag lässt sich nicht mehr bestätigen. Auch eine
-geänderte und wieder freigegebene Anleitung ist ein anderer Inhalt.
+geänderte und wieder freigegebene Aufgabe ist ein anderer Inhalt.
 
 **Ausführung.** Über dieselben Wege wie das Lesen (`infrastructure_guides::send`): Code-Laufzeit für
 SSH, Sender des Dienst-Brokers für Aufrufe. Der Vorschlag geht einmal auf `executing`; je System
@@ -199,11 +199,11 @@ das System; die Seite zeigt den Ausgang, sobald er da ist.
   Ausgabe); behalten werden Anfang (4 KiB) und Ende (8 KiB). Ändernde SSH-Zeilen dürfen verkettet
   sein (`apt update && apt dist-upgrade`): Der Besitzer gibt den Wortlaut frei und bestätigt ihn.
 - Aufruf: `POST`, `PUT`, `PATCH`, `DELETE` mit den Grenzen des Brokers (15 Sekunden, 1 MiB, JSON,
-  keine Weiterleitung). Ein Rumpf wird nur gesendet, wenn er wörtlich in der Anleitung steht:
+  keine Weiterleitung). Ein Rumpf wird nur gesendet, wenn er wörtlich in der Aufgabe steht:
   ``- ändert: `POST /api/v1/update/install {"version":"<version>","reboot":false}` `` – nach dem Pfad
   ein JSON-Objekt oder -Feld. Platzhalter stehen darin in JSON-Zeichenketten; ihre geprüften Werte
   (Buchstaben, Ziffern, `.`, `:`, `-`) können die Zeichenkette nicht verlassen. Das Modell schreibt
-  nie einen Rumpf. Ohne Rumpf in der Anleitung sendet der Broker `{}`.
+  nie einen Rumpf. Ohne Rumpf in der Aufgabe sendet der Broker `{}`.
 - Ausgang: `completed` (Exit 0 bzw. HTTP 2xx), `failed` (Befehl lief und endete mit Fehler, oder
   es wurde sicher nichts gesendet: Host-Schlüssel, Schlüssel abgelehnt, Adresse), `uncertain`
   (Zeitlimit, Verbindungsabbruch, Laufzeit oder API neu gestartet, HTTP-Antwort ohne Erfolg – wie
@@ -211,7 +211,7 @@ das System; die Seite zeigt den Ausgang, sobald er da ist.
 
 **Änderungsprotokoll in Notes.** Nach jeder Ausführung schreibt der Server (nicht das Modell) einen
 Eintrag in die Notiz „Änderungsprotokoll“ der Sammlung des Systems: Zeit, wer zugestimmt hat,
-Anleitung, exakte Zeile, Ausgang und ein Auszug der Ausgabe (höchstens 4.000 Zeichen, als
+Aufgabe, exakte Zeile, Ausgang und ein Auszug der Ausgabe (höchstens 4.000 Zeichen, als
 Code-Block, als ungeprüfte Daten gekennzeichnet). Abgelehnte, verfallene und geschlossene
 Vorschläge stehen im Protokoll der App (Verlauf → „Vorschläge und Änderungen“), nicht in der
 Notiz.
@@ -251,13 +251,13 @@ ein Cluster, eine Virtualisierung, ein Cloud-Konto – etwas, unter dem weitere 
 Dialog hat dafür den Eingang „Quelle verbinden“ und im Schritt nach dem Nachsehen den Haken „Das
 ist eine Quelle“; sonst ist der Ablauf derselbe (ein Lesezugang). Der Code kennt keinen Hersteller
 und keine Schnittstelle einer Quelle: Was darunter liegt, liest das Modell mit den lesenden Zeilen
-freigegebener Anleitungen und hält es fest.
+freigegebener Aufgaben und hält es fest.
 
-- **Kennenlernen** einer Quelle entwirft zusätzlich die Anleitung „Bestand lesen“ (die lesenden
+- **Kennenlernen** einer Quelle entwirft zusätzlich die Aufgabe „Bestand lesen“ (die lesenden
   Zeilen, die auflisten, was darunter liegt). „Passt so – einlesen“ gibt die Entwürfe frei.
 - **Einlesen** ist der Auftrag `inventory` zu einem System (fester Wortlaut, vermerkt als Frage):
   Lumen führt die lesenden Zeilen aus und hält die Teile im Bestand fest (nächster Abschnitt).
-  Listet keine freigegebene Anleitung den Bestand auf, entwirft Lumen „Bestand lesen“; der Dialog
+  Listet keine freigegebene Aufgabe den Bestand auf, entwirft Lumen „Bestand lesen“; der Dialog
   zeigt den Entwurf mit „Freigeben und einlesen“.
 - **Anzeige:** In der Liste der Systeme stehen unter der Quelle je Art eine Zeile („4 Knoten · über
   die Quelle“), in der Ansicht des Systems der Abschnitt „Darunter“ mit „Neu einlesen“.
@@ -284,7 +284,7 @@ und in der Werkzeugbeschreibung; der Server prüft nur, dass der Bereich einer d
 Rolle eine der zwei ist. Was vor dieser Regel eingelesen wurde, gilt als System, bis sein System
 neu eingelesen wird. Listet ein System bei vollständigem Einlesen gar kein Teil, meldet Lumen eine
 leere vollständige Liste (`complete: true`, `items: []`); früher Eingelesenes verschwindet dann. Ein Teil gehört zu dem System, über das Lumen es liest; es hat keinen
-eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Anleitungen und Stufe.
+eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Aufgaben und Stufe.
 
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt
   keine Art. **Bereich** ist einer von neun: `compute`, `storage`, `network`, `services`,
@@ -296,7 +296,7 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen An
   Auftrag nicht genannt hat. Höchstens 5.000 Teile je Konto; die Seite bekommt alle auf einmal und
   sucht selbst (kein Blättern auf dem Server).
 - Die Antwort von `lumen_infrastructure_read` wird erst ab 160 000 Zeichen gekürzt (`tool_dispatch.rs`): Die
-  Systeme mit ihren Anleitungen stehen an ihrem Ende und dürfen bei vielen Befunden nicht fehlen.
+  Systeme mit ihren Aufgaben stehen an ihrem Ende und dürfen bei vielen Befunden nicht fehlen.
 - `lumen_infrastructure_read` nennt den Bestand als Zahlen je System, Bereich und Art
   (`inventory`), nicht jedes Teil. Befunde, Fakten und Pläne gibt es in denselben neun Bereichen.
 - Entfernen eines Systems entfernt seine Teile.
@@ -340,13 +340,13 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
    eingetragenen Zugang; ein neuer ersetzt ihn, und Schließen des Dialogs entfernt ihn.
 2. Der Dialog zeigt den öffentlichen Schlüssel (beim SSH-Benutzer des Systems in
    `authorized_keys` einzutragen; ein Konto, das nur lesen darf, genügt), den Fingerabdruck zum
-   Vergleichen und die erste Anleitung „Kennenlernen“ mit ihren drei Lesebefehlen.
+   Vergleichen und die erste Aufgabe „Kennenlernen“ mit ihren drei Lesebefehlen.
 3. „Eingetragen – verbinden“ (`POST /api/infrastructure/systems` mit `ssh.access`,
    `ssh.fingerprint`, `intro`): Der Server trägt das System nur ein, wenn der bestätigte
-   Fingerabdruck der festgehaltene ist und der Hash der gezeigten Anleitung dem festen Text
+   Fingerabdruck der festgehaltene ist und der Hash der gezeigten Aufgabe dem festen Text
    entspricht. Danach startet der Dialog den Auftrag „Kennenlernen“ und zeigt dessen
    Arbeitsschritte.
-4. Ist der Auftrag fertig, zeigt der Dialog die entworfenen Anleitungen, wie der Server sie aus
+4. Ist der Auftrag fertig, zeigt der Dialog die entworfenen Aufgaben, wie der Server sie aus
    den Notizen liest. „Passt so – hinzufügen“ gibt sie für genau diesen Inhalt frei
    (`POST /api/infrastructure/guides`); „Später ansehen“ schließt ohne Freigabe. Das System ist
    seit Schritt 3 eingetragen; der Steckbrief bleibt ein Vorschlag in Notes.
@@ -402,7 +402,7 @@ Im Dialog wählt man einen vorhandenen Dienstzugang zu genau dem gefundenen Ziel
 Token ein. Aus dem Token legt der Browser über die vorhandene Route `POST /api/services` einen
 Dienstzugang an: Titel ist der Name des Systems, Bearer-Token, „Auch nach Serverneustart
 automatisch nutzen dürfen“ gesetzt, ein lesender Vorgang `GET /` (die Seite, die das Nachsehen
-schon gelesen hat). Dieser Vorgang ist die erste Anleitung des Systems. Andere Anmeldearten
+schon gelesen hat). Dieser Vorgang ist die erste Aufgabe des Systems. Andere Anmeldearten
 (API-Schlüssel in eigener Kopfzeile, Token-Paar) richtet man weiter unter Einstellungen →
 Dienstzugänge ein.
 
@@ -418,7 +418,7 @@ mit der Auswahl „Auch nach Serverneustart automatisch nutzen dürfen“. Ohne 
 „Dienstzugang nicht für Aufträge freigegeben“, und nichts wird gesendet. Die 15-Minuten-Freigabe
 aus den Einstellungen liegt im RAM des API-Prozesses und erreicht Aufträge nicht.
 
-**Anleitungen** eines solchen Systems listen Aufrufe statt Befehlen: Methode und Pfad unter dem
+**Aufgaben** eines solchen Systems listen Aufrufe statt Befehlen: Methode und Pfad unter dem
 festen Ursprung des Dienstzugangs.
 
 ```
@@ -438,7 +438,7 @@ Methode `GET` oder `HEAD`. Freigabe und Bindung an den Inhalt sind dieselben wie
 
 **Kennenlernen.** Für eine Web-Schnittstelle gibt es keinen allgemeinen ersten Aufruf. Hat der
 Besitzer im Dienstzugang lesende Vorgänge (`GET`) festgelegt, zeigt der Dialog sie als erste
-Anleitung „Kennenlernen“; mit dem Hinzufügen gibt er sie frei (derselbe Hash-Abgleich wie bei
+Aufgabe „Kennenlernen“; mit dem Hinzufügen gibt er sie frei (derselbe Hash-Abgleich wie bei
 SSH). Sonst läuft beim Erfassen nichts gegen das System: Der Auftrag „Kennenlernen“ liest die Doku
 des Herstellers, schlägt den Steckbrief vor und entwirft „Zustand prüfen“; erst die Freigabe
 erlaubt den ersten Aufruf.
@@ -459,13 +459,20 @@ für dieses System in der Infrastruktur-App: Der Dienstzugang selbst kennt sie n
 gewöhnlichen Aufträgen prüft der Sender das Zertifikat wie bisher, und über `POST /api/services`
 lässt sie sich nicht setzen.
 
-## Doku und Anleitungen in Notes
+## Doku und Aufgaben in Notes
 
 Jedes System bekommt beim Eintragen die Notes-Sammlung `Infrastruktur/<Name>` mit der Notiz
 „Steckbrief“ (Lumen darf sie lesen). Wissen liegt nur in Notes; die Tabellen der App halten
 Verweise und Freigaben.
 
-Eine **Anleitung** ist eine Notiz dieser Sammlung mit dem Titel `Anleitung: <Name>` und diesem
+**Ein Ding, ein Wort (Nutzervorgabe vom 24.11.2026):** Was Lumen an einem System ausführen darf,
+heißt überall, wo ein Mensch liest, „Aufgabe“ – in der Oberfläche, in Meldungen, im Wortlaut der
+Aufträge und in Lumens Antworten (Regeltext). Nur der Titel der Notiz behält den festen Vorsatz
+`Anleitung: `; daran erkennt der Server die Notiz (`infrastructure_guides::TITLE`), die Oberfläche
+zeigt ihn nie (Browser-Test prüft jede bebilderte Ansicht auf das Wort). Technische Namen
+(`infrastructure_guides`, `kind:"guide"`) bleiben.
+
+Eine **Aufgabe** ist eine Notiz dieser Sammlung mit dem Titel `Anleitung: <Name>` und diesem
 Text (`infrastructure_guides::parse`):
 
 ```
@@ -481,10 +488,10 @@ Quelle: https://hersteller.example/handbuch (gelesen 2026-11-22)
 Je Zeile ein Befehl in Backticks, gekennzeichnet mit `liest:` oder `ändert:`; `<name>` ist ein
 Platzhalter. Andere Zeilen sind freier Text. Ein lesender Befehl ist ein einzelner einfacher
 Befehl: Außerhalb von Platzhaltern sind `; & | < > $ \ ( ) { }` nicht erlaubt, und er beginnt
-nicht mit `-`. Ein Text, der nicht eindeutig eine Anleitung ist (kein Zweck, kein Befehl, eine
+nicht mit `-`. Ein Text, der nicht eindeutig eine Aufgabe ist (kein Zweck, kein Befehl, eine
 unlesbare Befehlszeile), ist keine: Die App nennt den Grund und bietet keine Freigabe an.
 
-**Freigeben** ist eine Handlung des Besitzers in der App („Ansehen“ → „Anleitung freigeben“,
+**Freigeben** ist eine Handlung des Besitzers in der App („Ansehen“ → „Aufgabe freigeben“,
 `POST /api/infrastructure/guides` mit System, Notiz und dem Hash des gezeigten Inhalts). Die
 Freigabe (`infrastructure_guides`) hält die Revision der Notiz, den SHA-256 über Titel und Text
 und die daraus gelesenen Befehle. Sie gilt nur, solange der aktuelle Inhalt der Notiz diesen Hash
@@ -493,15 +500,15 @@ aus der Sammlung verschoben oder gelöscht, gilt sie nicht mehr („geändert, n
 Freigabe lässt sich zurücknehmen. Freigeben, Entsperren und SSH-Systeme eintragen gehen nur in
 einer Browser-Sitzung; ein Auftrag, ein Werkzeug oder ein gekoppeltes Gerät kann das nicht.
 
-**Lumen entwirft** über die vorhandenen Notes-Werkzeuge: eine neue Anleitung mit
+**Lumen entwirft** über die vorhandenen Notes-Werkzeuge: eine neue Aufgabe mit
 `lumen_notes_create` in der Sammlung des Systems, eine Änderung mit `lumen_notes_propose_edit`
 (Vorschlag in Notes). Eine neue Notiz ist ein Entwurf ohne Wirkung. „Entwerfen lassen“ startet
 dafür einen Auftrag.
 
-**Kennenlernen.** Die erste Anleitung hat einen festen Text (`uname -a`, `cat /etc/os-release`,
+**Kennenlernen.** Die erste Aufgabe hat einen festen Text (`uname -a`, `cat /etc/os-release`,
 `show version`). Sie wird im Dialog gezeigt, als Notiz angelegt und mit dem Eintragen für genau
 diesen Text freigegeben. Der Auftrag „Kennenlernen“ führt sie aus, liest die Doku des
-Herstellers, schlägt den Steckbrief vor und entwirft die Anleitung „Zustand prüfen“.
+Herstellers, schlägt den Steckbrief vor und entwirft die Aufgabe „Zustand prüfen“.
 
 ## Leitplanke
 
@@ -523,11 +530,11 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    abgelehnte Aufruf bekommt einen Beleg (`result.status = "refused"`) und steht in den
    Arbeitsschritten und im Protokoll. Die Prüfung liegt im Prüfweg der Remote-Werkzeuge, nicht
    im Prompt.
-3. **Über SSH und Web-Schnittstelle nur Lesendes aus freigegebenen Anleitungen.**
+3. **Über SSH und Web-Schnittstelle nur Lesendes aus freigegebenen Aufgaben.**
    `lumen_infrastructure_run` (`infrastructure_guides::run`) führt genau einen Befehl oder Aufruf
    aus und prüft vorher in dieser Reihenfolge: Der Auftrag ist ein Infrastruktur-Auftrag; das
    System gehört dem Konto und wird über SSH oder Web-Schnittstelle erreicht; der Zugang ist
-   nicht gesperrt; die Zeile steht wörtlich, samt Platzhaltern, in einer Anleitung dieses
+   nicht gesperrt; die Zeile steht wörtlich, samt Platzhaltern, in einer Aufgabe dieses
    Systems, deren Freigabe zum aktuellen Inhalt der Notiz passt, und ist dort mit `liest:`
    gekennzeichnet; jeder Platzhalter hat genau einen Wert aus höchstens 64 Buchstaben, Ziffern,
    `.`, `:` und `-`, beginnend mit Buchstabe oder Ziffer; das Ziel ist noch freigegeben (SSH:
@@ -535,7 +542,7 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    Web-Schnittstelle ist außerdem der Dienstzugang nicht widerrufen und für Aufträge freigegeben
    und die Methode `GET` oder `HEAD`. Dieselben Prüfungen gelten für das Vorschlagen und noch
    einmal beim Ja einer Änderung (Abschnitt „Ändern mit Ja“). Sonst wird nichts gesendet, mit dem Grund: steht in keiner
-   freigegebenen Anleitung; Anleitung nach der Freigabe geändert; als ändernd gekennzeichnet (in
+   freigegebenen Aufgabe; Aufgabe nach der Freigabe geändert; als ändernd gekennzeichnet (in
    diesem Schritt immer abgelehnt); Platzhalterwert unzulässig; Zugang gesperrt; Ziel nicht mehr
    freigegeben; Adresse nicht erlaubt; Dienstzugang fehlt oder nicht freigegeben; Host-Schlüssel
    gewechselt. Ein Platzhalterwert kann im Pfad weder einen Schritt (`/`, `..`) noch eine Abfrage,
@@ -576,17 +583,17 @@ einer Ausführung neu an, bleibt der Ausgang unklar (nach zwölf Minuten so verm
 Eintrag im Änderungsprotokoll fehlt; der Vorschlag selbst zeigt das. Zustimmen kann jede
 Browser-Sitzung des Kontos; eine zweite Bestätigung auf einem anderen Gerät gibt es nicht.
 
-Grenzen über SSH: Ob ein Befehl wirklich nur liest, sagt die Anleitung, und der Besitzer gibt sie
+Grenzen über SSH: Ob ein Befehl wirklich nur liest, sagt die Aufgabe, und der Besitzer gibt sie
 frei; der Server prüft die Wirkung eines Befehls nicht. Ein als lesend freigegebener Befehl, der
 doch ändert, wird ausgeführt. Deshalb zählt ein SSH-Konto, das nur lesen darf. Der Server sieht
 nicht, was die Shell oder das Gerät aus einer freigegebenen Zeile macht (Aliasse, Glob-Zeichen
-`* ? [ ]`, `~`). Die Quelle einer Anleitung wird angezeigt, aber nicht gegen gelesene Seiten
+`* ? [ ]`, `~`). Die Quelle einer Aufgabe wird angezeigt, aber nicht gegen gelesene Seiten
 geprüft. Zwischen Prüfung und Ausführung liegen höchstens die 30 Sekunden des Befehls; eine in
 dieser Zeit zurückgenommene Freigabe wirkt erst für den nächsten Aufruf. Die Code-Laufzeit
 vertraut dem API-Prozess: Wer das Laufzeit-Token hat, kann über jeden Zugang beliebige Befehle
 senden. In gewöhnlichen Gesprächen gibt es `lumen_infrastructure_run` nicht.
 
-Grenzen über die Web-Schnittstelle: Ob ein `GET` wirklich nur liest, sagt die Anleitung; eine
+Grenzen über die Web-Schnittstelle: Ob ein `GET` wirklich nur liest, sagt die Aufgabe; eine
 Schnittstelle, die bei `GET` ändert, wird nicht erkannt. Ein Lesekonto am System bleibt nötig.
 Antworten, die kein JSON sind, werden verworfen. Geschwärzt werden nur die bekannten Zugangswerte
 des Dienstzugangs, keine fremden Geheimnisse in der Antwort. Der Zugangswert liegt entschlüsselt
@@ -610,16 +617,16 @@ gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und verme
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
 `inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
-gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Anleitung entwerfen)
-und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Anleitung (`draft` stattdessen
+gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Aufgabe entwerfen)
+und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Aufgabe (`draft` stattdessen
 auch `template`, die Kennung einer Vorlage aus `templates` der Seite; nie beides) und in `systems` ein
-bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Anleitung dieses Namens für
+bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Aufgabe dieses Namens für
 jedes davon freigegeben ist (sonst 409); der Auftrag nennt die freigegebenen Zeilen je System
 und dass er nur für diese Systeme gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
 **Zeitplan.** `POST /api/infrastructure/schedules` mit `{guide, systems, every, timezone}`
-(`every`: `daily`, `weekly`, `monthly`; nur eine Person im Browser, nur mit freigegebener Anleitung
+(`every`: `daily`, `weekly`, `monthly`; nur eine Person im Browser, nur mit freigegebener Aufgabe
 auf jedem System, sonst 409) legt je Aufgabe einen Zeitplan an oder ersetzt ihn, höchstens 20;
 `DELETE /api/infrastructure/schedules/{id}` nimmt ihn weg (Tabelle `infrastructure_schedules`,
 Migration 215). Die Seite liefert sie als `schedules` mit `next_run` und dem letzten Lauf. Die Uhr
@@ -627,12 +634,12 @@ der Routinen (`routine_jobs::tick`) ruft `infrastructure::due`: Jeder fällige Z
 sein Besitzer den Auftrag der Aufgabe mit dem Schlüssel `infrastructure-schedule:<id>:<Zeitpunkt>`
 und rückt auf den nächsten Termin. Ausgelassen wird ein Termin, solange der vorige Lauf noch
 arbeitet, wenn das Tagesbudget für automatische Läufe aufgebraucht ist (die Läufe zählen dort mit)
-oder wenn kein gewähltes System mehr eine freigegebene Anleitung und einen offenen Zugang hat.
+oder wenn kein gewähltes System mehr eine freigegebene Aufgabe und einen offenen Zugang hat.
 Eine feste Stunde (7 Uhr), kein Wartungsfenster.
 
 Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden Werkzeugen des
 Dienstes, über SSH und Web-Schnittstelle mit den lesenden Befehlen und Aufrufen der freigegebenen
-Anleitungen –, die aktuelle Doku der
+Aufgaben –, die aktuelle Doku der
 Hersteller mit `lumen_web_search` und `lumen_web_read` lesen, Ergebnisse festhalten. Dafür gibt es
 fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 `rust/src/infrastructure_guides.rs`, `rust/src/infrastructure_changes.rs`):
@@ -642,9 +649,9 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Zustand mit Grund), `complete`. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_record` | Hält einen Befund (`finding`) oder ein eingelesenes Faktum (`fact`) fest, mit `system_kind` einmal auch die erkannte Art des Systems: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
-| `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Anleitung an einem System aus: `system_id`, `command` (wörtlich wie in der Anleitung), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile oder einen Plan (`steps`, bis zu zwölf Zeilen in Reihenfolge) aus freigegebenen Anleitungen vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre und den Notizen ihrer Sammlung: Steckbrief, Anleitungen mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
+| `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile oder einen Plan (`steps`, bis zu zwölf Zeilen in Reihenfolge) aus freigegebenen Aufgaben vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre und den Notizen ihrer Sammlung: Steckbrief, Aufgaben mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen
 hat. Der Server prüft das am Beleg des Lesens und trägt dessen Zeit als Lesedatum ein; eine nicht
@@ -693,7 +700,7 @@ bleiben unberührt.
 
 | Route | Zweck |
 | --- | --- |
-| `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Anleitungen ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Anleitung oder `null`), Protokoll, die erste Anleitung für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) ob das Konto verwaltet (`admin`) und für Verwalter die erlaubten Suchbereiche (`ranges`) |
+| `GET /api/infrastructure` | Systeme mit Zugriffsweg, Verbindung oder Dienstzugang (Titel und Ursprung) und Werkzeugzahlen, Notizen und Aufgaben ihrer Sammlung, aktuelle Befunde, Pläne, letzte Prüfung, freie Verbindungen, freie Dienstzugänge (`services`, je mit erster Aufgabe oder `null`), Protokoll, die erste Aufgabe für SSH (`intro`), ob die Sitzung Systeme über SSH oder Web-Schnittstelle eintragen kann (`can_add_ssh`: Browser) ob das Konto verwaltet (`admin`) und für Verwalter die erlaubten Suchbereiche (`ranges`) |
 | `POST /api/infrastructure/probe` | `{address}`: nachsehen, was dort über SSH und HTTPS antwortet (Browser; freigegebene Ziele oder Verwalter); 400 für keine oder eine nicht erlaubte Adresse, 429 über zehn Anfragen je Minute |
 | `POST /api/infrastructure/requests` | `{origins}`: die Serververwaltung um die Freigabe von Zielen bitten (Browser); Antwort mit der Zahl benachrichtigter Verwalter |
 | `POST /api/infrastructure/scan` | `{range}`: welche Adressen eines erlaubten Bereichs über SSH oder HTTPS antworten (nur Verwalter im Browser); 403 für einen nicht erlaubten Bereich, 429 über zwei Suchen je Minute |
@@ -707,10 +714,10 @@ bleiben unberührt.
 | `POST /api/infrastructure/proposals/{id}/approve-series` | ein Ja für alle offenen Pläne desselben Laufs (Browser); sie laufen nacheinander |
 | `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |
 | `POST /api/infrastructure/stop` | `{stopped}`: Not-Aus des Kontos (Browser) |
-| `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
+| `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Aufgabe freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
-| `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Anleitung entwerfen, Aufgabe ausführen oder Bestand einlesen |
+| `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Aufgabe entwerfen, Aufgabe ausführen oder Bestand einlesen |
 | `POST /api/infrastructure/schedules` | `{guide, systems, every, timezone}`: Zeitplan einer Aufgabe setzen |
 | `DELETE /api/infrastructure/schedules/{id}` | Zeitplan wegnehmen |
 
@@ -733,7 +740,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Netzadresse des Rechners mit der echten Code-Laufzeit: Konto ohne Verwalterrecht zu
   freigegebenem Ziel, nicht freigegebenes Ziel und Loopback abgelehnt, entzogene Freigabe stoppt
   die Ausführung; festgehaltener Host-Schlüssel, kein
-  privater Schlüssel in Antwort oder Datei; Befehl aus freigegebener Anleitung läuft; Befehl, der
+  privater Schlüssel in Antwort oder Datei; Befehl aus freigegebener Aufgabe läuft; Befehl, der
   nicht darin steht, eines Entwurfs oder umformuliert, wird abgelehnt; geänderte Notiz macht die
   Freigabe ungültig; `ändert` wird abgelehnt; Platzhalter mit Sonderzeichen wird abgelehnt;
   gesperrter Zugang; gewechselter Host-Schlüssel; Notes nur in den Sammlungen der Systeme; fremdes
@@ -741,7 +748,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Gruppe mit demselben Schlüssel unter eigenem Zugang, falsche Angabe zum Schlüssel und fremde
   Gruppe abgelehnt, anderes Konto bekommt einen anderen Schlüssel, Entfernen lässt den Schlüssel
   bei den übrigen. Web-Schnittstelle gegen einen
-  nachgestellten TLS-Dienst über einen echten Dienstzugang: Aufruf aus freigegebener Anleitung
+  nachgestellten TLS-Dienst über einen echten Dienstzugang: Aufruf aus freigegebener Aufgabe
   läuft (`GET`, `HEAD`, Platzhalter); nicht gelisteter Aufruf, andere Methode, eigene Adresse,
   „ändert“, Platzhalter mit Sonderzeichen, Weiterleitung, Antwort ohne JSON, Sperre, entzogenes
   Ziel, nicht für Aufträge freigegebener und widerrufener Dienstzugang und fremdes Konto abgelehnt;
@@ -751,12 +758,12 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Verwalter sieht SSH-Begrüßung und Web-Antwort, gesendet wird ein `GET /` ohne Zugangswert;
   ein Dienst ohne gültiges HTTPS gilt nicht als Web-Schnittstelle; freigegebenes Ziel für jedes
   Konto; Loopback, Link-local und unbestimmte Adressen sowie Eingaben, die keine Adresse sind,
-  abgelehnt; Drossel; ein Dienstzugang mit dem einen Vorgang `GET /` ergibt die erste Anleitung.
+  abgelehnt; Drossel; ein Dienstzugang mit dem einen Vorgang `GET /` ergibt die erste Aufgabe.
   Ändern: Vorschlag führt nichts aus; Stufe „nur lesen“ nimmt keinen Vorschlag an; Ausführung nur
   nach Ja im Browser, einmal; Ja eines fremden Kontos und eines gekoppelten Geräts abgelehnt, kein
-  Werkzeug zum Zustimmen; verfallen, abgelehnt; geänderte Anleitung, entzogenes Ziel, Sperre, Stufe
+  Werkzeug zum Zustimmen; verfallen, abgelehnt; geänderte Aufgabe, entzogenes Ziel, Sperre, Stufe
   zurück, Not-Aus zwischen Vorschlag und Ja; andere Zeile oder andere Werte als vorgeschlagen;
-  zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Anleitung,
+  zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Aufgabe,
   eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
   Festgehaltenes Zertifikat: Nachsehen nennt den Fingerabdruck eines selbst ausgestellten
@@ -771,7 +778,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   mehr durchsucht.
   Plan: Schritte in Reihenfolge nach einem Ja; Plan ohne ändernde Zeile und mit mehr als zwölf
   Schritten abgelehnt; erster fehlgeschlagener Schritt beendet den Lauf, der folgende wird nicht
-  gesendet; während des Laufs geänderte Anleitung hält ihn an; Änderungsprotokoll nennt das eine
+  gesendet; während des Laufs geänderte Aufgabe hält ihn an; Änderungsprotokoll nennt das eine
   Ja und jeden Schritt. Lauf über zwei Systeme: Reihenfolge nach einem Ja, zweiter Plan je System
   im selben Lauf und Plan ohne Lauf abgelehnt, ein fehlgeschlagener Plan lässt das nächste System
   unberührt.
@@ -795,16 +802,16 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Teilen (Bereiche mit Zahl, Nachladen, Suche, „Nur Auffälliges“, Baustein in der rechten Spalte
   mit aufklappbaren Einzelheiten, alles als reiner Text), „Heute“ mit dem, was wartet und ansteht, „Braucht“ und „Wird gebraucht von“ mit Sprung zum Teil oder System, Fristen nach Datum mit
   Abgelaufenem und Nahem,
-  Anleitung ansehen,
+  Aufgabe ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
   Systeme mit einem Ja für alle, Stufe,
-  Not-Aus, Sperre, Entwerfen lassen, Aufgaben (eine je Anleitungsname, Systeme wählen, ausführen,
+  Not-Aus, Sperre, Entwerfen lassen, Aufgaben (eine je Aufgabesname, Systeme wählen, ausführen,
   neue Aufgabe für mehrere Systeme frei oder aus einer Vorlage, Zeitplan setzen, verschieben, wegnehmen, letzten Lauf ansehen), Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
   dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.
 - Nicht geprüft: eine Netzsuche in einem echten Netz (der Servertest fragt nur die eigene Adresse
   des Rechners), das Nachsehen gegen ein echtes Gerät und aus dem Cluster heraus, ein Lauf mit echtem Modell und echtem System (auch: ob das Modell brauchbare
-  Anleitungen im verlangten Format entwirft), ein Netzgerät ohne POSIX-Shell, die Code-Laufzeit
+  Aufgaben im verlangten Format entwirft), ein Netzgerät ohne POSIX-Shell, die Code-Laufzeit
   im Container. Wie die Engine eine Ablehnung dem Modell zeigt, ist nur am Protokoll belegt.

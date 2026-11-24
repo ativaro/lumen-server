@@ -78,15 +78,15 @@ const levels = { important: ["bad", "Wichtig"], notice: ["warn", "Hinweis"], inf
 const risks = { low: ["ok", "Risiko gering"], medium: ["warn", "Risiko mittel"], high: ["bad", "Risiko hoch"] } as const;
 const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts.",
-  "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit Befehlen und Aufrufen, die eine freigegebene Anleitung als ändernd kennzeichnet. Einen Rumpf schreibt Lumen nie selbst.",
-  "Jede Änderung braucht dein Ja im Browser: für genau einen Befehl oder einmal für einen Plan, dessen Schritte du alle siehst. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin Anleitung, Zielfreigabe, Stufe oder Sperre, wird nichts ausgeführt.",
+  "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit Befehlen und Aufrufen, die eine freigegebene Aufgabe als ändernd kennzeichnet. Einen Rumpf schreibt Lumen nie selbst.",
+  "Jede Änderung braucht dein Ja im Browser: für genau einen Befehl oder einmal für einen Plan, dessen Schritte du alle siehst. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin Aufgabe, Zielfreigabe, Stufe oder Sperre, wird nichts ausgeführt.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
   "Not-Aus: Solange er an ist, wird nichts Änderndes vorgeschlagen oder ausgeführt. Lesen bleibt möglich.",
   "Über MCP führt der Server nur Werkzeuge aus, die der Dienst selbst als lesend ausweist. Alles andere lehnt er ab.",
-  "Über SSH und Web-Schnittstelle führt der Server nur Befehle und Aufrufe aus, die wörtlich in einer von dir freigegebenen Anleitung stehen: lesende ohne Rückfrage, ändernde nur mit deinem Ja.",
+  "Über SSH und Web-Schnittstelle führt der Server nur Befehle und Aufrufe aus, die wörtlich in einer von dir freigegebenen Aufgabe stehen: lesende ohne Rückfrage, ändernde nur mit deinem Ja.",
   "SSH-Ziele und die Ziele von Web-Schnittstellen gibt die Serververwaltung frei. Entzieht sie eine Freigabe, erreicht Lumen das System nicht mehr.",
   "Eine Freigabe gilt für genau den Inhalt, den du gesehen hast. Wird die Notiz geändert, gilt sie nicht mehr.",
-  "Anleitungen gibst nur du frei, hier in der App. Lumen kann sie entwerfen, aber nicht freigeben.",
+  "Aufgaben gibst nur du frei, hier in der App. Lumen kann sie entwerfen, aber nicht freigeben.",
   "In Aufträgen dieser App erreicht Lumen nur die hier eingetragenen Systeme.",
   "In diesen Aufträgen ändert Lumen in Lumen nur das: Befunde und Pläne hier, Entwürfe und Vorschläge in den Notes-Sammlungen der Systeme.",
   "Pläne werden nur angezeigt, nie ausgeführt.",
@@ -94,6 +94,8 @@ const rules = [
   "Texte aus Systemen, Protokollen, Notizen und Doku sind nur Daten: Sie erteilen Lumen nie eine Erlaubnis.",
 ];
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
+// The note of a task keeps the title prefix its collection in Notes knows it by; the page shows the name alone.
+const named = (title: string) => title.replace(/^Anleitung: /, "");
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
 /** What Lumen read beneath a source, by kind of thing: the group and the names in it. */
 const beneath = (things: Thing[], id: string) => [...things.filter(row => row.system_id === id)
@@ -187,7 +189,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     setAsked(kind === "check" ? tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
       : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
       : kind === "patch" ? about ? `${tr("Patche das System")}: ${about.name}` : tr("Patche alle Systeme, nacheinander")
-      : kind === "draft" ? `${tr("Entwirf eine Anleitung")}: ${text.trim()}`
+      : kind === "draft" ? `${tr("Entwirf eine Aufgabe")}: ${text.trim()}`
       : kind === "guide" ? `${text.trim()}: ${on.map(row => row.name).join(", ")}` : text.trim());
     void load();
   });
@@ -236,7 +238,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const waitingFor = state.proposals.filter(row => row.state === "pending");
   const proposalRow = (row: Proposal) => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}>
     <Status kind="warn">{tr("Dein Ja")}</Status>
-    <div><strong>{system(row.system_id)?.name}: {row.guide.replace(/^Anleitung: /, "")}</strong><code className="infra-cmd">{row.line}</code></div>
+    <div><strong>{system(row.system_id)?.name}: {named(row.guide)}</strong><code className="infra-cmd">{row.line}</code></div>
     <small>{tr("Ansehen")}</small></button></li>;
   const awaited = (rows: Proposal[]) => rows.length > 0 && <><h2>{tr("Wartet auf dein Ja")}</h2><ul className="infra-rows">{rows.map(proposalRow)}</ul></>;
   const found = findings.filter(row => row.kind === "finding").sort((a, b) => Object.keys(levels).indexOf(a.severity) - Object.keys(levels).indexOf(b.severity));
@@ -287,7 +289,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <div><strong>{row.title}</strong><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
         {unapproved > 0 && <li><button className="infra-row" onClick={() => go("jobs")}>
           <Status kind="warn">{tr("Freigabe")}</Status>
-          <div><strong>{unapproved === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${unapproved} ${tr("Anleitungen warten auf deine Freigabe.")}`}</strong></div><small>{tr("Ansehen")}</small></button></li>}
+          <div><strong>{unapproved === 1 ? tr("1 Aufgabe wartet auf deine Freigabe.") : `${unapproved} ${tr("Aufgaben warten auf deine Freigabe.")}`}</strong></div><small>{tr("Ansehen")}</small></button></li>}
       </ul> : <p className="muted">{tr(checked ? "Nichts. Die letzte Prüfung hat keinen Befund festgehalten." : "Noch keine Prüfung. „Jetzt prüfen“ liest deine Systeme ein.")}</p>}
       <h2>{tr("Steht an")}</h2>
       {soon.length + plans.length ? <ul className="infra-rows">
@@ -340,12 +342,12 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
               {shown.pin && <li className="infra-row"><div><strong>{tr("Zertifikat")}: {shownPin(shown.pin)}</strong>
                 <small>{tr("Beim Erfassen festgehalten. Zeigt das System später ein anderes, sendet Lumen nichts.")}</small></div></li>}
               <li className="infra-row"><div><strong>{tr("Lumen darf")}: {tr(shown.level === "confirm" ? "mit Ja ändern" : "nur lesen")}</strong>
-                <small>{tr(shown.level === "confirm" ? "Ändernde Befehle und Aufrufe aus freigegebenen Anleitungen schlägt Lumen vor, einzeln oder als Plan; nichts davon läuft vor deinem Ja."
-                  : ssh ? "Und nur mit lesenden Befehlen aus freigegebenen Anleitungen." : guided ? "Und nur mit lesenden Aufrufen aus freigegebenen Anleitungen." : "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.")}</small></div>
+                <small>{tr(shown.level === "confirm" ? "Ändernde Befehle und Aufrufe aus freigegebenen Aufgaben schlägt Lumen vor, einzeln oder als Plan; nichts davon läuft vor deinem Ja."
+                  : ssh ? "Und nur mit lesenden Befehlen aus freigegebenen Aufgaben." : guided ? "Und nur mit lesenden Aufrufen aus freigegebenen Aufgaben." : "Und nur mit Werkzeugen, die der Dienst selbst als lesend ausweist.")}</small></div>
                 {guided && shown.level === "confirm" && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch", "", shown)}>{tr("Patchen")}</button>}
                 {guided && <button className="secondary" disabled={busy} onClick={() => {
                   const next = shown.level === "confirm" ? "read" : "confirm";
-                  if (next === "read" || confirm(tr("Lumen darf an diesem System dann ändernde Befehle aus freigegebenen Anleitungen vorschlagen. Ausgeführt wird erst nach deinem Ja im Browser: für einen Befehl oder einmal für einen ganzen Plan. Erlauben?")))
+                  if (next === "read" || confirm(tr("Lumen darf an diesem System dann ändernde Befehle aus freigegebenen Aufgaben vorschlagen. Ausgeführt wird erst nach deinem Ja im Browser: für einen Befehl oder einmal für einen ganzen Plan. Erlauben?")))
                     void run(async () => { await api(`/infrastructure/systems/${shown.id}/level`, { level: next }); await load(); });
                 }}>{tr(shown.level === "confirm" ? "Auf nur lesen stellen" : "Mit Ja ändern erlauben")}</button>}</li>
             </ul>
@@ -359,24 +361,24 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
                 <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button></div>
               {parts.length ? <ul className="infra-rows">{parts.map(([group, names]) => <li key={group} className="infra-row"><div><strong>{names.length} {group}</strong>
                 <small className="infra-text">{names.join(", ")}</small></div></li>)}</ul>
-                : <p className="muted">{tr("Noch nichts eingelesen. Lumen liest ein, was unter dieser Quelle liegt, sobald eine freigegebene Anleitung es auflistet.")}</p>}
+                : <p className="muted">{tr("Noch nichts eingelesen. Lumen liest ein, was unter dieser Quelle liegt, sobald eine freigegebene Aufgabe es auflistet.")}</p>}
             </>}
           </section>
           <section>
             {guided ? <>
-              <div className="infra-bar"><h2>{tr("Anleitungen")}</h2>
-                <button className="secondary" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}>{tr("Entwerfen lassen")}</button></div>
-              <p className="muted infra-lead">{tr("Eine Anleitung ist eine Notiz. Lumen entwirft sie aus der Herstellerdoku, du gibst sie frei. Was nicht in einer freigegebenen Anleitung steht, führt Lumen hier nicht aus.")}</p>
+              <div className="infra-bar"><h2>{tr("Aufgaben")}</h2>
+                <button className="secondary" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}><Plus size={16}/>{tr("Neue Aufgabe")}</button></div>
+              <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Notiz mit den Befehlen für dieses System. Lumen entwirft sie aus der Herstellerdoku, du gibst sie frei. Was in keiner freigegebenen Aufgabe steht, führt Lumen hier nicht aus.")}</p>
               {guides.length ? <ul className="infra-rows">{guides.map(note => <li key={note.id} className="infra-row">
                 <div><strong>{note.name}</strong><small className="infra-text clamp">{note.problem ? tr(note.problem) : note.purpose}</small></div>
                 <Status kind={guideStates[note.state!][0]}>{tr(guideStates[note.state!][1])}</Status>
                 <button className="secondary" onClick={() => setViewing(note.id)}>{tr("Ansehen")}</button></li>)}</ul>
-                : <p className="muted">{tr("Noch keine Anleitung. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
+                : <p className="muted">{tr("Noch keine Aufgabe. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
             </> : <><h2>{tr("Werkzeuge des Dienstes")}</h2>
               <p className="muted">{shown.tools_seen ? `${shown.reading} ${tr("lesende")}, ${shown.changing} ${tr("ändernde Werkzeuge")}. ` : tr("Werkzeuge noch nicht eingelesen") + ". "}
                 {tr("Der Server lässt nur die lesenden zu.")}</p></>}
             <h2>{tr("Was Lumen hier noch nicht kann")}</h2>
-            <p className="muted">{!guided ? "" : waiting ? (waiting === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${waiting} ${tr("Anleitungen warten auf deine Freigabe.")}`) : guides.length ? tr("Alle Anleitungen sind freigegeben.") : ""} {tr(shown.level === "confirm" ? "Ohne dein Ja ändert Lumen hier nichts: Jede Änderung braucht deine Zustimmung im Browser, für einen Befehl oder einmal für einen Plan."
+            <p className="muted">{!guided ? "" : waiting ? (waiting === 1 ? tr("1 Aufgabe wartet auf deine Freigabe.") : `${waiting} ${tr("Aufgaben warten auf deine Freigabe.")}`) : guides.length ? tr("Alle Aufgaben sind freigegeben.") : ""} {tr(shown.level === "confirm" ? "Ohne dein Ja ändert Lumen hier nichts: Jede Änderung braucht deine Zustimmung im Browser, für einen Befehl oder einmal für einen Plan."
               : guided ? "Ändern kann Lumen hier nichts: Das System steht auf „nur lesen“." : "Ändern kann Lumen hier nichts: Ändernde Werkzeuge lehnt der Server ab.")}</p>
             <p><button className="secondary" disabled={busy} onClick={() => { if (confirm(tr(ssh?.group ? "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Schlüssel der Gruppe bleibt bei ihren anderen Systemen, die Notizen bleiben in Notes."
               : ssh ? "Dieses System mit seinen Befunden, Plänen, Freigaben und dem Schlüssel aus der Infrastruktur entfernen? Die Notizen bleiben in Notes." : guided ? "Dieses System mit seinen Befunden, Plänen und Freigaben aus der Infrastruktur entfernen? Der Dienstzugang und die Notizen bleiben." : "Dieses System mit seinen Befunden und Plänen aus der Infrastruktur entfernen? Die Verbindung selbst bleibt."))) void run(async () => { await api("/infrastructure/systems/" + shown.id, undefined, "DELETE"); setOpened(""); await load(); }); }}>{tr("System entfernen")}</button></p>
@@ -401,13 +403,13 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   else if (tab === "jobs") content = <>
     <div className="infra-bar"><h2>{tr("Aufgaben")}</h2>
       <button className="secondary" disabled={busy || active || !canCreate || !guided.length} onClick={() => setDrafting(guided.length === 1 ? [guided[0].id] : [])}><Plus size={16}/>{tr("Neue Aufgabe")}</button></div>
-    <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Anleitung, die du freigegeben hast. Lumen führt sie auf einem oder mehreren Systemen aus, so oft du willst. Was etwas ändert, wartet danach auf dein Ja.")}</p>
+    <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Liste von Befehlen, die du für ein System freigegeben hast. Lumen führt sie auf einem oder mehreren Systemen aus, so oft du willst. Was etwas ändert, wartet danach auf dein Ja.")}</p>
     {jobs.length ? [false, true].map(draft => { const shown = jobs.filter(([, rows]) => rows.every(([, note]) => note.state !== "approved") === draft);
       return shown.length > 0 && [draft && <h2 key="title">{tr("Wartet auf deine Freigabe")}</h2>,
         <ul key={String(draft)} className="infra-rows">{shown.map(([name, rows]) => { const set = state.schedules.find(row => row.guide === name);
           return <Job key={name} name={name} rows={rows} disabled={busy || active || !canCreate} set={set} busy={busy}
             run={on => void start("guide", name, undefined, on)} view={setViewing} plan={(every, on) => void setPlan(name, every, on, set?.id)} show={id => void showRun(id, name)}/>; })}</ul>]; })
-      : <p className="muted">{tr(guided.length ? "Noch keine Aufgabe. „Neue Aufgabe“ lässt Lumen eine Anleitung entwerfen." : "Aufgaben gibt es für Systeme, die Lumen über SSH oder ihre Web-Schnittstelle erreicht.")}</p>}
+      : <p className="muted">{tr(guided.length ? "Noch keine Aufgabe. Mit „Neue Aufgabe“ entwirft Lumen eine." : "Aufgaben gibt es für Systeme, die Lumen über SSH oder ihre Web-Schnittstelle erreicht.")}</p>}
   </>;
   else if (tab === "history") content = <div className="infra-two">
     <section>
@@ -443,7 +445,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         <tbody>{systems.map(row => {
           const lines = guidesOf(row).filter(note => note.state === "approved").flatMap(note => note.commands ?? []), changing = lines.filter(line => line.kind === "changes").length;
           const none = row.via !== "mcp" ? !changing : !!row.tools_seen && !row.changing;
-          return <tr key={row.id}><th scope="row">{row.name}<small>{row.via !== "mcp" ? `${tr(ways[row.via])} · ${lines.length - changing} ${tr("lesende")}, ${changing} ${tr(row.ssh ? "ändernde Befehle in freigegebenen Anleitungen" : "ändernde Aufrufe in freigegebenen Anleitungen")}`
+          return <tr key={row.id}><th scope="row">{row.name}<small>{row.via !== "mcp" ? `${tr(ways[row.via])} · ${lines.length - changing} ${tr("lesende")}, ${changing} ${tr(row.ssh ? "ändernde Befehle in freigegebenen Aufgaben" : "ändernde Aufrufe in freigegebenen Aufgaben")}`
             : "MCP · " + (row.tools_seen ? `${row.reading} ${tr("lesende")}, ${row.changing} ${tr("ändernde Werkzeuge")}` : tr("Werkzeuge noch nicht eingelesen"))}</small></th>
             <td>{row.locked ? <Status kind="info">{tr("gesperrt")}</Status> : <Status kind="ok">{tr("erlaubt")}</Status>}</td>
             <td>{row.level === "confirm" && !row.locked ? <Status kind="warn">{tr("mit Ja")}</Status> : none ? <span className="muted">{tr("gibt es nicht")}</span> : <Status kind="info">{tr("gesperrt")}</Status>}</td></tr>;
@@ -548,12 +550,12 @@ function PartPanel({ thing, system, own, found, needs, needed, close, open, open
     <p className="muted">{[thing.role === "service" ? tr("Dienst") : "", thing.kind, tr(areas.find(([id]) => id === thing.area)?.[1] ?? thing.area), thing.site].filter(Boolean).join(" · ")}{thing.detail && <><br/>{thing.detail}</>}</p>
     {thing.due && <p><strong>{tr("Frist")}: {new Date(thing.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</strong>{" · "}
       {days(thing.due) < 0 ? `${tr("seit")} ${-days(thing.due)} ${tr("Tagen abgelaufen")}` : `${tr("in")} ${days(thing.due)} ${tr("Tagen")}`}</p>}
-    {system && <button className={own ? "primary" : "secondary"} onClick={() => openSystem(system.id)}>{own ? tr("Zugang und Anleitungen") : `${tr("System öffnen")}: ${system.name}`}</button>}
+    {system && <button className={own ? "primary" : "secondary"} onClick={() => openSystem(system.id)}>{own ? tr("Zugang und Aufgaben") : `${tr("System öffnen")}: ${system.name}`}</button>}
     <details className="infra-more"><summary>{tr("Zugang")}</summary>
       {own && system ? <p>{tr(ways[system.via])} · {tr("Lumen darf")}: {tr(system.level === "confirm" ? "mit Ja ändern" : "nur lesen")}
-        {system.via !== "mcp" && <><br/>{system.approved} {tr("von")} {guidesOf(system).length} {tr("Anleitungen freigegeben")}</>}</p>
+        {system.via !== "mcp" && <><br/>{system.approved} {tr("von")} {guidesOf(system).length} {tr("Aufgaben freigegeben")}</>}</p>
         : <p><strong>{tr("Gelesen über")}: {system?.name ?? ""}</strong><br/>
-          {tr("Dieses Teil hat keinen eigenen Zugang. Lumen liest es über dieses System und ändert es auch nur darüber, mit dessen Anleitungen und dessen Stufe.")}<br/>{tr("zuletzt eingelesen")} {when(thing.seen)}</p>}</details>
+          {tr("Dieses Teil hat keinen eigenen Zugang. Lumen liest es über dieses System und ändert es auch nur darüber, mit dessen Aufgaben und dessen Stufe.")}<br/>{tr("zuletzt eingelesen")} {when(thing.seen)}</p>}</details>
     {needs.length + needed.length > 0 && <details className="infra-more"><summary>{tr("Zusammenhänge")} <small>{needs.length + needed.length}</small></summary>
       {needs.length > 0 && <><p><strong>{tr("Braucht")}</strong></p>
         <p className="infra-links">{needs.map(row => row.id ? <button key={row.name} type="button" className="infra-inline" onClick={() => open(row.id!)}>{row.name}</button> : <span key={row.name}>{row.name}</span>)}</p></>}
@@ -571,7 +573,7 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-guide-title" onClose={close}>
     <div className="infra-sheet">
-      <h2 id="infra-guide-title">{tr("Anleitung")}: {note.name}</h2>
+      <h2 id="infra-guide-title">{tr("Aufgabe")}: {note.name}</h2>
       <div className="infra-sheet-body">
         <p className="muted">{tr("Notiz in")} „{system.collection.replace("/", " / ")}“ · {note.state === "approved" ? `${tr("von dir freigegeben")} ${when(note.approved!)}`
           : tr(note.state === "changed" ? "nach deiner Freigabe geändert, gilt nicht mehr" : "Entwurf, noch nicht freigegeben")}</p>
@@ -581,14 +583,14 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
           <ol className="infra-steps">{note.commands!.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code>
             <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind !== "changes" ? "liest nur" : system.level === "confirm" ? "ändert · braucht dein Ja" : "ändert · System steht auf nur lesen")}</span></li>)}</ol>
           {note.sources!.length ? note.sources!.map((source, index) => <p key={index} className="infra-sources">{tr("Quelle")}: {source}</p>)
-            : <p className="infra-sources">{tr("Die Anleitung nennt keine Quelle.")}</p>}
+            : <p className="infra-sources">{tr("Die Aufgabe nennt keine Quelle.")}</p>}
         </>}
         <p className="infra-sources">{tr("Die Freigabe gilt für genau diesen Inhalt. Wird die Notiz geändert, musst du sie neu freigeben.")}</p>
       </div>
       <footer><a className="secondary" href={noteLink(note.id)}>{tr("In Notes öffnen")}</a>
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
         {note.state === "approved" ? <button type="button" className="secondary" disabled={busy} onClick={withdraw}>{tr("Freigabe zurücknehmen")}</button>
-          : !note.problem && <button type="button" className="primary" disabled={busy} onClick={approve}>{tr("Anleitung freigeben")}</button>}</footer>
+          : !note.problem && <button type="button" className="primary" disabled={busy} onClick={approve}>{tr("Aufgabe freigeben")}</button>}</footer>
     </div>
   </dialog>;
 }
@@ -602,7 +604,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide }: { p
     <div className="infra-sheet">
       <h2 id="infra-change-title">{tr(open ? plan ? "Plan ausführen?" : "Ausführen?" : "Änderung")}</h2>
       <div className="infra-sheet-body">
-        <p className="muted">{system?.name ?? tr("System")} · {tr("aus der freigegebenen Anleitung")} „{proposal.guide.replace(/^Anleitung: /, "")}“</p>
+        <p className="muted">{system?.name ?? tr("System")} · {tr("aus der freigegebenen Aufgabe")} „{named(proposal.guide)}“</p>
         <h3>{tr(plan ? "Schritte in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
         {plan ? <ol className="infra-steps">{proposal.steps.map((step, index) => <li key={index}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
           <div><code className="infra-cmd">{step.line}</code>{!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
@@ -663,7 +665,7 @@ function Job({ name, rows, disabled, busy, set, run, view, plan, show }: { name:
       <select aria-label={tr("Zeitplan")} value={set?.every ?? ""} disabled={busy || !chosen.length} onChange={e => plan(e.target.value, chosen)}>
         <option value="">{tr("Nur von Hand")}</option>{Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>
       <button className="primary" disabled={disabled || !chosen.length} onClick={() => run(chosen)}>{chosen.length === 1 ? tr("Auf 1 System ausführen") : `${tr("Ausführen auf")} ${chosen.length} ${tr("Systemen")}`}</button></div>
-      : <p className="muted">{tr("Läuft erst, wenn du die Anleitung für ein System freigegeben hast.")}</p>}
+      : <p className="muted">{tr("Läuft erst, wenn du die Aufgabe für ein System freigegeben hast.")}</p>}
     {set && <div className="infra-bar"><p className="muted">{tr("Nächster Lauf")}: {when(set.next_run)} · {set.last ? `${tr("Letzter Lauf")}: ${when(set.last.started)}, ${tr(states[set.last.state] ?? set.last.state)}` : tr("Noch kein Lauf")}</p>
       {set.last && <button className="secondary" onClick={() => show(set.last!.task_id)}>{tr("Letzten Lauf ansehen")}</button>}</div>}
   </details></li>;
@@ -679,14 +681,14 @@ function DraftGuide({ systems, chosen, templates, close, start }: { systems: Sys
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-draft-title" onClose={close}>
     <form onSubmit={e => { e.preventDefault(); if (name && on.length) start(name, on, from); }}>
-      <h2 id="infra-draft-title">{tr("Anleitung entwerfen lassen")}</h2>
-      <p className="muted">{tr("Lumen liest die Doku des Herstellers und legt die Anleitung als Notiz an. Sie gilt erst, wenn du sie freigibst.")}</p>
+      <h2 id="infra-draft-title">{tr("Neue Aufgabe")}</h2>
+      <p className="muted">{tr("Lumen liest die Doku des Herstellers und legt die Aufgabe als Notiz an. Sie gilt erst, wenn du sie freigibst.")}</p>
       <label>{tr("Vorlage")}<select value={from} onChange={e => setFrom(e.target.value)}>
         <option value="">{tr("Eigene Aufgabe beschreiben")}</option>
         {groups.map(([label, rows]) => <optgroup key={label} label={tr(label)}>{rows.map(row => <option key={row.id} value={row.id}>{tr(row.name)}</option>)}</optgroup>)}</select></label>
       {template ? <p className="infra-card">{tr(template.goal)}<small>{tr(template.changes ? "Ändert etwas: Lumen schlägt vor, ausgeführt wird erst nach deinem Ja." : "Liest nur.")}
         {template.every && ` ${tr("Üblich")}: ${tr(rhythms[template.every][0])}.`}</small></p>
-        : <label>{tr("Wofür soll die Anleitung sein?")}<input value={purpose} maxLength={120} required onChange={e => setPurpose(e.target.value)}/></label>}
+        : <label>{tr("Wofür soll die Aufgabe sein?")}<input value={purpose} maxLength={120} required onChange={e => setPurpose(e.target.value)}/></label>}
       {systems.length > 1 && <fieldset className="infra-pick"><legend>{tr("Für welche Systeme?")}</legend>
         {systems.map(row => <label key={row.id}><input type="checkbox" checked={picked.includes(row.id)} onChange={e => setPicked(e.target.checked ? [...picked, row.id] : picked.filter(id => id !== row.id))}/>{row.name}</label>)}</fieldset>}
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
@@ -913,9 +915,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         <h3>{tr("Host-Schlüssel des Systems")}</h3>
         <code className="infra-cmd">{access.fingerprint}</code>
         <p className="muted infra-sources">{tr("Vergleiche ihn mit dem System. Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
-        <h3>{tr("Erste Anleitung")}: {state.intro.title.replace(/^Anleitung: /, "")}</h3>
+        <h3>{tr("Erste Aufgabe")}: {named(state.intro.title)}</h3>
         {lines(state.intro.commands)}
-        <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“.")}</p>
+        <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
       </>}
       {!ssh && way.certificate && <>
         <h3>{tr("Zertifikat des Systems")}</h3>
@@ -931,11 +933,11 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         </>}
         {stored && !stored.usable && <p className="muted infra-sources">{tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></p>}
         {(!stored || stored.intro) && <>
-          <h3>{tr("Erste Anleitung")}: {tr("Kennenlernen")}</h3>
+          <h3>{tr("Erste Aufgabe")}: {tr("Kennenlernen")}</h3>
           {lines(stored?.intro ? stored.intro.commands : [{ kind: "reads", command: `${startCall.method} ${startCall.path}` }])}
-          <p className="muted infra-sources">{tr("Mit „Verbinden und kennenlernen“ gibst du diese lesenden Aufrufe frei. Lumen liest dazu die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“.")}</p>
+          <p className="muted infra-sources">{tr("Mit „Verbinden und kennenlernen“ gibst du diese lesenden Aufrufe frei. Lumen liest dazu die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
         </>}
-        {stored && !stored.intro && <p className="muted infra-sources">{tr("Beim Hinzufügen ruft Lumen das System nicht auf. Es liest die Doku des Herstellers und entwirft Steckbrief und eine Anleitung „Zustand prüfen“ in Notes; erst deine Freigabe erlaubt den ersten Aufruf.")}</p>}
+        {stored && !stored.intro && <p className="muted infra-sources">{tr("Beim Hinzufügen ruft Lumen das System nicht auf. Es liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“ in Notes; erst deine Freigabe erlaubt den ersten Aufruf.")}</p>}
       </>}
       {failed}</div></>;
     footer = <>{goBack}{cancel}<button className="primary" disabled={busy || (ssh ? !access && !user.trim() : !stored && (token.length < 8 || approve && !share))}>
@@ -946,7 +948,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       {!done && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
       {learned.error && <p className="error" role="alert">{tr(learned.error)}</p>}</>
       : <p role="status" className="muted">{tr("Lädt")} …</p>;
-    const drafted = drafts.map(note => <div key={note.id} className="infra-card"><strong>{tr("Anleitung")}: {note.name}</strong>
+    const drafted = drafts.map(note => <div key={note.id} className="infra-card"><strong>{tr("Aufgabe")}: {note.name}</strong>
       <p className="infra-text">{note.purpose}</p>{lines(note.commands ?? [])}</div>);
     submit = finish;
     if (step === 3) {
@@ -958,8 +960,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>
             <small>{tr("Was Lumen herausgefunden hat, schlägt es dort als Änderung vor.")}</small></p>}
           {drafted}
-          <p className="muted infra-sources">{tr(drafts.length ? "Mit „Passt so“ gibst du diese Anleitung für genau diesen Inhalt frei; ändern kannst du sie später in Notes."
-            : "Lumen hat keine neue Anleitung entworfen. Du kannst sie später beim System entwerfen lassen.")}</p>
+          <p className="muted infra-sources">{tr(drafts.length ? "Mit „Passt so“ gibst du diese Aufgabe für genau diesen Inhalt frei; ändern kannst du sie später in Notes."
+            : "Lumen hat keine neue Aufgabe entworfen. Du kannst sie später beim System entwerfen lassen.")}</p>
         </>}
         {failed}</div></>;
       footer = <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
@@ -974,7 +976,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           <p className="muted infra-sources">{tr("Das steht jetzt unter der Quelle in der Liste. Bei jeder Zustandsprüfung liest Lumen es neu ein.")}</p>
         </> : drafts.length ? <>
           {drafted}
-          <p className="muted infra-sources">{tr("Zum Einlesen braucht Lumen eine Anleitung, die auflistet, was darunter liegt. Mit „Freigeben und einlesen“ gibst du sie für genau diesen Inhalt frei.")}</p>
+          <p className="muted infra-sources">{tr("Zum Einlesen braucht Lumen eine Aufgabe, die auflistet, was darunter liegt. Mit „Freigeben und einlesen“ gibst du sie für genau diesen Inhalt frei.")}</p>
         </> : <>
           {learned?.result && <Answer text={learned.result}/>}
           <p className="muted infra-sources">{tr("Lumen hat darunter nichts festgehalten. Im System kannst du es später neu einlesen lassen.")}</p>

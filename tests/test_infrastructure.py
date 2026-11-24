@@ -617,14 +617,14 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
     assert "lumen_infrastructure_run" in seen["context"] and '"via": "ssh"' in seen["context"] and seen["remote"] == {}
     assert seen["first"]["status"] == "executed" and seen["first"]["exit_code"] == 0 and "Linux" in seen["first"]["output"]
     assert seen["first"]["guide"] == "Anleitung: Kennenlernen" and "untrusted" in seen["first"]["data"]
-    assert "keiner freigegebenen Anleitung" in seen["unlisted"] and "keiner freigegebenen Anleitung" in seen["draft"]
+    assert "keiner freigegebenen Aufgabe" in seen["unlisted"] and "keiner freigegebenen Aufgabe" in seen["draft"]
     listed = guide(seen["state"], "Zustand prüfen")
     assert listed["state"] == "draft" and [row["kind"] for row in listed["commands"]] == ["reads", "reads", "changes"]
     assert not any("approve" in name or "freig" in name for name in seen["names"])
     assert seen["approved"]["output"] == "hallo-1.intern\n" and seen["approved"]["command"] == "echo hallo-1.intern"
     for text_ in (*seen["values"], seen["missing"], seen["extra"]):
         assert "Platzhalterwert" in text_
-    assert "keiner freigegebenen Anleitung" in seen["rephrased"]
+    assert "keiner freigegebenen Aufgabe" in seen["rephrased"]
     assert "ändernd" in seen["changing"] and not marker.exists()
     assert "nach der Freigabe geändert" in seen["stale"] and "keiner freigegebenen" not in seen["stale"]
     assert "nach der Freigabe geändert" in seen["smuggled"] and seen["changed_state"] == "changed"
@@ -632,7 +632,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
     assert "gesperrt" in seen["locked"]
     assert seen["read_note"]["title"] == "Anleitung: Zustand prüfen"
     assert "Sammlung eines eingetragenen Systems" in seen["read_elsewhere"] and "Sammlung eines eingetragenen Systems" in seen["create_elsewhere"]
-    assert seen["drafted"]["created"] is True and "keiner freigegebenen Anleitung" in seen["own_draft"]
+    assert seen["drafted"]["created"] is True and "keiner freigegebenen Aufgabe" in seen["own_draft"]
     assert "Host-Schlüssel" in seen["host_key"]
     for text_ in (seen["unlisted"], seen["changing"], seen["stale"], seen["locked"], seen["host_key"], seen["values"][0]):
         assert text_.startswith("Leitplanke Infrastruktur:") or "Leitplanke Infrastruktur:" in text_
@@ -834,7 +834,7 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert system["source"] is True
     # Getting to know a source also drafts the guide that lists what lies beneath it; reading it in is a task about this system.
     learn = start(owner, "learn", system_id=system["id"])
-    assert learn.status_code == 200 and "Anleitung „Bestand lesen“" in learn.json()["prompt"], learn.text
+    assert learn.status_code == 200 and "Aufgabe „Bestand lesen“" in learn.json()["prompt"], learn.text
     read = start(owner, "inventory", system_id=system["id"])
     assert read.status_code == 200 and "unter dem System „cluster-hauptsitz“" in read.json()["prompt"], read.text
     assert start(owner, "inventory").status_code == 422 and start(owner, "inventory", system_id=str(uuid4())).status_code == 404
@@ -848,7 +848,7 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert start(owner, "guide", prompt="Kennenlernen", systems=[system["id"], str(uuid4())]).status_code == 404
     assert start(owner, "guide", prompt="Kennenlernen", systems=[system["id"]] * 2).status_code == 404
     draft = start(owner, "draft", prompt="Update einspielen", systems=[system["id"]])
-    assert draft.status_code == 200 and "Anleitung „Update einspielen“ für: „cluster-hauptsitz“" in draft.json()["prompt"], draft.text
+    assert draft.status_code == 200 and "Aufgabe „Update einspielen“ für: „cluster-hauptsitz“" in draft.json()["prompt"], draft.text
     assert start(owner, "draft", prompt="Update einspielen", system_id=system["id"]).status_code == 422
     # A ready-made task: the draft carries its goal, whether the guide may change anything and a hint; never a name beside it.
     templates = {row["id"]: row for row in owner.get("/api/infrastructure").json()["templates"]}
@@ -856,9 +856,9 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert {row["every"] for row in templates.values()} == {"daily", "weekly", "monthly", ""} and templates["patch"]["changes"] is True
     reads = start(owner, "draft", template="morning", systems=[system["id"]])
     assert reads.status_code == 200, reads.text
-    assert "Anleitung „Morgenrunde“ für: „cluster-hauptsitz“. Ziel: Zeigt Platte" in reads.json()["prompt"] and "Die Anleitung liest nur" in reads.json()["prompt"] and "df -h" in reads.json()["prompt"]
+    assert "Aufgabe „Morgenrunde“ für: „cluster-hauptsitz“. Ziel: Zeigt Platte" in reads.json()["prompt"] and "Die Aufgabe liest nur" in reads.json()["prompt"] and "df -h" in reads.json()["prompt"]
     changes = start(owner, "draft", template="patch", systems=[system["id"]])
-    assert changes.status_code == 200 and "Nachprüfung dahinter" in changes.json()["prompt"] and "Die Anleitung liest nur" not in changes.json()["prompt"]
+    assert changes.status_code == 200 and "Nachprüfung dahinter" in changes.json()["prompt"] and "Die Aufgabe liest nur" not in changes.json()["prompt"]
     assert start(owner, "draft", template="morning", prompt="Morgenrunde", systems=[system["id"]]).status_code == 422
     assert start(owner, "draft", template="gibt-es-nicht", systems=[system["id"]]).status_code == 422
     assert start(owner, "guide", template="morning", systems=[system["id"]]).status_code == 422
@@ -1338,11 +1338,11 @@ def test_a_system_over_a_web_interface_is_called_only_as_an_approved_guide_reads
     first = seen["first"]
     assert (first["status"], first["http_status"], first["guide"], first["truncated"]) == ("executed", 200, "Anleitung: Kennenlernen", False)
     assert '"version":"1.9.1"' in first["output"] and "[redacted]" in first["output"] and "untrusted" in first["data"]
-    assert "keiner freigegebenen Anleitung" in seen["draft"]
+    assert "keiner freigegebenen Aufgabe" in seen["draft"]
     assert seen["volume"]["command"] == "GET /api/v1/volumes/daten-02" and '"volume":"daten-02"' in seen["volume"]["output"]
     assert (seen["head"]["http_status"], seen["head"]["output"]) == (200, "{}")
     assert all("Platzhalterwert" in text_ for text_ in seen["values"])
-    assert all("keiner freigegebenen Anleitung" in text_ for text_ in seen["unlisted"])
+    assert all("keiner freigegebenen Aufgabe" in text_ for text_ in seen["unlisted"])
     assert "ändernd" in seen["changing"]
     assert "Weiterleitung" in seen["moved"] and "Weiterleitung" in seen["text"]
     assert "gesperrt" in seen["locked"] and "nicht mehr von der Serververwaltung freigegeben" in seen["withdrawn"]
@@ -1489,7 +1489,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     assert (first["status"], first["executed"], first["command"]) == ("proposed", False, f"touch {place}/marker-1")
     assert "fünf Vorschläge" in refusal(seen["results"][5])                       # at most five open proposals per system
     assert "als lesend" in refusal(seen["results"][6])                           # a reading line is run, not proposed
-    assert "keiner freigegebenen Anleitung" in refusal(seen["results"][7])       # not in the guide
+    assert "keiner freigegebenen Aufgabe" in refusal(seen["results"][7])       # not in the guide
     assert "Platzhalterwert" in refusal(seen["results"][8]) and "Platzhalterwert" in refusal(seen["results"][9])
     assert not any("approve" in name or "decide" in name for name in seen["names"]) and "lumen_infrastructure_propose" in seen["names"]
     assert [row["state"] for row in seen["state"]["proposals"]] == ["pending"] * 5 and not list(place.iterdir())
@@ -1518,7 +1518,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     # The server wrote the change log into the system's notes: when, who agreed, the guide, the exact line, the outcome.
     log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["title"] == "Änderungsprotokoll")
     body = owner.get("/api/documents/" + log["id"]).json()["body"]
-    for part in ("Zugestimmt: Test (im Browser)", "Anleitung: „Anleitung: Wartung“", f"Befehl: `touch {place}/marker-1`", "Ausgang: ausgeführt, beendet mit 0"):
+    for part in ("Zugestimmt: Test (im Browser)", "Aufgabe: „Wartung“", f"Befehl: `touch {place}/marker-1`", "Ausgang: ausgeführt, beendet mit 0"):
         assert part in body, part
     with connection() as db:
         assert db.execute("SELECT resolved FROM notifications WHERE user_id=%s AND source_key=%s", (user["id"], "infrastructure-proposal:" + a)).fetchone()["resolved"]
@@ -1743,7 +1743,7 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
         ("DELETE /api/v1/volumes/<name>", {"name": "daten-02"}), (install, {"version": '1","reboot":true,"x":"'}), ("GET /api/v1/status", None)])
     first, second, failing = (value(result)["id"] for result in seen["results"][:3])
     for result in seen["results"][3:6]:
-        assert "keiner freigegebenen Anleitung" in refusal(result)
+        assert "keiner freigegebenen Aufgabe" in refusal(result)
     assert "Platzhalterwert" in refusal(seen["results"][6]) and "als lesend" in refusal(seen["results"][7])
     assert device.requests == [] and device.bodies == []                         # proposing sends nothing
     shown = proposal(owner, first)

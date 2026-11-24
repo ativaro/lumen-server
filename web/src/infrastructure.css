@@ -109,7 +109,7 @@ a.infra-row:hover { background: var(--soft); }
 /* Dialogs keep one size: the steps of adding a system and the states of a guide change the content
    of the scrolling middle, never the frame or the place of the buttons. */
 .infra-dialog { width: min(640px, calc(100vw - 32px)); height: min(640px, calc(100dvh - 32px)); padding: 24px; overflow: hidden; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
-.infra-dialog.small { height: auto; }
+.infra-dialog.small { height: fit-content; max-height: calc(100dvh - 32px); overflow-y: auto; }
 .infra-dialog.add { width: min(680px, calc(100vw - 32px)); height: min(600px, calc(100dvh - 32px)); }
 .infra-dots { display: flex; flex: none; gap: 6px; }
 .infra-dots i { width: 28px; height: 4px; background: var(--line); border-radius: 2px; }

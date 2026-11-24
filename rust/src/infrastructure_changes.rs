@@ -68,7 +68,7 @@ const NO_CHANGE: ApiError = refused(
 );
 const MOVED: ApiError = ApiError(
     StatusCode::CONFLICT,
-    "Die Anleitung wurde seit dem Vorschlag geändert oder neu freigegeben. Nichts wurde ausgeführt.",
+    "Die Aufgabe wurde seit dem Vorschlag geändert oder neu freigegeben. Nichts wurde ausgeführt.",
 );
 
 #[derive(Deserialize)]
@@ -305,7 +305,7 @@ pub(crate) async fn propose(
             Notice {
                 task_id: Some(task),
                 title: "Infrastruktur: Eine Änderung wartet auf dein Ja",
-                body: "Lumen schlägt einen ändernden Befehl aus einer freigegebenen Anleitung vor. Öffne die Infrastruktur-App, sieh dir den genauen Befehl an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach 15 Minuten.",
+                body: "Lumen schlägt einen ändernden Befehl aus einer freigegebenen Aufgabe vor. Öffne die Infrastruktur-App, sieh dir den genauen Befehl an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach 15 Minuten.",
                 kind: "decision",
                 key: &key(&json!(id)),
                 origin: json!({"kind":"infrastructure","id":id}),
@@ -597,8 +597,8 @@ async fn execute(
         .await?;
         result = json!({"ended":outcome.ended,"output":excerpt,"truncated":truncated});
         report.push(format!(
-            "- Anleitung: „{}“ · {}: `{}` · {} · {}",
-            step.resolved.guide,
+            "- Aufgabe: „{}“ · {}: `{}` · {} · {}",
+            guides::name(&step.resolved.guide),
             if api { "Aufruf" } else { "Befehl" },
             step.resolved.line,
             if step.reads { "liest" } else { "ändert" },
@@ -763,7 +763,7 @@ async fn finish(
     let entry = format!(
         "\n## {} UTC · {}\n\n- Zugestimmt: {} (im Browser){}\n- Ausgang: {}\n{}\n\nAusgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
         row["finished"].as_str().unwrap_or_default(),
-        guide.strip_prefix(guides::TITLE).unwrap_or(guide),
+        guides::name(guide),
         name.replace(['\n', '`'], " "),
         if total == 1 {
             String::new()
