@@ -342,6 +342,12 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
 2. Der Dialog zeigt den öffentlichen Schlüssel (beim SSH-Benutzer des Systems in
    `authorized_keys` einzutragen; ein Konto, das nur lesen darf, genügt), den Fingerabdruck zum
    Vergleichen und die erste Aufgabe „Kennenlernen“ mit ihren drei Lesebefehlen.
+   Der Schritt sagt, dass das der Mensch selbst auf dem Zielsystem tut, angemeldet als der Benutzer
+   des Zugangs, und gibt dafür eine fertige Zeile (`mkdir -p ~/.ssh … >> ~/.ssh/authorized_keys …`)
+   und den Befehl, der dort die Host-Schlüssel anzeigt, je mit eigenem Kopierknopf; „Nur der
+   Schlüssel“ ist für Geräte ohne Shell. Lumen prüft den Schlüssel erst mit dem ersten Befehl des
+   Kennenlernens: Lehnt das System ihn ab, steht im letzten Schritt genau das, mit der Zeile und
+   „Eingetragen – erneut verbinden“ (derselbe Auftrag noch einmal; kein eigener Prüfweg).
 3. „Eingetragen – verbinden“ (`POST /api/infrastructure/systems` mit `ssh.access`,
    `ssh.fingerprint`, `intro`): Der Server trägt das System nur ein, wenn der bestätigte
    Fingerabdruck der festgehaltene ist und der Hash der gezeigten Aufgabe dem festen Text

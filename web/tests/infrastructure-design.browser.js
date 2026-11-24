@@ -242,7 +242,8 @@ async (page, screenshot) => {
         const met = systems.find(item => item.id === row.learns);
         // Getting to know a system also settles what kind of system it is.
         if (met?.kind === "server") met.kind = "storage";
-        if (met) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
+        // A system that refused the key was not read: nothing is drafted for it.
+        if (met && !(log[0]?.system_id === met.id && log[0].error?.includes("abgelehnt"))) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
       }
       return send(row);
     }
@@ -606,10 +607,34 @@ async (page, screenshot) => {
   const made = await sheet.innerText();
   assert(made.includes(key(30)) && made.includes("SHA256:SyntheticFingerprint30") && made.includes("uname -a") && made.includes("cat /etc/os-release") && made.includes("show version")
     && made.includes("gibst du diese drei Lesebefehle frei") && !made.includes("PRIVATE") && await box() === addBox, "The dialog shows the public key, the host key and the first guide in the same frame");
+  // Entering the key is the person's own act on the system: the dialog says who does it where, gives the whole line
+  // and the command that shows the host key there, each with a copy button that stands apart from the text.
+  assert(made.includes("Das machst du selbst, auf dem System: Melde dich dort an als lumen-lesen und führe diese Zeile aus.")
+    && made.includes("mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '" + key(30) + "' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
+    && made.includes('for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done') && made.includes("Lumen trägt ihn nicht selbst ein")
+    && !/Kopiert\s+in /.test(made), "The key step says what the person does, where and with which line: " + made.slice(0, 500));
+  assert(await sheet.locator(".infra-copy button:visible").allInnerTexts().then(texts => texts.join("|")) === "Zeile kopieren|Zeile kopieren", "The line for the key and the line for the host key can each be copied");
+  await sheet.locator(".infra-copy button:visible").first().click();
+  assert(await sheet.locator(".infra-copy button:visible").allInnerTexts().then(texts => texts.join("|")) === "In der Zwischenablage|Zeile kopieren", "A copy button says what it did, and only that one");
+  await sheet.locator("summary").filter({hasText: "Nur der Schlüssel"}).click();
+  assert(await sheet.locator("details .infra-copy code").innerText() === key(30), "The key alone is there for devices without a shell");
+  await sheet.locator("summary").filter({hasText: "Nur der Schlüssel"}).click();
   await shot("hinzufuegen-3-zugang");
+  // The system refuses the key because it is not entered there yet: the dialog says exactly that, shows the line again and offers to connect again.
+  log.unshift({id: id("5", 30), at: now, name: "lumen_infrastructure_run", state: "failed", refused: false, tool: null, connection_id: null, system_id: id("1", 30), command: "uname -a",
+    error: "Das System hat den Schlüssel von Lumen abgelehnt. Der öffentliche Schlüssel muss beim SSH-Benutzer des Systems eingetragen sein. Nichts wurde ausgeführt."});
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
   await step("Lumen lernt das System kennen");
   await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 30) && !("prompt" in call.input)), "Getting to know the system is a task of the app about this system");
+  await sheet.getByRole("button", {name: "Eingetragen – erneut verbinden"}).waitFor();
+  const denied = await sheet.innerText();
+  assert(denied.includes("Das System hat Lumens Schlüssel abgelehnt: Er ist dort noch nicht eingetragen. Nichts wurde ausgeführt.") && denied.includes("Melde dich dort an als lumen-lesen")
+    && denied.includes("echo '" + key(30) + "' >> ~/.ssh/authorized_keys") && !denied.includes("Passt so") && await box() === addBox, "A refused key is named, with the line to enter it");
+  await shot("hinzufuegen-schluessel-abgelehnt");
+  log.shift();
+  const learns = calls.filter(call => call.input?.kind === "learn").length;
+  await sheet.getByRole("button", {name: "Eingetragen – erneut verbinden"}).click();
+  await until(() => calls.filter(call => call.input?.kind === "learn").length === learns + 1 && calls.at(-1).input.system_id === id("1", 30), "Connecting again is the same task about this system");
   assert(await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).isDisabled() && await box() === addBox, "Nothing is approved before Lumen is done");
   await ready("Passt so – hinzufügen");
   const drafted30 = await sheet.innerText();
