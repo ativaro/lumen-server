@@ -43,7 +43,7 @@ type Entry = { id: string; at: string; name: string; state: string; refused: boo
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
   last_check: { task_id: string; state: string; started: string; checked: string | null } | null };
 type Area = "compute" | "storage" | "network" | "services" | "security" | "backup" | "workplaces" | "environment" | "cloud";
-type Tab = "today" | "inventory" | "history" | "guard";
+type Tab = "today" | "inventory" | "jobs" | "history" | "guard";
 // A component of the environment: an entered system, or a part Lumen read through one (a virtual machine, a switch).
 // Its kind is the vendor's own word; the page knows none.
 type Thing = { id: string; system_id: string; area: Area; kind: string; name: string; site: string; detail: string; state: "ok" | "notice" | "important"; note: string; seen: string; due?: string | null;
@@ -125,7 +125,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const [state, setState] = useState<State | null>(null), [tab, setTab] = useState<Tab>("today"), [error, setError] = useState(""),
     [task, setTask] = useState<Task | null>(null), [asked, setAsked] = useState(""), [prompt, setPrompt] = useState(""), [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(""), [adding, setAdding] = useState(false), [side, setSide] = useState(false),
-    [opened, setOpened] = useState(""), [area, setArea] = useState<Area | "">(""), [viewing, setViewing] = useState(""), [drafting, setDrafting] = useState(false), [deciding, setDeciding] = useState(""), [looking, setLooking] = useState("");
+    [opened, setOpened] = useState(""), [area, setArea] = useState<Area | "">(""), [viewing, setViewing] = useState(""), [drafting, setDrafting] = useState<string[] | null>(null), [deciding, setDeciding] = useState(""), [looking, setLooking] = useState("");
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null);
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
@@ -167,18 +167,20 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     setBusy(true); setError("");
     try { await fn(); } catch (e) { if (alive.current) setError((e as Error).message); } finally { if (alive.current) setBusy(false); }
   }
-  // `learn` and `draft` are about one SSH system; the server words the request.
+  // `learn` and `inventory` are about one system; the server words the request.
   // `patch` without a system is about every system that may be changed.
-  const start = (kind: "check" | "ask" | "learn" | "draft" | "inventory" | "patch", text = "", about?: { id: string; name: string }) => run(async () => {
+  // `draft` and `guide` name a guide and the systems (`on`) it is drafted for or run on.
+  const start = (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch", text = "", about?: { id: string; name: string }, on: System[] = []) => run(async () => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}),
-      ...(kind === "draft" ? { prompt: text.trim() } : {}),
+      ...(on.length ? { prompt: text.trim(), systems: on.map(row => row.id) } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
     setTask(next); setPrompt(""); setSide(true); setLooking("");
     setAsked(kind === "check" ? tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
       : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
       : kind === "patch" ? about ? `${tr("Patche das System")}: ${about.name}` : tr("Patche alle Systeme, nacheinander")
-      : kind === "draft" ? `${tr("Entwirf eine Anleitung")}: ${text.trim()}` : text.trim());
+      : kind === "draft" ? `${tr("Entwirf eine Anleitung")}: ${text.trim()}`
+      : kind === "guide" ? `${text.trim()}: ${on.map(row => row.name).join(", ")}` : text.trim());
     void load();
   });
   const go = (next: Tab) => { setTab(next); setOpened(""); setSelected(""); setLooking(""); if (view.current) view.current.scrollTop = 0; };
@@ -225,9 +227,14 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       <small>{[system(row.system_id)?.name, when(row.created)].filter(Boolean).join(" · ")}</small><Sources rows={row.sources}/></div></li>;
   // What needs the owner: a yes Lumen waits for, what a check found, and guides that wait for approval.
   const urgent = found.filter(row => row.severity !== "info");
-  const unapproved = systems.map(row => [row, row.via === "mcp" ? 0 : guidesOf(row).length - row.approved] as const).filter(([, waiting]) => waiting > 0);
-  const needing = waitingFor.length + urgent.length + unapproved.length;
-  const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", parts.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
+  // A task is a guide by its name: the same name on several systems is one task that runs on each of them.
+  const guided = systems.filter(row => row.via !== "mcp");
+  const jobs = [...guided.flatMap(row => guidesOf(row).map(note => [row, note] as const))
+    .reduce((all, pair) => all.set(pair[1].name!, [...(all.get(pair[1].name!) ?? []), pair]), new Map<string, (readonly [System, Note])[]>())]
+    .sort(([a], [b]) => a.localeCompare(b, locale()));
+  const unapproved = jobs.flatMap(([, rows]) => rows).filter(([, note]) => note.state !== "approved").length;
+  const needing = waitingFor.length + urgent.length + (unapproved ? 1 : 0);
+  const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", parts.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
 
   let content: ReactNode;
@@ -257,9 +264,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         {urgent.map(row => <li key={row.id}><button className="infra-row" onClick={() => { if (row.system_id) setLooking("system:" + row.system_id); else { setArea(row.area); go("inventory"); } }}>
           <Status kind={levels[row.severity][0]}>{tr(levels[row.severity][1])}</Status>
           <div><strong>{row.title}</strong><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
-        {unapproved.map(([row, waiting]) => <li key={row.id}><button className="infra-row" onClick={() => openSystem(row.id)}>
+        {unapproved > 0 && <li><button className="infra-row" onClick={() => go("jobs")}>
           <Status kind="warn">{tr("Freigabe")}</Status>
-          <div><strong>{row.name}: {waiting === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${waiting} ${tr("Anleitungen warten auf deine Freigabe.")}`}</strong></div><small>{tr("Ansehen")}</small></button></li>)}
+          <div><strong>{unapproved === 1 ? tr("1 Anleitung wartet auf deine Freigabe.") : `${unapproved} ${tr("Anleitungen warten auf deine Freigabe.")}`}</strong></div><small>{tr("Ansehen")}</small></button></li>}
       </ul> : <p className="muted">{tr(checked ? "Nichts. Die letzte Prüfung hat keinen Befund festgehalten." : "Noch keine Prüfung. „Jetzt prüfen“ liest deine Systeme ein.")}</p>}
       <h2>{tr("Steht an")}</h2>
       {soon.length + plans.length ? <ul className="infra-rows">
@@ -337,7 +344,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <section>
             {guided ? <>
               <div className="infra-bar"><h2>{tr("Anleitungen")}</h2>
-                <button className="secondary" disabled={busy || active || !canCreate} onClick={() => setDrafting(true)}>{tr("Entwerfen lassen")}</button></div>
+                <button className="secondary" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}>{tr("Entwerfen lassen")}</button></div>
               <p className="muted infra-lead">{tr("Eine Anleitung ist eine Notiz. Lumen entwirft sie aus der Herstellerdoku, du gibst sie frei. Was nicht in einer freigegebenen Anleitung steht, führt Lumen hier nicht aus.")}</p>
               {guides.length ? <ul className="infra-rows">{guides.map(note => <li key={note.id} className="infra-row">
                 <div><strong>{note.name}</strong><small className="infra-text clamp">{note.problem ? tr(note.problem) : note.purpose}</small></div>
@@ -370,6 +377,16 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         </div></div>;
     }
   }
+  else if (tab === "jobs") content = <>
+    <div className="infra-bar"><h2>{tr("Aufgaben")}</h2>
+      <button className="secondary" disabled={busy || active || !canCreate || !guided.length} onClick={() => setDrafting(guided.length === 1 ? [guided[0].id] : [])}><Plus size={16}/>{tr("Neue Aufgabe")}</button></div>
+    <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Anleitung, die du freigegeben hast. Lumen führt sie auf einem oder mehreren Systemen aus, so oft du willst. Was etwas ändert, wartet danach auf dein Ja.")}</p>
+    {jobs.length ? [false, true].map(draft => { const shown = jobs.filter(([, rows]) => rows.every(([, note]) => note.state !== "approved") === draft);
+      return shown.length > 0 && [draft && <h2 key="title">{tr("Wartet auf deine Freigabe")}</h2>,
+        <ul key={String(draft)} className="infra-rows">{shown.map(([name, rows]) => <Job key={name} name={name} rows={rows} disabled={busy || active || !canCreate}
+          run={on => void start("guide", name, undefined, on)} view={setViewing}/>)}</ul>]; })
+      : <p className="muted">{tr(guided.length ? "Noch keine Aufgabe. „Neue Aufgabe“ lässt Lumen eine Anleitung entwerfen." : "Aufgaben gibt es für Systeme, die Lumen über SSH oder ihre Web-Schnittstelle erreicht.")}</p>}
+  </>;
   else if (tab === "history") content = <div className="infra-two">
     <section>
       <h2>{tr("Vorschläge und Änderungen")}</h2>
@@ -414,7 +431,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       <p className="muted">{tr("Andere Agenten können Systeme, Befunde und Pläne über Lumens MCP-Zugang lesen, wenn ihr Gerät Dienstzugänge nutzen darf. Ausführen kann von außen niemand.")}</p>
     </section></div>;
 
-  const viewed = systems.find(row => row.id === opened), viewedNote = viewed?.notes.find(note => note.id === viewing);
+  const viewed = systems.find(row => row.notes.some(note => note.id === viewing)), viewedNote = viewed?.notes.find(note => note.id === viewing);
   const decided = state.proposals.find(row => row.id === deciding);
   return <div className="infra">
     <header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1>
@@ -470,7 +487,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
-    {drafting && viewed && <DraftGuide close={() => setDrafting(false)} start={purpose => { setDrafting(false); void start("draft", purpose, viewed); }}/>}
+    {drafting && <DraftGuide systems={guided} chosen={drafting} close={() => setDrafting(null)} start={(purpose, on) => { setDrafting(null); void start("draft", purpose, undefined, on); }}/>}
   </div>;
 }
 
@@ -591,16 +608,43 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide }: { p
   </dialog>;
 }
 
-function DraftGuide({ close, start }: { close: () => void; start: (purpose: string) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null), [purpose, setPurpose] = useState(tr("Zustand prüfen"));
+/** One task: a guide by its name with the systems that have it. It runs on the chosen systems whose guide is approved. */
+function Job({ name, rows, disabled, run, view }: { name: string; rows: (readonly [System, Note])[]; disabled: boolean; run: (on: System[]) => void; view: (note: string) => void }) {
+  const [off, setOff] = useState<string[]>([]);
+  const ready = (row: System, note: Note) => note.state === "approved" && !row.locked;
+  const chosen = rows.filter(([row, note]) => ready(row, note) && !off.includes(row.id)).map(([row]) => row);
+  const waiting = rows.filter(([, note]) => note.state !== "approved").length;
+  const known = rows.some(([, note]) => note.commands), changes = rows.some(([, note]) => note.commands?.some(line => line.kind === "changes"));
+  const purpose = rows.find(([, note]) => note.state === "approved" && note.purpose)?.[1].purpose;
+  return <li><details className="infra-more infra-job">
+    <summary><strong>{name}</strong>{known && <span className={"infra-kind" + (changes ? " changes" : "")}>{tr(changes ? "ändert" : "liest nur")}</span>}
+      <small>{rows.length === 1 ? rows[0][0].name : `${rows.length} ${tr("Systeme")}`}{waiting > 0 && ` · ${waiting} ${tr("ohne Freigabe")}`}</small></summary>
+    {purpose && <p className="infra-text">{purpose}</p>}
+    <ul className="infra-rows">{rows.map(([row, note]) => { const lines = note.commands ?? [], changing = lines.filter(line => line.kind === "changes").length;
+      return <li key={row.id} className="infra-row">
+        {ready(row, note) ? <label><input type="checkbox" checked={chosen.includes(row)} onChange={e => setOff(e.target.checked ? off.filter(id => id !== row.id) : [...off, row.id])}/>{row.name}</label> : <span className="infra-name">{row.name}</span>}
+        <div><small>{note.problem ? tr(note.problem) : `${lines.length - changing} ${tr("lesende")}, ${changing} ${tr("ändernde Zeilen")}`}{row.locked && ` · ${tr("Zugang gesperrt")}`}</small></div>
+        <Status kind={guideStates[note.state!][0]}>{tr(guideStates[note.state!][1])}</Status>
+        <button className="secondary" onClick={() => view(note.id)}>{tr(note.state === "approved" ? "Ansehen" : "Prüfen")}</button></li>; })}</ul>
+    {rows.some(([row, note]) => ready(row, note)) ? <div className="infra-bar"><p className="muted">{tr(changes ? "Lumen liest zuerst und schlägt dann vor, was es ändern will. Geändert wird erst nach deinem Ja." : "Diese Aufgabe liest nur. Das Ergebnis steht danach rechts bei Lumen.")}</p>
+      <button className="primary" disabled={disabled || !chosen.length} onClick={() => run(chosen)}>{chosen.length === 1 ? tr("Auf 1 System ausführen") : `${tr("Ausführen auf")} ${chosen.length} ${tr("Systemen")}`}</button></div>
+      : <p className="muted">{tr("Läuft erst, wenn du die Anleitung für ein System freigegeben hast.")}</p>}
+  </details></li>;
+}
+
+function DraftGuide({ systems, chosen, close, start }: { systems: System[]; chosen: string[]; close: () => void; start: (purpose: string, on: System[]) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null), [purpose, setPurpose] = useState(tr("Zustand prüfen")), [picked, setPicked] = useState(chosen);
+  const on = systems.filter(row => picked.includes(row.id));
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-draft-title" onClose={close}>
-    <form onSubmit={e => { e.preventDefault(); if (purpose.trim()) start(purpose); }}>
+    <form onSubmit={e => { e.preventDefault(); if (purpose.trim() && on.length) start(purpose, on); }}>
       <h2 id="infra-draft-title">{tr("Anleitung entwerfen lassen")}</h2>
       <p className="muted">{tr("Lumen liest die Doku des Herstellers und legt die Anleitung als Notiz an. Sie gilt erst, wenn du sie freigibst.")}</p>
       <label>{tr("Wofür soll die Anleitung sein?")}<input value={purpose} maxLength={120} required onChange={e => setPurpose(e.target.value)}/></label>
+      {systems.length > 1 && <fieldset className="infra-pick"><legend>{tr("Für welche Systeme?")}</legend>
+        {systems.map(row => <label key={row.id}><input type="checkbox" checked={picked.includes(row.id)} onChange={e => setPicked(e.target.checked ? [...picked, row.id] : picked.filter(id => id !== row.id))}/>{row.name}</label>)}</fieldset>}
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
-        <button className="primary" disabled={!purpose.trim()}>{tr("Entwerfen lassen")}</button></footer>
+        <button className="primary" disabled={!purpose.trim() || !on.length}>{tr("Entwerfen lassen")}</button></footer>
     </form>
   </dialog>;
 }

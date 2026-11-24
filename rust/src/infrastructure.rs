@@ -153,6 +153,9 @@ struct Start {
     parent_id: Option<Uuid>,
     #[serde(default)]
     system_id: Option<Uuid>,
+    /// The systems a guide is drafted for or run on, by its name in `prompt`.
+    #[serde(default)]
+    systems: Vec<Uuid>,
     idempotency_key: Uuid,
 }
 
@@ -1044,18 +1047,22 @@ pub(crate) async fn start(
     let body: Start = serde_json::from_value(value).map_err(|_| invalid())?;
     let check = body.kind == "check";
     let prompt = body.prompt.trim();
-    // `learn` and `draft` are questions about one SSH system whose wording the server fixes.
+    // `learn` and `inventory` are questions about one system whose wording the server fixes.
+    // `draft` and `guide` name a guide and the systems it is drafted for or run on.
+    let named = matches!(body.kind.as_str(), "draft" | "guide");
     let valid = match body.kind.as_str() {
         "check" | "learn" | "inventory" | "patch" => body.parent_id.is_none() && prompt.is_empty(),
         "ask" => (1..=6000).contains(&prompt.chars().count()),
-        "draft" => body.parent_id.is_none() && plain(prompt, 120, true) && !prompt.contains('\n'),
+        "draft" | "guide" => {
+            body.parent_id.is_none() && plain(prompt, 120, true) && !prompt.contains('\n')
+        }
         _ => false,
     };
     // `patch` is about one system or, without one, about all that may be changed.
     if !valid
+        || named != (1..=50).contains(&body.systems.len())
         || body.kind != "patch"
-            && body.system_id.is_some()
-                != matches!(body.kind.as_str(), "learn" | "draft" | "inventory")
+            && body.system_id.is_some() != matches!(body.kind.as_str(), "learn" | "inventory")
     {
         return Err(invalid());
     }
@@ -1093,7 +1100,45 @@ pub(crate) async fn start(
             .execute(tx.connection())
             .await?;
     }
-    let text = if let Some(system) = body.system_id {
+    let text = if named {
+        let found: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM infrastructure_systems WHERE id=ANY($1) AND user_id=lumen_uid() AND connection_id IS NULL ORDER BY created,id")
+            .bind(&body.systems)
+            .fetch_all(tx.connection())
+            .await?;
+        // Every chosen system once, and each the caller's own with guides.
+        if found.len() != body.systems.len() {
+            return Err(NO_SYSTEM);
+        }
+        let names = found
+            .iter()
+            .map(|(_, name)| format!("„{name}“"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if body.kind == "draft" {
+            format!(
+                "Entwirf eine Anleitung „{prompt}“ für: {names}. Lies je System die aktuelle Doku seines Herstellers und lege die Anleitung als Entwurf in der Sammlung dieses Systems an. Sie gilt erst, wenn ich sie freigebe."
+            )
+        } else {
+            // A task runs only where the owner approved the guide of this name as it now reads.
+            let notes = guides::notes(&mut tx, None).await?;
+            let approved = |id: &Uuid| {
+                notes.iter().any(|note| {
+                    note["system_id"] == id.to_string()
+                        && note["name"] == prompt
+                        && note["state"] == "approved"
+                })
+            };
+            if !found.iter().all(|(id, _)| approved(id)) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Anleitung ist nicht für jedes gewählte System freigegeben.",
+                ));
+            }
+            format!(
+                "Führe die Aufgabe „{prompt}“ aus, auf: {names}. Jedes dieser Systeme hat dafür eine freigegebene Anleitung „{prompt}“. Führe bei jedem System die lesenden Zeilen dieser Anleitung aus und halte fest, was du dabei findest. Hat die Anleitung ändernde Zeilen und steht das System auf „mit Ja ändern“, dann schlage je System einen Plan in einem einzigen Vorschlag vor: Vorprüfung mit lesenden Zeilen, wenn die Anleitung einen hat den Rückweg, die Änderung, danach die Nachprüfung mit lesenden Zeilen. Gib bei mehreren Systemen allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Steht ein System auf „nur lesen“, sag mir das. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird. Sag am Ende je System in einer Zeile, was herauskam."
+            )
+        }
+    } else if let Some(system) = body.system_id {
         let found: Option<(String, bool, bool)> = sqlx::query_as("SELECT name,ssh IS NOT NULL,source FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() AND connection_id IS NULL")
             .bind(system)
             .fetch_optional(tx.connection())
@@ -1117,13 +1162,9 @@ pub(crate) async fn start(
             format!(
                 "Lerne das System „{name}“ kennen. Es wird über seine Web-Schnittstelle erreicht. Gibt es dafür eine freigegebene Anleitung „Kennenlernen“, führe ihre lesenden Aufrufe aus und erkenne daran Produkt und Version; sonst rufe das System nicht auf. Lies die aktuelle Doku des Herstellers zu der Schnittstelle. Halte als Faktum fest, was für eine Art System es ist. Schlage vor, was du herausgefunden hast, in die Notiz „Steckbrief“ zu schreiben, und lege eine Anleitung „Zustand prüfen“ mit lesenden Aufrufen als Entwurf in der Sammlung des Systems an.{stock} Sag am Ende kurz, was du erkannt hast, was du von mir noch wissen musst und was auf meine Freigabe wartet."
             )
-        } else if body.kind == "learn" {
-            format!(
-                "Lerne das System „{name}“ kennen: Führe die lesenden Befehle der freigegebenen Anleitung „Kennenlernen“ aus und erkenne daran Produkt, Version und was für eine Art System es ist; halte das als Faktum mit der Art fest. Lies dazu die aktuelle Doku des Herstellers. Schlage vor, was du herausgefunden hast, in die Notiz „Steckbrief“ zu schreiben, und lege eine Anleitung „Zustand prüfen“ als Entwurf in der Sammlung des Systems an.{stock} Sag am Ende kurz, was du erkannt hast und was auf meine Freigabe wartet."
-            )
         } else {
             format!(
-                "Entwirf für das System „{name}“ eine Anleitung „{prompt}“: Lies die aktuelle Doku des Herstellers und lege die Anleitung als Entwurf in der Sammlung des Systems an. Sie gilt erst, wenn ich sie freigebe."
+                "Lerne das System „{name}“ kennen: Führe die lesenden Befehle der freigegebenen Anleitung „Kennenlernen“ aus und erkenne daran Produkt, Version und was für eine Art System es ist; halte das als Faktum mit der Art fest. Lies dazu die aktuelle Doku des Herstellers. Schlage vor, was du herausgefunden hast, in die Notiz „Steckbrief“ zu schreiben, und lege eine Anleitung „Zustand prüfen“ als Entwurf in der Sammlung des Systems an.{stock} Sag am Ende kurz, was du erkannt hast und was auf meine Freigabe wartet."
             )
         }
     } else if body.kind == "patch" {

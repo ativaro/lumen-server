@@ -17,13 +17,14 @@ ein Zustand bedeutet, entscheidet das Modell; gebaut sind nur Regeln und Werkzeu
 
 Die App steht in der App-Navigation des Servers direkt hinter „Code & Automation“
 (`?app=infrastructure`); ab 1920 Pixel Fensterbreite ist sie in der Leiste zu sehen, darunter
-unter „Alle Apps“ oder solange sie die geöffnete App ist. Kopf, die vier Ansichten und
+unter „Alle Apps“ oder solange sie die geöffnete App ist. Kopf, die fünf Ansichten und
 die beiden Spalten haben feste Maße: Ein Wechsel der Ansicht tauscht den Inhalt der linken Spalte,
 lange Inhalte rollen in ihrer Spalte. Die Seite zeigt zuerst das Wenige, das zählt; Einzelheiten
 klappen auf Wunsch auf.
 
 - **Heute:** „Braucht dich“ (Vorschläge, die auf dein Ja warten; Befunde der Schwere „Wichtig“ und
-  „Hinweis“; je System die Anleitungen, die auf deine Freigabe warten), „Steht an“ (Fristen, die
+  „Hinweis“; eine Zeile mit der Zahl der Anleitungen, die auf deine Freigabe warten, sie führt zu
+  „Aufgaben“), „Steht an“ (Fristen, die
   abgelaufen sind oder in 60 Tagen enden, und die vorgelegten Pläne; „Alle Fristen“ klappt die
   ganze Liste nach Datum auf) und „Bereiche“: eine Zeile mit den neun Bereichen, je mit Zeichen
   und Zahl. Der Reiter trägt die Zahl dessen, was dich braucht. Ein Plan öffnet sich an Ort und
@@ -47,6 +48,14 @@ klappen auf Wunsch auf.
   [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
   löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
   die Notizen bleiben.
+- **Aufgaben:** Eine Aufgabe ist eine Anleitung nach ihrem Namen: Derselbe Name auf mehreren
+  Systemen ist eine Aufgabe. Die Zeile nennt, ob sie nur liest oder ändert und auf wie vielen
+  Systemen es sie gibt. Aufgeklappt stehen die Systeme mit dem Stand ihrer Anleitung; wählbar sind
+  die mit freigegebener Anleitung und offenem Zugang. „Ausführen auf n Systemen“ startet einen
+  Auftrag (`kind:"guide"`), so oft man will: Lesende Zeilen führt Lumen aus, Änderndes schlägt es
+  vor und wartet auf das Ja. Aufgaben, die noch nirgends freigegeben sind, stehen darunter unter
+  „Wartet auf deine Freigabe“. „Neue Aufgabe“ lässt Lumen eine Anleitung für die gewählten Systeme
+  entwerfen (`kind:"draft"`). Einen Zeitplan gibt es noch nicht.
 - **Verlauf:** Vorschläge und was aus ihnen wurde, das Protokoll der Aufrufe aus den Gesprächen
   der App, einschließlich abgelehnter, und zum Aufklappen die gelesenen Doku-Seiten.
 - **Regeln:** was Lumen darf, der Stand des Not-Aus, die festen Regeln zum Aufklappen und je
@@ -574,14 +583,16 @@ eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der 
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"inventory"|"patch", prompt?, parent_id?, system_id?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch", prompt?, parent_id?, system_id?, systems?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
-den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen) und `draft`
-(Anleitung entwerfen, `prompt` nennt den Zweck) `inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
-gelten einem System über SSH oder
-Web-Schnittstelle; ihren Wortlaut legt der
-Server fest, vermerkt sind sie als Frage.
+den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
+`inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
+gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Anleitung entwerfen)
+und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Anleitung und in `systems` ein
+bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Anleitung dieses Namens für
+jedes davon freigegeben ist (sonst 409). Den Wortlaut legt der Server fest, vermerkt sind sie
+als Frage.
 
 Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden Werkzeugen des
 Dienstes, über SSH und Web-Schnittstelle mit den lesenden Befehlen und Aufrufen der freigegebenen
@@ -663,7 +674,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Anleitung freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
-| `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Anleitung entwerfen oder Bestand einlesen |
+| `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Anleitung entwerfen, Aufgabe ausführen oder Bestand einlesen |
 
 Alle Routen verlangen den Bereich `services`, das Anlegen eines Auftrags zusätzlich die
 gewöhnliche Auftragszulassung. Die Antworten enthalten Titel und Ursprung einer Verbindung, nie
@@ -750,7 +761,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
   Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
   Systeme mit einem Ja für alle, Stufe,
-  Not-Aus, Sperre, Entwerfen lassen, Prüfung, Frage, Themes, schmale Ansicht.
+  Not-Aus, Sperre, Entwerfen lassen, Aufgaben (eine je Anleitungsname, Systeme wählen, ausführen,
+  neue Aufgabe für mehrere Systeme), Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen
   dasselbe System können deshalb vorübergehend „antwortet nicht“ ergeben.

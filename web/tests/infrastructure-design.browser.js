@@ -245,7 +245,7 @@ async (page, screenshot) => {
     const box = document.querySelector(selector).getBoundingClientRect();
     return [selector, Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)];
   })), parts);
-  const names = ["Heute", "Bestand", "Verlauf", "Regeln"];
+  const names = ["Heute", "Bestand", "Aufgaben", "Verlauf", "Regeln"];
   // What the page sent is known here, not in the page: wait for it without guessing a time.
   const until = async (condition, message) => { for (let n = 0; n < 100 && !condition(); n++) await page.waitForTimeout(50); assert(condition(), message); };
   const still = async (frame, message) => { const now = await geometry(); assert(now === frame, message + ": " + now + " / " + frame); };
@@ -255,14 +255,14 @@ async (page, screenshot) => {
   await page.locator(".infra-strip").waitFor();
   await page.evaluate(() => { document.documentElement.dataset.theme = "graphite"; });
   assert(await page.locator(".panorama-apps button[aria-current=page]").innerText() === "Infrastruktur", "The app is part of the existing app navigation");
-  // Four views; the areas of an environment are a line of today and a list beside the inventory.
-  assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+\d+$/, "")).join() === "Heute,Bestand,Verlauf,Regeln"), "The views of the draft");
+  // Five views; the areas of an environment are a line of today and a list beside the inventory.
+  assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+\d+$/, "")).join() === "Heute,Bestand,Aufgaben,Verlauf,Regeln"), "The views of the draft");
   assert(await view.locator(".infra-strip button").allInnerTexts().then(texts => texts.map(text => text.replace(/[^A-Za-zäöü]/g, "")).join() === "Compute,Storage,Netzwerk,Sicherheit,Dienste,Sicherung,Arbeitsplätze,Umgebung,Cloud"), "Every area of an environment is there from the start");
 
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
   assert((await view.innerText()).includes("Braucht dich") && (await view.innerText()).includes("Dein Ja") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
-    && (await view.innerText()).includes("systemctl restart nginx") && (await view.innerText()).includes("virt-hauptsitz: 3 Anleitungen warten auf deine Freigabe."), "Today says what waits for the owner");
+    && (await view.innerText()).includes("systemctl restart nginx") && (await view.innerText()).includes("4 Anleitungen warten auf deine Freigabe."), "Today says what waits for the owner");
   await shot("ueberblick");
   for (const name of [...names.slice(1), "Heute"]) {
     await tab(name).click();
@@ -270,7 +270,7 @@ async (page, screenshot) => {
     assert(await geometry() === frame, name + " must not move or resize a frame: " + await geometry() + " / " + frame);
     assert(await page.evaluate(() => document.scrollingElement.scrollHeight <= innerHeight && document.scrollingElement.scrollWidth <= innerWidth), name + ": the page itself never scrolls");
     assert(await view.evaluate(node => node.scrollTop === 0), name + " starts at its top");
-    if (name !== "Heute") await shot({Bestand: "bestand", Verlauf: "verlauf", Regeln: "regeln"}[name]);
+    if (name !== "Heute") await shot({Bestand: "bestand", Aufgaben: "aufgaben", Verlauf: "verlauf", Regeln: "regeln"}[name]);
   }
   await tab("Regeln").click();
   await more(view, "Feste Regeln");
@@ -291,8 +291,8 @@ async (page, screenshot) => {
     const offered = await page.locator(".infra").innerText();
     for (const absent of ["Probelauf", "Freigeben", "Wartungsfenster", "Vorschlagen", "Allein im", "39 Ideen", "Prognose", "Vertrauen", "Gegenprüfung", "Ich mache es selbst"])
       assert(!offered.includes(absent), name + " must not offer " + absent);
-    // The two filters of a list of components do something; nothing else is a switch.
-    assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select):not(.infra-find *)").count() === 0, name + " has no switch without a function");
+    // The two filters of a list of components and the systems a task runs on do something; nothing else is a switch.
+    assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select):not(.infra-find *, .infra-job *)").count() === 0, name + " has no switch without a function");
     assert(await page.locator(".infra-view button:disabled").count() === 0, name + " has no dead button");
   }
   await more(view, "Feste Regeln");
@@ -448,11 +448,46 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
   await side.locator(".answer").waitFor();
   const drafted = calls.find(call => call.input?.kind === "draft").input;
-  assert(JSON.stringify(Object.keys(drafted).sort()) === '["idempotency_key","kind","prompt","system_id"]' && drafted.prompt === "Wiederherstellung testen" && drafted.system_id === id("1", 1), "The draft names the system and the purpose");
+  assert(JSON.stringify(Object.keys(drafted).sort()) === '["idempotency_key","kind","prompt","systems"]' && drafted.prompt === "Wiederherstellung testen" && drafted.systems.join() === id("1", 1), "The draft names the system and the purpose");
   await still(frame, "A drafting run keeps every frame");
   await view.getByRole("button", {name: "Zurück zum Bestand"}).click();
   await view.locator("table").waitFor();
   await still(frame, "Back at the list every frame is where it was");
+
+  // Tasks: a guide by its name is one task. It runs on the chosen systems whose guide is approved, as often as the owner likes.
+  await tab("Aufgaben").click();
+  const job = name => view.locator(".infra-job").filter({has: page.locator("summary strong").filter({hasText: new RegExp("^" + name + "$")})});
+  assert(await view.locator(".infra-job summary strong").allInnerTexts().then(texts => texts.sort().join()) === "Dienste neu starten,Firmware aktualisieren,Kennenlernen,Unklar,Update einspielen,Zustand prüfen", "One task per guide name");
+  assert(await view.locator("h2", {hasText: "Wartet auf deine Freigabe"}).locator("xpath=following-sibling::ul//summary/strong").allInnerTexts().then(texts => texts.includes("Unklar") && !texts.includes("Kennenlernen")), "Tasks nobody approved yet stand apart");
+  assert(await job("Kennenlernen").locator("summary").innerText().then(text => text.includes("liest nur") && text.includes("5 Systeme")), "A task says whether it changes anything and where it runs");
+  assert(await job("Dienste neu starten").locator("summary").innerText().then(text => text.includes("ändert") && text.includes("virt-hauptsitz")), "A changing task says so");
+  await job("Zustand prüfen").locator("summary").click();
+  assert(await job("Zustand prüfen").locator("summary").innerText().then(text => text.includes("1 ohne Freigabe")) && await job("Zustand prüfen").locator("input[type=checkbox]").count() === 1, "Only a system with the approved guide can be chosen");
+  await job("Zustand prüfen").getByRole("button", {name: "Prüfen", exact: true}).click();
+  await sheet.getByRole("button", {name: "Anleitung freigeben"}).waitFor();
+  await sheet.getByRole("button", {name: "Schließen"}).first().click();
+  await job("Unklar").locator("summary").click();
+  assert(await job("Unklar").getByRole("button", {name: /usführen/}).count() === 0 && (await job("Unklar").innerText()).includes("Läuft erst, wenn du die Anleitung"), "A task without an approved guide cannot run");
+  await job("Kennenlernen").locator("summary").click();
+  await job("Kennenlernen").getByLabel("sw-kern-01").uncheck();
+  await still(frame, "Opened tasks keep every frame");
+  await shot("aufgabe-offen");
+  await job("Kennenlernen").getByRole("button", {name: "Ausführen auf 4 Systemen"}).click();
+  await until(() => calls.some(call => call.input?.kind === "guide"), "Running a task is a request to Lumen");
+  const ran = calls.findLast(call => call.input?.kind === "guide").input;
+  assert(JSON.stringify(Object.keys(ran).sort()) === '["idempotency_key","kind","prompt","systems"]' && ran.prompt === "Kennenlernen" && ran.systems.join() === [1, 2, 4, 5].map(n => id("1", n)).join(), "The run names the guide and the chosen systems");
+  await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  // A new task is a draft Lumen writes for the chosen systems.
+  await view.getByRole("button", {name: "Neue Aufgabe"}).click();
+  await sheet.getByLabel("Wofür soll die Anleitung sein?").fill("Sicherungen prüfen");
+  assert(await sheet.getByRole("button", {name: "Entwerfen lassen"}).isDisabled(), "A new task needs a system");
+  await sheet.getByLabel("virt-aussen").check();
+  await sheet.getByLabel("sicherung-03").check();
+  await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
+  await until(() => calls.at(-1).input?.kind === "draft" && calls.at(-1).input.systems?.join() === [2, 5].map(n => id("1", n)).join() && calls.at(-1).input.prompt === "Sicherungen prüfen", "The draft names the purpose and the chosen systems");
+  await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  await tab("Bestand").click();
+  await view.locator("table").waitFor();
 
   // A plan: several lines of approved guides in order, one yes for all of them, the outcome of every step.
   proposals.push(proposed(50, "plan", "pending", {guide: "Anleitung: Update einspielen", line: "apt-get -y dist-upgrade", reason: "Zwei Sicherheits-Updates stehen an.",

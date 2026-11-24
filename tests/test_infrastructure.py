@@ -829,6 +829,16 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert read.status_code == 200 and "unter dem System „cluster-hauptsitz“" in read.json()["prompt"], read.text
     assert start(owner, "inventory").status_code == 422 and start(owner, "inventory", system_id=str(uuid4())).status_code == 404
     assert start(owner, "inventory", system_id=system["id"], prompt="anders").status_code == 422
+    # A task is an approved guide by its name, run on the chosen systems; a draft is asked for the same way.
+    run = start(owner, "guide", prompt="Kennenlernen", systems=[system["id"]])
+    assert run.status_code == 200 and "Aufgabe „Kennenlernen“ aus, auf: „cluster-hauptsitz“" in run.json()["prompt"], run.text
+    assert start(owner, "guide", prompt="Update einspielen", systems=[system["id"]]).status_code == 409
+    assert start(owner, "guide", prompt="Kennenlernen").status_code == 422 and start(owner, "guide", systems=[system["id"]]).status_code == 422
+    assert start(owner, "guide", prompt="Kennenlernen", systems=[system["id"], str(uuid4())]).status_code == 404
+    assert start(owner, "guide", prompt="Kennenlernen", systems=[system["id"]] * 2).status_code == 404
+    draft = start(owner, "draft", prompt="Update einspielen", systems=[system["id"]])
+    assert draft.status_code == 200 and "Anleitung „Update einspielen“ für: „cluster-hauptsitz“" in draft.json()["prompt"], draft.text
+    assert start(owner, "draft", prompt="Update einspielen", system_id=system["id"]).status_code == 422
 
 
 def test_one_key_serves_the_group_of_ssh_systems_at_a_location(target):

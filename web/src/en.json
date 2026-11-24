@@ -6596,5 +6596,16 @@
   "Suchen: Name, Art, Standort …": "Search: name, kind, location …",
   "Zugang und Anleitungen": "Access and guides",
   "Zurück zum Bestand": "Back to the inventory",
-  "Zusammenhänge": "Relations"
+  "Zusammenhänge": "Relations",
+  "Eine Aufgabe ist eine Anleitung, die du freigegeben hast. Lumen führt sie auf einem oder mehreren Systemen aus, so oft du willst. Was etwas ändert, wartet danach auf dein Ja.": "A task is a guide you approved. Lumen runs it on one or several systems, as often as you like. Anything that changes something then waits for your yes.",
+  "Noch keine Aufgabe. „Neue Aufgabe“ lässt Lumen eine Anleitung entwerfen.": "No task yet. “New task” has Lumen draft a guide.",
+  "Aufgaben gibt es für Systeme, die Lumen über SSH oder ihre Web-Schnittstelle erreicht.": "Tasks exist for systems Lumen reaches over SSH or their web interface.",
+  "ohne Freigabe": "not approved",
+  "ändernde Zeilen": "changing lines",
+  "Lumen liest zuerst und schlägt dann vor, was es ändern will. Geändert wird erst nach deinem Ja.": "Lumen reads first and then proposes what it wants to change. Nothing changes before your yes.",
+  "Diese Aufgabe liest nur. Das Ergebnis steht danach rechts bei Lumen.": "This task only reads. The result then appears with Lumen on the right.",
+  "Auf 1 System ausführen": "Run on 1 system",
+  "Systemen": "systems",
+  "Für welche Systeme?": "For which systems?",
+  "Läuft erst, wenn du die Anleitung für ein System freigegeben hast.": "Runs once you have approved the guide for a system."
 }

@@ -184,3 +184,11 @@ a.infra-row:hover { background: var(--soft); }
 .infra-more[open] > summary { margin-bottom: 8px; }
 .infra-click.current { background: var(--soft); }
 .infra-side > .primary { align-self: flex-start; }
+/* A task: its name, whether it changes anything and where it runs; the systems and the run on request. */
+.infra-job summary > :is(.infra-kind, small) { margin-left: 8px; font-weight: 400; }
+.infra-job .infra-row { align-items: center; }
+.infra-job .infra-row > :is(label, .infra-name) { display: flex; flex: none; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; width: min(220px, 40%); font-weight: 600; overflow-wrap: anywhere; }
+.infra-job input[type=checkbox], .infra-pick input { flex: none; width: 17px; height: 17px; margin: 0; padding: 0; accent-color: var(--accent); }
+.infra-pick { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-height: 220px; margin: 0; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--infra-part); }
+.infra-pick legend { padding: 0 4px; font-size: 14px; }
+.infra-dialog .infra-pick label { flex-direction: row; align-items: center; gap: 8px; }
