@@ -470,7 +470,8 @@ Verweise und Freigaben.
 heißt überall, wo ein Mensch liest, „Aufgabe“ – in der Oberfläche, in Meldungen, im Wortlaut der
 Aufträge und in Lumens Antworten (Regeltext). Nur der Titel der Notiz behält den festen Vorsatz
 `Anleitung: `; daran erkennt der Server die Notiz (`infrastructure_guides::TITLE`), die Oberfläche
-zeigt ihn nie (Browser-Test prüft jede bebilderte Ansicht auf das Wort). Technische Namen
+zeigt ihn nie (Browser-Test prüft jede bebilderte Ansicht auf das Wort). Der Vorsatz bleibt so (Nutzerentscheidung
+vom 24.11.2026: „So lassen“). Technische Namen
 (`infrastructure_guides`, `kind:"guide"`) bleiben.
 
 Eine **Aufgabe** ist eine Notiz dieser Sammlung mit dem Titel `Anleitung: <Name>` und diesem
