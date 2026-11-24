@@ -406,13 +406,13 @@ pub(crate) async fn recognize(
         .metadata()
         .is_ok_and(|meta| meta.is_file() && meta.len() <= 4 * 1024 * 1024)
     {
-        return Err(shown("Kein gültiges Transkript erzeugt."));
+        return Err(shown("Aus der Aufnahme ist kein Text entstanden."));
     }
     let data: Value =
         serde_json::from_slice(&tokio::fs::read(output).await.map_err(other)?).map_err(other)?;
     let result = transcript(&data, bounds.seconds, bounds.timestamps).ok_or(Failure::Other)?;
     if result.chars().count() > 200000 {
-        return Err(shown("Das Transkript ist zu lang."));
+        return Err(shown("Der Text der Aufnahme ist zu lang."));
     }
     guard.check().await?;
     Ok(result)

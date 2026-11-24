@@ -65,7 +65,7 @@ Die Native-Host-Capture-/Dateiauswahl-/Mikrofon-Abnahme ist ein getrennter Insta
 ## Bibliothek & Studio (21.10.2026)
 
 Audio Studio verwendet eine gemeinsame Bibliothek links und einen Editor rechts. Die
-Tabs Transkript/Skript, Ergebnis und Quellen ersetzen die gleichzeitig offenen
+Tabs Text/Skript, Ergebnis und Quellen ersetzen die gleichzeitig offenen
 Formularblöcke. Aufnahme und Verarbeitung öffnen eigene Dialoge. Vorhandene
 Aufnahmen, gespeicherte Inhalte, Revisionen, Papierkorb und Native-Hooks bleiben
 beim selben Server-Vertrag; es gibt keine zweite Desktop-Implementierung.
@@ -107,3 +107,41 @@ Cookie und CSRF werden nicht gewechselt; laufende Editoren und bestehende
 Auftragsnachweise bleiben gebunden. Kein Geräte-Bearer gelangt an die Webseite,
 kein Fachauftrag wird wiederholt. Der gemeinsame native Host erneuert eine
 Minute vor Ablauf und verwendet denselben Weg bei „Erneut prüfen“.
+
+## Text mit laufender Marke (24.11.2026)
+
+Erste Runde nach dem freigegebenen Klick-Entwurf `lumen-audio-studio-entwurf.html`. Quellstand,
+noch nicht installiert. In der Oberfläche heißt das Ergebnis der Spracherkennung **Text**, ein
+Absatz mit Zeitmarke **Stelle**; `lumen_media_transcribe` und der Auftragstyp `transcription`
+behalten ihre technischen Namen.
+
+- Ein Klick auf eine Stelle spielt sie ab; der Zeit-Knopf bleibt der Weg per Tastatur. Markierter
+  Text startet nichts.
+- Die laufende Marke folgt der Wiedergabe. Der Beginn jeder Stelle stammt aus der Zeitmarke; innerhalb
+  einer Stelle rückt die Marke gleichmäßig vor, weil es keine Zeiten je Wort gibt.
+- „Korrigieren“ öffnet jede Stelle als eigenes Feld. Zeitmarken, andere Stellen und Leerzeilen
+  bleiben unverändert; eine eingetippte Zeitmarke wird entfernt. Text ohne Zeitmarken und der
+  Quelltext eines Hörstücks behalten das eine große Feld.
+- Prüfung: `web/tests/desktop-audio.browser.js` (Klick, Marke, Korrektur, altes Wort). Ansehen ohne
+  Anmeldung: `web/tests/audio-studio.html` mit erfundenen Daten und Tönen statt Sprache.
+
+## Aufnahme-Ansicht ohne Reiter (24.11.2026)
+
+Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert.
+
+- Bibliothek: „Aufnehmen“ und „Hochladen“ stehen über der Liste. Eine Aufnahme ist eine Zeile:
+  „Aufnahme mit Text“, „Nur Ton, noch kein Text“ oder „Wird zu Text …“. Die 16-kHz-Kopie für die
+  Spracherkennung (`… – Spracherkennung <id>.wav`) bleibt eine Datei im Drive, ist aber keine Zeile
+  mehr; über ihren Namen findet die Seite den Auftrag zur Aufnahme.
+- Aufnahme: Titel direkt änderbar, Player in einer Zeile und beim Scrollen oben, darunter der Text.
+  Die Reiter Text/Ergebnis/Quellen gibt es nur noch bei „Hörstücke & Radio“. Unter 700 px wechseln
+  Liste und Aufnahme einander ab („Zur Liste“).
+- Vom Ton zum Text: „Lumen nimmt auf“ → „Speichern und zu Text machen“ / „Nur speichern“ /
+  „Verwerfen“ → „Ton gespeichert“, „Wird zu Text“ (mit dem Stand des Auftrags), „Fertig“. Der fertige
+  Text wird als Text der Aufnahme gespeichert. Ein Text ohne Zeitmarken oder über 18 000 Zeichen wird
+  nicht von allein übernommen.
+- Die Liste `GET /api/media/records` nennt nur Titel, Art, Revision und Papierkorb, nicht die Aufnahme eines Textes.
+  Die Seite liest deshalb jeden gespeicherten Text einmal je Revision und zeigt Aufnahme und Text als eine Zeile
+  (gefunden im echten Lauf auf Staging am 24.11.2026; die Testantworten verhalten sich seither wie der Server).
+  Offen: die Aufnahme als Spalte von `audio_records`, dann entfällt das einzelne Lesen.
+- Prüfung: `web/tests/desktop-audio.browser.js`; ansehen ohne Anmeldung: `web/tests/audio-studio.html`.

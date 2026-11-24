@@ -1,21 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { Mic, Square, Trash2, Upload } from "lucide-react";
+import { X } from "lucide-react";
 import { recordAudio } from "./audio";
-import { tr } from "./i18n";
+import { locale, tr } from "./i18n";
 
+// The contents of the recording dialog, from the first click to the saved sound. The sound stays in this
+// browser until one of the two save buttons is pressed; text is only made when the user asks for it.
 export function Recorder({
   disabled,
+  canText,
   onDirty,
   save,
+  close,
 }: {
   disabled: boolean;
+  canText: boolean;
   onDirty: (dirty: boolean) => void;
-  save: (blob: Blob, name: string) => Promise<void>;
+  save: (blob: Blob, title: string, toText: boolean) => Promise<void>;
+  close: () => void;
 }) {
   const [active, setActive] = useState(false),
     [pending, setPending] = useState(false);
   const [blob, setBlob] = useState<Blob | null>(null),
-    [url, setUrl] = useState("");
+    [url, setUrl] = useState(""),
+    [title, setTitle] = useState("");
   const [seconds, setSeconds] = useState(0),
     [level, setLevel] = useState(0);
   const [autoStop, setAutoStop] = useState(false),
@@ -71,6 +78,7 @@ export function Recorder({
         if (value.blob.size <= 44)
           setError(tr("Es wurde kein Audio aufgenommen."));
         else {
+          setTitle(tr("Aufnahme") + " " + new Date().toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }));
           setBlob(value.blob);
           if (value.interrupted)
             setError(
@@ -98,125 +106,153 @@ export function Recorder({
       }
     }
   }
+  async function keep(toText: boolean) {
+    if (saving || !blob) return;
+    setSaving(true);
+    setError("");
+    try {
+      // The title becomes the file name in the personal Lumen Drive.
+      await save(blob, title.trim().replace(/[/\\]/g, "-"), toText);
+      if (mounted.current) setBlob(null);
+    } catch (e) {
+      if (mounted.current) setError((e as Error).message);
+    } finally {
+      if (mounted.current) setSaving(false);
+    }
+  }
+  const clock = Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
   return (
-    <section className="panel recorder">
-      <div className="panel-heading">
-        <h2>{tr("Direkt aufnehmen")}</h2>
-        <Mic size={20} />
+    <div className="recorder">
+      <div className="audio-dialog-heading">
+        <h2 id="audio-record-title">
+          {active ? tr("Lumen nimmt auf") : blob ? tr("Aufnahme fertig") + ": " + clock + " " + tr("Min.") : tr("Neue Aufnahme")}
+        </h2>
+        <button disabled={saving} aria-label={tr("Aufnahme schließen")} onClick={close}>
+          <X size={18} />
+        </button>
       </div>
-      <p className="muted">
-        {tr(
-          "Bis zu 15 Minuten. Die Aufnahme bleibt zunächst in diesem Browser. Erst Speichern überträgt sie in dein persönliches Lumen Drive.",
-        )}
-      </p>
       {error && (
         <p role="alert" className="error">
           {error}
         </p>
       )}
       {!active && !blob && (
-        <div className="recorder-options">
-          <label>
-            <input
-              type="checkbox"
-              checked={autoStop}
-              disabled={disabled}
-              onChange={(e) => setAutoStop(e.target.checked)}
-            />
-            {tr("Nach 3 Sekunden Stille stoppen")}
-          </label>
-          {autoStop && (
+        <>
+          <div className="recorder-stage">
+            <button className="recorder-big" disabled={disabled} aria-label={tr("Aufnahme starten")} onClick={start}>
+              <i />
+            </button>
+            <strong>{tr("Zum Starten klicken")}</strong>
+            <p className="muted">
+              {tr("Das Mikrofon geht erst nach deinem Klick an. Im Browser bis 15 Minuten, Längeres bitte hochladen.")}
+            </p>
+          </div>
+          <div className="recorder-options">
             <label>
-              {tr("Umgebung")}
-              <select
-                value={threshold}
+              <input
+                type="checkbox"
+                checked={autoStop}
                 disabled={disabled}
-                onChange={(e) => setThreshold(Number(e.target.value))}
-              >
-                <option value={0.01}>{tr("Leise")}</option>
-                <option value={0.02}>{tr("Normal")}</option>
-                <option value={0.05}>{tr("Laut")}</option>
-              </select>
+                onChange={(e) => setAutoStop(e.target.checked)}
+              />
+              {tr("Nach 3 Sekunden Stille stoppen")}
             </label>
-          )}
-          <button className="primary" disabled={disabled} onClick={start}>
-            <Mic size={17} />
-            {tr("Aufnahme starten")}
-          </button>
-        </div>
+            {autoStop && (
+              <label>
+                {tr("Umgebung")}
+                <select
+                  value={threshold}
+                  disabled={disabled}
+                  onChange={(e) => setThreshold(Number(e.target.value))}
+                >
+                  <option value={0.01}>{tr("Leise")}</option>
+                  <option value={0.02}>{tr("Normal")}</option>
+                  <option value={0.05}>{tr("Laut")}</option>
+                </select>
+              </label>
+            )}
+          </div>
+        </>
       )}
       {active && (
         <>
-          <p role="status">
-            {tr(pending ? "Mikrofon wird vorbereitet …" : "Lumen hört zu …")} ·{" "}
-            {Math.floor(seconds / 60)}:
-            {String(Math.floor(seconds % 60)).padStart(2, "0")}
-          </p>
-          <meter
-            aria-label={tr("Mikrofonpegel")}
-            min={0}
-            max={0.15}
-            value={level}
-            className="recorder-meter"
-          />
-          <div className="inline-actions">
-            <button onClick={() => capture.current?.abort()} disabled={pending}>
-              <Square size={16} />
-              {tr("Aufnahme beenden")}
+          <div className="recorder-stage">
+            <button
+              className="recorder-big on"
+              disabled={pending}
+              aria-label={tr("Aufnahme stoppen")}
+              onClick={() => capture.current?.abort()}
+            >
+              <i />
             </button>
+            <p role="status" className="recorder-time">
+              <span className="sr-only">{tr(pending ? "Mikrofon wird vorbereitet …" : "Lumen nimmt auf")} · </span>
+              {pending ? tr("Mikrofon wird vorbereitet …") : clock}
+            </p>
+            <meter
+              aria-label={tr("Mikrofonpegel")}
+              min={0}
+              max={0.15}
+              value={level}
+              className="recorder-meter"
+            />
+            <p className="muted">{tr("Der Ton bleibt bis zum Speichern auf diesem Gerät.")}</p>
+          </div>
+          <div className="recorder-actions">
             <button
               onClick={() => {
                 discard.current = true;
                 capture.current?.abort();
               }}
             >
-              <Trash2 size={16} />
               {tr("Verwerfen")}
+            </button>
+            <button className="primary" onClick={() => capture.current?.abort()} disabled={pending}>
+              {tr("Stoppen")}
             </button>
           </div>
         </>
       )}
       {blob && (
         <>
-          <audio
-            controls
-            src={url}
-            className="media-player"
-            aria-label={tr("Aufnahme vor dem Speichern anhören")}
-          />
-          <div className="inline-actions">
-            <button
-              className="primary"
-              disabled={disabled || saving}
-              onClick={async () => {
-                if (saving) return;
-                setSaving(true);
-                setError("");
-                try {
-                  await save(
-                    blob,
-                    "Meeting " +
-                      new Date().toISOString().replace(/[:.]/g, "-") +
-                      ".wav",
-                  );
-                  setBlob(null);
-                } catch (e) {
-                  setError((e as Error).message);
-                } finally {
-                  setSaving(false);
-                }
-              }}
-            >
-              <Upload size={17} />
-              {tr(saving ? "Wird gespeichert …" : "Aufnahme speichern")}
-            </button>
+          <p className="muted">{tr("Noch liegt sie nur auf diesem Gerät.")}</p>
+          {url && <audio controls src={url} className="media-player" aria-label={tr("Aufnahme vor dem Speichern anhören")} />}
+          <label className="recorder-title">
+            {tr("Titel")}
+            <input
+              aria-label={tr("Titel der Aufnahme")}
+              value={title}
+              maxLength={120}
+              disabled={saving}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </label>
+          <p className="muted">
+            {tr(
+              canText
+                ? "Auf Wunsch macht Lumen daraus Text. Das läuft auf deinem Server."
+                : "Die Spracherkennung ist noch nicht eingerichtet. Den Text kannst du später machen lassen.",
+            )}
+          </p>
+          <div className="recorder-actions">
             <button disabled={saving} onClick={() => setBlob(null)}>
-              <Trash2 size={16} />
               {tr("Verwerfen")}
             </button>
+            <button
+              className={canText ? "secondary" : "primary"}
+              disabled={disabled || saving || !title.trim()}
+              onClick={() => void keep(false)}
+            >
+              {tr("Nur speichern")}
+            </button>
+            {canText && (
+              <button className="primary" disabled={disabled || saving || !title.trim()} onClick={() => void keep(true)}>
+                {tr(saving ? "Wird gespeichert …" : "Speichern und zu Text machen")}
+              </button>
+            )}
           </div>
         </>
       )}
-    </section>
+    </div>
   );
 }

@@ -2,26 +2,27 @@ async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private loopback fixture required');
   const assert=(value,message)=>{if(!value)throw Error(message);};
-  const editText=async name=>{if(!await page.getByRole('textbox',{name,exact:true}).count())await page.getByRole('button',{name:'Text bearbeiten',exact:true}).click();return page.getByRole('textbox',{name,exact:true});};
-  const user='30000000-0000-4000-8000-000000000001',fileId='40000000-0000-4000-8000-000000000001';
+  const editText=async name=>{if(!await page.getByRole('textbox',{name,exact:true}).count())await page.getByRole('button',{name:name==='Text'?'Korrigieren':'Text bearbeiten',exact:true}).click();return page.getByRole('textbox',{name,exact:true});};
+  const user='30000000-0000-4000-8000-000000000001',fileId='40000000-0000-4000-8000-000000000001',copyId='41000000-0000-4000-8000-000000000001',diktatId='42000000-0000-4000-8000-000000000001';
+  const spoken='[00:00] Erste Stelle.\n\n[00:01] Zweite Stelle mit vier Wörtern.\n\n[00:02] Dritte Stelle.',summary='## Besprechung\n\n| Thema | Ergebnis |\n| --- | --- |\n| Termin | Freitag bestätigt |\n\n- [x] Zusammenfassung bereit';
   const taskId='20000000-0000-4000-8000-000000000001',noteId='50000000-0000-4000-8000-000000000001';
-  const wav=Buffer.alloc(44+32000);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
+  const wav=Buffer.alloc(44+96000);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
   wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);
-  wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(32000,40);
-  let scriptPayload=null,processingLoads=0,taskFetchFailure=true;
-  for(let i=0;i<16000;i++)wav.writeInt16LE(Math.round(Math.sin(i/17)*12000),44+i*2);
+  wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(96000,40);
+  let scriptPayload=null,processingLoads=0,taskFetchFailure=true,nextResult=spoken;
+  for(let i=0;i<48000;i++)wav.writeInt16LE(Math.round(Math.sin(i/17)*12000),44+i*2);
   let records=[],saves=0,archives=0,recordings=[],jobs=[],uploads=0,transcriptions=0,scripts=0,details=0,heldContent=null,holdContent=false;
-  let task={id:taskId,title:'Lumen Besprechung',kind:'transcription',prompt:'Aufnahme transkribieren',state:'queued',revision:1,can_write:true,actor_id:user,created:'2026-10-21T10:00:00Z',error:null,result:null,attachments:[]};
+  let task={id:taskId,title:'Lumen Besprechung',kind:'transcription',prompt:'Aufnahme zu Text machen',state:'queued',revision:1,can_write:true,actor_id:user,created:'2026-10-21T10:00:00Z',error:null,result:null,attachments:[]};
   const calls=[],blocked=[],errors=[];
   page.setDefaultTimeout(15000);page.on('pageerror',error=>errors.push(error.message));
   await page.unroute('**/api/**');
   await page.route('**/api/**',route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();calls.push({path,method});
     const send=json=>route.fulfill({json});
-    if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',desktop_app:'audio'},can_create:true});
+    if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',device_kind:'desktop',desktop_app:'audio',capabilities:['audio']},can_create:true});
     if(path==='/api/media/records') {
-      if(method==='GET')return send(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')));
-      if(method==='POST'){saves++;const payload=request.postDataJSON();const row={...payload,revision:1,archived:false};records=[row];return send(row);}
+      if(method==='GET')return send(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')).map(({id,title,mode,revision,archived})=>({id,title,mode,revision,archived})));
+      if(method==='POST'){saves++;const payload=request.postDataJSON();const row={...payload,revision:1,archived:false};records.push(row);return send(row);}
     }
     if(path.startsWith('/api/media/records/')){
       const row=records.find(row=>path.split('/')[4]===row.id);
@@ -39,22 +40,25 @@ async page => {
       assert(request.headers()['content-type']==='audio/wav','Upload must retain audio MIME');
       assert(request.headers()['x-lumen-csrf']==='synthetic','Upload lacks CSRF');
       assert(request.postDataBuffer().subarray(0,4).toString()==='RIFF','Upload is not raw WAV');
-      uploads++;const recording={id:fileId,name:url.searchParams.get('name'),mime:'audio/wav',size:wav.length,sha256:'0'.repeat(64),version:1};
-      recordings=[recording];return send(recording);
+      // The recording, then its copy for speech recognition, then one made with the microphone.
+      const recording={id:[fileId,copyId,diktatId][uploads++],name:url.searchParams.get('name'),mime:'audio/wav',size:wav.length,sha256:'0'.repeat(64),version:1,created:'2026-10-21T10:00:00Z'};
+      recordings.push(recording);return send(recording);
     }
-    if(path==='/api/media/recordings/'+fileId)return send({id:fileId,name:'Lumen Aufnahme.wav',mime:'audio/wav',size:wav.length});
-    if(path==='/api/media/recordings/'+fileId+'/content'){
+    if(path.startsWith('/api/media/recordings/')){
+      const recording=recordings.find(row=>row.id===path.split('/')[4]);
+      if(!path.endsWith('/content'))return send(recording);
       if(holdContent){heldContent=route;holdContent=false;return;}
       return route.fulfill({contentType:'audio/wav',body:wav});
     }
-    if(path==='/api/media/transcribe'){transcriptions++;jobs=[task];return send(task);}
+    if(path==='/api/media/transcribe'){transcriptions++;assert(request.postDataJSON().file_id===copyId,'Recognition did not get the prepared copy');task={...task,media_file:copyId};jobs=[task];return send(task);}
     if(path==='/api/media/script'){scripts++;scriptPayload=request.postDataJSON();return send({...task,kind:'meeting_summary'});}
-    if(path==='/api/tasks/'+taskId){details++;if(taskFetchFailure){taskFetchFailure=false;return route.fulfill({status:503,json:{detail:'Lumen Test · vorübergehend nicht erreichbar'}});}task={...task,state:'completed',revision:2,result:'## Besprechung\n\n| Thema | Ergebnis |\n| --- | --- |\n| Termin | Freitag bestätigt |\n\n- [x] Zusammenfassung bereit'};jobs=[task];return send(task);}
+    if(path==='/api/tasks/'+taskId){details++;if(taskFetchFailure){taskFetchFailure=false;return route.fulfill({status:503,json:{detail:'Lumen Test · vorübergehend nicht erreichbar'}});}task={...task,state:'completed',revision:2,result:nextResult};jobs=[task];return send(task);}
     if(path==='/api/tasks/'+taskId+'/events')return send([{id:1,kind:'task.created',created:task.created,payload:{}}]);
     if(path==='/api/tasks/'+taskId+'/tools')return send([]);
     if(path==='/api/tasks/'+taskId+'/sources')return send({items:[],unavailable:0});
     if(path==='/api/tasks/'+taskId+'/history')return send([]);
     if(path==='/api/context/sources')return send({items:[],next_offset:null});
+    if(path==='/api/desktop/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     blocked.push({path,method});return route.fulfill({status:403,json:{detail:'Unexpected route in Audio app'}});
   });
   await page.evaluate(()=>localStorage.setItem('lumen-language','de'));
@@ -63,7 +67,7 @@ async page => {
   await page.waitForFunction(()=>typeof window.__lumenImportAudio==='function');
   await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().waitFor({state:'visible'});
   await upload.setInputFiles({name:'Lumen Aufnahme.wav',mimeType:'audio/wav',buffer:wav});
-  const select=page.getByRole('button',{name:/Lumen Aufnahme.wav/});await select.click();
+  const select=page.getByRole('button',{name:/Lumen Aufnahme/});await select.click();
   await page.getByLabel('Aufnahme abspielen',{exact:true}).waitFor({state:'attached'});
   await page.getByRole('button',{name:'Wiedergabe starten',exact:true}).waitFor();
   assert(processingLoads===0,'Library load blocked on provider discovery');
@@ -73,17 +77,24 @@ async page => {
   await page.getByRole('button',{name:'Wiedergabe starten',exact:true}).click();
   await page.getByRole('button',{name:'Wiedergabe pausieren',exact:true}).click();
   await page.screenshot({path:'output/playwright/audio-studio/meeting-player-glass-1440.png',fullPage:true,animations:'disabled'});
-  await page.getByRole('button',{name:'Lokal transkribieren',exact:true}).click();
-  await page.getByRole('tabpanel').getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Details',exact:true}).click();
-  const dialog=page.getByRole('dialog',{name:task.title,exact:true});await dialog.waitFor();
-  await dialog.getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
-  assert(new URL(page.url()).searchParams.get('app')==='media','Result navigated outside Audio');
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
-  await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().click();
-  await page.getByRole('tabpanel').getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
-  await page.getByRole('tab',{name:'Transkript',exact:true}).click();
-  const field=page.getByRole('textbox',{name:'Transkript',exact:true});await field.fill('Mein bestehender Entwurf');
+  // From sound to text: the steps show the real task, the finished text is saved with the recording,
+  // and the copy made for speech recognition is no row of its own.
+  assert(await page.getByRole('tab').count()===0,'A recording still has tabs');
+  await page.getByText('Nur Ton, noch kein Text',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Zu Text machen',exact:true}).click();
+  const steps=page.getByRole('list',{name:'Von der Aufnahme zum Text',exact:true});
+  await steps.getByText('Ton gespeichert',{exact:true}).waitFor();
+  assert(await steps.locator('[aria-current=step]').innerText().then(value=>value.includes('Wird zu Text')),'Running step is not marked');
+  assert(!/Stimmen/.test(await page.locator('main').innerText()),'A step for voices is promised');
+  await page.getByText('Zweite Stelle mit vier Wörtern.',{exact:true}).waitFor();
+  for(let i=0;!records.length&&i<50;i++)await page.waitForTimeout(20);
+  assert(saves===1&&records[0].recording===fileId&&records[0].title==='Lumen Aufnahme'&&records[0].text===spoken,'Finished text was not saved with its recording');
+  await page.getByRole('button',{name:'Lumen Aufnahme Aufnahme mit Text',exact:false}).waitFor();
+  assert(recordings.length===2&&await page.locator('.audio-library-item').count()===1,'Prepared copy or the bare recording is a row of its own');
+  nextResult=summary;
+  const field=page.getByRole('textbox',{name:'Titel der Aufnahme',exact:true});
+  assert(await field.inputValue()==='Lumen Aufnahme','Title of the recording is not its name');
+  await field.fill('Mein bestehender Entwurf');
   await page.evaluate(()=>window.confirm=()=>false);
   assert(await page.evaluate(()=>window.__lumenImportAudio({mode:'radio',text:'Nicht übernehmen',attachments:[]}))===false,'Rejected import was accepted');
   assert(await field.inputValue()==='Mein bestehender Entwurf','Rejected import erased the draft');
@@ -107,8 +118,9 @@ async page => {
   const savedText='test\n\n\n\n\ntest1';
   await radio.fill(savedText);await page.getByRole('textbox',{name:'Audio-Titel',exact:true}).fill('Lumen Hörstück');
   await page.getByRole('button',{name:'Speichern',exact:true}).click();
-  for(let i=0;!records.length&&i<50;i++)await page.waitForTimeout(20);
-  assert(records.length===1&&saves===1,'Record was not persisted exactly once');
+  for(let i=0;records.length<2&&i<50;i++)await page.waitForTimeout(20);
+  assert(records.length===2&&saves===2,'Record was not persisted exactly once');
+  const story=records[1];
   assert(await page.getByRole('button',{name:'Speichern',exact:true}).isDisabled(),'Saved record is still dirty');
   await page.getByRole('button',{name:'In Papierkorb verschieben: Lumen Hörstück',exact:true}).click();
   await page.getByRole('button',{name:'Papierkorb',exact:true}).click();
@@ -116,16 +128,16 @@ async page => {
   await page.getByRole('button',{name:'Zur Bibliothek',exact:true}).click();
   await page.getByRole('button',{name:'Lumen Hörstück Hörstück',exact:true}).waitFor();
   assert(archives===2,'Trash/restore was not persisted');
-  await page.goto(origin+'/?app=media&record='+records[0].id+'&presentation=desktop');
+  await page.goto(origin+'/?app=media&record='+story.id+'&presentation=desktop');
   await editText('Quelltext');
   for(let i=0;await page.getByRole('textbox',{name:'Quelltext',exact:true}).inputValue()!==savedText&&i<50;i++)await page.waitForTimeout(20);
   assert(await page.getByRole('textbox',{name:'Quelltext',exact:true}).inputValue()===savedText,'Reopen lost blank lines or content');
   assert(await page.getByRole('textbox',{name:'Audio-Titel',exact:true}).inputValue()==='Lumen Hörstück','Reopen lost the title');
   assert(scripts===0,'Saving/reopening submitted AI work');
-  records.push({id:'60000000-0000-4000-8000-000000000001',title:'Lumen '+ 'a'.repeat(190),mode:'radio',revision:1,archived:false});
+  const long={id:'60000000-0000-4000-8000-000000000001',title:'Lumen '+ 'a'.repeat(190),mode:'radio',revision:1,archived:false};records.push(long);
   await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().click();
-  await page.getByRole('button',{name:records[1].title+' Hörstück',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Lesen',exact:true}).click();
+  await page.getByRole('button',{name:long.title+' Hörstück',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Fertig',exact:true}).click();
   const images=[];
   for(const theme of ['glass','graphite','atelier','midnight'])for(const width of [390,1440]){
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.setViewportSize({width,height:1000});
@@ -151,15 +163,80 @@ async page => {
   await page.evaluate(()=>window.confirm=()=>true);
   await page.getByRole('button',{name:'Auftrag an Lumen senden',exact:true}).click();
   await page.getByRole('tab',{name:'Ergebnis',exact:true}).waitFor();
+  await page.getByRole('tabpanel').getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Details',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:task.title,exact:true});await dialog.waitFor();
+  await dialog.getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
+  assert(new URL(page.url()).searchParams.get('app')==='media','Result navigated outside Audio');
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().click();
+  await page.getByRole('tabpanel').getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
   assert(scripts===1&&scriptPayload.model==='local/test'&&scriptPayload.instruction==='Formuliere drei klare nächste Schritte.','Model/instruction choice not forwarded');
   await page.getByRole('searchbox',{name:'Audio-Bibliothek durchsuchen',exact:true}).fill('KeineAufnahmeMitDiesemTitel');
   await page.getByText('Keine Treffer.',{exact:true}).waitFor();
   await page.getByRole('searchbox',{name:'Audio-Bibliothek durchsuchen',exact:true}).fill('');
   await page.waitForFunction(()=>document.querySelector('.audio-refresh')?.disabled===false);
-  assert(await page.evaluate(fileId=>window.__lumenImportAudio({mode:'meeting',text:'[00:00] Erster Abschnitt.\n\n[00:01] Zweiter Abschnitt.',attachments:[],recording:fileId}),fileId)===true,'Timestamp recording import failed');
-  await page.getByRole('button',{name:'Zur Aufnahme springen 00:01',exact:true}).click();
-  await page.waitForFunction(()=>Math.abs(document.querySelector('audio.audio-native').currentTime-1)<.1);
+  assert(await page.evaluate(([fileId,text])=>window.__lumenImportAudio({mode:'meeting',text,attachments:[],recording:fileId}),[fileId,spoken])===true,'Timestamp recording import failed');
+  const refined=scriptPayload;
+  // A click on the text plays that Stelle and the mark follows; the time button stays the keyboard way.
+  await page.getByText('Klick auf eine Stelle spielt sie ab.',{exact:true}).waitFor();
+  await page.getByText('Zweite Stelle mit vier Wörtern.',{exact:true}).click();
+  await page.waitForFunction(()=>{const audio=document.querySelector('audio.audio-native');return !audio.paused&&audio.currentTime>=1;});
+  await page.waitForFunction(()=>document.querySelector('.audio-transcript-segment.current')?.textContent.includes('Zweite Stelle')&&document.querySelector('.audio-transcript-segment.current .spoken'));
+  await page.evaluate(()=>document.querySelector('audio.audio-native').pause());
+  await page.evaluate(()=>document.documentElement.dataset.theme='graphite');await page.setViewportSize({width:1440,height:1000});
+  await page.screenshot({path:'output/playwright/audio-studio/text-running-mark-graphite-1440.png',fullPage:true,animations:'disabled'});
+  // The player stays on top while the text scrolls.
+  await page.setViewportSize({width:1440,height:420});
+  const stuck=await page.evaluate(()=>{scrollTo(0,document.documentElement.scrollHeight);return {scrolled:scrollY,top:document.querySelector('.audio-player').getBoundingClientRect().top};});
+  assert(stuck.scrolled>200&&stuck.top>=0&&stuck.top<120,'Player scrolled away: '+JSON.stringify(stuck));
+  await page.evaluate(()=>scrollTo(0,0));await page.setViewportSize({width:1440,height:1000});
+  await page.getByRole('button',{name:'Abspielen ab 00:02',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('audio.audio-native').currentTime>=2);
+  await page.evaluate(()=>document.querySelector('audio.audio-native').pause());
+  assert(!/transkri/i.test(await page.locator('main').innerText()),'Old word for the text is still shown');
+  // Correcting one Stelle keeps its time mark, the other Stellen and the blank lines between them.
+  await page.getByRole('button',{name:'Korrigieren',exact:true}).click();
+  const place=page.getByRole('textbox',{name:'Stelle 00:01',exact:true});
+  await place.fill('Zweite Stelle, korrigiert');await place.pressSequentially(' und ergänzt');
+  await page.getByRole('button',{name:'Fertig',exact:true}).click();
+  await page.getByText('Zweite Stelle, korrigiert und ergänzt',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Zusammenfassen',exact:true}).click();
+  for(let i=0;scripts<2&&i<50;i++)await page.waitForTimeout(20);
+  assert(scriptPayload.text==='[00:00] Erste Stelle.\n\n[00:01] Zweite Stelle, korrigiert und ergänzt\n\n[00:02] Dritte Stelle.','Correction changed marks or other Stellen: '+JSON.stringify(scriptPayload.text));
   assert(uploads===2&&transcriptions===1&&details>=1,'Missing or repeated upload/transcription/poll');
+  // Recording: the microphone opens after the click on the big button, nothing leaves the browser before a save
+  // button, and "Nur speichern" makes no text.
+  await page.evaluate(()=>{navigator.mediaDevices.getUserMedia=async()=>{window.__micAsked=true;const context=new AudioContext(),tone=context.createOscillator(),out=context.createMediaStreamDestination();tone.connect(out);tone.start();return out.stream;};});
+  await page.getByRole('button',{name:'Aufnehmen',exact:true}).click();
+  const recorder=page.getByRole('dialog');await page.getByRole('dialog',{name:'Neue Aufnahme',exact:true}).waitFor();
+  assert(!await page.evaluate(()=>window.__micAsked),'Microphone opened before the click');
+  await recorder.getByRole('button',{name:'Aufnahme starten',exact:true}).click();
+  await page.getByRole('dialog',{name:'Lumen nimmt auf',exact:true}).waitFor();
+  await page.waitForFunction(()=>/0:0[1-9]/.test(document.querySelector('.recorder-time')?.textContent||''));
+  await page.evaluate(()=>document.documentElement.dataset.theme='graphite');
+  await page.screenshot({path:'output/playwright/audio-studio/recording-graphite-1440.png',animations:'disabled'});
+  await recorder.getByRole('button',{name:'Stoppen',exact:true}).click();
+  await page.getByRole('dialog',{name:/^Aufnahme fertig: 0:0\d Min\.$/}).waitFor();
+  assert(uploads===2,'Sound left the browser before saving');
+  for(const name of ['Verwerfen','Nur speichern','Speichern und zu Text machen'])await recorder.getByRole('button',{name,exact:true}).waitFor();
+  await recorder.getByRole('textbox',{name:'Titel der Aufnahme',exact:true}).fill('Lumen Diktat');
+  await recorder.getByRole('button',{name:'Nur speichern',exact:true}).click();
+  await recorder.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Zu Text machen',exact:true}).waitFor();
+  assert(uploads===3&&recordings[2].name==='Lumen Diktat.wav'&&transcriptions===1,'Saving only did not store exactly the sound');
+  assert(await page.getByRole('textbox',{name:'Titel der Aufnahme',exact:true}).inputValue()==='Lumen Diktat','Saved recording is not open');
+  await page.getByLabel('Aufnahme abspielen',{exact:true}).waitFor({state:'attached'});
+  assert(await page.evaluate(()=>document.querySelector('audio.audio-native').paused),'A newly opened recording plays by itself');
+  await page.getByRole('button',{name:/Lumen Diktat Nur Ton, noch kein Text/}).waitFor();
+  for(const name of ['Notiz','Projekt','Stimmen','Kapitel'])assert(!await page.getByRole('button',{name:new RegExp(name)}).count(),'A button promises '+name);
+  // On a phone the list and the recording take turns.
+  await page.evaluate(()=>document.documentElement.dataset.theme='atelier');await page.setViewportSize({width:390,height:844});
+  assert(await page.locator('.audio-library').isHidden()&&await page.locator('main').evaluate(node=>node.scrollWidth<=node.clientWidth),'Recording does not fit a phone');
+  await page.screenshot({path:'output/playwright/audio-studio/recording-atelier-390.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Zur Liste',exact:true}).click();
+  await page.getByRole('button',{name:'Aufnehmen',exact:true}).waitFor();
+  assert(await page.locator('.audio-editor').isHidden(),'List and recording are both shown on a phone');
   assert(!blocked.length,JSON.stringify(blocked));assert(!errors.length,errors.join('\n'));
-  return {passed:true,apiMocked:true,processingLoads,modelForwarded:scriptPayload.model,instructionForwarded:!!scriptPayload.instruction,rawUploads:uploads,transcriptions,resultWithinAudio:true,draftHooksWithoutAutosubmit:true,preservedLateDraft:true,persistedReopen:true,trashRestore:true,images,calls};
+  return {passed:true,apiMocked:true,processingLoads,modelForwarded:refined.model,instructionForwarded:!!refined.instruction,rawUploads:uploads,transcriptions,resultWithinAudio:true,draftHooksWithoutAutosubmit:true,preservedLateDraft:true,persistedReopen:true,trashRestore:true,images,calls};
 }
