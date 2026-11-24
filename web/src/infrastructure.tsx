@@ -723,7 +723,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     [scanning, setScanning] = useState(false), [range, setRange] = useState(state.ranges[0] ?? ""), [fresh, setFresh] = useState(""), [seen, setSeen] = useState<Scan | null>(null),
     [chosen, setChosen] = useState<string[]>([]), [queue, setQueue] = useState<string[]>([]), [access, setAccess] = useState<Access | null>(null), [service, setService] = useState(""),
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
-    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false), [product, setProduct] = useState("");
+    [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false), [product, setProduct] = useState(""),
+    // How a new token is sent to a web interface, and the first reading call the person approves with it.
+    [sent, setSent] = useState<"bearer" | "api_key" | "token_pair">("bearer"), [header, setHeader] = useState("X-API-KEY"), [tokenId, setTokenId] = useState(""), [prefix, setPrefix] = useState("Token"), [first, setFirst] = useState("/");
   useEffect(() => { dialog.current?.showModal(); }, []);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
@@ -745,10 +747,20 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   // asked with what the dialog knows; the system itself is not reached.
   const helped = task?.id === helping.current && helping.current ? task : null;
   const help = (who: string) => act(async () => {
+    const web = way?.way === "api";
     const next = await api<Task>("/infrastructure/tasks", { kind: "key", idempotency_key: crypto.randomUUID(), ...(product.trim() ? { prompt: product.trim() } : {}),
-      about: { kind, software: way?.way === "ssh" ? way.detail : "", user: who } });
-    helping.current = next.id; adopt(next, tr("Wo trage ich den Schlüssel auf diesem System ein?"));
+      about: { kind, software: way?.detail ?? "", ...(web ? { way: "api" } : { user: who }) } });
+    helping.current = next.id; adopt(next, tr(web ? "Wie nimmt dieses System einen Token?" : "Wo trage ich den Schlüssel auf diesem System ein?"));
   });
+  // What Lumen found in the vendor's documentation, shown where it was asked.
+  const told = helped && <>{!terminal(helped.state) && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
+    {helped.error && <p className="error" role="alert">{tr(helped.error)}</p>}
+    {helped.result && <Answer text={helped.result}/>}</>;
+  const ask = (who: string) => canCreate && <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Produkt, wenn du es kennst")} placeholder={tr("Produkt, wenn du es kennst")} onChange={e => setProduct(e.target.value)}/>
+    <button type="button" className="secondary" disabled={busy || (!!helped && !terminal(helped.state))} onClick={() => help(who)}>{tr("Lumen fragen")}</button></div>;
+  // The header of a key of its own: the service access takes names that begin with X-.
+  const headed = /^X-[A-Za-z0-9-]{1,60}$/.test(header.trim()), call = first.trim();
+  const tokenReady = token.length >= 8 && call.startsWith("/") && (sent !== "api_key" || headed) && (sent !== "token_pair" || !!tokenId.trim());
   const keyBlock = (key: string, who: string) => <>
     <p className="infra-text">{tr("Das machst du selbst, auf dem System: Melde dich dort an als")} <strong>{who}</strong>{tr(", füge diesen Befehl ein und bestätige ihn. Er trägt den Schlüssel in ~/.ssh/authorized_keys ein.")}</p>
     {install(key) && copyable(install(key), "install", "Befehl kopieren", true)}
@@ -756,11 +768,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     <details className="infra-more"><summary>{tr("Anderes System?")}</summary>
       <p className="muted infra-sources">{tr("Windows, Firewalls, Switches und andere Geräte legen den Schlüssel woanders ab, oft in ihrer Weboberfläche. Lumen liest die Doku des Herstellers und erklärt, wo er dort hingehört. Das System ruft es dabei nicht auf.")}</p>
       {copyable(key, "key", "Schlüssel kopieren")}
-      {canCreate && <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Produkt, wenn du es kennst")} placeholder={tr("Produkt, wenn du es kennst")} onChange={e => setProduct(e.target.value)}/>
-        <button type="button" className="secondary" disabled={busy || (!!helped && !terminal(helped.state))} onClick={() => help(who)}>{tr("Lumen fragen")}</button></div>}
-      {helped && <>{!terminal(helped.state) && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
-        {helped.error && <p className="error" role="alert">{tr(helped.error)}</p>}
-        {helped.result && <Answer text={helped.result}/>}</>}</details></>;
+      {ask(who)}{told}</details></>;
   const lines = (rows: Command[]) => <ol className="infra-steps">{rows.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code>
     <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind === "changes" ? "ändert · System steht auf nur lesen" : "liest nur")}</span></li>)}</ol>;
   const fields = <><label>{tr("Name")}<input value={name} maxLength={80} required onChange={e => setName(e.target.value)}/></label>
@@ -817,7 +825,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       if (!stored) {
         await target();
         id = crypto.randomUUID();
-        await api("/services", { id, title: name.trim(), origin: way.origin, token_secret: token, always_on: true, operations: [startCall] });
+        await api("/services", { id, title: name.trim(), origin: way.origin, token_secret: token, always_on: true, auth: sent,
+          ...(sent === "api_key" ? { header: header.trim() } : {}), ...(sent === "token_pair" ? { prefix: prefix.trim(), token_id: tokenId.trim() } : {}),
+          operations: [{ ...startCall, path: call }] });
         setService(id); setToken("");
       }
       const intro = (await reload())?.services.find(row => row.id === id)?.intro;
@@ -965,17 +975,29 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         {!stored && <>
           <label>{tr("Zugangstoken einfügen")}<input type="password" value={token} maxLength={4000} required autoFocus autoComplete="off" placeholder={tr("Token des Lesekontos")} onChange={e => setToken(e.target.value)}/></label>
           <p className="muted infra-sources">{tr("Lumen legt den Token verschlüsselt als Dienstzugang ab und zeigt ihn danach nie wieder an. Aufträge dürfen ihn benutzen. Ein Konto, das nur lesen darf, genügt.")}</p>
+          <div className="infra-fields">
+            <label>{tr("So wird der Token gesendet")}<select value={sent} onChange={e => setSent(e.target.value as typeof sent)}>
+              <option value="bearer">{tr("Als Bearer-Token (üblich)")}</option><option value="api_key">{tr("In einer eigenen Kopfzeile")}</option><option value="token_pair">{tr("Als Kennung mit Secret")}</option></select></label>
+            {sent === "api_key" && <label>{tr("Name der Kopfzeile")}<input value={header} maxLength={62} required autoCapitalize="none" spellCheck={false} onChange={e => setHeader(e.target.value)}/></label>}
+            {sent === "token_pair" && <label>{tr("Kennung")}<input value={tokenId} maxLength={200} required autoCapitalize="none" spellCheck={false} autoComplete="off" onChange={e => setTokenId(e.target.value)}/></label>}
+          </div>
+          {sent === "api_key" && !headed && <p className="muted infra-sources">{tr("Der Name beginnt mit „X-“, zum Beispiel X-API-KEY.")}</p>}
+          {sent === "token_pair" && <label>{tr("Wort vor Kennung und Secret")}<input value={prefix} maxLength={30} required autoCapitalize="none" spellCheck={false} onChange={e => setPrefix(e.target.value)}/></label>}
+          <label>{tr("Erster lesender Aufruf (Pfad, der mit JSON antwortet)")}<input value={first} maxLength={200} required autoCapitalize="none" spellCheck={false} onChange={e => setFirst(e.target.value)}/></label>
+          <details className="infra-more"><summary>{tr("Wie nimmt dieses System einen Token?")}</summary>
+            <p className="muted infra-sources">{tr("Lumen liest die Doku des Herstellers und sagt, wie der Token gesendet wird und welcher lesende Aufruf mit JSON antwortet. Du trägst es oben ein. Das System ruft Lumen dabei nicht auf.")}</p>
+            {ask("")}{told}</details>
         </>}
         {stored && !stored.usable && <p className="muted infra-sources">{tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></p>}
         {(!stored || stored.intro) && <>
           <h3>{tr("Erste Aufgabe")}: {tr("Kennenlernen")}</h3>
-          {lines(stored?.intro ? stored.intro.commands : [{ kind: "reads", command: `${startCall.method} ${startCall.path}` }])}
+          {lines(stored?.intro ? stored.intro.commands : [{ kind: "reads", command: `${startCall.method} ${call || "/"}` }])}
           <p className="muted infra-sources">{tr("Mit „Verbinden und kennenlernen“ gibst du diese lesenden Aufrufe frei. Lumen liest dazu die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
         </>}
         {stored && !stored.intro && <p className="muted infra-sources">{tr("Beim Hinzufügen ruft Lumen das System nicht auf. Es liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“ in Notes; erst deine Freigabe erlaubt den ersten Aufruf.")}</p>}
       </>}
       {failed}</div></>;
-    footer = <>{goBack}{cancel}<button className="primary" disabled={busy || (ssh ? !access && !user.trim() : !stored && (token.length < 8 || approve && !share))}>
+    footer = <>{goBack}{cancel}<button className="primary" disabled={busy || (ssh ? !access && !user.trim() : !stored && (!tokenReady || approve && !share))}>
       {tr(!ssh ? "Verbinden und kennenlernen" : access ? "Eingetragen – verbinden" : group && known ? "Schlüssel anzeigen" : "Schlüssel erzeugen")}</button></>;
   } else {
     const done = !!learned && terminal(learned.state), profile = system?.notes.find(note => note.kind === "profile"), parts = beneath(state.objects, entered);

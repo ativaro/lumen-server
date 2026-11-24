@@ -138,8 +138,11 @@ async (page, screenshot) => {
         {address: "192.168.110.31", ways: [{way: "ssh", port: 22, state: "open", detail: "<b>dropbear</b>"}, {way: "api", port: 443, state: "unverified", detail: "", certificate: "SHA256:" + "cd".repeat(32)}]}]});
     }
     if (path === "/services" && method === "POST") {
-      assert(Object.keys(input).sort().join() === "always_on,id,operations,origin,title,token_secret" && input.always_on === true && JSON.stringify(input.operations) === '[{"id":"start","title":"Startseite lesen","method":"GET","path":"/"}]',
-        "A token becomes a service access that tasks may use, with the one reading call the dialog showed");
+      // How the token is sent is part of the access: a bearer token, a header of its own or an ID with a secret.
+      const extra = {bearer: "", api_key: ",header", token_pair: ",prefix,token_id"}[input.auth];
+      assert(extra !== undefined && Object.keys(input).sort().join() === ["always_on", "auth", ...extra.split(",").filter(Boolean), "id", "operations", "origin", "title", "token_secret"].sort().join()
+        && input.always_on === true && input.operations.length === 1 && input.operations[0].method === "GET" && input.operations[0].path.startsWith("/"),
+        "A token becomes a service access that tasks may use, with how it is sent and the one reading call the dialog showed: " + JSON.stringify(Object.keys(input)));
       state.services.push({id: input.id, title: input.title, origin: input.origin, usable: true,
         intro: {title: "Anleitung: Kennenlernen", hash: "e".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /"}]}});
       return send({id: input.id});
@@ -799,8 +802,28 @@ async (page, screenshot) => {
   assert((await sheet.innerText()).includes(pinned) && (await sheet.innerText()).includes("Vergleiche den Fingerabdruck") && await box() === addBox, "The fingerprint is shown the way devices show it, in the same frame");
   await sheet.getByLabel("Zugangstoken einfügen").fill("synthetic-token-789");
   await shot("hinzufuegen-zertifikat");
+  // A device that takes its key in a header of its own and answers with JSON on another path than "/": the person
+  // chooses how the token is sent and the first reading call; Lumen says from the vendor's documentation what fits.
+  assert(await sheet.getByLabel("So wird der Token gesendet").inputValue() === "bearer" && await sheet.getByLabel("Erster lesender Aufruf (Pfad, der mit JSON antwortet)").inputValue() === "/"
+    && await sheet.getByLabel("Name der Kopfzeile").count() === 0, "A bearer token and the start page are the default");
+  await sheet.locator("summary").filter({hasText: "Wie nimmt dieses System einen Token?"}).click();
+  await sheet.getByLabel("Produkt, wenn du es kennst").fill("Beispielgerät 9");
+  await sheet.getByRole("button", {name: "Lumen fragen"}).click();
+  await until(() => calls.at(-1).input?.kind === "key" && calls.at(-1).input.about.way === "api" && !("user" in calls.at(-1).input.about) && calls.at(-1).input.prompt === "Beispielgerät 9",
+    "How the system takes a token is a question to Lumen about its web interface: " + JSON.stringify(calls.at(-1).input));
+  await sheet.locator("details .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  await sheet.getByLabel("So wird der Token gesendet").selectOption("api_key");
+  assert(await sheet.getByLabel("Name der Kopfzeile").inputValue() === "X-API-KEY", "A header of its own has a usual name to start from");
+  await sheet.getByLabel("Name der Kopfzeile").fill("API-KEY");
+  assert(await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).isDisabled() && (await sheet.innerText()).includes("Der Name beginnt mit „X-“"), "A header name the access cannot take is said so");
+  await sheet.getByLabel("Name der Kopfzeile").fill("X-API-KEY");
+  await sheet.getByLabel("Erster lesender Aufruf (Pfad, der mit JSON antwortet)").fill("/proxy/api/v1/info");
+  assert((await sheet.innerText()).includes("GET /proxy/api/v1/info") && await box() === addBox, "The first task shows the call the person entered");
+  await shot("hinzufuegen-token-kopfzeile");
   await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
   await step("Lumen lernt das System kennen");
+  const keyed = calls.findLast(call => call.path === "/services").input;
+  assert(keyed.auth === "api_key" && keyed.header === "X-API-KEY" && keyed.operations[0].path === "/proxy/api/v1/info" && keyed.token_secret === "synthetic-token-789", "The access carries the header and the first call");
   assert(calls.findLast(call => call.path === "/infrastructure/systems").input.pin === "SHA256:" + "ab".repeat(32), "The system is entered with the fingerprint that was shown");
   await ready("Passt so – hinzufügen");
   await sheet.getByRole("button", {name: "Später ansehen"}).click();

@@ -6678,5 +6678,15 @@
   "Hersteller und Produkt": "Vendor and product",
   "Produkt nennen": "Name the product",
   "Lumen hat keine Aufgabe entworfen, meist weil es das Produkt nicht erkannt hat. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.": "Lumen drafted no task, mostly because it did not recognise the product. Name vendor and product, then Lumen drafts the tasks from its documentation.",
-  "Lumen kennt das Produkt noch nicht. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.": "Lumen does not know the product yet. Name vendor and product, then Lumen drafts the tasks from its documentation."
+  "Lumen kennt das Produkt noch nicht. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.": "Lumen does not know the product yet. Name vendor and product, then Lumen drafts the tasks from its documentation.",
+  "So wird der Token gesendet": "How the token is sent",
+  "Als Bearer-Token (üblich)": "As a bearer token (usual)",
+  "In einer eigenen Kopfzeile": "In a header of its own",
+  "Als Kennung mit Secret": "As an ID with a secret",
+  "Name der Kopfzeile": "Name of the header",
+  "Der Name beginnt mit „X-“, zum Beispiel X-API-KEY.": "The name begins with “X-”, for example X-API-KEY.",
+  "Wort vor Kennung und Secret": "Word before ID and secret",
+  "Erster lesender Aufruf (Pfad, der mit JSON antwortet)": "First reading call (a path that answers with JSON)",
+  "Wie nimmt dieses System einen Token?": "How does this system take a token?",
+  "Lumen liest die Doku des Herstellers und sagt, wie der Token gesendet wird und welcher lesende Aufruf mit JSON antwortet. Du trägst es oben ein. Das System ruft Lumen dabei nicht auf.": "Lumen reads the vendor's documentation and says how the token is sent and which reading call answers with JSON. You enter it above. Lumen does not reach the system for that."
 }

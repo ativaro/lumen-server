@@ -651,6 +651,16 @@ Kennenlernens). Entwirft Lumen nichts, sagt der letzte Schritt und die Ansicht d
 tun ist: „Produkt nennen“ wiederholt das Kennenlernen mit der Angabe. Name und Aussteller im
 Zertifikat werden nicht gelesen.
 
+**Wie ein neuer Token gesendet wird.** Legt der Dialog aus einem eingefügten Token einen
+Dienstzugang an, wählt der Mensch im Schritt „Zugang“, wie er gesendet wird: als Bearer-Token
+(Vorgabe), in einer eigenen Kopfzeile (`auth:"api_key"`, Name beginnt mit `X-`) oder als Kennung
+mit Secret (`auth:"token_pair"`), dazu den ersten lesenden Aufruf (Pfad, Vorgabe `/`). Das sind die
+Felder, die der Dienstzugang schon kennt; der Dialog reicht sie durch. „Wie nimmt dieses System
+einen Token?“ fragt Lumen (`kind:"key"`, `about.way:"api"`, mit dem, was das Nachsehen von der
+Startseite zeigte, und dem genannten Produkt): Es liest die Doku des Herstellers und nennt Art,
+Kopfzeile und einen lesenden JSON-Aufruf; der Mensch trägt es ein. Kein Wissen je Hersteller im
+Code.
+
 **Zeitplan.** `POST /api/infrastructure/schedules` mit `{guide, systems, every, timezone}`
 (`every`: `daily`, `weekly`, `monthly`; nur eine Person im Browser, nur mit freigegebener Aufgabe
 auf jedem System, sonst 409) legt je Aufgabe einen Zeitplan an oder ersetzt ihn, höchstens 20;
