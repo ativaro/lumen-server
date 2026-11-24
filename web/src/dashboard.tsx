@@ -91,7 +91,7 @@ export function AppCatalog({
                 id: "media",
                 name: "Audio Studio",
                 icon: Headphones,
-                text: tr("Aufnahmen, Transkripte und Hörskripte."),
+                text: tr("Aufnahmen, Texte und Hörskripte."),
               },
               {
                 id: "desktop-system",

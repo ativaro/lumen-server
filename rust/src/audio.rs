@@ -105,7 +105,7 @@ pub(crate) fn intent(producer: &str, value: Value) -> Result<Value, ApiError> {
                 return Err(invalid());
             }
             Ok(
-                json!({"prompt":"Aufnahme transkribieren","kind":"transcription","media_file":body.file_id,
+                json!({"prompt":"Aufnahme zu Text machen","kind":"transcription","media_file":body.file_id,
                 "speech_language":body.language,"idempotency_key":body.idempotency_key}),
             )
         }

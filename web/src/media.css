@@ -104,7 +104,13 @@
 .panorama[data-page=media] .audio-transcript-tools button{font-size:12px;padding:6px 10px}
 .panorama[data-page=media] .audio-transcript-reading{min-height:180px;max-height:450px;overflow:auto;padding:4px 0 16px;font-size:14px;line-height:1.9}
 .panorama[data-page=media] .audio-transcript-reading p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.panorama[data-page=media] .audio-transcript-segment{display:grid;grid-template-columns:56px minmax(0,1fr);gap:16px;align-items:start;margin:12px 0}
+.panorama[data-page=media] .audio-transcript-tools small{margin-left:12px;font-size:12px}
+.panorama[data-page=media] .audio-transcript-segment{display:grid;grid-template-columns:56px minmax(0,1fr);gap:16px;align-items:start;margin:4px 0;padding:4px 8px 4px 0;border-radius:8px}
+.panorama[data-page=media] .audio-transcript-segment.current{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.panorama[data-page=media] .audio-transcript-segment.current p{color:var(--muted)}
+.panorama[data-page=media] .audio-transcript-segment.current .spoken{color:var(--text)}
+.panorama[data-page=media] .audio-transcript-segment p.playable{cursor:pointer}
+.panorama[data-page=media] .audio-fields .audio-transcript-segment textarea{min-height:0;resize:none;overflow:hidden;padding:4px 10px;line-height:1.9}
 .panorama[data-page=media] .audio-transcript-segment>button{font-size:12px;font-variant-numeric:tabular-nums;padding:5px 8px;min-height:30px;color:var(--accent)}
 .audio-record-dialog .recorder-options{display:flex;align-items:flex-start;flex-direction:column;gap:16px}
 .audio-record-dialog .recorder-options label:has(input[type=checkbox]){display:flex;flex-direction:row;align-items:center;gap:10px;line-height:1.5;text-align:left}

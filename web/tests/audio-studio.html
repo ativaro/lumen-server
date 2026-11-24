@@ -1,0 +1,42 @@
+<!doctype html><html lang="de" data-theme="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Audio Studio · synthetic data</title></head><body><div id="root"></div><script type="module">
+// The real Audio Studio page on invented data, without a sign-in or a server. The sound is tones, not speech:
+// each Stelle starts with its own pitch, so the running mark can be checked by ear.
+import React from 'react';import {createRoot} from 'react-dom/client';import {Media} from '../src/media.tsx';import {AppearanceChoice} from '../src/appearance.tsx';
+import '@fontsource/dm-sans/400.css';import '@fontsource/dm-sans/500.css';import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
+const stellen=[[0,'Gut, dann fangen wir an. Wir haben zwei Angebote für die Küche: eins von Brenner und eins von Holzwerk Nord.'],
+ [9,'Brenner liegt bei 14.800 Euro, mit Einbau. Holzwerk Nord bei 13.200, aber ohne die Arbeitsplatte aus Eiche.'],
+ [21,'Die Arbeitsplatte kostet bei Holzwerk extra, ungefähr 1.900. Dann sind sie teurer als Brenner.'],
+ [32,'Stimmt. Und die Geräte? Sind die bei beiden gleich?'],
+ [38,'Fast. Brenner bietet den Backofen mit Dampf an, Holzwerk den einfachen.'],
+ [49,'Dann zur Lieferzeit. Was sagen die beiden?'],
+ [54,'Brenner liefert in sechs Wochen. Holzwerk braucht zehn, wegen der Fronten.'],
+ [65,'Zehn Wochen sind zu lang. Dann stehen wir im Februar ohne Küche da.'],
+ [74,'Ich frage bei Brenner nach, ob sie fünf Prozent Nachlass geben, wenn wir bis Freitag zusagen.']],seconds=87;
+const mark=value=>'['+String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0')+'] ';
+const rate=8000,wav=new DataView(new ArrayBuffer(44+seconds*rate*2));
+[['RIFF',0],['WAVEfmt ',8],['data',36]].forEach(([text,at])=>[...text].forEach((c,i)=>wav.setUint8(at+i,c.charCodeAt(0))));
+wav.setUint32(4,wav.byteLength-8,true);wav.setUint32(16,16,true);wav.setUint16(20,1,true);wav.setUint16(22,1,true);wav.setUint32(24,rate,true);
+wav.setUint32(28,rate*2,true);wav.setUint16(32,2,true);wav.setUint16(34,16,true);wav.setUint32(40,seconds*rate*2,true);
+stellen.forEach(([start],index)=>{const end=stellen[index+1]?.[0]??seconds,pitch=[220,277,330][index%3];
+ for(let i=start*rate;i<end*rate;i++){const t=(i-start*rate)/rate,left=end-i/rate;wav.setInt16(44+i*2,Math.sin(2*Math.PI*pitch*t)*2600*Math.min(1,t*8,left*2)*(.55+.45*Math.sin(t*5)),true);}});
+const file={id:'40000000-0000-4000-8000-000000000001',name:'Küche Angebote.wav',mime:'audio/wav',size:wav.byteLength};
+let record={id:'60000000-0000-4000-8000-000000000001',title:'Küche: Angebote vergleichen',mode:'meeting',revision:1,archived:false,attachments:[],recording:file.id,text:stellen.map(([start,text])=>mark(start)+text).join('\n\n')};
+const real=window.fetch.bind(window);
+window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname,method=init.method||'GET';
+ if(!p.startsWith('/api/'))return real(input,init);
+ if(p==='/api/media/library')return Response.json(url.searchParams.has('name')?[]:[file]);
+ if(p==='/api/media/tasks')return Response.json([]);
+ if(p==='/api/speech/status')return Response.json({ready:true});
+ if(p==='/api/voice/status')return Response.json({ready:false,resources:false});
+ if(p==='/api/media/processing')return Response.json({transcription:{ready:true,model:'small-q5_1',local:true},generation:{model:'local/default',provider:'local'},models:[]});
+ if(p==='/api/media/records')return Response.json(url.searchParams.get('archived')==='true'?[]:[record]);
+ if(p==='/api/media/records/'+record.id){if(method==='PUT')record={...record,...JSON.parse(init.body),revision:record.revision+1};return Response.json(record);}
+ if(p==='/api/media/recordings/'+file.id)return Response.json(file);
+ if(p==='/api/files/'+file.id+'/content')return new Response(wav.buffer.slice(0),{headers:{'Content-Type':'audio/wav'}});
+ return Response.json({detail:'Auf dieser Prüfseite gibt es das nicht.'},{status:404});
+};
+const e=React.createElement;
+createRoot(document.getElementById('root')).render(e('div',{className:'shell panorama','data-page':'media'},e('main',{className:'content'},
+ e('p',{style:{color:'var(--muted)',fontSize:12,margin:'0 0 12px'}},'Prüfseite · erfundene Daten · der Ton besteht aus Tönen, nicht aus Sprache'),e(AppearanceChoice),
+ e(Media,{canCreate:true,admin:false,onDirty:()=>{},openTask:()=>{},initialRecord:record.id}))));
+</script></body></html>

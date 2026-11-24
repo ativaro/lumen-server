@@ -2,23 +2,23 @@ async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private loopback fixture required');
   const assert=(value,message)=>{if(!value)throw Error(message);};
-  const editText=async name=>{if(!await page.getByRole('textbox',{name,exact:true}).count())await page.getByRole('button',{name:'Text bearbeiten',exact:true}).click();return page.getByRole('textbox',{name,exact:true});};
+  const editText=async name=>{if(!await page.getByRole('textbox',{name,exact:true}).count())await page.getByRole('button',{name:name==='Text'?'Korrigieren':'Text bearbeiten',exact:true}).click();return page.getByRole('textbox',{name,exact:true});};
   const user='30000000-0000-4000-8000-000000000001',fileId='40000000-0000-4000-8000-000000000001';
   const taskId='20000000-0000-4000-8000-000000000001',noteId='50000000-0000-4000-8000-000000000001';
-  const wav=Buffer.alloc(44+32000);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
+  const wav=Buffer.alloc(44+96000);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
   wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);
-  wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(32000,40);
+  wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(96000,40);
   let scriptPayload=null,processingLoads=0,taskFetchFailure=true;
-  for(let i=0;i<16000;i++)wav.writeInt16LE(Math.round(Math.sin(i/17)*12000),44+i*2);
+  for(let i=0;i<48000;i++)wav.writeInt16LE(Math.round(Math.sin(i/17)*12000),44+i*2);
   let records=[],saves=0,archives=0,recordings=[],jobs=[],uploads=0,transcriptions=0,scripts=0,details=0,heldContent=null,holdContent=false;
-  let task={id:taskId,title:'Lumen Besprechung',kind:'transcription',prompt:'Aufnahme transkribieren',state:'queued',revision:1,can_write:true,actor_id:user,created:'2026-10-21T10:00:00Z',error:null,result:null,attachments:[]};
+  let task={id:taskId,title:'Lumen Besprechung',kind:'transcription',prompt:'Aufnahme zu Text machen',state:'queued',revision:1,can_write:true,actor_id:user,created:'2026-10-21T10:00:00Z',error:null,result:null,attachments:[]};
   const calls=[],blocked=[],errors=[];
   page.setDefaultTimeout(15000);page.on('pageerror',error=>errors.push(error.message));
   await page.unroute('**/api/**');
   await page.route('**/api/**',route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();calls.push({path,method});
     const send=json=>route.fulfill({json});
-    if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',desktop_app:'audio'},can_create:true});
+    if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',device_kind:'desktop',desktop_app:'audio',capabilities:['audio']},can_create:true});
     if(path==='/api/media/records') {
       if(method==='GET')return send(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')));
       if(method==='POST'){saves++;const payload=request.postDataJSON();const row={...payload,revision:1,archived:false};records=[row];return send(row);}
@@ -55,6 +55,7 @@ async page => {
     if(path==='/api/tasks/'+taskId+'/sources')return send({items:[],unavailable:0});
     if(path==='/api/tasks/'+taskId+'/history')return send([]);
     if(path==='/api/context/sources')return send({items:[],next_offset:null});
+    if(path==='/api/desktop/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     blocked.push({path,method});return route.fulfill({status:403,json:{detail:'Unexpected route in Audio app'}});
   });
   await page.evaluate(()=>localStorage.setItem('lumen-language','de'));
@@ -73,7 +74,7 @@ async page => {
   await page.getByRole('button',{name:'Wiedergabe starten',exact:true}).click();
   await page.getByRole('button',{name:'Wiedergabe pausieren',exact:true}).click();
   await page.screenshot({path:'output/playwright/audio-studio/meeting-player-glass-1440.png',fullPage:true,animations:'disabled'});
-  await page.getByRole('button',{name:'Lokal transkribieren',exact:true}).click();
+  await page.getByRole('button',{name:'Zu Text machen',exact:true}).click();
   await page.getByRole('tabpanel').getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
   await page.getByRole('button',{name:'Details',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:task.title,exact:true});await dialog.waitFor();
@@ -82,8 +83,8 @@ async page => {
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
   await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().click();
   await page.getByRole('tabpanel').getByRole('heading',{name:'Besprechung',exact:true}).waitFor();
-  await page.getByRole('tab',{name:'Transkript',exact:true}).click();
-  const field=page.getByRole('textbox',{name:'Transkript',exact:true});await field.fill('Mein bestehender Entwurf');
+  await page.getByRole('tab',{name:'Text',exact:true}).click();
+  const field=page.getByRole('textbox',{name:'Text',exact:true});await field.fill('Mein bestehender Entwurf');
   await page.evaluate(()=>window.confirm=()=>false);
   assert(await page.evaluate(()=>window.__lumenImportAudio({mode:'radio',text:'Nicht übernehmen',attachments:[]}))===false,'Rejected import was accepted');
   assert(await field.inputValue()==='Mein bestehender Entwurf','Rejected import erased the draft');
@@ -125,7 +126,7 @@ async page => {
   records.push({id:'60000000-0000-4000-8000-000000000001',title:'Lumen '+ 'a'.repeat(190),mode:'radio',revision:1,archived:false});
   await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().click();
   await page.getByRole('button',{name:records[1].title+' Hörstück',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Lesen',exact:true}).click();
+  await page.getByRole('button',{name:'Fertig',exact:true}).click();
   const images=[];
   for(const theme of ['glass','graphite','atelier','midnight'])for(const width of [390,1440]){
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.setViewportSize({width,height:1000});
@@ -156,10 +157,30 @@ async page => {
   await page.getByText('Keine Treffer.',{exact:true}).waitFor();
   await page.getByRole('searchbox',{name:'Audio-Bibliothek durchsuchen',exact:true}).fill('');
   await page.waitForFunction(()=>document.querySelector('.audio-refresh')?.disabled===false);
-  assert(await page.evaluate(fileId=>window.__lumenImportAudio({mode:'meeting',text:'[00:00] Erster Abschnitt.\n\n[00:01] Zweiter Abschnitt.',attachments:[],recording:fileId}),fileId)===true,'Timestamp recording import failed');
-  await page.getByRole('button',{name:'Zur Aufnahme springen 00:01',exact:true}).click();
-  await page.waitForFunction(()=>Math.abs(document.querySelector('audio.audio-native').currentTime-1)<.1);
+  assert(await page.evaluate(fileId=>window.__lumenImportAudio({mode:'meeting',text:'[00:00] Erste Stelle.\n\n[00:01] Zweite Stelle mit vier Wörtern.\n\n[00:02] Dritte Stelle.',attachments:[],recording:fileId}),fileId)===true,'Timestamp recording import failed');
+  const refined=scriptPayload;
+  // A click on the text plays that Stelle and the mark follows; the time button stays the keyboard way.
+  await page.getByText('Klick auf eine Stelle spielt sie ab.',{exact:true}).waitFor();
+  await page.getByText('Zweite Stelle mit vier Wörtern.',{exact:true}).click();
+  await page.waitForFunction(()=>{const audio=document.querySelector('audio.audio-native');return !audio.paused&&audio.currentTime>=1;});
+  await page.waitForFunction(()=>document.querySelector('.audio-transcript-segment.current')?.textContent.includes('Zweite Stelle')&&document.querySelector('.audio-transcript-segment.current .spoken'));
+  await page.evaluate(()=>document.querySelector('audio.audio-native').pause());
+  await page.evaluate(()=>document.documentElement.dataset.theme='graphite');await page.setViewportSize({width:1440,height:1000});
+  await page.screenshot({path:'output/playwright/audio-studio/text-running-mark-graphite-1440.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Abspielen ab 00:02',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('audio.audio-native').currentTime>=2);
+  await page.evaluate(()=>document.querySelector('audio.audio-native').pause());
+  assert(!/transkri/i.test(await page.locator('main').innerText()),'Old word for the text is still shown');
+  // Correcting one Stelle keeps its time mark, the other Stellen and the blank lines between them.
+  await page.getByRole('button',{name:'Korrigieren',exact:true}).click();
+  const place=page.getByRole('textbox',{name:'Stelle 00:01',exact:true});
+  await place.fill('Zweite Stelle, korrigiert');await place.pressSequentially(' und ergänzt');
+  await page.getByRole('button',{name:'Fertig',exact:true}).click();
+  await page.getByText('Zweite Stelle, korrigiert und ergänzt',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Zusammenfassen',exact:true}).click();
+  for(let i=0;scripts<2&&i<50;i++)await page.waitForTimeout(20);
+  assert(scriptPayload.text==='[00:00] Erste Stelle.\n\n[00:01] Zweite Stelle, korrigiert und ergänzt\n\n[00:02] Dritte Stelle.','Correction changed marks or other Stellen: '+JSON.stringify(scriptPayload.text));
   assert(uploads===2&&transcriptions===1&&details>=1,'Missing or repeated upload/transcription/poll');
   assert(!blocked.length,JSON.stringify(blocked));assert(!errors.length,errors.join('\n'));
-  return {passed:true,apiMocked:true,processingLoads,modelForwarded:scriptPayload.model,instructionForwarded:!!scriptPayload.instruction,rawUploads:uploads,transcriptions,resultWithinAudio:true,draftHooksWithoutAutosubmit:true,preservedLateDraft:true,persistedReopen:true,trashRestore:true,images,calls};
+  return {passed:true,apiMocked:true,processingLoads,modelForwarded:refined.model,instructionForwarded:!!refined.instruction,rawUploads:uploads,transcriptions,resultWithinAudio:true,draftHooksWithoutAutosubmit:true,preservedLateDraft:true,persistedReopen:true,trashRestore:true,images,calls};
 }

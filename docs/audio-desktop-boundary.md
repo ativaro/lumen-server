@@ -65,7 +65,7 @@ Die Native-Host-Capture-/Dateiauswahl-/Mikrofon-Abnahme ist ein getrennter Insta
 ## Bibliothek & Studio (21.10.2026)
 
 Audio Studio verwendet eine gemeinsame Bibliothek links und einen Editor rechts. Die
-Tabs Transkript/Skript, Ergebnis und Quellen ersetzen die gleichzeitig offenen
+Tabs Text/Skript, Ergebnis und Quellen ersetzen die gleichzeitig offenen
 Formularblöcke. Aufnahme und Verarbeitung öffnen eigene Dialoge. Vorhandene
 Aufnahmen, gespeicherte Inhalte, Revisionen, Papierkorb und Native-Hooks bleiben
 beim selben Server-Vertrag; es gibt keine zweite Desktop-Implementierung.
@@ -107,3 +107,20 @@ Cookie und CSRF werden nicht gewechselt; laufende Editoren und bestehende
 Auftragsnachweise bleiben gebunden. Kein Geräte-Bearer gelangt an die Webseite,
 kein Fachauftrag wird wiederholt. Der gemeinsame native Host erneuert eine
 Minute vor Ablauf und verwendet denselben Weg bei „Erneut prüfen“.
+
+## Text mit laufender Marke (24.11.2026)
+
+Erste Runde nach dem freigegebenen Klick-Entwurf `lumen-audio-studio-entwurf.html`. Quellstand,
+noch nicht installiert. In der Oberfläche heißt das Ergebnis der Spracherkennung **Text**, ein
+Absatz mit Zeitmarke **Stelle**; `lumen_media_transcribe` und der Auftragstyp `transcription`
+behalten ihre technischen Namen.
+
+- Ein Klick auf eine Stelle spielt sie ab; der Zeit-Knopf bleibt der Weg per Tastatur. Markierter
+  Text startet nichts.
+- Die laufende Marke folgt der Wiedergabe. Der Beginn jeder Stelle stammt aus der Zeitmarke; innerhalb
+  einer Stelle rückt die Marke gleichmäßig vor, weil es keine Zeiten je Wort gibt.
+- „Korrigieren“ öffnet jede Stelle als eigenes Feld. Zeitmarken, andere Stellen und Leerzeilen
+  bleiben unverändert; eine eingetippte Zeitmarke wird entfernt. Text ohne Zeitmarken und der
+  Quelltext eines Hörstücks behalten das eine große Feld.
+- Prüfung: `web/tests/desktop-audio.browser.js` (Klick, Marke, Korrektur, altes Wort). Ansehen ohne
+  Anmeldung: `web/tests/audio-studio.html` mit erfundenen Daten und Tönen statt Sprache.

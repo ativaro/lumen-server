@@ -8,7 +8,7 @@ import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { CodeTaskDetails } from "./code-task-details";
 import { audioImport } from "./media-import";
-import { AudioTranscript } from "./audio-transcript";
+import { AudioTranscript, type AudioClock } from "./audio-transcript";
 import { AudioPlayer } from "./audio-player";
 import { AudioProcessing, type Processing } from "./media-processing";
 import { Answer } from "./answer";
@@ -62,7 +62,7 @@ export function Media({
   function showTask(task: Task) { setSelectedTask(task); setTaskReload(value=>value+1); setDetail("result"); }
   const [detail,setDetail]=useState("transcript"),[recordingOpen,setRecordingOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false);
   const [model,setModel]=useState(""),[processing,setProcessing]=useState<Processing|null>(null),[instruction,setInstruction]=useState("");
-  const [taskDetails,setTaskDetails]=useState(false),[taskReload,setTaskReload]=useState(0),[libraryQuery,setLibraryQuery]=useState(""),[seek,setSeek]=useState<{seconds:number}|null>(null);
+  const [taskDetails,setTaskDetails]=useState(false),[taskReload,setTaskReload]=useState(0),[libraryQuery,setLibraryQuery]=useState(""),[seek,setSeek]=useState<{seconds:number}|null>(null),[clock,setClock]=useState<AudioClock>({position:0,duration:0,playing:false});
   const recordingDialog=useRef<HTMLDialogElement>(null),[recordSaving,setRecordSaving]=useState(false);
   useEffect(()=>{if(!recordingOpen)return;const opener=document.activeElement;const dialog=recordingDialog.current;dialog?.showModal();return()=>{dialog?.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[recordingOpen]);
   async function uploadRecording(blob: Blob, name: string) {
@@ -303,7 +303,7 @@ export function Media({
         <input type="search" aria-label={tr("Audio-Bibliothek durchsuchen")} placeholder={tr("Aufnahme suchen …")} value={libraryQuery} onChange={event=>setLibraryQuery(event.target.value)}/>
         <div className="audio-library-items">
           {visibleRecords.filter(value=>value.mode===tab&&matches(value.title)).map(value=><div className={"audio-library-row "+(record?.id===value.id?"selected":"")} key={value.id}>
-            <button className="audio-library-item" disabled={busy||recordingDirty} onClick={()=>void run(()=>loadRecord(value.id))}><FileText size={19}/><span><strong>{value.title}</strong><small>{tr(value.mode==="meeting"?"Transkript & Notizen":"Hörstück")}</small></span></button>
+            <button className="audio-library-item" disabled={busy||recordingDirty} onClick={()=>void run(()=>loadRecord(value.id))}><FileText size={19}/><span><strong>{value.title}</strong><small>{tr(value.mode==="meeting"?"Text & Notizen":"Hörstück")}</small></span></button>
             <button className="audio-row-action" disabled={busy||recordingDirty||!canCreate} aria-label={tr(value.archived?"Wiederherstellen":"In Papierkorb verschieben")+": "+value.title} onClick={()=>void run(async()=>{
               if(record?.id===value.id&&dirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
               await api("/media/records/"+value.id+"/archive",{revision:value.revision,archived:!value.archived},"PATCH");
@@ -322,20 +322,20 @@ export function Media({
         <button className="audio-trash" aria-pressed={trash} disabled={busy||recordingDirty} onClick={()=>{if(canLeave()){clearRecord();setTrash(!trash);}}}><Trash2 size={16}/>{tr(trash?"Zur Bibliothek":"Papierkorb")}</button>
       </aside>
       <section className="audio-editor" aria-label={tr("Audio bearbeiten")}>
-        <div className="audio-editor-heading"><div><span className="eyebrow">{tr(tab==="meeting"?"AUFNAHME & TRANSKRIPT":"HÖRSTÜCK & RADIO")}</span><h2>{currentTitle}</h2></div>
+        <div className="audio-editor-heading"><div><span className="eyebrow">{tr(tab==="meeting"?"AUFNAHME & TEXT":"HÖRSTÜCK & RADIO")}</span><h2>{currentTitle}</h2></div>
           <button className="secondary" disabled={immutable||!recordTitle.trim()||!dirty} onClick={()=>void run(saveRecord)}><Save size={16}/>{tr("Speichern")}</button></div>
         <button className="audio-processing-summary" onClick={()=>setSettingsOpen(true)}><span><span className={"audio-dot "+(ready?"ready":"")}/>{tr(ready?"Spracherkennung: lokal auf dem Server":"Spracherkennung einrichten")}</span><span>{tr("Text-KI")}: {model||processing?.generation.model||tr("Kontoeinstellung")}<SlidersHorizontal size={13}/></span></button>
-        {audio&&<AudioPlayer src={audio} seek={seek}/>}
-        {!audio&&!record&&!text&&!attachments.length&&<div className="audio-welcome"><Headphones size={28}/><h3>{tr(tab==="meeting"?"Aus Gesprächen wird Klarheit.":"Deine Quellen. Dein Hörstück.")}</h3><p>{tr("Wähle einen Inhalt aus der Bibliothek oder beginne mit einem neuen Text. Audio aus deinem persönlichen Lumen Drive ist auch hier verfügbar.")}</p></div>}
-        <div className="audio-detail-tabs" role="tablist" aria-label={tr("Inhalt der Aufnahme")}>{[["transcript",tab==="meeting"?"Transkript":"Skript"],["result","Ergebnis"],["sources","Quellen"]].map(([id,title])=>
+        {audio&&<AudioPlayer src={audio} seek={seek} onClock={setClock}/>}
+        {!audio&&!record&&!text&&!attachments.length&&<div className="audio-welcome"><Headphones size={28}/><h3>{tr(tab==="meeting"?"Aus Aufnahmen wird Text.":"Deine Quellen. Dein Hörstück.")}</h3><p>{tr("Wähle einen Inhalt aus der Bibliothek oder beginne mit einem neuen Text. Audio aus deinem persönlichen Lumen Drive ist auch hier verfügbar.")}</p></div>}
+        <div className="audio-detail-tabs" role="tablist" aria-label={tr("Inhalt der Aufnahme")}>{[["transcript",tab==="meeting"?"Text":"Skript"],["result","Ergebnis"],["sources","Quellen"]].map(([id,title])=>
           <button type="button" role="tab" key={id} id={"audio-tab-"+id} aria-controls={"audio-panel-"+id} aria-selected={detail===id} tabIndex={detail===id?0:-1} onKeyDown={event=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;event.preventDefault();const ids=["transcript","result","sources"];const index=ids.indexOf(id);const next=event.key==="Home"?0:event.key==="End"?2:(index+(event.key==="ArrowRight"?1:2))%3;setDetail(ids[next]);document.getElementById("audio-tab-"+ids[next])?.focus();}} onClick={()=>setDetail(id)}>{tr(title)}{id==="sources"&&attachments.length>0&&<span>{attachments.length}</span>}</button>)}</div>
         <div role="tabpanel" id={"audio-panel-"+detail} aria-labelledby={"audio-tab-"+detail} className="audio-detail-content">
           {detail==="transcript"&&<>
             <fieldset disabled={immutable} className="audio-fields">
               <label>{tr("Titel")}<input aria-label={tr("Audio-Titel")} value={recordTitle} placeholder={file?.name||tr("Wie heißt dieser Inhalt?")} maxLength={200} onChange={event=>setRecordTitle(event.target.value)}/></label>
               <div className="audio-transcript-heading"><span/>
-                {file&&tab==="meeting"&&<button type="button" disabled={busy||!ready||!canCreate} onClick={()=>void run(transcribe)}><Mic size={15}/>{tr("Lokal transkribieren")}</button>}</div>
-              <AudioTranscript key={record?.id||file?.id||newId.current} text={text} change={setText} disabled={immutable} label={tab==="meeting"?"Transkript":"Quelltext"} hasAudio={!!audio} seek={seconds=>setSeek({seconds})}/>
+                {file&&tab==="meeting"&&<button type="button" disabled={busy||!ready||!canCreate} onClick={()=>void run(transcribe)}><Mic size={15}/>{tr("Zu Text machen")}</button>}</div>
+              <AudioTranscript key={record?.id||file?.id||newId.current} text={text} change={setText} disabled={immutable} label={tab==="meeting"?"Text":"Quelltext"} editLabel={tab==="meeting"?"Korrigieren":"Text bearbeiten"} hasAudio={!!audio} seek={seconds=>setSeek({seconds})} clock={clock}/>
               <details className="audio-options"><summary>{tr("Sprache & Länge")}</summary><label>{tr("Ergebnissprache · leer übernimmt die Quellsprache")}<input value={language} maxLength={100} onChange={event=>setLanguage(event.target.value)}/></label>
                 {tab==="radio"&&<label>{tr("Ungefähre Länge")} · {minutes} min<input type="range" aria-label={tr("Ungefähre Länge")} min={1} max={20} value={minutes} onChange={event=>setMinutes(Number(event.target.value))}/></label>}</details>
               <div className="audio-create"><p>{tr("Gewählte Texte gehen an deinen eingerichteten KI-Anbieter.")}</p><button className="primary" disabled={!text.trim()&&!attachments.length} onClick={()=>void run(async()=>{showTask(await submit("/media/script",{mode:tab,text,attachments,language,minutes,model:model||null}));await refresh();})}>{tr(tab==="meeting"?"Zusammenfassen":"Hörskript erstellen")}<ArrowRight size={16}/></button></div>
@@ -351,7 +351,7 @@ export function Media({
               {selectedTask.result&&<Answer text={selectedTask.result}/>}
               {selectedTask.result&&selectedTask.state==="completed"&&selectedTask.kind!=="speech"&&<button disabled={immutable||selectedTask.result.length>18000} onClick={()=>{if(text&&text!==selectedTask.result&&!confirm(tr("Vorhandenen Text durch dieses Ergebnis ersetzen?")))return;setText(selectedTask.result||"");setDetail("transcript");}}><FileText size={16}/>{tr("Text übernehmen")}</button>}
               {!embedded&&<button className="audio-all-tasks" onClick={()=>{if(canLeave())openTask(selectedTask);}}>{tr("In Aufträgen öffnen")}</button>}
-            </>:<Empty title={tr("Hier entsteht dein Ergebnis.")} text={tr("Transkribiere eine Aufnahme oder erstelle eine Zusammenfassung aus deinem Text.")} icon={FileText}/>}
+            </>:<Empty title={tr("Hier entsteht dein Ergebnis.")} text={tr("Mach aus einer Aufnahme Text oder lass deinen Text zusammenfassen.")} icon={FileText}/>}
           </div>}
         </div>
         {(text.trim()||attachments.length>0)&&<form className="audio-refine" onSubmit={event=>{event.preventDefault();void run(async()=>{showTask(await submit("/media/script",{mode:tab,text,attachments,language,minutes,model:model||null,instruction}));setInstruction("");await refresh();});}}>
