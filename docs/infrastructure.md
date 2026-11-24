@@ -247,7 +247,8 @@ Die vier Wörter (Starten, Stoppen, Neu starten, Betrieb lesen) sind Lumens fest
 (`infrastructure_guides::ACTIONS`); die Befehle und Aufrufe stehen nur in der Aufgabe. Eine solche
 Zeile hat genau den Platzhalter `<name>`, die Art ist die, unter der die Bausteine im Bestand
 stehen (Groß- und Kleinschreibung egal), „Betrieb lesen“ ist eine lesende Zeile und nennt die zwei
-Texte, an denen die Ausgabe „läuft“ und „gestoppt“ zeigt. Alles andere ist „nicht lesbar“ und
+Texte, an denen die Ausgabe „läuft“ und „gestoppt“ zeigt; steht darin `<name>`, setzt der Server
+auch dort den Namen des Bausteins ein. Alles andere ist „nicht lesbar“ und
 lässt sich nicht freigeben (`infrastructure_guides::labels`). Die Angaben gehören zum Teil der
 Notiz, für den die Freigabe gilt: Wer sie ändert, muss neu freigeben. Lumen entwirft die Aufgabe
 aus der Doku des Herstellers (Vorlage „Steuern“, Regel in `RULES`). **Im Code steht kein

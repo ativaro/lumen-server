@@ -618,8 +618,9 @@ pub(crate) async fn act(
         step("changes", change, &changed),
         step("reads", read, &checked),
     ];
-    steps[1]["verify"] =
-        json!({"running":check["running"],"stopped":check["stopped"],"expected":expected});
+    // The two texts may name the part the way the line does: `<name>` stands for its name there too.
+    let shown = |text: &Value| text.as_str().map(|text| text.replace("<name>", &name));
+    steps[1]["verify"] = json!({"running":shown(&check["running"]),"stopped":shown(&check["stopped"]),"expected":expected});
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,note_id,hash,guide,command,values,line,reason,steps,object_id,action) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
         .bind(id)

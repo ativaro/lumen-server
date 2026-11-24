@@ -1957,7 +1957,7 @@ case "$1" in
  start) touch {place}/$2;;
  stop) (sleep 2; rm -f {place}/$2) >/dev/null 2>&1 &;;
  restart) echo restarted >> {place}/$2;;
- state) if [ -e {place}/$2 ]; then echo "state: on"; else echo "state: off"; exit 3; fi;;
+ state) if [ -e {place}/$2 ]; then echo "$2: on"; else echo "$2: off"; exit 3; fi;;
 esac
 """)
     tool.chmod(0o755)
@@ -1985,7 +1985,7 @@ esac
                      f"- ändert: `{tool} start <name>` · Aktion: Starten · Art: VM\n"
                      f"- ändert: `{tool} stop <name>` · Aktion: Stoppen · Art: VM\n"
                      f"- ändert: `{tool} restart <name>` · Aktion: Neu starten · Art: VM\n"
-                     f"- liest: `{tool} state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `state: on` · gestoppt: `state: off`\n", system["name"])
+                     f"- liest: `{tool} state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<name>: on` · gestoppt: `<name>: off`\n", system["name"])
     note = owner.post("/api/documents", json=dict(kind="note", title="Steuern", body=text, collection=system["collection"], ai_allowed=True)).json()
 
     def release():
@@ -2038,7 +2038,8 @@ esac
         ("changes", f"{tool} start vm-a", "completed"), ("reads", f"{tool} state vm-a", "completed")]
     assert [path.name for path in place.iterdir()] == ["vm-a"] and parts()["vm-a"]["operation"] == "running"
     # Stopping takes a moment: the check reads again until the part is where the action sends it. The line that
-    # reads ends with an error for a stopped part; what counts is what its output shows.
+    # reads ends with an error for a stopped part; what counts is what its output shows. The two texts of the task
+    # name the part as the line does: the server fills its name in there too.
     shown = act(owner, "vm-a", "stop").json()
     assert (shown["line"], shown["expected"]) == (f"{tool} stop vm-a", "stopped")
     done = settled(owner, act(owner, "vm-a", "stop", line=shown["line"], hash=shown["hash"]).json()["id"], seconds=40)
