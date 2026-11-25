@@ -46,8 +46,8 @@ async (page, screenshot) => {
       return send({reader: on.reader});
     }
     const access = /^\/infrastructure\/systems\/([^/]+)\/access$/.exec(path);
-    if (access && input.step === "address") {
-      assert(input.hostname === plain.ssh.hostname && input.port === 22, "The second account goes to the system's own address");
+    if (access && input.step === "reader") {
+      assert(Object.keys(input).sort().join() === "step,user", "The second account goes to the system's own address, with a key of its own");
       return send({pending: "infra-" + "0".repeat(22) + "77", fingerprint: plain.ssh.fingerprint, changed: false, public_key: "ssh-ed25519 AAAAC3Reader77 lumen", hostname: input.hostname, port: 22, user: input.user});
     }
     const leveled = /^\/infrastructure\/systems\/([^/]+)\/level$/.exec(path);

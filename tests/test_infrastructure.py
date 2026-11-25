@@ -2844,7 +2844,9 @@ def test_a_lesezugang_beside_the_access_that_changes(monkeypatch, target, rust_s
     path = f"/api/infrastructure/systems/{system['id']}"
     assert system["reader"] is None
     # A second account at the same address, with its own key; the server checks it before it counts.
-    made = owner.post(path + "/access", json=dict(step="address", hostname=target.host, port=target.port, user=target.user)).json()
+    assert owner.post(path + "/access", json=dict(step="reader", user=target.user, hostname=target.host)).status_code == 422
+    made = owner.post(path + "/access", json=dict(step="reader", user=target.user)).json()
+    assert made["public_key"] != access["public_key"] and made["changed"] is False
     with target.keys.open("a") as keys:
         keys.write(made["public_key"] + "\n")
     (answers / "uid").write_text("0\n")
@@ -2878,7 +2880,7 @@ def test_a_lesezugang_beside_the_access_that_changes(monkeypatch, target, rust_s
     assert made["pending"] not in keys() and access["id"] in keys()
     assert owner.delete(path + "/reader").status_code == 404
     # A system's removal takes its Lesezugang with it.
-    made = owner.post(path + "/access", json=dict(step="address", hostname=target.host, port=target.port, user=target.user)).json()
+    made = owner.post(path + "/access", json=dict(step="reader", user=target.user)).json()
     with target.keys.open("a") as keys_:
         keys_.write(made["public_key"] + "\n")
     owner.post(path + "/level", json={"level": "read"}).raise_for_status()

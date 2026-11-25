@@ -834,8 +834,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, s
         <button className="primary" disabled={working} onClick={() => void act(async () => { await api(path + "/reader", { access: reading.pending }); setReading(null); setEdit(""); said(tr("Geprüft: Das Konto kann nur lesen. Lumen liest jetzt frei.")); })}>{tr("Eingetragen, jetzt prüfen")}</button>
         <button className="secondary" onClick={() => { setReading(null); setEdit(""); }}>{tr("Abbrechen")}</button></div></div>
       : <form className="infra-sub" onSubmit={e => { e.preventDefault(); void act(async () => {
-        const made = await step({ step: "address", hostname: ssh.hostname, port: ssh.port, user: readerUser.trim() });
-        if (made.changed) throw new Error(tr("Das System zeigt einen anderen Host-Schlüssel als den festgehaltenen. Halte ihn zuerst neu fest, nach einem Vergleich am System."));
+        const made = await step({ step: "reader", user: readerUser.trim() });
         setReading({ pending: made.pending!, public_key: made.public_key!, user: readerUser.trim() }); setCopied(false); }); }}>
         <span>{tr("Ein zweites Konto auf diesem System, das nur lesen kann: nicht root und ohne sudo ohne Passwort. Lumen prüft das beim Hinzufügen und bei jeder Zugangsprüfung.")}</span>
         <label>{tr("Benutzer")}<input value={readerUser} size={14} maxLength={64} required autoCapitalize="none" spellCheck={false} onChange={e => setReaderUser(e.target.value)}/></label>

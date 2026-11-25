@@ -754,8 +754,8 @@ Migration 222, kein Geheimnis).
   Passwort …“, „Lumen konnte die Benutzer-ID … nicht lesen“). Zeigt eine spätere Zugangsprüfung
   root oder sudo ohne Passwort, entfernt der Server den Lesezugang und sagt es im Ergebnis; ist das
   System nur nicht erreichbar, bleibt er. Ein zweites Konto bekommt einen eigenen Schlüssel an
-  derselben Adresse mit demselben festgehaltenen Host-Schlüssel (Schritt `address` des Zugangs, dann
-  `POST …/reader` mit `access`). Root über SSH ist nie ein Lesezugang und bleibt wie bisher: nur
+  derselben Adresse mit demselben festgehaltenen Host-Schlüssel (Schritt `reader` des Zugangs mit dem
+  Benutzer, dann `POST …/reader` mit `access`). Root über SSH ist nie ein Lesezugang und bleibt wie bisher: nur
   freigegebene Zeilen.
 - **Web-Schnittstelle:** ein Dienstzugang, den die Person als nur lesend angibt, der des Systems oder
   ein zweiter zum selben Ursprung. Darüber gehen ausschließlich `GET` und `HEAD` mit einem Pfad
@@ -1128,8 +1128,8 @@ bleiben unberührt.
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
 | `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, pin?, name, kind, location}`; mit `reader: true` statt `intro` ist der Zugang ein Lesezugang (SSH: 409 für root oder sudo ohne Passwort); `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
-| `POST /api/infrastructure/systems/{id}/access` | Zugang in den Einstellungen (nur Person im Browser): `{step:"test"}` meldet sich an und hält das Ergebnis fest; SSH: `{step:"address", hostname, port, user}`, `{step:"key"}`, `{step:"host"}` legen einen wartenden Zugang an, `{step:"confirm", access, fingerprint}` übernimmt ihn nach bestandener Anmeldung und löscht erst dann den alten; Web-Schnittstelle: `{step:"pin"}` zeigt das Zertifikat, `{step:"pin", fingerprint}` hält es fest |
-| `POST /api/infrastructure/systems/{id}/reader` | Lesezugang hinzufügen (Person im Browser): `{own:true}` (der Zugang des Systems; nur auf „nur lesen“), SSH `{access}` (wartender Zugang an derselben Adresse aus Schritt `address`), Web-Schnittstelle `{service_id}` (zweiter Dienstzugang zum selben Ursprung); SSH wird vorher geprüft, sonst 409 mit Grund |
+| `POST /api/infrastructure/systems/{id}/access` | Zugang in den Einstellungen (nur Person im Browser): `{step:"test"}` meldet sich an und hält das Ergebnis fest; SSH: `{step:"address", hostname, port, user}`, `{step:"key"}`, `{step:"host"}` und `{step:"reader", user}` (neuer Schlüssel für ein zweites Konto, den Lesezugang) legen einen wartenden Zugang an, `{step:"confirm", access, fingerprint}` übernimmt ihn nach bestandener Anmeldung und löscht erst dann den alten; Web-Schnittstelle: `{step:"pin"}` zeigt das Zertifikat, `{step:"pin", fingerprint}` hält es fest |
+| `POST /api/infrastructure/systems/{id}/reader` | Lesezugang hinzufügen (Person im Browser): `{own:true}` (der Zugang des Systems; nur auf „nur lesen“), SSH `{access}` (wartender Zugang aus Schritt `reader`), Web-Schnittstelle `{service_id}` (zweiter Dienstzugang zum selben Ursprung); SSH wird vorher geprüft, sonst 409 mit Grund |
 | `DELETE /api/infrastructure/systems/{id}/reader` | Lesezugang entfernen; ein zweiter SSH-Zugang wird mit gelöscht |
 | `POST /api/infrastructure/systems/{id}/standard` | `{aspect, text}`: Maßstab eines Zustands; leer stellt die Vorgabe wieder her |
 | `POST /api/infrastructure/systems/{id}/general` | `{location, kind}`: Standort und Art |

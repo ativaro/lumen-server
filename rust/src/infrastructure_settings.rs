@@ -388,7 +388,8 @@ async fn pending(
 
 /// `POST /api/infrastructure/systems/{id}/access`: the access of one system. `test` logs in and
 /// keeps what it found. Over SSH, `address` (with hostname, port, user), `key` and `host` make a
-/// pending access; `confirm` takes it after a login with it passed, then removes the old one. Over
+/// pending access, and so does `reader` (with user): a key of its own for a second account at the
+/// system's address, to become its Lesezugang; `confirm` takes it after a login with it passed, then removes the old one. Over
 /// a web interface, `pin` shows the certificate the system shows now and, with the fingerprint
 /// the person compared, holds it.
 pub(crate) async fn access(
@@ -473,7 +474,7 @@ pub(crate) async fn access(
             tx.commit().await?;
             Ok(Json(json!({"access_check":seen})))
         }
-        "address" | "key" | "host" => {
+        "address" | "key" | "host" | "reader" => {
             let (host, port, user) = if body.step == "address" {
                 (
                     body.hostname
@@ -487,15 +488,22 @@ pub(crate) async fn access(
                         .ok_or_else(invalid)?
                         .to_owned(),
                 )
-            } else if body.hostname.is_some() || body.port.is_some() || body.user.is_some() {
+            } else if body.hostname.is_some() || body.port.is_some() {
+                return Err(invalid());
+            } else if body.step == "reader" {
+                // Another account at the same address, with a key of its own.
+                let user = body.user.as_deref().map(str::trim).ok_or_else(invalid)?;
+                (here.0.clone(), here.1, user.to_owned())
+            } else if body.user.is_some() {
                 return Err(invalid());
             } else {
                 here.clone()
             };
-            let made = pending(&mut tx, &ssh, (&host, port, &user), body.step != "key").await?;
+            let fresh = matches!(body.step.as_str(), "key" | "reader");
+            let made = pending(&mut tx, &ssh, (&host, port, &user), !fresh).await?;
             let shown = made["fingerprint"].as_str().unwrap_or_default();
             // A new key goes to the system the owner knows: its held host key must show.
-            if body.step == "key" && shown != held {
+            if fresh && shown != held {
                 return Err(OTHER_HOST);
             }
             tx.commit().await?;
