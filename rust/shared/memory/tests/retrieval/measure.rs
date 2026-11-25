@@ -5,6 +5,13 @@ use lumen_memory::{Entry, Ranking, eligible};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 
+/// The two halves: floors are measured on both, the search is tuned only on the first; the second,
+/// held out, shows whether a change holds beyond the queries it was tuned on.
+pub const SETS: [(&str, &str); 2] = [
+    ("eingestellt", include_str!("tuned.json")),
+    ("zurückgehalten", include_str!("held-out.json")),
+];
+
 #[derive(Deserialize)]
 pub struct Query {
     pub query: String,

@@ -1,0 +1,2150 @@
+{
+ "entries": [
+  {
+   "id": "lauftraining",
+   "title": "Lauftraining",
+   "text": "Ich laufe dreimal pro Woche, der lange Lauf ist sonntags und dauert etwa 90 Minuten.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 8.07
+  },
+  {
+   "id": "hausverwaltung",
+   "title": "Hausverwaltung",
+   "text": "Die Hausverwaltung heißt Immo Raabe und ist unter der Nummer 0341 555 0142 erreichbar.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 10.98
+  },
+  {
+   "id": "note-science-fair",
+   "title": "Science fair",
+   "text": "Science fair notes at school: Lena's class presents on 5 February in the gym hall. Each group gets a table and ten minutes. Lena's group builds a small water filter with sand and charcoal. We need to bring cardboard, two bottles and a funnel. Parents can visit from 3 pm.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 33.29
+  },
+  {
+   "id": "expense-process",
+   "title": "Expense reports",
+   "text": "At Northwind Logistics, expense reports must be filed in the portal by the fifth of each month.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 58.51
+  },
+  {
+   "id": "film-night",
+   "title": "Favorite film",
+   "text": "My favorite film is \"Harbour Lights\" from 1998, and I rewatch it every New Year's Eve.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 86.64
+  },
+  {
+   "id": "landlord",
+   "title": "Landlord contact",
+   "text": "Our landlord is Mr. Okafor, and repairs over 200 euros need his written approval.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 82.76
+  },
+  {
+   "id": "antwortlaenge",
+   "title": "Antwortlänge",
+   "text": "Antworten sollen kurz sein, höchstens fünf Sätze, außer ich frage ausdrücklich nach Details.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 96.34
+  },
+  {
+   "id": "note-hotfix",
+   "title": "Kestrel hotfix how-to",
+   "text": "How to ship a Kestrel hotfix: First create a branch from the last release tag. Run the unit tests and the staging smoke test. Ask one colleague for review in the team channel. Deploy to staging, wait ten minutes and watch the error rate. Then deploy to production and note the version in the release log.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 7.1
+  },
+  {
+   "id": "deposit",
+   "title": "Rental deposit",
+   "text": "We paid a deposit of three months' cold rent, which sits on a separate account until we move out.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 92.46
+  },
+  {
+   "id": "sc-sued-training",
+   "title": "Vereinstraining Süd",
+   "text": "Das Training des Vereins SC Süd ist donnerstags um 19 Uhr in der Halle am Park.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 38.14
+  },
+  {
+   "id": "aufzaehlungen",
+   "title": "Aufzählungen",
+   "text": "Ich mag keine Aufzählungen mit Spiegelstrichen; schreibe lieber zusammenhängende Sätze.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 79.85
+  },
+  {
+   "id": "tsv-nord-training",
+   "title": "Vereinstraining Nord",
+   "text": "Das Training des Vereins TSV Nord ist dienstags um 19 Uhr in der Halle am Park.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 71.12
+  },
+  {
+   "id": "kestrel-release",
+   "title": "Kestrel releases",
+   "text": "Service Kestrel ships a release every Wednesday after the staging smoke test passes.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 84.7
+  },
+  {
+   "id": "guitar",
+   "title": "Guitar",
+   "text": "I own a Yamaha acoustic guitar with a new set of 11-gauge strings, changed in October.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 55.6
+  },
+  {
+   "id": "wohnung-kuendigung",
+   "title": "Kündigungsfrist Wohnung",
+   "text": "Unser Mietvertrag hat eine Kündigungsfrist von drei Monaten zum Monatsende.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 35.23
+  },
+  {
+   "id": "note-bandprobe",
+   "title": "Bandprobe Stadtfest",
+   "text": "Notizen zur Bandprobe am Dienstag: Wir spielen beim Stadtfest am 20. Juni als dritte Band. Die Setliste hat acht Titel, der Ballade \"Nebelhorn\" fehlt noch die zweite Stimme. Der Bassist Ole bringt seinen eigenen Verstärker mit, die Anlage stellt der Verein. Soundcheck ist um 15 Uhr.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 47.84
+  },
+  {
+   "id": "muellabfuhr",
+   "title": "Müllabfuhr",
+   "text": "Die Biotonne wird bei uns mittwochs geleert, der gelbe Sack alle zwei Wochen freitags.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 42.99
+  },
+  {
+   "id": "note-teammeeting",
+   "title": "Teammeeting Brandt",
+   "text": "Teammeeting bei der Brandt GmbH am 3. November. Frau Keller stellt das neue Reisekostenformular vor, es gilt ab Januar. Herr Vogt berichtet, dass das Lager in Lübeck bis Ende des Monats umzieht. Rückfragen zum Formular schicken wir bis Freitag per E-Mail. Das nächste Treffen ist am 1. Dezember um 10 Uhr.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 2.25
+  },
+  {
+   "id": "climbing",
+   "title": "Climbing hall",
+   "text": "The climbing hall Vertikal gives members a ten percent discount on Tuesdays.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 57.54
+  },
+  {
+   "id": "school-bus",
+   "title": "School bus",
+   "text": "The school bus for Lena leaves at 7:42 from the stop at Mill Street.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 43.96
+  },
+  {
+   "id": "note-klassenfahrt",
+   "title": "Klassenfahrt 3a",
+   "text": "Planung der Klassenfahrt der Klasse 3a: Abfahrt ist am 9. Juni um 8 Uhr am Schulhof, Rückkehr am 13. Juni gegen 16 Uhr. Die Kosten betragen 185 Euro pro Kind, die erste Rate ist bis zum 15. April fällig. Mitgebracht werden Hausschuhe, Regenjacke und Taschenlampe, aber kein Handy. Ansprechpartnerin ist Frau Brandl.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 20.68
+  },
+  {
+   "id": "drucker-hamburg",
+   "title": "Büro-Drucker Hamburg",
+   "text": "Der Drucker im Büro Hamburg heißt Pelikan und steht im zweiten Stock neben der Teeküche.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 75.97
+  },
+  {
+   "id": "quiet-phone",
+   "title": "Phone quiet hours",
+   "text": "Quiet hours on my phone start at 22:00 and end at 07:00.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 13.89
+  },
+  {
+   "id": "einkauf-liste",
+   "title": "Einkaufsliste",
+   "text": "Auf der Einkaufsliste stehen immer Haferdrinks, Vollkornbrot und Kaffee ohne Koffein.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 61.42
+  },
+  {
+   "id": "nimbus-backup",
+   "title": "Backup Nimbus",
+   "text": "Das Backup des Servers Nimbus läuft jede Nacht um 02:00 Uhr.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 89.55
+  },
+  {
+   "id": "note-serverumzug",
+   "title": "Serverumzug Nimbus",
+   "text": "Der Umzug von Nimbus ist für das Wochenende vom 6. Dezember geplant. Zuerst sichern wir die Datenbank und prüfen die Wiederherstellung auf einer Testmaschine. Dann stellen wir die Gültigkeit des DNS-Eintrags auf einen niedrigen Wert, damit der Wechsel schnell greift. Nach dem Umzug läuft eine Stunde lang ein Smoke-Test gegen die wichtigsten Endpunkte. Bei Problemen schalten wir den DNS-Eintrag zurück.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 26.5
+  },
+  {
+   "id": "meridian-deploy",
+   "title": "Deployment Meridian",
+   "text": "Den Dienst Meridian deployen wir per Blue-Green-Verfahren, damit es keine Ausfallzeit gibt.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 91.49
+  },
+  {
+   "id": "schwimmen",
+   "title": "Schwimmkurs",
+   "text": "Jonas hat samstags um 9 Uhr Schwimmkurs im Hallenbad Eichen, die Gebühr beträgt 45 Euro pro Quartal.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 15.83
+  },
+  {
+   "id": "anrede-weber",
+   "title": "Anrede Dr. Weber",
+   "text": "In E-Mails an Dr. Weber schreibe ich immer förmlich mit Sie.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 30.38
+  },
+  {
+   "id": "note-lisbon",
+   "title": "Lisbon trip",
+   "text": "Lisbon trip plan: flight on 14 May at 7:50, return on 18 May in the evening. We booked a small apartment in Alfama for four nights. Plans include the Belém tower on Friday morning and a tram ride on the 28 line. Marta recommended the restaurant Taberna do Largo, so we should reserve a table early. Bring a power adapter and a rain jacket.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 48.81
+  },
+  {
+   "id": "orion-os",
+   "title": "Orion operating system",
+   "text": "Server Orion runs Debian 11 and is rebooted for kernel updates on the first Sunday of the month.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 68.21
+  },
+  {
+   "id": "shop-rewe",
+   "title": "Weekly shop Rewe",
+   "text": "We do the big weekly shop at Rewe on Saturday morning.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 74.03
+  },
+  {
+   "id": "release-donnerstag",
+   "title": "Release-Rhythmus",
+   "text": "Wir veröffentlichen neue Versionen des Dienstes Kormoran immer donnerstags vormittags, nie vor Feiertagen.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 10.01
+  },
+  {
+   "id": "bookclub",
+   "title": "Book club",
+   "text": "Our book club meets on the first Thursday of the month at Café Lumo.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 76.94
+  },
+  {
+   "id": "ssh-key",
+   "title": "Server access",
+   "text": "I log into the build server with an SSH key stored on my hardware token, never with a password.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 83.73
+  },
+  {
+   "id": "note-training-plan",
+   "title": "Half marathon plan",
+   "text": "Half marathon training plan: weeks one to four build the base with easy runs. In weeks five to eight I add tempo intervals on Tuesdays and the long run grows to 16 km. Weeks nine and ten are the peak with a 19 km long run. Then I taper for two weeks and sleep more. I check my progress each Sunday.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 49.78
+  },
+  {
+   "id": "phone-timeout",
+   "title": "Phone screen timeout",
+   "text": "My phone screen locks after 30 seconds.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 34.26
+  },
+  {
+   "id": "coffee",
+   "title": "Coffee beans",
+   "text": "I buy my coffee beans at Roastwerk, usually one kilo of medium roast every three weeks.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 54.63
+  },
+  {
+   "id": "hm-hamburg",
+   "title": "Half marathon Hamburg",
+   "text": "My half marathon is in Hamburg in April, and I want to finish under two hours.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 90.52
+  },
+  {
+   "id": "filmabend",
+   "title": "Filmabend",
+   "text": "Für den Filmabend am Freitag mögen wir Science-Fiction mit deutschen Untertiteln, keine Horrorfilme.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 50.75
+  },
+  {
+   "id": "nas-sicherung",
+   "title": "NAS-Sicherung",
+   "text": "Meine Dokumente werden jeden Abend auf dem NAS gesichert.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 72.09
+  },
+  {
+   "id": "vpn",
+   "title": "VPN reconnect",
+   "text": "If the company VPN drops, I restart the client and switch to the backup gateway vpn2.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 53.66
+  },
+  {
+   "id": "handy-bildschirm",
+   "title": "Bildschirmsperre Handy",
+   "text": "Mein Handy sperrt den Bildschirm nach 30 Sekunden und verwendet den dunklen Modus.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 66.27
+  },
+  {
+   "id": "filmclub",
+   "title": "Film club",
+   "text": "Our film club meets on the first Thursday of the month at Café Lumo.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 16.8
+  },
+  {
+   "id": "schulbrot",
+   "title": "Pausenbrot",
+   "text": "Lena isst in der Schule kein Wurstbrot; sie bekommt Käse mit Gurke und einen Apfel.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 77.91
+  },
+  {
+   "id": "jonas-gitarre",
+   "title": "Jonas' Gitarrenunterricht",
+   "text": "Jonas hat montags um 16 Uhr Gitarrenunterricht bei Herrn Weiss.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 25.53
+  },
+  {
+   "id": "heron-release",
+   "title": "Heron releases",
+   "text": "Service Heron ships a release every Monday after the staging smoke test passes.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 21.65
+  },
+  {
+   "id": "drucker-koeln",
+   "title": "Büro-Drucker Köln",
+   "text": "Der Drucker im Büro Köln heißt Pelikan und steht im Keller neben dem Archiv.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 42.02
+  },
+  {
+   "id": "label-zebra",
+   "title": "Shipping label printer",
+   "text": "The label printer at the shipping desk is a Zebra ZD421 connected over USB to the packing station.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 23.59
+  },
+  {
+   "id": "sprint-lead",
+   "title": "Sprint lead",
+   "text": "Our sprint lead at Northwind is Tomas Rieger, and he runs the planning meeting every second Monday.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 75.0
+  },
+  {
+   "id": "note-umzug",
+   "title": "Umzugsplanung",
+   "text": "Umzugsplanung für Mai: Wir mieten den Transporter für den 17. Mai bei Rollfix. Die Kartons mit Büchern kommen zuerst, die Küche zuletzt. Die Nachsendung bei der Post ist beantragt. Strom und Internet melden wir zwei Wochen vorher um. Den Schlüssel für die alte Wohnung geben wir am 31. Mai zurück.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 9.04
+  },
+  {
+   "id": "falcon-release",
+   "title": "Falcon releases",
+   "text": "Service Falcon ships a release every Friday after the staging smoke test passes.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 5.16
+  },
+  {
+   "id": "hm-hannover",
+   "title": "Half marathon Hannover",
+   "text": "My half marathon is in Hannover in April, and I want to finish under two hours.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 95.37
+  },
+  {
+   "id": "wecker",
+   "title": "Wecker",
+   "text": "Mein Wecker klingelt werktags um 6:15 Uhr und am Wochenende gar nicht.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 81.79
+  },
+  {
+   "id": "note-offsite",
+   "title": "Team offsite",
+   "text": "Offsite planning for Northwind Logistics: the team offsite is on 12 March in Lübeck. Tomas Rieger books the venue and the train tickets. Each team presents one slide on its goals for the next quarter. Lunch is catered, vegetarian options included. We need to send the agenda to everyone one week before.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 67.24
+  },
+  {
+   "id": "chor",
+   "title": "Chorprobe",
+   "text": "Die Chorprobe des Singkreises Eintracht ist mittwochs um 20 Uhr im Gemeindehaus.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 41.05
+  },
+  {
+   "id": "drucker-streifen",
+   "title": "Streifen beim Drucken",
+   "text": "Wenn der Farblaserdrucker im Lager Streifen druckt, hilft es, die Trommel auszubauen und sanft zu schütteln, bis sich der Toner wieder gleichmäßig verteilt.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 56.57
+  },
+  {
+   "id": "laptop-timeout",
+   "title": "Laptop screen timeout",
+   "text": "My laptop screen locks after 5 minutes.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 0.31
+  },
+  {
+   "id": "tone",
+   "title": "Writing tone",
+   "text": "Write emails in a friendly but concise tone, and never use exclamation marks.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 69.18
+  },
+  {
+   "id": "flat-heating",
+   "title": "Heating bleed",
+   "text": "When the radiators in the flat stay cold at the top, bleed them with the small key and check that the pressure is above 1.2 bar.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 36.2
+  },
+  {
+   "id": "rollback",
+   "title": "Rollback Kormoran",
+   "text": "Wenn ein Release von Kormoran fehlschlägt, setzen wir mit dem Befehl helm rollback kormoran 1 auf die vorige Version zurück.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 45.9
+  },
+  {
+   "id": "quiet-laptop",
+   "title": "Laptop quiet hours",
+   "text": "Quiet hours on my laptop start at 23:30 and end at 07:00.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 70.15
+  },
+  {
+   "id": "laptop-update",
+   "title": "Laptop-Updates",
+   "text": "Wir haben entschieden, Updates auf meinem Laptop nur freitags nachmittags zu installieren.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 17.77
+  },
+  {
+   "id": "baecker",
+   "title": "Bäckerei",
+   "text": "Brötchen holen wir samstags bei der Bäckerei Hoffmann in der Lindenstraße.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 80.82
+  },
+  {
+   "id": "gym",
+   "title": "Gym schedule",
+   "text": "I go to the gym on Monday and Thursday evenings, and I do strength training only on those days.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 44.93
+  },
+  {
+   "id": "katze-futter",
+   "title": "Katze Mimi",
+   "text": "Unsere Katze Mimi bekommt zweimal am Tag Trockenfutter.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 52.69
+  },
+  {
+   "id": "note-move-in",
+   "title": "Move-in checklist",
+   "text": "Move-in checklist for the flat: take meter readings for electricity, gas and water on handover day and photograph them. Check every room for damage and write it in the handover protocol. Change the lock cylinder only if the landlord agrees. Register the new address at the town hall within two weeks. Set up the internet connection before the movers arrive.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 22.62
+  },
+  {
+   "id": "scanner-ordner",
+   "title": "Scanner-Ordner",
+   "text": "Gescannte Belege landen automatisch im Netzwerkordner Scans/Belege auf dem Server.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 19.71
+  },
+  {
+   "id": "anrede-katrin",
+   "title": "Anrede Katrin",
+   "text": "In E-Mails an Katrin schreibe ich immer mit du.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 59.48
+  },
+  {
+   "id": "miete-dresden",
+   "title": "Miete Dresden",
+   "text": "Die Kaltmiete unserer Wohnung in Dresden beträgt 790 Euro im Monat.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 51.72
+  },
+  {
+   "id": "printer-driver",
+   "title": "Printer driver",
+   "text": "If the office printer isn't found after a laptop update, reinstall the generic IPP driver and re-add it by IP address.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 78.88
+  },
+  {
+   "id": "note-gig-gear",
+   "title": "Gig gear",
+   "text": "Gear checklist for the gig: guitar, spare strings, tuner, two cables, a capo and the pedal board. The venue provides amps and a drum kit, but I bring my own snare. Load-in is at 4 pm and soundcheck at 5:30. Remember earplugs and a printed setlist.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 37.17
+  },
+  {
+   "id": "note-incident",
+   "title": "Checkout incident",
+   "text": "Incident review for the checkout service: on 4 November the checkout was slow for about forty minutes. The cause was a database connection pool that was too small after the last release. We raised the pool size from 20 to 60 and added an alert on pool usage. The on-call engineer noticed the problem through customer reports, not monitoring. Action item: add a synthetic checkout test every minute.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 18.74
+  },
+  {
+   "id": "book-reading",
+   "title": "Reading list",
+   "text": "I prefer paperbacks over e-books and have \"The Salt Orchard\" by Imre Dunn next on my list.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 31.35
+  },
+  {
+   "id": "buch-vermessung",
+   "title": "Lesestoff",
+   "text": "Ich lese gerade \"Die Vermessung der Wolken\" von Hanna Berger und bin auf Seite 140.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 64.33
+  },
+  {
+   "id": "orion-backup",
+   "title": "Backup Orion",
+   "text": "Das Backup des Servers Orion läuft jede Nacht um 03:30 Uhr.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 32.32
+  },
+  {
+   "id": "summary-first",
+   "title": "Summary first",
+   "text": "Start every long answer with a one-sentence summary, then give the details.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 1.28
+  },
+  {
+   "id": "deploy-freeze",
+   "title": "Deploy freeze",
+   "text": "We agreed on a deploy freeze from 20 December until 2 January for all production services.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 93.43
+  },
+  {
+   "id": "teams-mute",
+   "title": "Teams muting",
+   "text": "Mute Teams notifications after 18:00 on weekdays.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 24.56
+  },
+  {
+   "id": "reply-format",
+   "title": "Reply format",
+   "text": "Please answer in plain paragraphs, no markdown headings, and put code in a single block at the end.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 60.45
+  },
+  {
+   "id": "onboarding",
+   "title": "Onboarding checklist",
+   "text": "We decided that every new hire at Northwind gets a laptop, a badge and a buddy in their first week.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 11.95
+  },
+  {
+   "id": "schule-elternabend",
+   "title": "Elternabend",
+   "text": "Der Elternabend der Klasse 4b ist am 12. Dezember um 19:30 Uhr in Raum 112.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 28.44
+  },
+  {
+   "id": "urlaub-keller",
+   "title": "Urlaubsgenehmigung Brandt",
+   "text": "Urlaubsanträge bei der Brandt GmbH genehmigt Frau Keller.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 39.11
+  },
+  {
+   "id": "slack-mute",
+   "title": "Slack muting",
+   "text": "Mute Slack notifications after 18:00 on weekdays.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 94.4
+  },
+  {
+   "id": "label-brother",
+   "title": "Warehouse label printer",
+   "text": "The label printer in the warehouse is a Brother QL-820 connected over USB to the packing station.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 3.22
+  },
+  {
+   "id": "quarz-deploy",
+   "title": "Deployment Quarz",
+   "text": "Den Dienst Quarz deployen wir per Canary-Verfahren, zuerst für fünf Prozent der Nutzer.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 73.06
+  },
+  {
+   "id": "miete-leipzig",
+   "title": "Miete Leipzig",
+   "text": "Die Kaltmiete unserer Wohnung in Leipzig beträgt 840 Euro im Monat.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 65.3
+  },
+  {
+   "id": "tierarzt",
+   "title": "Tierarzt",
+   "text": "Unser Tierarzt ist Dr. Lindqvist in der Gartenstraße; der Impftermin für Bruno ist im März.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 6.13
+  },
+  {
+   "id": "nimbus-os",
+   "title": "Nimbus operating system",
+   "text": "Server Nimbus runs Debian 12 and is rebooted for kernel updates on the first Sunday of the month.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 85.67
+  },
+  {
+   "id": "klavier-ueben",
+   "title": "Klavier üben",
+   "text": "Ich übe Klavier jeden Morgen 20 Minuten vor der Arbeit.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 14.86
+  },
+  {
+   "id": "drum-lessons",
+   "title": "Drum lessons",
+   "text": "My brother takes drum lessons on Wednesdays with a teacher named Pia Lorenz.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 62.39
+  },
+  {
+   "id": "note-kaffeemaschine",
+   "title": "Kaffeevollautomat entkalken",
+   "text": "Anleitung für den Kaffeevollautomaten im Büro: Zuerst den Wassertank leeren und den Entkalker nach Packungsangabe einfüllen. Dann im Menü das Entkalkungsprogramm starten, es dauert etwa 25 Minuten. Danach den Tank gründlich ausspülen und zwei Tassen Wasser durchlaufen lassen. Die Brühgruppe wird einmal im Monat unter fließendem Wasser gereinigt.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 12.92
+  },
+  {
+   "id": "lena-klavier",
+   "title": "Lenas Klavierunterricht",
+   "text": "Lena hat montags um 16 Uhr Klavierunterricht bei Frau Dorn.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 29.41
+  },
+  {
+   "id": "shop-edeka",
+   "title": "Weekly shop Edeka",
+   "text": "We do the big weekly shop at Edeka on Saturday morning.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 63.36
+  },
+  {
+   "id": "urlaub-vogt",
+   "title": "Urlaubsgenehmigung Nordwerk",
+   "text": "Urlaubsanträge bei der Nordwerk AG genehmigt Herr Vogt.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 87.61
+  },
+  {
+   "id": "gitarre-ueben",
+   "title": "Gitarre üben",
+   "text": "Ich übe Gitarre jeden Morgen 20 Minuten vor der Arbeit.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 88.58
+  },
+  {
+   "id": "dog-walk",
+   "title": "Dog walking",
+   "text": "I walk the dog at 6:30 in the morning and again around 6 pm, and the evening walk is always the longer one.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 46.87
+  },
+  {
+   "id": "note-harz",
+   "title": "Reiseplan Harz",
+   "text": "Wochenende im Harz: Wir fahren am Freitag um 14 Uhr los und übernachten in der Pension Tannenblick. Samstag wandern wir von Schierke auf den Brocken, etwa sechs Stunden mit Pausen. Abends essen wir im Gasthof Zum Stern, ein Tisch für vier ist reserviert. Sonntag ist die Rückfahrt nach dem Frühstück, die Wanderschuhe nicht vergessen.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 40.08
+  },
+  {
+   "id": "hund-futter",
+   "title": "Hund Bruno",
+   "text": "Unser Hund Bruno bekommt zweimal am Tag Trockenfutter.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 4.19
+  },
+  {
+   "id": "schach",
+   "title": "Schachverein",
+   "text": "Im Schachverein Springer spiele ich an Brett drei; der Mitgliedsbeitrag ist 60 Euro im Jahr.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 27.47
+  }
+ ],
+ "queries": [
+  {
+   "query": "NAS-Sicherung",
+   "expected": [
+    "nas-sicherung"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie lange ist die Kündigungsfrist unserer Wohnung?",
+   "expected": [
+    "wohnung-kuendigung"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann wird die Biotonne geleert?",
+   "expected": [
+    "muellabfuhr"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Antwortlänge",
+   "expected": [
+    "antwortlaenge"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie heißt unsere Hausverwaltung?",
+   "expected": [
+    "hausverwaltung"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann ist der Elternabend der Klasse 4b?",
+   "expected": [
+    "schule-elternabend"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Was isst Lena als Pausenbrot in der Schule?",
+   "expected": [
+    "schulbrot"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann hat Jonas Schwimmkurs?",
+   "expected": [
+    "schwimmen"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie oft laufe ich pro Woche?",
+   "expected": [
+    "lauftraining"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie lange dauert es, bis mein Handy den Bildschirm sperrt?",
+   "expected": [
+    "handy-bildschirm",
+    "phone-timeout"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann installieren wir Updates auf meinem Laptop?",
+   "expected": [
+    "laptop-update"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann läuft das nächtliche Backup der Server?",
+   "expected": [
+    "nimbus-backup",
+    "orion-backup"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Einkaufsliste",
+   "expected": [
+    "einkauf-liste"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wo holen wir samstags Brötchen?",
+   "expected": [
+    "baecker"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann ist die Chorprobe?",
+   "expected": [
+    "chor"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie hoch ist der Mitgliedsbeitrag im Schachverein?",
+   "expected": [
+    "schach"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann veröffentlichen wir den Dienst Kormoran?",
+   "expected": [
+    "release-donnerstag"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie setze ich Kormoran mit helm zurück?",
+   "expected": [
+    "rollback"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wer ist unser Tierarzt?",
+   "expected": [
+    "tierarzt"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie viele Seiten habe ich in Die Vermessung der Wolken gelesen?",
+   "expected": [
+    "buch-vermessung"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Quiet hours",
+   "expected": [
+    "quiet-phone",
+    "quiet-laptop"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What is my preferred reply format?",
+   "expected": [
+    "reply-format"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Writing tone",
+   "expected": [
+    "tone"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Do I want a summary first in long answers?",
+   "expected": [
+    "summary-first"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What strings are on my Yamaha guitar?",
+   "expected": [
+    "guitar"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Who teaches my brother drums?",
+   "expected": [
+    "drum-lessons"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "When do I go to the gym?",
+   "expected": [
+    "gym"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Which discount does the climbing hall give on Tuesdays?",
+   "expected": [
+    "climbing"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What book is next on my reading list?",
+   "expected": [
+    "book-reading"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What is my favorite film?",
+   "expected": [
+    "film-night"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "When does the school bus leave for Lena?",
+   "expected": [
+    "school-bus"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "How do I bleed the radiators in the flat?",
+   "expected": [
+    "flat-heating"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Who is our landlord?",
+   "expected": [
+    "landlord"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Where is the rental deposit kept?",
+   "expected": [
+    "deposit"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "When do I walk the dog?",
+   "expected": [
+    "dog-walk"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What is the deadline for expense reports at Northwind?",
+   "expected": [
+    "expense-process"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What is on the onboarding checklist for new hires?",
+   "expected": [
+    "onboarding"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Who is our sprint lead?",
+   "expected": [
+    "sprint-lead"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What do I do when the company VPN drops?",
+   "expected": [
+    "vpn"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "When is the deploy freeze?",
+   "expected": [
+    "deploy-freeze"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Welches Gerät im Heimnetz hält täglich Kopien meiner Unterlagen vor?",
+   "expected": [
+    "nas-sicherung"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie knapp sollen deine Erklärungen sein?",
+   "expected": [
+    "antwortlaenge"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Soll ich Listen mit Punkten vermeiden und lieber Fließtext nutzen?",
+   "expected": [
+    "aufzaehlungen"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wann kommt die Entsorgung für Küchenabfälle und Verpackungen?",
+   "expected": [
+    "muellabfuhr"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Welche Firma kümmert sich um unser Mietshaus, und wie ist ihre Telefonnummer?",
+   "expected": [
+    "hausverwaltung"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie viele Monate vorher müssen wir mitteilen, dass wir ausziehen?",
+   "expected": [
+    "wohnung-kuendigung"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wann sind die Eltern in die Grundschule eingeladen, und in welchem Zimmer?",
+   "expected": [
+    "schule-elternabend"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wann ist Jonas' Kurs im Bad?",
+   "expected": [
+    "schwimmen"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie viele Einheiten Joggen stehen wöchentlich bei mir an?",
+   "expected": [
+    "lauftraining"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Nach wie vielen Sekunden schaltet sich das Display meines Smartphones ab?",
+   "expected": [
+    "handy-bildschirm",
+    "phone-timeout"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "An welchem Wochentag spielen wir Aktualisierungen auf dem Notebook ein?",
+   "expected": [
+    "laptop-update"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wo speichert das Multifunktionsgerät eingelesene Quittungen?",
+   "expected": [
+    "scanner-ordner"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Was muss im Supermarkt immer in den Korb, etwa pflanzliche Milch und entkoffeinierter Kaffee?",
+   "expected": [
+    "einkauf-liste"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Bei welchem Geschäft besorgen wir am Wochenende das Gebäck zum Frühstück?",
+   "expected": [
+    "baecker"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wann trifft sich meine Gesangsgruppe?",
+   "expected": [
+    "chor"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Was zahle ich pro Jahr für meinen Denksport-Klub?",
+   "expected": [
+    "schach"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "An welchem Wochentag bringen wir Kormoran in Produktion?",
+   "expected": [
+    "release-donnerstag"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie stelle ich die frühere Fassung von Kormoran wieder her, wenn die Auslieferung scheitert?",
+   "expected": [
+    "rollback"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Bei welchem Veterinär sind unsere Tiere in Behandlung?",
+   "expected": [
+    "tierarzt"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Auf welcher Seite bin ich in meinem aktuellen Roman?",
+   "expected": [
+    "buch-vermessung"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Should my replies avoid titles and formatting symbols, with source snippets collected last?",
+   "expected": [
+    "reply-format"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How should my mail sound: warm yet brief, with no emphatic punctuation?",
+   "expected": [
+    "tone"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Do I want the gist up front before the rest of a lengthy reply?",
+   "expected": [
+    "summary-first"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What stringed instrument do I own and when did I restring it?",
+   "expected": [
+    "guitar"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Who instructs my sibling in percussion?",
+   "expected": [
+    "drum-lessons"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "On which evenings do I lift weights at the fitness studio?",
+   "expected": [
+    "gym"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Is there a price reduction at the bouldering place on certain days?",
+   "expected": [
+    "climbing"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Do I like physical books better than digital ones, and what novel is coming next?",
+   "expected": [
+    "book-reading"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Which movie do I watch every year when the calendar flips?",
+   "expected": [
+    "film-night"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "At what time is Lena picked up for classes?",
+   "expected": [
+    "school-bus"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What do I do if the warmers in our apartment are cold at the upper part?",
+   "expected": [
+    "flat-heating"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Who owns our rented home, and what spending needs his sign-off?",
+   "expected": [
+    "landlord"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How much security money did we hand over, and where is it parked?",
+   "expected": [
+    "deposit"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What are my daily times for taking the pup outside?",
+   "expected": [
+    "dog-walk"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "By what day each month do I have to submit my reimbursement claims at Northwind?",
+   "expected": [
+    "expense-process"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What does a freshly hired person receive in week one at Northwind?",
+   "expected": [
+    "onboarding"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Who heads up our agile team at Northwind?",
+   "expected": [
+    "sprint-lead"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What fixes a lost connection to the corporate private network?",
+   "expected": [
+    "vpn"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "When are releases paused over the holidays?",
+   "expected": [
+    "deploy-freeze"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How do I get my workplace copier back after my notebook was upgraded?",
+   "expected": [
+    "printer-driver"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Where are my documents backed up every night?",
+   "expected": [
+    "nas-sicherung"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How long should answers be?",
+   "expected": [
+    "antwortlaenge"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Do I like bullet lists?",
+   "expected": [
+    "aufzaehlungen"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When does the organic waste bin get emptied?",
+   "expected": [
+    "muellabfuhr"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What is the name of the property management company?",
+   "expected": [
+    "hausverwaltung"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What is the notice period for our flat lease?",
+   "expected": [
+    "wohnung-kuendigung"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When is the parents' evening for class 4b?",
+   "expected": [
+    "schule-elternabend"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When does Jonas have swimming lessons?",
+   "expected": [
+    "schwimmen"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How often do I go running each week?",
+   "expected": [
+    "lauftraining"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Does my phone use dark mode?",
+   "expected": [
+    "handy-bildschirm"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "On which day do we install updates on my laptop?",
+   "expected": [
+    "laptop-update"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Where do scanned receipts end up?",
+   "expected": [
+    "scanner-ordner"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What is always on the shopping list?",
+   "expected": [
+    "einkauf-liste"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Where do we buy bread rolls on Saturdays?",
+   "expected": [
+    "baecker"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When is choir rehearsal?",
+   "expected": [
+    "chor"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How much is the chess club membership fee?",
+   "expected": [
+    "schach"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "On which weekday do we release Kormoran?",
+   "expected": [
+    "release-donnerstag"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How do I roll back a failed Kormoran release?",
+   "expected": [
+    "rollback"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Who is our vet?",
+   "expected": [
+    "tierarzt"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What does Lena take for her school snack?",
+   "expected": [
+    "schulbrot"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wie soll mein Antwortformat aussehen, ohne Überschriften?",
+   "expected": [
+    "reply-format"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welchen Ton soll ich in E-Mails verwenden?",
+   "expected": [
+    "tone"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Soll jede lange Antwort mit einer Zusammenfassung beginnen?",
+   "expected": [
+    "summary-first"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welche Gitarre besitze ich?",
+   "expected": [
+    "guitar"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wer gibt meinem Bruder Schlagzeugunterricht?",
+   "expected": [
+    "drum-lessons"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "An welchen Abenden gehe ich ins Fitnessstudio?",
+   "expected": [
+    "gym"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welchen Rabatt gibt die Kletterhalle dienstags?",
+   "expected": [
+    "climbing"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welches Buch lese ich als Nächstes?",
+   "expected": [
+    "book-reading"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Was ist mein Lieblingsfilm?",
+   "expected": [
+    "film-night"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wann fährt Lenas Schulbus ab?",
+   "expected": [
+    "school-bus"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Was tun, wenn die Heizkörper oben kalt bleiben?",
+   "expected": [
+    "flat-heating"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wer ist unser Vermieter?",
+   "expected": [
+    "landlord"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wie hoch war unsere Mietkaution?",
+   "expected": [
+    "deposit"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wann gehe ich mit dem Hund spazieren?",
+   "expected": [
+    "dog-walk"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Bis wann müssen Spesenabrechnungen bei Northwind eingereicht werden?",
+   "expected": [
+    "expense-process"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Was bekommen neue Mitarbeiter in der ersten Woche?",
+   "expected": [
+    "onboarding"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wer ist bei Northwind der Sprint-Verantwortliche?",
+   "expected": [
+    "sprint-lead"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Was mache ich, wenn das VPN abbricht?",
+   "expected": [
+    "vpn"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wann gilt der Deployment-Stopp?",
+   "expected": [
+    "deploy-freeze"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wie bekomme ich den Bürodrucker nach einem Update wieder zum Laufen?",
+   "expected": [
+    "printer-driver"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "An welchem Wochentag trainiert der SC Süd?",
+   "expected": [
+    "sc-sued-training"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "An welchem Wochentag trainiert der TSV Nord?",
+   "expected": [
+    "tsv-nord-training"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "In welchem Stock steht der Drucker im Büro Hamburg?",
+   "expected": [
+    "drucker-hamburg"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Steht der Drucker im Büro Köln im Keller?",
+   "expected": [
+    "drucker-koeln"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wie hoch ist die Kaltmiete in Dresden?",
+   "expected": [
+    "miete-dresden"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wie teuer ist die Wohnung in Leipzig?",
+   "expected": [
+    "miete-leipzig"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Übe ich jeden Morgen Klavier?",
+   "expected": [
+    "klavier-ueben"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wer genehmigt Urlaubsanträge bei der Nordwerk AG?",
+   "expected": [
+    "urlaub-vogt"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Welcher Dienst wird per Canary deployt?",
+   "expected": [
+    "quarz-deploy"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Welcher Dienst wird mit Blue-Green ausgeliefert?",
+   "expected": [
+    "meridian-deploy"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Bei wem hat Lena Klavierunterricht?",
+   "expected": [
+    "lena-klavier"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wer unterrichtet Jonas in Gitarre?",
+   "expected": [
+    "jonas-gitarre"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann läuft das Backup von Orion?",
+   "expected": [
+    "orion-backup"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wie spreche ich Katrin in E-Mails an?",
+   "expected": [
+    "anrede-katrin"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wie oft füttern wir den Hund?",
+   "expected": [
+    "hund-futter"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "On which day does Kestrel ship?",
+   "expected": [
+    "kestrel-release"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which service ships on Fridays?",
+   "expected": [
+    "falcon-release"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which service ships every Monday?",
+   "expected": [
+    "heron-release"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which Debian version does Orion run?",
+   "expected": [
+    "orion-os"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "When do my laptop quiet hours start?",
+   "expected": [
+    "quiet-laptop"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which printer model is at the shipping desk?",
+   "expected": [
+    "label-zebra"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "When is the Hannover half marathon?",
+   "expected": [
+    "hm-hannover"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Where does the film club meet?",
+   "expected": [
+    "filmclub"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "How long until my laptop screen locks?",
+   "expected": [
+    "laptop-timeout"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Do we do the big weekly shop at Rewe?",
+   "expected": [
+    "shop-rewe"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann muss ich meinen Reisepass verlängern?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Blutgruppe habe ich?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie lautet das WLAN-Passwort bei meinen Eltern?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wo habe ich mein Fahrrad abgestellt?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann ist die nächste Zahnarztkontrolle?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which airline do I usually fly with?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is the name of my accountant?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie viel kostet mein Handyvertrag im Monat?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Allergien hat mein Sohn?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is the license plate of my car?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann ist die nächste Mitgliederversammlung des Vereins?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which server hosts the company wiki?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What time does the pharmacy close on Sundays?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Schuhgröße habe ich?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "How much did we pay for the sofa?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann hat mein Bruder Geburtstag?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which password manager do I use?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie heißt der Hausarzt meiner Familie?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is the wifi name at the office?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wo ist unser Treffpunkt für den Wandertag?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What database does the Kestrel service use?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Musik höre ich beim Laufen?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What size is my gym locker?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wer ist der Klassenlehrer von Jonas?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann läuft der Mietvertrag für mein Büro aus?",
+   "expected": [],
+   "category": "no-match"
+  }
+ ]
+}

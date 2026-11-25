@@ -1,0 +1,2152 @@
+{
+ "entries": [
+  {
+   "id": "runtime-eclipse",
+   "title": "Eclipse runtime",
+   "text": "Project Eclipse runs on Node.js 22.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 0.0
+  },
+  {
+   "id": "calls-newyork",
+   "title": "New York calls",
+   "text": "Calls with the New York office are at 3 pm my time.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 0.99
+  },
+  {
+   "id": "note-budget",
+   "title": "Monthly budget review",
+   "text": "On the first Sunday of each month we go through all expenses in the spreadsheet. We compare the totals with the plan and move any surplus to savings. Annual costs like insurance are split into twelve parts. If groceries exceed 700 euros, we look for the biggest items together.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 1.98
+  },
+  {
+   "id": "sister-birthday",
+   "title": "Sister's birthday",
+   "text": "My sister Clara's birthday is on 2 February.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 2.97
+  },
+  {
+   "id": "mold-linker",
+   "title": "Faster builds",
+   "text": "Cargo builds became much faster after I switched the linker to mold.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 3.96
+  },
+  {
+   "id": "espresso",
+   "title": "Espresso machine",
+   "text": "Our espresso machine needs descaling every three months.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 4.95
+  },
+  {
+   "id": "transfer-savings",
+   "title": "Savings transfer",
+   "text": "We transfer 300 euros every month to the savings account.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 5.94
+  },
+  {
+   "id": "note-lisbon",
+   "title": "Lisbon itinerary",
+   "text": "We arrive on 3 May at noon and take the metro to the hotel in Alfama. On day two we visit Belem and eat pastel de nata at the famous bakery. Day three is for Sintra, and we should buy the train ticket in advance. The return flight leaves on 7 May at 6 pm, so we check out by 11.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 6.93
+  },
+  {
+   "id": "physio",
+   "title": "Physiotherapy",
+   "text": "I have physiotherapy for my shoulder every second Wednesday at 5 pm.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 7.92
+  },
+  {
+   "id": "db-borealis",
+   "title": "Datenbank Borealis",
+   "text": "Für Projekt Borealis verwenden wir PostgreSQL 15.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 8.91
+  },
+  {
+   "id": "transfer-holiday",
+   "title": "Holiday fund",
+   "text": "We transfer 300 euros every month to the holiday fund.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 9.9
+  },
+  {
+   "id": "db-atlas",
+   "title": "Datenbank Atlas",
+   "text": "Für Projekt Atlas verwenden wir PostgreSQL 17.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 10.89
+  },
+  {
+   "id": "note-italien",
+   "title": "Reiseplan Italien",
+   "text": "Wir fliegen am 12. Juli nach Rom und bleiben vier Nächte im Hotel nahe Termini. Danach nehmen wir den Zug nach Florenz, dort ist eine Ferienwohnung bis zum 20. Juli gebucht. Für die Uffizien müssen wir vorher Karten kaufen. Den Mietwagen holen wir erst in Florenz ab. Zurück geht es am 21. Juli ab Pisa.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 11.88
+  },
+  {
+   "id": "answer-length",
+   "title": "Answer length",
+   "text": "Keep answers short and to the point unless I ask for a detailed explanation.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 12.87
+  },
+  {
+   "id": "wlan-dachgeschoss",
+   "title": "WLAN Dachgeschoss",
+   "text": "Das WLAN im Dachgeschoss nutzt Kanal 6.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 13.86
+  },
+  {
+   "id": "kompost",
+   "title": "Komposthaufen",
+   "text": "Im Garten haben wir einen Komposthaufen hinter dem Gewächshaus.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 14.85
+  },
+  {
+   "id": "calls-chicago",
+   "title": "Chicago calls",
+   "text": "Calls with the Chicago office are at 3 pm my time.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 15.84
+  },
+  {
+   "id": "laktose",
+   "title": "Laktoseunverträglichkeit",
+   "text": "Mein Sohn verträgt keine Laktose, deshalb kaufen wir laktosefreie Milch.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 16.83
+  },
+  {
+   "id": "orion-db",
+   "title": "Orion database",
+   "text": "For Project Orion we decided to use MariaDB 11 because the hosting provider supports it.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 17.82
+  },
+  {
+   "id": "git-lock",
+   "title": "Lock file conflicts",
+   "text": "To resolve lock file conflicts I delete the file, rerun the package manager and commit the result.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 18.81
+  },
+  {
+   "id": "fahrrad",
+   "title": "Mein Fahrrad",
+   "text": "Mein Fahrrad ist ein grünes Gravelbike mit schlauchlosen Reifen.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 19.8
+  },
+  {
+   "id": "zahnarzt-maerz",
+   "title": "Zahnarzt März",
+   "text": "Mein Zahnarzttermin ist am 14. März um 8:15 Uhr.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 20.79
+  },
+  {
+   "id": "hochzeitstag",
+   "title": "Hochzeitstag",
+   "text": "Unser Hochzeitstag ist am 3. Juni.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 21.78
+  },
+  {
+   "id": "pihole",
+   "title": "Pi-hole",
+   "text": "Auf dem Raspberry Pi im Keller läuft Pi-hole als Werbeblocker für das ganze Heimnetz.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 22.77
+  },
+  {
+   "id": "service-bike",
+   "title": "Bike service",
+   "text": "My bike service is booked at Hartmann Garage on 12 February.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 23.76
+  },
+  {
+   "id": "winterreifen",
+   "title": "Winterreifen",
+   "text": "Die Winterreifen meines Autos liegen im Keller und werden im November gewechselt.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 24.75
+  },
+  {
+   "id": "python-ember",
+   "title": "Ember Python",
+   "text": "For project Ember we use Python 3.13.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 25.74
+  },
+  {
+   "id": "sommerreise-prag",
+   "title": "Sommerreise Prag",
+   "text": "Im Sommer fahren wir mit dem Zug nach Prag.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 26.73
+  },
+  {
+   "id": "rosen-giessen",
+   "title": "Rosen gießen",
+   "text": "Die Rosen im Garten gieße ich jeden Morgen.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 27.72
+  },
+  {
+   "id": "note-orion-kickoff",
+   "title": "Orion kickoff",
+   "text": "The goal is to migrate the customer portal by September. Maria leads the frontend, Ben owns the database migration. We agreed on weekly demos on Fridays. Risks are the tight schedule and the missing test environment. Next step is to request the staging server from IT.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 28.71
+  },
+  {
+   "id": "note-kardio",
+   "title": "Termin Kardiologin",
+   "text": "Termin bei Dr. Weiß am 8. Oktober um 11 Uhr: Ich soll nüchtern kommen. Mitbringen muss ich den Medikamentenplan und die letzten Blutwerte. Ein Belastungs-EKG ist vorgesehen, deshalb Sportkleidung einpacken. Die Praxis hat keine eigenen Parkplätze, ich nehme besser die S-Bahn.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 29.7
+  },
+  {
+   "id": "guest-network",
+   "title": "Guest network",
+   "text": "Our guest network is isolated from the main network and has its own password.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 30.69
+  },
+  {
+   "id": "zeitzone",
+   "title": "Zeitzone",
+   "text": "Ich lebe in Mitteleuropa, meine Zeitzone ist Europe/Berlin.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 31.68
+  },
+  {
+   "id": "kalender-caldav",
+   "title": "CalDAV-Kalender",
+   "text": "Mein Kalender ist ein CalDAV-Kalender auf dem eigenen Server, die Termine werden mit dem Handy synchronisiert.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 32.67
+  },
+  {
+   "id": "garden-shed",
+   "title": "Garden shed",
+   "text": "I keep the lawn mower and the hose in the garden shed.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 33.66
+  },
+  {
+   "id": "note-checkup",
+   "title": "Annual check-up",
+   "text": "I book the general check-up in January with Dr. Novak. Blood tests come first, and the results are discussed one week later. I fast for twelve hours before the blood draw. After the appointment I upload the lab report to my health folder on the NAS.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 34.65
+  },
+  {
+   "id": "note-heimnetz",
+   "title": "Heimnetz Aufbau",
+   "text": "Die Fritzbox im Flur ist der zentrale Router. Im Keller hängt ein Switch mit acht Ports, daran sind das NAS, der Raspberry Pi und der Drucker angeschlossen. Smart-Home-Geräte hängen in einem eigenen VLAN. Gäste nutzen ein getrenntes WLAN ohne Zugriff auf das NAS.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 35.64
+  },
+  {
+   "id": "meeting-length",
+   "title": "Meeting length",
+   "text": "I prefer 25-minute meetings instead of 30 so there is time to breathe between calls.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 36.63
+  },
+  {
+   "id": "budgetgrenze",
+   "title": "Budgetgrenze",
+   "text": "Für Anschaffungen über 500 Euro besprechen wir uns erst zu zweit.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 37.62
+  },
+  {
+   "id": "allergy-hazelnut",
+   "title": "Hazelnut allergy",
+   "text": "I am allergic to hazelnuts.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 38.61
+  },
+  {
+   "id": "fleischfrei-freitag",
+   "title": "Fleischfrei Freitag",
+   "text": "Ich esse freitags kein Fleisch.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 39.6
+  },
+  {
+   "id": "car-mileage",
+   "title": "Car mileage",
+   "text": "My car has 82,000 km on the clock and the next inspection is due in June.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 40.59
+  },
+  {
+   "id": "runtime-flint",
+   "title": "Flint runtime",
+   "text": "Project Flint runs on Node.js 20.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 41.58
+  },
+  {
+   "id": "wochenstart",
+   "title": "Wochenstart",
+   "text": "In meinem Kalender soll die Woche am Montag beginnen.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 42.57
+  },
+  {
+   "id": "sommerreise-wien",
+   "title": "Sommerreise Wien",
+   "text": "Im Sommer fahren wir mit dem Zug nach Wien.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 43.56
+  },
+  {
+   "id": "service-car",
+   "title": "Car service",
+   "text": "My car service is booked at Hartmann Garage on 12 February.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 44.55
+  },
+  {
+   "id": "note-restore",
+   "title": "Sicherung wiederherstellen",
+   "text": "So stelle ich eine Sicherung vom NAS wieder her: Zuerst melde ich mich per SSH am NAS an und suche den Snapshot mit dem passenden Datum. Dann kopiere ich den Ordner mit rsync auf den Laptop. Zum Schluss prüfe ich stichprobenweise die Dateien mit sha256sum. Bei 100 GB dauert das etwa 40 Minuten.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 45.54
+  },
+  {
+   "id": "zahnarzt-juni",
+   "title": "Zahnarzt Juni",
+   "text": "Mein Zahnarzttermin ist am 14. Juni um 8:15 Uhr.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 46.53
+  },
+  {
+   "id": "docker-prune",
+   "title": "Docker Speicherplatz",
+   "text": "Wenn die Festplatte voll ist, hilft bei mir meistens sofort docker system prune.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 47.52
+  },
+  {
+   "id": "bike-lock",
+   "title": "Bike lock key",
+   "text": "My bike lock key is hidden in the shed behind the red flowerpot.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 48.51
+  },
+  {
+   "id": "hausarzt",
+   "title": "Hausarzt",
+   "text": "Mein Hausarzt ist Dr. Brandt, die Praxis liegt am Marktplatz.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 49.5
+  },
+  {
+   "id": "note-zephyr-meeting",
+   "title": "Besprechung Zephyr",
+   "text": "Besprechung zu Projekt Zephyr vom Montag: Der Prototyp für den Sensor-Import läuft stabil. Die Latenz liegt im Schnitt bei 40 Millisekunden. Anna übernimmt die Dokumentation, Tobias baut die Testdaten. Der nächste Termin ist in zwei Wochen. Offen bleibt die Frage nach dem Alarmschwellwert.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 50.49
+  },
+  {
+   "id": "notgroschen",
+   "title": "Notgroschen",
+   "text": "Unser Notgroschen entspricht drei Monatsgehältern und liegt auf dem Tagesgeldkonto.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 51.48
+  },
+  {
+   "id": "wlan-erdgeschoss",
+   "title": "WLAN Erdgeschoss",
+   "text": "Das WLAN im Erdgeschoss nutzt Kanal 6.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 52.47
+  },
+  {
+   "id": "tax-advisor",
+   "title": "Tax advisor",
+   "text": "Our tax advisor Ms. Keller needs all receipts by the end of February.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 53.46
+  },
+  {
+   "id": "antwortlaenge",
+   "title": "Antwortlänge",
+   "text": "Antworten sollen kurz sein, höchstens drei Sätze, außer ich frage ausdrücklich nach Details.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 54.45
+  },
+  {
+   "id": "eye-friday",
+   "title": "Eye check Friday",
+   "text": "My eye check-up is on Friday at 4 pm.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 55.44
+  },
+  {
+   "id": "note-auto",
+   "title": "Kriterien Autokauf",
+   "text": "Das nächste Auto soll ein Kombi mit Hybridantrieb sein und höchstens 35.000 Euro kosten. Wichtig sind Anhängerkupplung und Sitzheizung. Wir wollen mindestens drei Händler besuchen und Probefahrten machen. Der alte Wagen soll in Zahlung gegeben werden.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 56.43
+  },
+  {
+   "id": "smart-plugs",
+   "title": "Smart plugs",
+   "text": "I control the lamps in the living room with Zigbee smart plugs through Home Assistant.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 57.42
+  },
+  {
+   "id": "vegetarian-lunch",
+   "title": "Vegetarian lunch",
+   "text": "I usually eat vegetarian at lunch and cook fish only on Sundays.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 58.41
+  },
+  {
+   "id": "kaffee",
+   "title": "Kaffee morgens",
+   "text": "Morgens trinke ich Kaffee mit Hafermilch und ohne Zucker.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 59.4
+  },
+  {
+   "id": "geburtstag-mama",
+   "title": "Geburtstag Mama",
+   "text": "Der Geburtstag meiner Mutter Gisela ist am 17. November.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 60.39
+  },
+  {
+   "id": "eye-monday",
+   "title": "Eye check Monday",
+   "text": "My eye check-up is on Monday at 4 pm.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 61.38
+  },
+  {
+   "id": "zephyr-speicher",
+   "title": "Zephyr Speicher",
+   "text": "Für Projekt Zephyr speichern wir die Messdaten in SQLite statt auf einem Datenbankserver.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 62.37
+  },
+  {
+   "id": "code-examples",
+   "title": "Code examples",
+   "text": "When you show code, give me the complete runnable snippet instead of fragments.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 63.36
+  },
+  {
+   "id": "lang-travel",
+   "title": "Travel language",
+   "text": "Please answer all my questions about travel in German.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 64.35
+  },
+  {
+   "id": "note-homeassistant",
+   "title": "Home Assistant setup",
+   "text": "It runs in a container on the Raspberry Pi and stores its data on an SSD. Updates are installed manually once a month after reading the release notes. Before each update I take a full backup and copy it to the NAS. Automations for lights are kept in a separate file so they are easy to review. The mobile app uses the VPN when I am away from home.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 65.34
+  },
+  {
+   "id": "router-fritzbox",
+   "title": "Heimnetz Router",
+   "text": "Unser Router ist eine Fritzbox 7590 und steht im Flur.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 66.33
+  },
+  {
+   "id": "lang-cooking",
+   "title": "Cooking language",
+   "text": "Please answer all my questions about cooking in German.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 67.32
+  },
+  {
+   "id": "flug-porto",
+   "title": "Porto flight",
+   "text": "We fly to Porto on 3 May with TAP.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 68.31
+  },
+  {
+   "id": "calendar-tz",
+   "title": "Calendar time zone",
+   "text": "My calendar is set to Europe/Berlin, but my parents live in Sydney, so I double-check times with them.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 69.3
+  },
+  {
+   "id": "note-router-reset",
+   "title": "Router reset how-to",
+   "text": "When the internet drops, first I unplug the router's power for thirty seconds. If the light stays red, I log in at the admin page and restart the DSL connection. When that fails, I call the provider and give them the contract number from the folder in the office. Afterwards I check that the guest network still works.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 70.29
+  },
+  {
+   "id": "note-mealprep",
+   "title": "Meal prep routine",
+   "text": "On Sunday afternoon I cook a large pot of rice and roast vegetables. I portion everything into glass boxes for four lunches. Soup is frozen in small jars so it keeps for a month. Snacks are fruit and unsalted almonds, since I avoid sugar during the week.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 71.28
+  },
+  {
+   "id": "k8s-version",
+   "title": "Kubernetes version",
+   "text": "Our staging cluster runs Kubernetes 1.31.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 72.27
+  },
+  {
+   "id": "einrueckung-rust",
+   "title": "Einrückung Rust",
+   "text": "Ich rücke Rust-Code mit vier Leerzeichen ein.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 73.26
+  },
+  {
+   "id": "tomaten-giessen",
+   "title": "Tomaten gießen",
+   "text": "Die Tomaten im Garten gieße ich jeden Morgen.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 74.25
+  },
+  {
+   "id": "pref-editor",
+   "title": "Preferred editor",
+   "text": "My preferred editor is Helix, and I use VS Code only for remote debugging.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 75.24
+  },
+  {
+   "id": "rain-barrel",
+   "title": "Rain barrel",
+   "text": "We decided to install a 500-liter rain barrel next to the garage this spring.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 76.23
+  },
+  {
+   "id": "versionsverwaltung",
+   "title": "Versionsverwaltung",
+   "text": "Alle unsere Projekte liegen in einem selbst gehosteten Forgejo, nicht auf GitHub.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 77.22
+  },
+  {
+   "id": "nas-model",
+   "title": "NAS model",
+   "text": "Our NAS is a Synology DS923+ with four 8 TB drives.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 78.21
+  },
+  {
+   "id": "nephew-party",
+   "title": "Nephew party",
+   "text": "We are planning a surprise party for my nephew Leo's tenth birthday in July.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 79.2
+  },
+  {
+   "id": "allergy-walnut",
+   "title": "Walnut allergy",
+   "text": "I am allergic to walnuts.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 80.19
+  },
+  {
+   "id": "python-cobalt",
+   "title": "Cobalt Python",
+   "text": "For project Cobalt we use Python 3.12.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 81.18
+  },
+  {
+   "id": "codestil",
+   "title": "Code-Stil",
+   "text": "Im Code bevorzuge ich kurze Funktionen und sprechende Namen statt Kommentare.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 82.17
+  },
+  {
+   "id": "wlan-aussetzer",
+   "title": "WLAN-Aussetzer",
+   "text": "Gegen die WLAN-Aussetzer am Abend hat geholfen, den Kanal des Routers fest auf 36 im 5-GHz-Band zu stellen.",
+   "kind": "solution",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 83.16
+  },
+  {
+   "id": "sicherung-nas",
+   "title": "NAS-Sicherung",
+   "text": "Meine Dokumente werden jeden Abend auf dem NAS gesichert.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 84.15
+  },
+  {
+   "id": "flug-lissabon",
+   "title": "Lisbon flight",
+   "text": "We fly to Lisbon on 3 May with TAP.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 85.14
+  },
+  {
+   "id": "einrueckung-python",
+   "title": "Einrückung Python",
+   "text": "Ich rücke Python-Code mit vier Leerzeichen ein.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 86.13
+  },
+  {
+   "id": "note-garten",
+   "title": "Gartenplan Frühjahr",
+   "text": "Mitte März säen wir Tomaten und Paprika auf der Fensterbank vor. Ende April kommen die Kartoffeln in die Erde. Das Hochbeet wird erst im Mai bepflanzt, wenn keine Fröste mehr drohen. Den Rasen düngen wir einmal im April und einmal im September.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 87.12
+  },
+  {
+   "id": "geburtstag-opa",
+   "title": "Geburtstag Opa",
+   "text": "Der Geburtstag von Opa Karl ist am 22. September.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 88.11
+  },
+  {
+   "id": "answer-tone",
+   "title": "Answer tone",
+   "text": "Please be direct and skip the polite small talk when you answer.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 89.1
+  },
+  {
+   "id": "blutdruck",
+   "title": "Blutdruck",
+   "text": "Meinen Blutdruck messe ich jeden Morgen und schreibe ihn in ein Heft.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 90.09
+  },
+  {
+   "id": "sicherung-cloud",
+   "title": "Cloud-Sicherung",
+   "text": "Meine Dokumente werden jeden Abend in der Cloud gesichert.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 91.08
+  },
+  {
+   "id": "note-wochenplan",
+   "title": "Wochenplan Essen",
+   "text": "Montag gibt es Gemüsecurry, Dienstag Nudeln mit Pesto, Mittwoch Ofenkartoffeln mit Quark. Donnerstag kochen wir Linseneintopf in doppelter Menge für Freitag. Samstag darf es Pizza vom Stein sein. Sonntag koche ich etwas Aufwendiges, meistens mit Fisch.",
+   "kind": "note",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 92.07
+  },
+  {
+   "id": "python-dune",
+   "title": "Dune Python",
+   "text": "For project Dune we use Python 3.10.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 93.06
+  },
+  {
+   "id": "geburtstag-oma",
+   "title": "Geburtstag Oma",
+   "text": "Der Geburtstag von Oma Hilde ist am 22. September.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 94.05
+  },
+  {
+   "id": "flu-shot",
+   "title": "Flu shot",
+   "text": "I get my flu shot every year in October at the pharmacy next to the station.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 95.04
+  },
+  {
+   "id": "hochbeet",
+   "title": "Hochbeet",
+   "text": "Wir haben beschlossen, im Frühjahr ein Hochbeet aus Lärchenholz zu bauen.",
+   "kind": "decision",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 96.03
+  },
+  {
+   "id": "fleischfrei-montag",
+   "title": "Fleischfrei Montag",
+   "text": "Ich esse montags kein Fleisch.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 97.02
+  },
+  {
+   "id": "antwortsprache",
+   "title": "Antwortsprache",
+   "text": "Antworte mir auf Deutsch, auch wenn ich einzelne englische Fachbegriffe benutze.",
+   "kind": "preference",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 98.01
+  }
+ ],
+ "queries": [
+  {
+   "query": "Welche PostgreSQL-Version wird verwendet?",
+   "expected": [
+    "db-atlas",
+    "db-borealis"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Welche Fritzbox haben wir?",
+   "expected": [
+    "router-fritzbox"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Pi-hole Werbeblocker",
+   "expected": [
+    "pihole"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie lang sollen Antworten sein?",
+   "expected": [
+    "antwortlaenge"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Antwortsprache",
+   "expected": [
+    "antwortsprache"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Meine Zeitzone",
+   "expected": [
+    "zeitzone"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Kaffee mit Hafermilch",
+   "expected": [
+    "kaffee"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Mein Sohn Laktose",
+   "expected": [
+    "laktose"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Hausarzt Dr. Brandt Praxis",
+   "expected": [
+    "hausarzt"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Blutdruck messen",
+   "expected": [
+    "blutdruck"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Mein Gravelbike",
+   "expected": [
+    "fahrrad"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann werden die Winterreifen gewechselt?",
+   "expected": [
+    "winterreifen"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wo ist der Komposthaufen?",
+   "expected": [
+    "kompost"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Hochbeet aus Lärchenholz",
+   "expected": [
+    "hochbeet"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wann ist unser Hochzeitstag?",
+   "expected": [
+    "hochzeitstag"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Geburtstag meiner Mutter",
+   "expected": [
+    "geburtstag-mama"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "kurze Funktionen sprechende Namen",
+   "expected": [
+    "codestil"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wo liegen unsere Projekte, auf Forgejo oder GitHub?",
+   "expected": [
+    "versionsverwaltung"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "WLAN-Aussetzer am Abend",
+   "expected": [
+    "wlan-aussetzer"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "docker system prune",
+   "expected": [
+    "docker-prune"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Anschaffungen über 500 Euro",
+   "expected": [
+    "budgetgrenze"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Notgroschen Tagesgeldkonto",
+   "expected": [
+    "notgroschen"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "CalDAV-Kalender",
+   "expected": [
+    "kalender-caldav"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Woche beginnt am Montag",
+   "expected": [
+    "wochenstart"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Zephyr SQLite Messdaten",
+   "expected": [
+    "zephyr-speicher"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Reiseplan Italien Rom Florenz",
+   "expected": [
+    "note-italien"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Zephyr Besprechung Alarmschwellwert",
+   "expected": [
+    "note-zephyr-meeting"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie stelle ich eine Sicherung vom NAS wieder her?",
+   "expected": [
+    "note-restore"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Dokumente auf dem NAS gesichert",
+   "expected": [
+    "sicherung-nas"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Linseneintopf am Donnerstag",
+   "expected": [
+    "note-wochenplan"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What is my preferred editor?",
+   "expected": [
+    "pref-editor"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Synology DS923+",
+   "expected": [
+    "nas-model"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Home Assistant Zigbee smart plugs",
+   "expected": [
+    "smart-plugs"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Which database does Project Orion use?",
+   "expected": [
+    "orion-db"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Kubernetes version staging cluster",
+   "expected": [
+    "k8s-version"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "cargo builds mold linker",
+   "expected": [
+    "mold-linker"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "physiotherapy shoulder",
+   "expected": [
+    "physio"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "flu shot pharmacy",
+   "expected": [
+    "flu-shot"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "What is the Python version?",
+   "expected": [
+    "python-cobalt",
+    "python-dune",
+    "python-ember"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "rain barrel",
+   "expected": [
+    "rain-barrel"
+   ],
+   "category": "exact"
+  },
+  {
+   "query": "Wie ausführlich soll der Assistent normalerweise formulieren?",
+   "expected": [
+    "antwortlaenge"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "In welcher Sprache soll der Assistent mir schreiben?",
+   "expected": [
+    "antwortsprache"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Nach welcher Uhrzeit-Region richten sich meine Termine?",
+   "expected": [
+    "zeitzone"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Was trinke ich zum Frühstück?",
+   "expected": [
+    "kaffee"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Welche Unverträglichkeit hat mein Kind?",
+   "expected": [
+    "laktose"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wer behandelt mich normalerweise, wenn ich krank bin?",
+   "expected": [
+    "hausarzt"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Welche Vitalwerte kontrolliere ich täglich nach dem Aufstehen?",
+   "expected": [
+    "blutdruck"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Was für ein Rad besitze ich?",
+   "expected": [
+    "fahrrad"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wann kommen die Räder für die kalte Jahreszeit ans Auto?",
+   "expected": [
+    "winterreifen"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wohin kommen die Gartenabfälle?",
+   "expected": [
+    "kompost"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Was für ein erhöhtes Pflanzbeet planen wir?",
+   "expected": [
+    "hochbeet"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wann feiern wir den Jahrestag unserer Eheschließung?",
+   "expected": [
+    "hochzeitstag"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie soll ich Programme gestalten, damit sie lesbar bleiben?",
+   "expected": [
+    "codestil"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Auf welcher Plattform verwalten wir unseren Quellcode?",
+   "expected": [
+    "versionsverwaltung"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Was habe ich gegen Verbindungsabbrüche im Funknetz am Abend getan?",
+   "expected": [
+    "wlan-aussetzer"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie schaffe ich Platz auf dem Datenträger, wenn er überläuft?",
+   "expected": [
+    "docker-prune"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Ab welchem Preis fragen wir erst den Partner?",
+   "expected": [
+    "budgetgrenze"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Wie groß ist unser finanzielles Polster für Krisenzeiten?",
+   "expected": [
+    "notgroschen"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Welche Termin-Software läuft bei mir auf dem eigenen Rechner im Haus?",
+   "expected": [
+    "kalender-caldav"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "An welchem Wochentag startet bei mir die Kalenderansicht?",
+   "expected": [
+    "wochenstart"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How brief should your replies usually be?",
+   "expected": [
+    "answer-length"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Which program do I normally write code in?",
+   "expected": [
+    "pref-editor"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Where did I put the spare key for the cycle padlock?",
+   "expected": [
+    "bike-lock"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How often must the coffee maker be cleaned of limescale?",
+   "expected": [
+    "espresso"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "When do I get vaccinated against influenza?",
+   "expected": [
+    "flu-shot"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "When is my female sibling's day of birth?",
+   "expected": [
+    "sister-birthday"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Which tool speeds up compilation for me?",
+   "expected": [
+    "mold-linker"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What do I do when dependency manifest files clash during a merge?",
+   "expected": [
+    "git-lock"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What do I eat at midday during the week?",
+   "expected": [
+    "vegetarian-lunch"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How long should my video calls last?",
+   "expected": [
+    "meeting-length"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Which accountant prepares our annual return and when is the paperwork due?",
+   "expected": [
+    "tax-advisor"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Which smart-home hub controls my lights?",
+   "expected": [
+    "smart-plugs"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What celebration is being organised for my sibling's son?",
+   "expected": [
+    "nephew-party"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Where do I keep the tools for mowing?",
+   "expected": [
+    "garden-shed"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How are we collecting water from the roof?",
+   "expected": [
+    "rain-barrel"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "What storage hardware does our file server have?",
+   "expected": [
+    "nas-model"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How far has my vehicle driven and when is its next maintenance check?",
+   "expected": [
+    "car-mileage"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "How do I avoid being noisy and chatty in replies?",
+   "expected": [
+    "answer-tone"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Do I want whole programs when you demonstrate something?",
+   "expected": [
+    "code-examples"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "When is my recurring session for movement therapy?",
+   "expected": [
+    "physio"
+   ],
+   "category": "paraphrase"
+  },
+  {
+   "query": "Which PostgreSQL version do we use?",
+   "expected": [
+    "db-atlas",
+    "db-borealis"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What model is our router?",
+   "expected": [
+    "router-fritzbox"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Which ad blocker runs in my home network?",
+   "expected": [
+    "pihole"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How long should answers be?",
+   "expected": [
+    "antwortlaenge"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Which language should the assistant answer in?",
+   "expected": [
+    "antwortsprache"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How do I take my coffee?",
+   "expected": [
+    "kaffee"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Which family member can't tolerate lactose?",
+   "expected": [
+    "laktose"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Who is my family doctor?",
+   "expected": [
+    "hausarzt"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How do I track my blood pressure?",
+   "expected": [
+    "blutdruck"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What kind of bike do I own?",
+   "expected": [
+    "fahrrad"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When do the winter tires get swapped?",
+   "expected": [
+    "winterreifen"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Where is the compost heap?",
+   "expected": [
+    "kompost"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What are we building in the garden in spring?",
+   "expected": [
+    "hochbeet"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When is our wedding anniversary?",
+   "expected": [
+    "hochzeitstag"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When is my mother's birthday?",
+   "expected": [
+    "geburtstag-mama"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What are my code style preferences?",
+   "expected": [
+    "codestil"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Where do we host our repositories?",
+   "expected": [
+    "versionsverwaltung"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What fixed my evening Wi-Fi drops?",
+   "expected": [
+    "wlan-aussetzer"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How do I free disk space with Docker?",
+   "expected": [
+    "docker-prune"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What is the spending limit before we talk it over?",
+   "expected": [
+    "budgetgrenze"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What is our emergency fund?",
+   "expected": [
+    "notgroschen"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Which calendar server do I use?",
+   "expected": [
+    "kalender-caldav"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "On which day does the week start in my calendar?",
+   "expected": [
+    "wochenstart"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What storage do we use for the Zephyr measurements?",
+   "expected": [
+    "zephyr-speicher"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Where do we travel in Italy?",
+   "expected": [
+    "note-italien"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "How do I restore a NAS backup?",
+   "expected": [
+    "note-restore"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What do we cook on Thursday?",
+   "expected": [
+    "note-wochenplan"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What do I need to bring to the cardiologist?",
+   "expected": [
+    "note-kardio"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Describe how our home network is set up.",
+   "expected": [
+    "note-heimnetz"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What criteria do we have for the next car?",
+   "expected": [
+    "note-auto"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "When do we sow tomatoes?",
+   "expected": [
+    "note-garten"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "What was discussed in the Zephyr meeting?",
+   "expected": [
+    "note-zephyr-meeting"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welchen Editor bevorzuge ich?",
+   "expected": [
+    "pref-editor"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welches NAS-Modell haben wir?",
+   "expected": [
+    "nas-model"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welche Datenbank nutzt Projekt Orion?",
+   "expected": [
+    "orion-db"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welche Kubernetes-Version läuft im Staging?",
+   "expected": [
+    "k8s-version"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wie wurden die Cargo-Builds schneller?",
+   "expected": [
+    "mold-linker"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wann habe ich Physiotherapie?",
+   "expected": [
+    "physio"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Wann lasse ich mich gegen Grippe impfen?",
+   "expected": [
+    "flu-shot"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welche Python-Version wird verwendet?",
+   "expected": [
+    "python-cobalt",
+    "python-dune",
+    "python-ember"
+   ],
+   "category": "cross-language"
+  },
+  {
+   "query": "Welche PostgreSQL-Version nutzt Projekt Borealis?",
+   "expected": [
+    "db-borealis"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Welche Version von PostgreSQL gilt bei Atlas?",
+   "expected": [
+    "db-atlas"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann ist mein Zahnarzttermin im Juni?",
+   "expected": [
+    "zahnarzt-juni"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Welcher Zahnarzttermin liegt im März?",
+   "expected": [
+    "zahnarzt-maerz"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which flight goes to Porto?",
+   "expected": [
+    "flug-porto"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann hat Opa Karl Geburtstag?",
+   "expected": [
+    "geburtstag-opa"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann hat Oma Hilde Geburtstag?",
+   "expected": [
+    "geburtstag-oma"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which Python version does project Dune use?",
+   "expected": [
+    "python-dune"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which Python version does Ember use?",
+   "expected": [
+    "python-ember"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which Python version does Cobalt use?",
+   "expected": [
+    "python-cobalt"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Was wird jeden Abend in der Cloud gesichert?",
+   "expected": [
+    "sicherung-cloud"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Welche Sicherung läuft jeden Abend auf das NAS?",
+   "expected": [
+    "sicherung-nas"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "When is my bike service booked?",
+   "expected": [
+    "service-bike"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "When is the car service at Hartmann Garage?",
+   "expected": [
+    "service-car"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann gieße ich die Rosen?",
+   "expected": [
+    "rosen-giessen"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "In which language should travel questions be answered?",
+   "expected": [
+    "lang-travel"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Esse ich freitags Fleisch?",
+   "expected": [
+    "fleischfrei-freitag"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "How much goes into the holiday fund each month?",
+   "expected": [
+    "transfer-holiday"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Welchen WLAN-Kanal hat das Dachgeschoss?",
+   "expected": [
+    "wlan-dachgeschoss"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "At what time are calls with the Chicago office?",
+   "expected": [
+    "calls-chicago"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wie rücke ich Rust-Code ein?",
+   "expected": [
+    "einrueckung-rust"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Am I allergic to walnuts?",
+   "expected": [
+    "allergy-walnut"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Fahren wir im Sommer mit dem Zug nach Prag?",
+   "expected": [
+    "sommerreise-prag"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Which Node.js version does Flint use?",
+   "expected": [
+    "runtime-flint"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Is my eye check-up on Friday?",
+   "expected": [
+    "eye-friday"
+   ],
+   "category": "detail"
+  },
+  {
+   "query": "Wann muss ich meinen Reisepass verlängern?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which VPN provider do I use?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann ist der Geburtstag von meinem Vater?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is my blood type?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie hoch ist unsere Hausratversicherung?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which hotel did we book in Madrid?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie heißt mein Zahnarzt?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wo steht unser Staubsauger-Roboter?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is the capacity of my laptop battery?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Backup-Software nutzt mein Handy?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann ist die nächste Mitgliederversammlung im Schachverein?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is my favourite movie?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Impfungen brauche ich für die Thailandreise?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Programmiersprache nutzen wir für Projekt Atlas?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "How much do we pay for electricity per month?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wer ist der Schornsteinfeger und wann kommt er?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is my shoe size?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wann habe ich meinen nächsten Termin beim Friseur?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which gym do I go to?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie viele Geräte sind in unserem Heimnetz angemeldet?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Which streaming services do we subscribe to?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Wie viel Wasser braucht der Rasen im Sommer?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Do I have a meeting with the marketing team this week?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "Welche Allergien hat meine Tochter?",
+   "expected": [],
+   "category": "no-match"
+  },
+  {
+   "query": "What is the plate number of my car?",
+   "expected": [],
+   "category": "no-match"
+  }
+ ]
+}

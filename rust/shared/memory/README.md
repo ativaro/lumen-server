@@ -50,8 +50,10 @@ The dependencies (caseless, unicode-normalization with tinyvec, serde, sha2; ser
 tests) are frozen in `../service/vendor`; the build never reaches the network. A test compares word,
 digit, case folding, NFC and NFKC of every Unicode scalar with the digest Python wrote into the data
 file.
-`tests/retrieval.rs` measures the word search over an invented set (`tests/retrieval/`: entries and
-queries per category) against floors measured on it; the server includes `tests/retrieval/` from its
+`tests/retrieval.rs` measures the word search over an invented set (`tests/retrieval/`: two halves of
+100 German and English entries with near-duplicates and 170 queries each, exact, paraphrase,
+cross-language, detail and questions no entry answers) against floors measured on it. The ranking is
+tuned only on `tuned.json`; `held-out.json` shows whether a change holds beyond it; the server includes `tests/retrieval/` from its
 pinned copy and measures the same set with the model (`rust/src/worker/encoder.rs`).
 `tests/golden.json` holds outputs recorded from the code the crate replaces, for the same inputs
 (German, English, CJK, Hangul, emoji, combining marks, numbers, separators, empty and long texts,
