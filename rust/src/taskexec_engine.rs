@@ -567,16 +567,29 @@ fn quote(message: &str) -> Option<String> {
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .map(|word| {
-            let secret = word.chars().count() >= 20
-                && word.chars().any(|c| c.is_ascii_digit())
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_./+=:%?&#~".contains(c));
-            if secret {
-                "…".to_owned()
-            } else {
-                word.to_owned()
+            // Each run of key characters inside the word with 20+ characters and a digit becomes „…“; quotes,
+            // brackets and commas around it stay.
+            let key = |c: char| c.is_ascii_alphanumeric() || "-_./+=:%?&#~".contains(c);
+            let mut said = String::new();
+            let mut run = String::new();
+            let flush = |run: &mut String, said: &mut String| {
+                if run.chars().count() >= 20 && run.chars().any(|c| c.is_ascii_digit()) {
+                    said.push('…');
+                } else {
+                    said.push_str(run);
+                }
+                run.clear();
+            };
+            for c in word.chars() {
+                if key(c) {
+                    run.push(c);
+                } else {
+                    flush(&mut run, &mut said);
+                    said.push(c);
+                }
             }
+            flush(&mut run, &mut said);
+            said
         })
         .collect();
     let line = words.join(" ");
@@ -1386,6 +1399,10 @@ mod tests {
         assert_eq!(
             quote("see https://example.com/workspace/0123456789abcdef/go now").as_deref(),
             Some("see … now")
+        );
+        assert_eq!(
+            quote("key 'sk-proj-a1B2c3D4e5F6g7H8i9J0', used (sk-a1B2c3D4e5F6g7H8i9J0) sk-a1B2c3D4e5F6g7H8i9J0,").as_deref(),
+            Some("key '…', used (…) …,")
         );
         assert_eq!(quote(" \n "), None);
         assert_eq!(
