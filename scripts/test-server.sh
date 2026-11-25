@@ -25,6 +25,10 @@
 #   LUMEN_CADDY_TEST_IMAGE   gateway image for tests/test_container_release.py (default when Docker works: the pinned
 #                            Caddy of deploy/Dockerfile.web; set it empty to leave that case out)
 #   LUMEN_DLIB_SOURCE        the unpacked dlib source: adds rust/photo-ai to Clippy and cargo test
+#   LUMEN_TEST_MEMORY_HOME   an installed memory search bundle (model/, runtime/): cargo test then also checks the
+#                            encoder's vectors and measures the search with the model against its floors
+#                            (rust/src/worker/encoder.rs); default: ${XDG_DATA_HOME:-~/.local/share}/lumen/memory-search
+#                            when it holds one (the desktop's installed bundle); set it empty to leave both out
 set -uo pipefail
 
 POSTGRES_IMAGE=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
@@ -148,8 +152,11 @@ run_cargo() {
   local url manifest
   # rust/tests/lifecycle.rs starts the API on an empty database of its own.
   url=$(database 65535) || return 1
+  local memory=${LUMEN_TEST_MEMORY_HOME-${XDG_DATA_HOME:-$HOME/.local/share}/lumen/memory-search}
+  [ -f "$memory/model/model.onnx" ] || memory=
+  echo "cargo test: memory search with the model ${memory:+measured with $memory}${memory:-left out (no bundle)}"
   for manifest in $(crates); do
-    LUMEN_TEST_DATABASE_URL=$url cargo test --locked --quiet --manifest-path "$manifest" || return 1
+    LUMEN_TEST_MEMORY_HOME=$memory LUMEN_TEST_DATABASE_URL=$url cargo test --locked --quiet --manifest-path "$manifest" || return 1
   done
 }
 

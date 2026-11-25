@@ -7,6 +7,8 @@ The crates live under `native/` in the Desktop repository and land unchanged in 
   those dependencies in `vendor/`).
 - `sentence-encoder`, `engine`, `persona` and `memory` are libraries of `lumen-backend`: only their sources are
   copied, their dependencies are bound by `rust/Cargo.lock` and listed in `licenses/rust`.
+- `memory` also brings its retrieval set and measurement (`tests/retrieval/`), which the server's measurement with
+  the model includes (`rust/src/worker/encoder.rs`).
 
 usage: update_shared_crates.py [<desktop checkout> <crate>]; without arguments every pinned copy is checked."""
 import argparse
@@ -24,6 +26,8 @@ SHARED, NOTICES = ROOT / 'rust/shared', ROOT / 'licenses/document-core'
 # Crates that are programs of their own keep their lock and get a notice folder.
 PROGRAMS = {'document-core'}
 LIBRARIES = {'sentence-encoder', 'engine', 'persona', 'memory'}
+# Test code and data the server's own tests include from the pinned copy.
+SHARED_TESTS = {'memory': ('tests/retrieval/',)}
 
 
 def digest(data):
@@ -96,7 +100,7 @@ def main(arguments=None):
             raise ValueError('Commit the crate\'s changes before updating the copy')
         kept = ('Cargo.toml', 'README.md') + (('Cargo.lock',) if args.crate in PROGRAMS else ())
         names = [name[len(part):] for name in git('ls-files', '-z', '--', part).decode().split('\0') if name]
-        names = [name for name in names if name in kept or name.startswith('src/')]
+        names = [name for name in names if name in kept or name.startswith(('src/', *SHARED_TESTS.get(args.crate, ())))]
         blobs = {name: git('show', f'{revision}:{part}{name}') for name in names}
         if args.crate in PROGRAMS:
             packages, texts = notices(source / part / 'vendor', blobs['Cargo.lock'])

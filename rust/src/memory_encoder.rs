@@ -76,7 +76,7 @@ mod tests {
     /// Runs with `LUMEN_TEST_MEMORY_HOME` pointing at a bundle (model/ and runtime/).
     #[test]
     fn vectors_match_the_python_reference() {
-        let Some(home) = std::env::var_os("LUMEN_TEST_MEMORY_HOME") else {
+        let Some(home) = std::env::var_os("LUMEN_TEST_MEMORY_HOME").filter(|h| !h.is_empty()) else {
             return;
         };
         let fixture: serde_json::Value =

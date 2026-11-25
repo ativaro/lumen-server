@@ -3,13 +3,15 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/memory",
-    "revision": "6bf8757b8962cd1e84241be94f3ab5da869e9b05"
+    "revision": "7a3215c94dc3093432273c1700a4610d83120b2b"
   },
   "files": {
     "Cargo.toml": "c8f452097bf35268d646fb4d0f25e2f0441bbb77536c526ef40764d60cb5884c",
-    "README.md": "9ca048b768a7a3e35ce3fd2a983c57f678f5ed9792bb618816c24a0e6a5e5af9",
+    "README.md": "4fe306750a685bb7990e655d98f2184bdd347c81a6898cd8d0d94ecedd5bc50b",
     "src/lib.rs": "e37a68416202ea075f09159ecd72e4c0ec85b64a27be4f03e1f8878930fd4460",
     "src/unicode.rs": "e140574f5d98663a0473b70109dad4a3a69b07f7cc84ecb31979a51e40a06499",
-    "src/unicode_data.rs": "c2e4d29f6486f30c5bcb996b9cc93647390581dc094a2a457912b89e747a2eaf"
+    "src/unicode_data.rs": "c2e4d29f6486f30c5bcb996b9cc93647390581dc094a2a457912b89e747a2eaf",
+    "tests/retrieval/initial.json": "210ea957314caa7cb335c455d1310fb3982591e1a665723774c682ec0fca49ac",
+    "tests/retrieval/measure.rs": "ea411568bf23a202f5713a059d06ca1114055e00bd6e0f7e8de29a98274bde86"
   }
 }

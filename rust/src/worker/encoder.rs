@@ -604,6 +604,10 @@ pub(crate) async fn supervise(mut stopped: watch::Receiver<bool>) {
 }
 
 #[cfg(test)]
+#[path = "../../shared/memory/tests/retrieval/measure.rs"]
+mod measure;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
@@ -786,5 +790,57 @@ mod tests {
         assert!(directory(root.path()).is_err());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o2700)).unwrap();
         assert!(directory(root.path()).is_ok());
+    }
+
+    /// The search with the real model over the shared crate's invented retrieval set, through this
+    /// service and `Ranking::ordered` as `memory_retrieval` uses them, against floors measured on the
+    /// set; prints the word, fused and meaning-only numbers. Runs with `LUMEN_TEST_MEMORY_HOME`
+    /// pointing at a bundle (model/ and runtime/); `scripts/test-server.sh` sets it when one is installed.
+    #[tokio::test]
+    async fn retrieval_with_the_model_meets_its_floors() {
+        let Some(home) = std::env::var_os("LUMEN_TEST_MEMORY_HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+        else {
+            return;
+        };
+        let set = measure::Set::load(include_str!(
+            "../../shared/memory/tests/retrieval/initial.json"
+        ));
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        let boundary = uuid::Uuid::new_v4().to_string();
+        let rows: Vec<_> = set
+            .entries
+            .iter()
+            .map(|e| json!({"id":e.id,"title":e.title,"text":e.text,"revision":e.revision,"boundary":boundary,"kind":e.kind,"allowed":true,"updated":e.updated}))
+            .collect();
+        prepared(data, &boundary, &rows).await;
+        let model = crate::memory_encoder::load(&home, crate::memory_encoder::threads()).unwrap();
+        let service = Service::new(home.clone(), data.to_owned(), Box::new(model), usize::MAX);
+        let mut scores = Vec::new();
+        for q in &set.queries {
+            let request = json!({"op":"search","home":home,"boundary":boundary,"project":"note","query":q.query,"entries":rows});
+            let result = service.search(&request).await.unwrap();
+            assert_eq!(result["mode"], "hybrid");
+            scores.push(scored(&result).into_iter().collect::<HashMap<_, _>>());
+        }
+        let word = measure::measure(&set, |_, r| r.ordered(None, &[], true));
+        let fused = measure::measure(&set, |i, r| r.ordered(Some(&scores[i]), &[], true));
+        let meaning = measure::measure(&set, |i, r| measure::by_score(r, &scores[i]));
+        eprintln!(
+            "{}\n{}\n{}",
+            measure::report("Wortsuche", &word),
+            measure::report("mit Modell (verschmolzen)", &fused),
+            measure::report("nur Modell (ab 0,35)", &meaning)
+        );
+        assert_eq!(word["exact"].recall(), 1.0);
+        assert_eq!(fused["exact"].recall(), 1.0);
+        assert!(
+            fused["all"].recall() >= 0.93,
+            "Recall@5 {}",
+            fused["all"].recall()
+        );
+        assert!(fused["all"].mrr() >= 0.90, "MRR@5 {}", fused["all"].mrr());
     }
 }
