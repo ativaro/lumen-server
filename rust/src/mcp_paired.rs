@@ -638,7 +638,7 @@ const CALENDAR: [&str; 10] = [
 fn too_large() -> ApiError {
     ApiError(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "Ungültige Werkzeugparameter.",
+        "Ungültige Werkzeugparameter: die Eingabe ist zu groß.",
     )
 }
 

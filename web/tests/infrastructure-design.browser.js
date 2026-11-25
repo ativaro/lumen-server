@@ -332,8 +332,9 @@ async (page, screenshot) => {
 
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
+  const waits = await view.innerText();
   assert((await view.innerText()).includes("Braucht dich") && (await view.innerText()).includes("Dein Ja") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
-    && (await view.innerText()).includes("systemctl restart nginx") && (await view.innerText()).includes("4 Aufgaben warten auf deine Freigabe."), "Today says what waits for the owner");
+    && (await view.innerText()).includes("systemctl restart nginx") && ["Firmware aktualisieren", "Unklar", "Update einspielen", "Zustand prüfen"].every(name => waits.includes(`Aufgabe „${name}“ wartet auf deine Freigabe.`)), "Today says what waits for the owner, each task by its name");
   await shot("ueberblick");
   for (const name of [...names.slice(1), "Heute"]) {
     await tab(name).click();

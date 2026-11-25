@@ -646,10 +646,11 @@ impl Tools {
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
         tx.commit().await?;
-        if !crate::mcp_schema::valid(&spec["inputSchema"], arguments) {
+        if let Err(why) = crate::mcp_schema::check(&spec["inputSchema"], arguments) {
             return Err(Fault::Told(
-                ApiError(
+                crate::api::carried(
                     StatusCode::UNPROCESSABLE_ENTITY,
+                    &format!("Ungültige Werkzeugparameter: {why}."),
                     "Ungültige Werkzeugparameter.",
                 ),
                 Some("schema".into()),

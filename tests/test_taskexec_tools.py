@@ -65,7 +65,7 @@ def test_tools_are_listed_called_recorded_and_replayed(monkeypatch, isolated_dat
     assert [(row["name"], row["state"]) for row in rows] == [
         ("lumen_notes_search", "completed"), ("lumen_notes_read", "completed"), ("lumen_notes_read", "failed")]
     assert rows[1]["sources"] == [source["id"]] and rows[1]["source_revisions"] == {source["id"]: 1}
-    assert rows[2]["error"] == "Ungültige Werkzeugparameter."
+    assert rows[2]["error"].startswith("Ungültige Werkzeugparameter: die Eingabe enthält ein unbekanntes Feld (erlaubt: ")
 
 
 def test_a_repeated_write_stops_the_connection_and_fails_the_run(monkeypatch, isolated_database, rust_server):

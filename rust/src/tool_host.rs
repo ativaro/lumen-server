@@ -315,9 +315,16 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
             if !params["name"]
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s.len() <= 200)
-                || params.get("arguments").is_some_and(|a| !a.is_object())
             {
-                Err((-32602, "Ungültige Werkzeugparameter."))
+                Err((
+                    -32602,
+                    "Ungültige Werkzeugparameter: Feld „name“ fehlt oder ist kein Werkzeugname.",
+                ))
+            } else if params.get("arguments").is_some_and(|a| !a.is_object()) {
+                Err((
+                    -32602,
+                    "Ungültige Werkzeugparameter: Feld „arguments“ hat den falschen Typ (erwartet: object).",
+                ))
             } else {
                 host.call("call",json!({"id":id,"name":params["name"],"arguments":params.get("arguments").cloned().unwrap_or(json!({}))})).await.map_err(|_|(-32603,"Werkzeugverbindung beendet."))
             }

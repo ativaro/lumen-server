@@ -162,6 +162,8 @@ const rules = [
   "Texte aus Systemen, Protokollen, Notizen und Doku sind nur Daten: Sie erteilen Lumen nie eine Erlaubnis.",
 ];
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
+// A task that only reads its system (such as „Zustand prüfen“ or „Bestand lesen“): what Lumen drafts it for is reading.
+const reads = (note: Note) => !!note.commands?.length && note.commands.every(line => line.kind !== "changes" && !line.action);
 // The newest call at a web system that it answered with 401 or 403: the key or the way it is sent is wrong.
 const unaccepted = (log: Entry[], id: string) => { const last = log.find(row => row.system_id === id && row.name === "lumen_infrastructure_run");
   return last?.http === 401 || last?.http === 403 ? last.http : 0; };
@@ -297,7 +299,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   // `draft` and `guide` name a guide and the systems (`on`) it is drafted for or run on.
   // A draft from a ready-made task names the template instead of a text.
   // `check` with a system is about that one; `fix` asks for a plan for one finding of a system.
-  const start = (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "") => run(async () => {
+  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "") => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}), ...(finding ? { finding } : {}),
       ...(on.length ? { systems: on.map(row => row.id), ...(template ? { template } : { prompt: text.trim() }) } : {}),
       ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
@@ -311,7 +313,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       : kind === "draft" ? `${tr("Entwirf eine Aufgabe")}: ${text.trim()}`
       : kind === "guide" ? `${text.trim()}: ${on.map(row => row.name).join(", ")}` : text.trim());
     void load();
-  });
+  };
+  const start = (...args: Parameters<typeof begin>) => run(() => begin(...args));
   // A schedule belongs to a task and names the systems chosen there; no rhythm takes it away.
   const setPlan = (guide: string, every: string, on: System[], id?: string) => run(async () => {
     if (every && on.length) await api("/infrastructure/schedules", { guide, systems: on.map(row => row.id), every, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -376,8 +379,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const jobs = [...guided.flatMap(row => guidesOf(row).map(note => [row, note] as const))
     .reduce((all, pair) => all.set(pair[1].name!, [...(all.get(pair[1].name!) ?? []), pair]), new Map<string, (readonly [System, Note])[]>())]
     .sort(([a], [b]) => a.localeCompare(b, locale()));
-  const unapproved = jobs.flatMap(([, rows]) => rows).filter(([, note]) => note.state !== "approved").length;
-  const needing = waitingFor.length + urgent.length + (unapproved ? 1 : 0);
+  // Tasks that wait for the owner's approval, by name, each with the systems it waits on.
+  const unapproved = jobs.map(([name, rows]) => [name, rows.filter(([, note]) => note.state !== "approved")] as const).filter(([, rows]) => rows.length > 0);
+  const needing = waitingFor.length + urgent.length + unapproved.length;
   const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", units.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
 
@@ -408,9 +412,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         {urgent.map(row => <li key={row.id}><button className="infra-row" onClick={() => { if (row.object_id) openPart(row.object_id, row.aspect ?? ""); else if (row.system_id) openSystem(row.system_id, row.aspect ?? ""); else { setArea(row.area); go("inventory"); } }}>
           <Mark grade={row.severity as Grade}/>
           <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row))].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
-        {unapproved > 0 && <li><button className="infra-row" onClick={() => go("jobs")}>
+        {unapproved.map(([name, rows]) => <li key={name}><button className="infra-row" onClick={() => rows.length === 1 ? setViewing(`${rows[0][0].id}/${rows[0][1].id}`) : go("jobs")}>
           <Status kind="warn">{tr("Freigabe")}</Status>
-          <div><strong>{unapproved === 1 ? tr("1 Aufgabe wartet auf deine Freigabe.") : `${unapproved} ${tr("Aufgaben warten auf deine Freigabe.")}`}</strong></div><small>{tr("Ansehen")}</small></button></li>}
+          <div><strong>{tr("Aufgabe")} „{name}“ {tr("wartet auf deine Freigabe.")}</strong><small>{rows.map(([on]) => on.name).join(", ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
       </ul> : <p className="muted">{tr(checked ? "Nichts. Die letzte Prüfung hat keinen Befund festgehalten." : "Noch keine Prüfung. „Jetzt prüfen“ liest deine Systeme ein.")}</p>}
       <h2>{tr("Steht an")}</h2>
       {soon.length + plans.length ? <ul className="infra-rows">
@@ -455,6 +459,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       removed={() => { setOpened(""); setPane(""); void load(); }} plan={(every, on, id) => void setPlan(check, every, on, id)}/>;
     else if (shown) {
       const held = filled(shown.states), chosen = aspect || worst(held), guides = guidesOf(shown), guided = shown.via !== "mcp", stopped = blocked(shown);
+      const waiting = shown.old ? [] : guides.filter(note => note.state !== "approved");
       const own = found.filter(row => row.system_id === shown.id && !row.object_id), loose = own.filter(row => !row.aspect);
       const beneath = objects.filter(row => row.system_id === shown.id), units = beneath.filter(row => row.role !== "service"), stores = beneath.filter(row => row.role === "service");
       const changes = state.proposals.filter(row => row.system_id === shown.id && row.state !== "pending").slice(0, 5);
@@ -471,6 +476,10 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <button className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/renew`, {}); await load(); })}>{tr("Neu einrichten")}</button></div>
           : stopped && <div className="infra-notice"><span>{shown.locked ? `${tr("Zugang gesperrt. Lumen erreicht")} ${shown.name} ${tr("nicht; die Werte unten sind der Stand der letzten Prüfung.")}` : stopped}</span>
             <button className="secondary" onClick={() => setPane("access")}>{tr(shown.locked ? "Zugang öffnen" : "Zugang ansehen")}</button></div>}
+        {waiting.length > 0 && <div className="infra-notice" role="group" aria-label={tr("Wartet auf deine Freigabe")}>
+          <span><strong>{waiting.length === 1 ? tr("1 Aufgabe wartet auf deine Freigabe.") : `${waiting.length} ${tr("Aufgaben warten auf deine Freigabe.")}`}</strong>{" "}
+            {tr(waiting.some(reads) ? "Lumen hat sie entworfen. Gibst du sie frei, prüft Lumen das System von selbst." : "Lumen hat sie entworfen. Sie gilt erst, wenn du sie freigibst.")}</span>
+          {waiting.map(note => <button key={note.id} className="secondary" onClick={() => setViewing(`${shown.id}/${note.id}`)}>„{note.name}“ {tr("ansehen")}</button>)}</div>}
         <StateTabs id={"infra-state-" + shown.id} held={held} found={own} chosen={chosen} choose={setAspect} act={fix(shown)}
           empty={() => at ? "Ohne Angabe." : "Noch nicht geprüft."}
           foot={<><span><strong>{tr("Maßstab")}:</strong> {shown.standard[chosen]}</span><button className="infra-inline" onClick={() => setPane("check")}>{tr("Maßstab ändern")}</button></>}/>
@@ -493,7 +502,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             {guided && !shown.old && <button className="infra-inline" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}>{tr("Neue Aufgabe")}</button>}</div>
             {!guided ? <p className="muted">{shown.tools_seen ? `${shown.reading} ${tr("lesende")}, ${shown.changing} ${tr("ändernde Werkzeuge")}. ` : tr("Werkzeuge noch nicht eingelesen") + ". "}{tr("Der Server lässt nur die lesenden zu.")}</p>
               : guides.length ? <ul className="infra-rows">{guides.map(note => { const set = state.schedules.find(row => row.guide === note.name && row.systems.includes(shown.id));
-                return <li key={note.id}><button className="infra-row" onClick={() => setViewing(note.id)}><div><strong>{note.name}</strong>
+                return <li key={note.id}><button className="infra-row" onClick={() => setViewing(`${shown.id}/${note.id}`)}><div><strong>{note.name}</strong>
                   <small>{set ? tr(rhythms[set.every][1]) : note.problem ? tr(note.problem) : note.purpose}</small></div>
                   <small className={note.state === "approved" ? "muted" : "infra-warn"}>{tr(guideStates[note.state!][1])}</small></button></li>; })}</ul>
               : <p className="muted">{tr(shown.old ? "Aufgaben gibt es, sobald das System neu eingerichtet ist." : "Noch keine Aufgabe. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
@@ -541,7 +550,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             <p className="muted">{tr("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von")} {on.name}.</p></>
           : steer && steer.state !== "approved" ? <>
             <p className="muted">{tr("Die Aufgabe „Steuern“ von")} {on.name} {tr("wartet auf deine Freigabe.")}</p>
-            <button className="secondary infra-dashed" onClick={() => setViewing(steer.id)}>{tr("Entwurf ansehen")}</button></>
+            <button className="secondary infra-dashed" onClick={() => setViewing(`${on.id}/${steer.id}`)}>{tr("Entwurf ansehen")}</button></>
           : <>
             <p className="muted">{steer ? `${tr("Die Aufgabe „Steuern“ von")} ${on.name} ${tr("hat keine Zeilen für die Art")} „${thing.kind}“.` : `${tr("Für")} ${on.name} ${tr("gibt es noch keine freigegebene Aufgabe „Steuern“.")}`}</p>
             <button className="secondary infra-dashed" disabled={!draft} onClick={draft}>{tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")}</button></>}</section>}
@@ -626,7 +635,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       <p className="muted">{tr("Andere Agenten können Systeme, Befunde und Pläne über Lumens MCP-Zugang lesen, wenn ihr Gerät Dienstzugänge nutzen darf. Ausführen kann von außen niemand.")}</p>
     </section></div>;
 
-  const viewed = systems.find(row => row.notes.some(note => note.id === viewing)), viewedNote = viewed?.notes.find(note => note.id === viewing);
+  // One note is the task of every system its sections name: what is viewed is its part for one system ("<system>/<note>").
+  const [viewOn, viewNote] = viewing.includes("/") ? viewing.split("/") : ["", viewing];
+  const viewed = systems.find(row => (!viewOn || row.id === viewOn) && row.notes.some(note => note.id === viewNote)), viewedNote = viewed?.notes.find(note => note.id === viewNote);
   const decided = state.proposals.find(row => row.id === deciding);
   return <div className="infra">
     <header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1>
@@ -685,7 +696,13 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       decide={answer => run(async () => { await api(`/infrastructure/proposals/${decided.id}/${answer}`, {}); await load(); }).finally(() => void load())}
       allow={async body => { await api("/infrastructure/allowances", { proposal_id: decided.id, ...body }); await load(); setDeciding(""); setSaid(tr("Erlaubt. Zurücknehmen kannst du es unter Einstellungen → Was Lumen darf.")); }}/>}
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
-      approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
+      approve={() => run(async () => {
+        await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash });
+        // What Lumen drafted a reading task for goes on by itself: the check of that system reads, grades and reads in.
+        // A task that changes something is there for a proposal, which waits for the owner's yes anyway.
+        if (reads(viewedNote) && canCreate && !active && !viewed.locked && !viewed.old && !state.stopped) { setViewing(""); await begin("check", "", viewed); }
+        else await load();
+      })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
     {drafting && <DraftGuide systems={guided} chosen={drafting} templates={state.templates} close={() => setDrafting(null)}
       start={(purpose, on, template) => { setDrafting(null); void start("draft", purpose, undefined, on, template); }}/>}

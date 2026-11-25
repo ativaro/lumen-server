@@ -39,12 +39,14 @@ def test_nonproject_validation_feedback_is_only_static_schema_and_keeps_http_err
         return reply["result"] if set(reply) == {"refused", "result"} else reply
     result = told(arguments, call_id)
     expected = tools.TOOLS["lumen_notes_read"]["inputSchema"]
-    assert result == dict(error="Ungültige Werkzeugparameter.", inputSchema=expected)
+    # Field and reason, never a value from the arguments.
+    unknown = "Ungültige Werkzeugparameter: die Eingabe enthält ein unbekanntes Feld (erlaubt: "
+    assert result["error"].startswith(unknown) and result == dict(error=result["error"], inputSchema=expected)
     assert SENSITIVE not in json.dumps(result)
     with connection(user["id"]) as db:
         row = db.execute(
             "SELECT state,error,result FROM assistant_tool_calls WHERE id=%s", (call_id,)
         ).fetchone()
-    assert row == dict(state="failed", error="Ungültige Werkzeugparameter.", result=result)
+    assert row == dict(state="failed", error=result["error"], result=result)
     missing = told({"id": str(uuid4())}, uuid4())
-    assert set(missing) == {"error"} and missing["error"] != "Ungültige Werkzeugparameter."
+    assert set(missing) == {"error"} and not missing["error"].startswith("Ungültige Werkzeugparameter")

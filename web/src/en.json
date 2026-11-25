@@ -6891,5 +6891,8 @@
   "Der Modellanbieter schreibt:": "The model provider writes:",
   "Die Prüfung vom": "The check of",
   "konnte nicht laufen, weil der Modellanbieter abgelehnt hat. Das ist kein Befund deiner Systeme.": "could not run because the model provider refused. This is not a finding about your systems.",
-  "vom Modellanbieter abgelehnt": "refused by the model provider"
+  "vom Modellanbieter abgelehnt": "refused by the model provider",
+  "Lumen hat sie entworfen. Gibst du sie frei, prüft Lumen das System von selbst.": "Lumen drafted it. Once you approve it, Lumen checks the system by itself.",
+  "Lumen hat sie entworfen. Sie gilt erst, wenn du sie freigibst.": "Lumen drafted it. It only holds once you approve it.",
+  "ansehen": "view"
 }
