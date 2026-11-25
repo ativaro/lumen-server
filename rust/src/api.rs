@@ -531,6 +531,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_settings::access),
         )
         .route(
+            "/api/infrastructure/accesses/{id}/check",
+            axum::routing::post(crate::infrastructure_settings::check_access),
+        )
+        .route(
             "/api/infrastructure/systems/{id}/reader",
             axum::routing::post(crate::infrastructure_settings::reader)
                 .delete(crate::infrastructure_settings::remove_reader),

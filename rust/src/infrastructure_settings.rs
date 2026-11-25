@@ -8,11 +8,13 @@
 //! with the fingerprint the person compared (`fingerprint`), never on its own. A web system's
 //! certificate is held anew the same way.
 //!
-//! A Lesezugang (`reader`) is an access that can only read; Lumen reads through it without an
-//! approved line. Over SSH the server itself checks, when it is set up and at every check of the
-//! access, that the account is not root and that neither sudo nor doas runs without a password;
-//! otherwise it is refused, or dropped, with the reason. Over a web interface it is a service
-//! access the person declares as reading only; only GET and HEAD go out through it.
+//! A Lesezugang (`reader`) is an access meant only for reading; Lumen reads through it without an
+//! approved line. Over SSH the server itself checks, when it is set up, at every check of the
+//! access and at the start of every run that reads through it, that the account is not root and
+//! may run nothing through sudo (or `true` through doas) without a password; otherwise it is
+//! refused, or dropped, with the reason. The account's groups are read and shown to the person,
+//! who decides. What else the account can change only the account limits. Over a web interface it
+//! is a service access the person declares as reading only; only GET and HEAD go out through it.
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -265,48 +267,80 @@ async fn login(owner: Uuid, access: &str, host: &str, port: u16) -> Result<u128,
     Ok(started.elapsed().as_millis())
 }
 
-/// What the server asks an SSH account before it counts as a Lesezugang: its user ID, and whether
-/// sudo or doas runs for it without a password. Each is one plain command, so any login shell
-/// reads it; a command that is not there ends with an error, which is what is wanted.
-const READ_ONLY: [&str; 3] = ["id -u", "sudo -n true", "doas -n true"];
+/// What the server asks an SSH account before it counts as a Lesezugang: its user ID, its groups,
+/// whether sudo lets it run anything without a password (`sudo -n -l` succeeds only then, with
+/// sudo's default „listpw“), and whether doas runs `true` for it without one. Each is one plain
+/// command, so any login shell reads it; a command that is not there ends with an error, which is
+/// what is wanted.
+const READ_ONLY: [&str; 4] = ["id -u", "id -Gn", "sudo -n -l", "doas -n true"];
 
-/// The answers to `READ_ONLY` judged: the account's user ID, or why it is no Lesezugang.
-fn judged(answers: &[(Option<i64>, String)]) -> Result<u64, String> {
-    let uid = answers
-        .first()
+/// An SSH account as the server read it: its user ID and its groups, shown to the person.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Account {
+    pub uid: u64,
+    pub groups: Vec<String>,
+}
+
+/// The last line an answer printed: a shell may greet first.
+fn last(answer: Option<&(Option<i64>, String)>) -> Option<&str> {
+    answer
         .filter(|(code, _)| *code == Some(0))
         .and_then(|(_, output)| output.lines().map(str::trim).rfind(|line| !line.is_empty()))
+}
+
+/// The answers to `READ_ONLY` judged: the account, or why it is no Lesezugang.
+fn judged(answers: &[(Option<i64>, String)]) -> Result<Account, String> {
+    let uid = last(answers.first())
         .and_then(|line| line.parse::<u64>().ok())
         .ok_or("Lumen konnte die Benutzer-ID des Kontos nicht lesen („id -u“). Ohne sie gilt es nicht als Lesezugang.")?;
     if uid == 0 {
         return Err("Das Konto ist root (Benutzer-ID 0). Root ist nie ein Lesezugang.".into());
     }
-    for ((code, _), tool) in answers.iter().skip(1).zip(["sudo", "doas"]) {
-        if *code == Some(0) {
-            return Err(format!(
-                "Für das Konto geht {tool} ohne Passwort. Damit kann es ändern; es ist kein Lesezugang."
-            ));
+    let groups: Vec<String> = last(answers.get(1))
+        .map(|line| {
+            line.split_whitespace()
+                .filter(|name| {
+                    name.len() <= 64
+                        && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-$".contains(&c))
+                })
+                .take(64)
+                .map(str::to_owned)
+                .collect()
+        })
+        .filter(|groups: &Vec<String>| !groups.is_empty())
+        .ok_or("Lumen konnte die Gruppen des Kontos nicht lesen („id -Gn“). Ohne sie gilt es nicht als Lesezugang.")?;
+    match answers.get(2).map(|answer| answer.0) {
+        Some(Some(0)) => {
+            return Err("sudo lässt das Konto Befehle ohne Passwort ausführen („sudo -n -l“). Damit kann es ändern; es ist kein Lesezugang.".into());
         }
-        if code.is_none() {
-            return Err(format!(
-                "Lumen konnte nicht feststellen, ob {tool} für das Konto ohne Passwort geht."
-            ));
+        Some(Some(_)) => {}
+        _ => {
+            return Err("Lumen konnte nicht feststellen, ob sudo das Konto etwas ohne Passwort ausführen lässt.".into());
         }
     }
-    Ok(uid)
+    match answers.get(3).map(|answer| answer.0) {
+        Some(Some(0)) => Err(
+            "Für das Konto geht doas ohne Passwort. Damit kann es ändern; es ist kein Lesezugang."
+                .into(),
+        ),
+        Some(Some(_)) => Ok(Account { uid, groups }),
+        _ => {
+            Err("Lumen konnte nicht feststellen, ob doas für das Konto ohne Passwort geht.".into())
+        }
+    }
 }
 
-/// Whether an SSH account can only read, as far as the server can tell: not root, and neither
-/// sudo nor doas without a password. The outer error says the system was not reached (which says
-/// nothing about the account), the inner one why the account is no Lesezugang; `Ok(Ok(uid))`
-/// with its user ID. What else the account may change (its own files, the rights of its groups)
-/// the server does not see.
+/// Whether an SSH account counts as a Lesezugang, as far as the server can tell: not root, nothing
+/// through sudo without a password, not doas without one. The outer error says the system was not
+/// reached (which says nothing about the account), the inner one why the account is no
+/// Lesezugang; `Ok(Ok(account))` with its user ID and groups. What else the account may change
+/// (its own files, the rights of its groups) the server does not see.
 pub(crate) async fn read_only(
     owner: Uuid,
     access: &str,
     host: &str,
     port: u16,
-) -> Result<Result<u64, String>, String> {
+) -> Result<Result<Account, String>, String> {
     let mut answers = vec![];
     for command in READ_ONLY {
         answers.push(ran(owner, access, host, port, command).await?);
@@ -315,9 +349,9 @@ pub(crate) async fn read_only(
 }
 
 /// A refusal of a Lesezugang over SSH, in the server's words.
-fn not_reader(reached: Result<Result<u64, String>, String>) -> Result<u64, ApiError> {
+fn not_reader(reached: Result<Result<Account, String>, String>) -> Result<Account, ApiError> {
     match reached {
-        Ok(Ok(uid)) => Ok(uid),
+        Ok(Ok(account)) => Ok(account),
         Ok(Err(text)) => Err(crate::api::carried(
             StatusCode::CONFLICT,
             &format!("{text} Nichts wurde übernommen."),
@@ -332,10 +366,43 @@ fn not_reader(reached: Result<Result<u64, String>, String>) -> Result<u64, ApiEr
 }
 
 /// What the settings show and the server keeps of a checked SSH Lesezugang.
-pub(crate) fn ssh_reader(access: &Value, uid: u64) -> Value {
+pub(crate) fn ssh_reader(access: &Value, account: &Account) -> Value {
     json!({"access":access["id"].as_str().or(access["access"].as_str()),"hostname":access["hostname"],"port":access["port"],
         "user":access["user"],"fingerprint":access["fingerprint"],"public_key":access["public_key"],
-        "uid":uid,"at":jiff::Timestamp::now().to_string()})
+        "uid":account.uid,"groups":account.groups,"at":jiff::Timestamp::now().to_string()})
+}
+
+/// `POST /api/infrastructure/accesses/{id}/check`: what the server reads of an SSH account of the
+/// caller before it becomes a Lesezugang: its user ID and groups, shown to the person before
+/// anything is saved; or why it is none. Nothing is kept here.
+pub(crate) async fn check_access(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    if !crate::infrastructure::access_name(&id) {
+        return Err(invalid());
+    }
+    let owner = tx.session.id;
+    // The runtime answers only for the caller's own accesses.
+    let made = guides::access(Method::POST, &format!("/{id}/read"), json!({}), owner, 40).await?;
+    let host = made["hostname"].as_str().ok_or_else(invalid)?.to_owned();
+    let at = port(&made)?;
+    if !crate::infrastructure::ssh_permitted(&mut tx, &host, at).await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses SSH-Ziel ist nicht freigegeben.",
+        ));
+    }
+    tx.commit().await?;
+    let account = not_reader(read_only(owner, &id, &host, at).await)?;
+    Ok(Json(
+        json!({"uid":account.uid,"groups":account.groups,"user":made["user"]}),
+    ))
 }
 
 fn port(ssh: &Value) -> Result<u16, ApiError> {
@@ -439,7 +506,7 @@ pub(crate) async fn access(
             };
             // A Lesezugang is checked anew with every check of the access: an account that now
             // turns out to be root or to have sudo without a password is no longer one.
-            let mut dropped = None;
+            let (mut dropped, mut renewed) = (None, None);
             if let Some(reader) = &system.reader
                 && let Some(access) = reader["access"].as_str()
             {
@@ -447,10 +514,13 @@ pub(crate) async fn access(
                 let host = reader["hostname"].as_str().ok_or_else(invalid)?;
                 let user = reader["user"].as_str().unwrap_or_default();
                 match read_only(owner, access, host, port).await {
-                    Ok(Ok(uid)) => {
+                    Ok(Ok(account)) => {
                         seen["reader"] = json!(format!(
-                            "Lesezugang {user}: Benutzer-ID {uid}, sudo und doas gehen nicht ohne Passwort."
+                            "Lesezugang {user}: Benutzer-ID {}, Gruppen {}; über sudo und doas nichts ohne Passwort.",
+                            account.uid,
+                            account.groups.join(", ")
                         ));
+                        renewed = Some(account);
                     }
                     Ok(Err(text)) => {
                         seen["ok"] = json!(false);
@@ -470,6 +540,15 @@ pub(crate) async fn access(
             keep(&mut tx, id, &seen).await?;
             if let Some(access) = &dropped {
                 drop_reader(&mut tx, id, access, &name).await?;
+            }
+            // What the account is now: its groups may have changed since it was set up.
+            if let Some(account) = renewed {
+                sqlx::query("UPDATE infrastructure_systems SET reader=reader||jsonb_build_object('uid',$2::bigint,'groups',$3::jsonb) WHERE id=$1 AND reader IS NOT NULL")
+                    .bind(id)
+                    .bind(i64::try_from(account.uid).unwrap_or(i64::MAX))
+                    .bind(SqlJson(&account.groups))
+                    .execute(tx.connection())
+                    .await?;
             }
             tx.commit().await?;
             Ok(Json(json!({"access_check":seen})))
@@ -584,15 +663,31 @@ pub(crate) async fn access(
                 true,
                 &format!("Erreicht in {ms} ms, angemeldet als {user}, Host-Schlüssel stimmt."),
             );
-            // Was the old access also the Lesezugang, the new one is it only once checked anew.
+            // Was the old access also the Lesezugang, the new one is it only once checked anew. A
+            // second account beside it points at the old address and host key: at another address
+            // or with another host key it goes, and the person sets it up there anew.
             let mut reader = now.reader.clone();
+            let mut gone = None;
+            if let Some(beside) = reader.as_ref().filter(|reader| {
+                reader["access"].is_string()
+                    && reader["access"] != ssh["access"]
+                    && (reader["hostname"] != reach["hostname"]
+                        || reader["port"] != reach["port"]
+                        || reader["fingerprint"] != reach["fingerprint"])
+            }) {
+                gone = beside["access"].as_str().map(str::to_owned);
+                seen["reader"] = json!(
+                    "Lesezugang entfernt: Das System hat eine neue Adresse oder einen neuen Host-Schlüssel. Richte ihn dort neu ein."
+                );
+                reader = None;
+            }
             if reader
                 .as_ref()
                 .is_some_and(|reader| reader["access"] == ssh["access"])
             {
                 tx.commit().await?;
                 reader = match read_only(owner, pending, &host, port).await {
-                    Ok(Ok(uid)) => Some(ssh_reader(&reach, uid)),
+                    Ok(Ok(account)) => Some(ssh_reader(&reach, &account)),
                     Ok(Err(text)) | Err(text) => {
                         seen["reader"] = json!(format!("Lesezugang entfernt: {text}"));
                         None
@@ -621,6 +716,14 @@ pub(crate) async fn access(
             .execute(tx.connection())
             .await?;
             tx.commit().await?;
+            if let Some(gone) = gone {
+                match guides::access(Method::DELETE, &format!("/{gone}"), json!({}), owner, 40)
+                    .await
+                {
+                    Err(error) if error.0 != StatusCode::NOT_FOUND => return Err(error),
+                    _ => {}
+                }
+            }
             // Only now the old access goes. Its key line on the system is the owner's to remove.
             let old = ssh["access"].as_str().unwrap_or_default();
             match guides::access(Method::DELETE, &format!("/{old}"), json!({}), owner, 40).await {
@@ -854,7 +957,7 @@ pub(crate) async fn reader(
             ));
         }
         tx.commit().await?;
-        let uid = not_reader(read_only(owner, &name, &host, at).await)?;
+        let account = not_reader(read_only(owner, &name, &host, at).await)?;
         tx = db
             .begin(&headers, &Method::POST, Scope::Area("services"))
             .await?;
@@ -862,13 +965,14 @@ pub(crate) async fn reader(
         if again.ssh.as_ref().map(|now| &now["access"]) != Some(&ssh["access"])
             || again.reader.is_some()
             || again.locked
+            || again.level != system.level
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Der Zugang wurde inzwischen geändert. Nichts wurde übernommen.",
             ));
         }
-        ssh_reader(&access, uid)
+        ssh_reader(&access, &account)
     } else if let Some(service) = system.service {
         if body.access.is_some() {
             return Err(invalid());
@@ -911,7 +1015,7 @@ pub(crate) async fn reader(
 
 /// Drop a system's Lesezugang. A second SSH access goes with it; the system's own access and
 /// any service access stay.
-async fn drop_reader(
+pub(crate) async fn drop_reader(
     tx: &mut RequestTransaction,
     id: Uuid,
     access: &str,
@@ -1101,33 +1205,84 @@ mod tests {
     }
 
     #[test]
-    fn root_and_sudo_without_a_password_are_never_a_lesezugang() {
+    fn root_and_anything_through_sudo_without_a_password_are_never_a_lesezugang() {
+        let groups = answer(0, "lesen adm\n");
         let reader = [
             answer(0, "1001\n"),
+            groups.clone(),
             answer(1, "sudo: a password is required"),
             answer(127, ""),
         ];
-        assert_eq!(judged(&reader), Ok(1001));
+        assert_eq!(
+            judged(&reader),
+            Ok(Account {
+                uid: 1001,
+                groups: vec!["lesen".into(), "adm".into()]
+            })
+        );
         // A shell that greets first: the last line is the answer.
         assert_eq!(
             judged(&[
                 answer(0, "Welcome\n1002\n"),
+                groups.clone(),
                 answer(127, ""),
                 answer(127, "")
-            ]),
+            ])
+            .map(|a| a.uid),
             Ok(1002)
         );
-        let root = judged(&[answer(0, "0\n"), answer(1, ""), answer(127, "")]).unwrap_err();
+        let root = judged(&[
+            answer(0, "0\n"),
+            groups.clone(),
+            answer(1, ""),
+            answer(127, ""),
+        ])
+        .unwrap_err();
         assert!(root.contains("root"), "{root}");
-        let sudo = judged(&[answer(0, "1001\n"), answer(0, ""), answer(127, "")]).unwrap_err();
-        assert!(sudo.contains("sudo ohne Passwort"), "{sudo}");
-        let doas = judged(&[answer(0, "1001\n"), answer(1, ""), answer(0, "")]).unwrap_err();
+        // One command through sudo without a password is enough to refuse: `sudo -n -l` succeeds then.
+        let sudo = judged(&[
+            answer(0, "1001\n"),
+            groups.clone(),
+            answer(0, "(root) NOPASSWD: /usr/bin/systemctl"),
+            answer(127, ""),
+        ])
+        .unwrap_err();
+        assert!(sudo.contains("ohne Passwort"), "{sudo}");
+        let doas = judged(&[
+            answer(0, "1001\n"),
+            groups.clone(),
+            answer(1, ""),
+            answer(0, ""),
+        ])
+        .unwrap_err();
         assert!(doas.contains("doas ohne Passwort"), "{doas}");
         // What cannot be read is no Lesezugang either.
         for unread in [
-            vec![answer(127, "id: not found"), answer(1, ""), answer(1, "")],
-            vec![answer(0, "uid=1001(lesen)"), answer(1, ""), answer(1, "")],
-            vec![answer(0, "1001"), (None, String::new()), answer(1, "")],
+            vec![
+                answer(127, "id: not found"),
+                groups.clone(),
+                answer(1, ""),
+                answer(1, ""),
+            ],
+            vec![
+                answer(0, "uid=1001(lesen)"),
+                groups.clone(),
+                answer(1, ""),
+                answer(1, ""),
+            ],
+            vec![
+                answer(0, "1001"),
+                answer(1, ""),
+                answer(1, ""),
+                answer(1, ""),
+            ],
+            vec![
+                answer(0, "1001"),
+                groups.clone(),
+                (None, String::new()),
+                answer(1, ""),
+            ],
+            vec![answer(0, "1001"), groups.clone(), answer(1, "")],
         ] {
             assert!(judged(&unread).is_err(), "{unread:?}");
         }

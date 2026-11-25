@@ -741,26 +741,35 @@ lässt sie sich nicht setzen.
 ## Lesezugang
 
 Seit Block 1b (25.11.2026, Nutzerfreigabe „Ja, so bauen“): Ein System kann einen **Lesezugang** haben,
-einen Zugang, der selbst nur lesen kann. Darüber liest Lumen ohne freigegebene Zeile. Er ist entweder
+einen Zugang, der nur zum Lesen da ist. Darüber liest Lumen ohne einzelne Freigabe. Was der Server
+dabei zusichert und was nicht, steht unten unter „Restrisiko“. Er ist entweder
 der Zugang des Systems selbst („nur Lesezugang“) oder ein zweiter neben dem Zugang, der ändert; je
 System höchstens einer, immer auf demselben Weg wie das System (Spalte `infrastructure_systems.reader`,
 Migration 222, kein Geheimnis).
 
 - **SSH:** ein Konto, das nicht root ist. Der Server fragt das System selbst, beim Eintragen, beim
-  Hinzufügen in den Einstellungen und bei jedem „Zugang prüfen“: `id -u` muss eine Benutzer-ID
-  ungleich 0 nennen, `sudo -n true` und `doas -n true` dürfen nicht gelingen (drei einzelne einfache
-  Befehle, damit jede Anmelde-Shell sie liest; `infrastructure_settings::read_only`). Sonst wird der
-  Lesezugang mit dem Grund abgelehnt („Das Konto ist root …“, „Für das Konto geht sudo ohne
-  Passwort …“, „Lumen konnte die Benutzer-ID … nicht lesen“). Zeigt eine spätere Zugangsprüfung
-  root oder sudo ohne Passwort, entfernt der Server den Lesezugang und sagt es im Ergebnis; ist das
-  System nur nicht erreichbar, bleibt er. Ein zweites Konto bekommt einen eigenen Schlüssel an
+  Hinzufügen in den Einstellungen, bei jedem „Zugang prüfen“ und **zu Beginn jedes Laufs vor dem
+  ersten freien Aufruf an diesem System**: `id -u` muss eine Benutzer-ID ungleich 0 nennen, `id -Gn`
+  nennt die Gruppen, `sudo -n -l` darf nicht gelingen (es gelingt, sobald sudo dem Konto irgendeinen
+  Befehl ohne Passwort erlaubt, bei sudos Vorgabe `listpw=any`), `doas -n true` ebenso nicht (vier
+  einzelne einfache Befehle, damit jede Anmelde-Shell sie liest; `infrastructure_settings::read_only`).
+  Sonst wird der Lesezugang mit dem Grund abgelehnt („Das Konto ist root …“, „sudo lässt das Konto
+  Befehle ohne Passwort ausführen …“, „Lumen konnte die Benutzer-ID … nicht lesen“). Gruppen
+  bewertet der Server nicht nach Namen: Er zeigt Benutzer-ID und Gruppen vor dem Speichern
+  (`POST /api/infrastructure/accesses/{id}/check`) und danach unter Einstellungen → Zugang („Das
+  Konto gehört zu den Gruppen …“), und die Person entscheidet. Zeigt eine spätere Prüfung root oder
+  sudo ohne Passwort, entfernt der Server den Lesezugang und sagt es (im Ergebnis der Zugangsprüfung
+  beziehungsweise als Ablehnung im Lauf, „Lesezugang entfernt …“); ist das System nur nicht
+  erreichbar, bleibt er, und der Aufruf scheitert wie jeder andere. Ändern sich Adresse oder
+  Host-Schlüssel des Systems, wird ein Lesezugang an einem zweiten Konto entfernt; die Person richtet
+  ihn dort neu ein. Ein zweites Konto bekommt einen eigenen Schlüssel an
   derselben Adresse mit demselben festgehaltenen Host-Schlüssel (Schritt `reader` des Zugangs mit dem
   Benutzer, dann `POST …/reader` mit `access`). Root über SSH ist nie ein Lesezugang und bleibt wie bisher: nur
   freigegebene Zeilen.
 - **Web-Schnittstelle:** ein Dienstzugang, den die Person als nur lesend angibt, der des Systems oder
   ein zweiter zum selben Ursprung. Darüber gehen ausschließlich `GET` und `HEAD` mit einem Pfad
-  unterhalb des festen Ursprungs, ohne Rumpf (`infrastructure_guides::free`); ob der Token wirklich
-  nur lesen kann, sieht der Server nicht.
+  unterhalb des festen Ursprungs, ohne Rumpf (`infrastructure_guides::free`). Dass der Token nur lesen
+  kann, erklärt die Person; seine Rechte prüft der Server nicht.
 
 **Frei lesen.** `lumen_infrastructure_run` nimmt bei einem System mit Lesezugang jede Befehlszeile
 (bis 1000 Zeichen, ohne Steuerzeichen, nicht mit `-` beginnend; Pipes und Filter erlaubt, weil das
@@ -771,6 +780,9 @@ Host-Schlüssel beziehungsweise festgehaltenes Zertifikat, Dienstzugang für Auf
 und nach dem Aufruf (das Ergebnis trägt `reader: true` statt der Aufgabe). Der **Not-Aus hält auch
 das freie Lesen an** („Solange er an ist, liest Lumen auch über den Lesezugang nichts.“); das
 Lesen mit freigegebenen Zeilen an Systemen ohne Lesezugang bleibt davon wie bisher unberührt.
+Je Auftrag gehen höchstens 200 Aufrufe über einen Lesezugang (gezählt werden alle
+`lumen_infrastructure_run` des Auftrags; dieselbe Zahl wie „je Auftrag höchstens 200 Einträge“). Eine
+eigene Grenze für Werkzeugaufrufe je Lauf hat der Server sonst nicht.
 
 **Ändern bleibt, wie es ist.** Über einen Lesezugang wird nie etwas vorgeschlagen oder ausgeführt,
 das ändert: Ist der Lesezugang der einzige Zugang, lehnt `resolve` jede ändernde Zeile ab, beim
@@ -789,25 +801,44 @@ gilt die geschärfte Urteilsregel: Lumen stuft nach dem ein, was es heute gelese
 nur, was es nicht lesen konnte; verlangt der Maßstab etwas, das heute nicht sichtbar ist (etwa einen
 Verlauf über Tage), stuft es nach dem Lesbaren ein und sagt im Satz, was noch fehlt.
 
-**Oberfläche.** Im Dialog „Als Lesezugang eintragen“; in den Einstellungen unter „Zugang“ die Zeile
+**Oberfläche.** Im Dialog „Als Lesezugang eintragen“, über SSH mit „Eingetragen – prüfen“ (Benutzer-ID
+und Gruppen) vor „Als Lesezugang verbinden“; in den Einstellungen unter „Zugang“ die Zeile
 „Lesezugang“ mit Hinzufügen und Entfernen; auf der Systemseite unter dem Titel „Lesezugang: Lumen
-liest dieses System frei …“; im Regel-Reiter „Lesezugang: liest frei“. Das Band „Aufgaben warten auf
+liest dieses System ohne einzelne Freigabe …“; im Regel-Reiter „Lesezugang: liest frei“. Das Band „Aufgaben warten auf
 deine Freigabe“ und „Braucht dich“ nennen bei einem System mit Lesezugang keine Aufgabe, die nur
 liest. Der Satz „Lumen hat sie entworfen.“ steht nur, wenn jede genannte Aufgabe ein unveränderter
 Entwurf aus Lumens eigenem Werkzeug ist (`drafted`: Notiz aus `lumen_notes_create`, seitdem Revision 1);
 eine nach der Freigabe geänderte heißt „… nach deiner Freigabe geändert.“, sonst steht nur, ab wann
 sie gilt.
 
-**Restrisiko über SSH.** Ein Konto, das nicht root ist und kein sudo ohne Passwort hat, kann trotzdem
+**Restrisiko über SSH.** Ein Konto, das nicht root ist und über sudo nichts ohne Passwort darf, kann trotzdem
 ändern, was ihm selbst gehört oder was seine Rechte erlauben: eigene Dateien und `crontab`, Dateien
 in für alle beschreibbaren Verzeichnissen, eigene Prozesse beenden, Last erzeugen, vom System aus
 andere Adressen aufrufen, und über Gruppen mit weitreichenden Rechten (etwa die eines
 Container-Dienstes oder von Geräten) im Ergebnis wie root handeln. Der Server prüft nur Benutzer-ID 0,
-`sudo -n` und `doas -n`, und nur beim Einrichten und bei jeder Zugangsprüfung, nicht vor jedem
-Befehl; Gruppen, Dateirechte, setuid-Programme, `su` mit bekanntem Passwort und eine Rechteänderung
-zwischen zwei Prüfungen sieht er nicht. Er prüft nicht, was ein frei gelesener Befehl bewirkt: Die
+`sudo -n -l` und `doas -n true`, beim Einrichten, bei jeder Zugangsprüfung und zu Beginn jedes Laufs,
+nicht vor jedem Befehl; Gruppen zeigt er der Person, bewertet sie aber nicht; Dateirechte,
+setuid-Programme, `su` mit bekanntem Passwort, sudo mit geänderter Einstellung `listpw` (dann meldet
+`sudo -n -l` auch erlaubte Befehle nicht), doas-Regeln für einzelne Befehle und eine Rechteänderung
+während eines Laufs sieht er nicht. Er prüft nicht, was ein frei gelesener Befehl bewirkt: Die
 Regel verbietet Lumen Änderndes über den Lesezugang, durchgesetzt ist nur die Grenze des Kontos.
-Deshalb sagt die Oberfläche: „Richte das Konto so ein, dass es nichts ändern kann.“
+Deshalb sagt die Oberfläche: „Was das Konto darüber hinaus ändern kann, begrenzt nur das Konto
+selbst.“
+
+**Restrisiko über die Web-Schnittstelle.** Über einen Lesezugang gehen nur `GET` und `HEAD`; eine
+Schnittstelle, die bei `GET` ändert, und die tatsächlichen Rechte des Tokens erkennt der Server nicht.
+
+**Web-Werkzeuge in Infrastruktur-Läufen** (Entscheidung vom 25.11.2026,
+„Lumen ruft nur Adressen ab, die es gesehen hat, nie eine selbst zusammengesetzte“;
+`infrastructure::web`, für alle Infrastruktur-Läufe, nicht nur bei Lesezugang): `lumen_web_read` nimmt
+eine Adresse nur, wenn sie wortgleich (geparst, ohne Fragment) Treffer einer `lumen_web_search`
+desselben Gesprächs ist, als Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert)
+einer in diesem Gespräch gelesenen Seite vorkommt oder im Auftragstext des Gesprächs steht;
+Weiterleitungen wie bisher. Sonst: „Diese Adresse stammt nicht aus einer Suche, einer gelesenen Seite
+oder dem Auftrag dieses Gesprächs …“, ohne die Adresse zu wiederholen, und nichts wird abgerufen.
+`lumen_web_search` nimmt dort höchstens 200 Zeichen. Offen bleibt: die Suchanfrage selbst (bis 200
+Zeichen) geht an den Suchanbieter; eine Adresse, die eine eingeschleuste Seite als Link führt, darf
+gelesen werden (sie ist gesehen, nicht zusammengesetzt). Andere Apps sind unverändert.
 
 ## Doku und Aufgaben in Notes
 
@@ -986,8 +1017,7 @@ lesend ausweist, wird nicht erkannt; ein eingeschränktes Lesekonto am System bl
 Werkzeuglisten mehrerer Seiten werden zusammengeführt; ein Werkzeug, das der Dienst nicht mehr
 listet, bleibt bis zur nächsten Angabe mit seinem letzten Stand vermerkt. Andere MCP-Methoden
 als `tools/call` (etwa `resources/read`) werden wie bisher durchgereicht. Die Web-Werkzeuge rufen
-öffentliche Adressen ab: Dass eingeschleuster Text Lumen dazu bringt, Angaben über ein System in
-eine solche Adresse zu schreiben, verhindert die Regel des Werkzeugs, nicht der Server.
+in Infrastruktur-Läufen nur Adressen ab, die Lumen gesehen hat (Abschnitt „Lesezugang“, „Web-Werkzeuge“).
 
 ## Zustandsprüfung und Fragen
 
@@ -1129,6 +1159,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, pin?, name, kind, location}`; mit `reader: true` statt `intro` ist der Zugang ein Lesezugang (SSH: 409 für root oder sudo ohne Passwort); `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
 | `POST /api/infrastructure/systems/{id}/access` | Zugang in den Einstellungen (nur Person im Browser): `{step:"test"}` meldet sich an und hält das Ergebnis fest; SSH: `{step:"address", hostname, port, user}`, `{step:"key"}`, `{step:"host"}` und `{step:"reader", user}` (neuer Schlüssel für ein zweites Konto, den Lesezugang) legen einen wartenden Zugang an, `{step:"confirm", access, fingerprint}` übernimmt ihn nach bestandener Anmeldung und löscht erst dann den alten; Web-Schnittstelle: `{step:"pin"}` zeigt das Zertifikat, `{step:"pin", fingerprint}` hält es fest |
+| `POST /api/infrastructure/accesses/{id}/check` | Benutzer-ID und Gruppen eines eigenen SSH-Zugangs lesen und prüfen, ob er Lesezugang sein kann (Person im Browser; speichert nichts; 409 mit Grund) |
 | `POST /api/infrastructure/systems/{id}/reader` | Lesezugang hinzufügen (Person im Browser): `{own:true}` (der Zugang des Systems; nur auf „nur lesen“), SSH `{access}` (wartender Zugang aus Schritt `reader`), Web-Schnittstelle `{service_id}` (zweiter Dienstzugang zum selben Ursprung); SSH wird vorher geprüft, sonst 409 mit Grund |
 | `DELETE /api/infrastructure/systems/{id}/reader` | Lesezugang entfernen; ein zweiter SSH-Zugang wird mit gelöscht |
 | `POST /api/infrastructure/systems/{id}/standard` | `{aspect, text}`: Maßstab eines Zustands; leer stellt die Vorgabe wieder her |
@@ -1165,15 +1196,17 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 
 ## Prüfung
 
-- `tests/test_infrastructure.py`, Lesezugang: root und sudo ohne Passwort abgelehnt (nachgestelltes Konto
-  am Wegwerf-`sshd`, kein echtes sudo), keine erste Aufgabe, Kennenlernen ist die erste Prüfung, freie
+- `tests/test_infrastructure.py`, Lesezugang: root und ein über sudo ohne Passwort erlaubter Befehl
+  abgelehnt (nachgestelltes Konto am Wegwerf-`sshd`, kein echtes sudo), Benutzer-ID und Gruppen vor dem
+  Speichern, erneute Prüfung zu Beginn eines Laufs entfernt den Lesezugang, keine erste Aufgabe, Kennenlernen ist die erste Prüfung, freie
   Zeile mit Pipe läuft und steht im Protokoll, Vorschlag über den einzigen Lesezugang abgelehnt,
   Sperre und Not-Aus halten das freie Lesen an, erneute Zugangsprüfung entfernt einen Lesezugang mit
   sudo, danach wieder nur freigegebene Zeilen; Lesezugang neben dem ändernden Zugang (eigener
-  Schlüssel, bleibt beim Anlegen weiterer Zugänge, geht mit Entfernen und mit dem System);
+  Schlüssel, bleibt beim Anlegen weiterer Zugänge, geht mit Entfernen, mit neuem Host-Schlüssel und mit
+  dem System);
   Web-Schnittstelle nur `GET`/`HEAD` unterhalb des Ursprungs; „von Lumen entworfen“ nur für
   unveränderte Entwürfe aus Lumens Werkzeug. Rust: `infrastructure_guides::tests` (freie Zeilen),
-  `infrastructure_settings::tests` (Urteil über `id -u`, `sudo -n`, `doas -n`).
+  `infrastructure_settings::tests` (Urteil über `id -u`, `id -Gn`, `sudo -n -l`, `doas -n true`).
 - `tests/test_infrastructure.py`: Eintragen und Besitz, RLS, gekoppeltes Gerät, Leitplanke über den
   Lauf-Listener, den Connector und einen nachgestellten MCP-Dienst (lesendes Werkzeug geht;
   änderndes, mehrdeutiges und nie gelistetes wird abgelehnt; Fortsetzung des Gesprächs bleibt

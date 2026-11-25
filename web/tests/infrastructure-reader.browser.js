@@ -42,9 +42,11 @@ async (page, screenshot) => {
       const on = systems.find(row => row.id === reader[1]);
       if (method === "DELETE") { on.reader = null; return send({ok: true}); }
       assert(Object.keys(input).length === 1 && (input.own === true || input.access?.startsWith("infra-")), "A Lesezugang is the own access or a pending one: " + JSON.stringify(input));
-      on.reader = {way: "ssh", own: !!input.own, user: input.own ? on.ssh.user : "nur-lesen", uid: 1002, at: now};
+      on.reader = {way: "ssh", own: !!input.own, user: input.own ? on.ssh.user : "nur-lesen", uid: 1002, groups: ["nur-lesen", "adm"], at: now};
       return send({reader: on.reader});
     }
+    // Before anything is saved, the server reads the account and shows it.
+    if (/^\/infrastructure\/accesses\/[^/]+\/check$/.test(path)) return send({uid: 1002, groups: ["nur-lesen", "adm"], user: "nur-lesen"});
     const access = /^\/infrastructure\/systems\/([^/]+)\/access$/.exec(path);
     if (access && input.step === "reader") {
       assert(Object.keys(input).sort().join() === "step,user", "The second account goes to the system's own address, with a key of its own");
@@ -99,7 +101,7 @@ async (page, screenshot) => {
   await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
   await view.getByRole("button", {name: "infra-test", exact: true}).click();
   await view.getByRole("heading", {name: "infra-test"}).waitFor();
-  await view.getByText("Lesezugang: Lumen liest dieses System frei, ohne Freigabe je Aufgabe, und ändert darüber nichts.").waitFor();
+  await view.getByText("Lesezugang: Lumen liest dieses System ohne einzelne Freigabe. Was das Konto darüber hinaus ändern kann, begrenzt nur das Konto selbst.").waitFor();
   const band = view.getByRole("group", {name: "Wartet auf deine Freigabe"});
   const said = await band.innerText();
   assert(said.includes("1 Aufgabe wartet auf deine Freigabe.") && said.includes("Lumen hat sie entworfen.") && !said.includes("Zustand prüfen"), "The band of a system with a Lesezugang: " + said);
@@ -130,9 +132,15 @@ async (page, screenshot) => {
   await view.getByText("ssh-ed25519 AAAAC3Reader77 lumen").waitFor();
   await shot("reader-einstellungen-schluessel");
   await view.getByRole("button", {name: "Eingetragen, jetzt prüfen"}).click();
+  // The account as the server read it, before anything is saved: the person decides.
+  await view.getByText("Das Konto gehört zu den Gruppen nur-lesen, adm.", {exact: false}).waitFor();
+  assert(!calls.some(row => row.path.endsWith("/reader")), "Nothing is saved before the person saw the account");
+  await shot("reader-einstellungen-gruppen");
+  await view.getByRole("button", {name: "Als Lesezugang übernehmen"}).click();
   await view.getByText("Lesezugang: nur-lesen@10.0.0.2").waitFor();
   assert(calls.some(row => row.path === `/infrastructure/systems/${plain.id}/reader` && row.input.access === "infra-" + "0".repeat(22) + "77"), "The pending access is taken as Lesezugang");
-  assert((await view.innerText()).includes("Geprüft: Benutzer-ID 1002"), "What the server checked is said");
+  assert((await view.innerText()).includes("Benutzer-ID 1002. Das Konto gehört zu den Gruppen nur-lesen, adm."), "What the server read is said");
+  assert(!(await view.innerText()).includes("ändert darüber nichts"), "No promise the server cannot keep");
   await shot("reader-einstellungen-hell");
   await page.setViewportSize({width: 390, height: 844});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling in the settings when narrow");
@@ -163,7 +171,10 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
   await sheet.getByRole("heading", {name: "3. Lesezugang"}).waitFor();
   assert(!(await sheet.innerText()).includes("Erste Aufgabe"), "No first task to approve over a Lesezugang");
-  await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
+  await sheet.getByRole("button", {name: "Eingetragen – prüfen"}).click();
+  await sheet.getByText("Das Konto gehört zu den Gruppen nur-lesen, adm.", {exact: false}).waitFor();
+  assert(!calls.some(row => row.path === "/infrastructure/systems"), "The system is entered only after the person saw the account");
+  await sheet.getByRole("button", {name: "Als Lesezugang verbinden"}).click();
   await sheet.getByRole("heading", {name: "Lumen lernt das System kennen und prüft es"}).waitFor();
   await sheet.getByText("3 Bausteine im Bestand.").waitFor();
   const found = await sheet.innerText();

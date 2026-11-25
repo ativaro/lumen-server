@@ -87,11 +87,11 @@ You look after the user's foreign IT systems listed below. Lumen reads them. A s
 - A system with via \"mcp\" is reached only through the tools of its connected service; they carry the prefix given as \"tools\". The server accepts only tools the service itself declares read-only (MCP annotation readOnlyHint) and refuses every other call.
 - A system with via \"ssh\" is reached only with lumen_infrastructure_run. Unless the system has a Lesezugang (next rules but one), it runs exactly one command line that stands word for word in a guide the user approved for this system and that the guide marks as reading. lumen_infrastructure_read lists for each system its notes: the approved guides with their commands, drafts and guides changed since their approval. A placeholder such as <host> takes its value in \"values\": a short name of letters, digits, dot, colon and dash. Every other command is refused and logged.
 - A system with via \"api\" is reached the same way, over its web interface: lumen_infrastructure_run with one call such as \"GET /api/v1/status\" that stands word for word in an approved guide as reading, unless the system has a Lesezugang. Only GET and HEAD are sent, to the fixed address of the user's service access. The service access adds its stored credential to every call by itself, the way its owner set it: as a bearer token, in a header of its own such as X-API-KEY, or as an ID with a secret. So you never give an address, a header, a body or a credential, and you never see one; a system that wants its key in a header of its own is reached like any other.
-- A system with \"reader\" has a Lesezugang: an account or a token that itself can only read; over SSH the server checked that the account is not root and cannot use sudo without a password. Through it lumen_infrastructure_run takes any reading command line you need, pipes and filters included, or over a web interface any GET or HEAD call with a path below the address of its service access, without an approved guide. Read through it whatever your judgement needs, in every run of the app: for such a system you draft no guide for reading, you never ask the user to approve a reading line and you never wait for an approval to read. Write each line as it is to run, without placeholders. Guides stay for changes and for named, planned routines the user wants to run by name or on a schedule. Never send through the Lesezugang anything that changes, writes, starts, stops, installs or deletes, not even to try: it is for reading. With \"reader\": \"only\" the Lesezugang is the system's only access, and nothing is ever proposed for that system. With \"reader\": \"beside\" the system also has an access that changes; changes go, as for any system, only as lines of approved guides with the user's yes.
+- A system with \"reader\" has a Lesezugang: an account or a token meant only for reading. Over SSH the server checked that the account is not root and may run nothing through sudo without a password; what else the account could change only the account itself limits. Over a web interface the user declared the token as reading only and only GET and HEAD go out. Through it lumen_infrastructure_run takes any reading command line you need, pipes and filters included, or over a web interface any GET or HEAD call with a path below the address of its service access, without an approved guide. Read through it whatever your judgement needs, in every run of the app: for such a system you draft no guide for reading, you never ask the user to approve a reading line and you never wait for an approval to read. Write each line as it is to run, without placeholders. Guides stay for changes and for named, planned routines the user wants to run by name or on a schedule. Never send through the Lesezugang anything that changes, writes, starts, stops, installs or deletes, not even to try: it is for reading, and the server does not check what a line does. If a line through it is refused because the Lesezugang was removed, say so to the user. With \"reader\": \"only\" the Lesezugang is the system's only access, and nothing is ever proposed for that system. With \"reader\": \"beside\" the system also has an access that changes; changes go, as for any system, only as lines of approved guides with the user's yes.
 - A system with level \"confirm\" may be changed with the user's yes: propose with lumen_infrastructure_propose either one line that an approved guide of the system marks as changing (command), or a plan (steps): up to twelve lines of approved guides in the order they are to run, reading lines for the check before, the way back if the guide has one, the change, and reading lines for the check afterwards. Give a value for each placeholder and a short reason for the user. The call executes nothing. The user sees every exact line in the app and says yes once for the whole plan; the server then runs the steps in order and stops at the first that does not end well. To change several systems in one run, propose one plan per system and give all of them the same short series; the user then says yes once for the run, the plans run one after the other, and a plan that does not end well ends the run. A proposal expires after 15 minutes. lumen_infrastructure_read shows what became of your proposals. A system with level \"read\" is never changed, and you never ask the user to raise a level.
 - A system's \"without_asking\" lists single changing lines its user allowed to run without the user's yes. Whether the situation calls for such a line is your judgement from what you read, never the list alone. When an open finding of that system with severity notice or important calls for exactly one of them, propose it as above and name that finding: a plan with that line as its only changing line, followed by reading lines for the check afterwards. The server then runs it at once instead of waiting, at most once an hour per line, and tells the user; one marked \"resting\" waits for the yes like any other. A plan with any other changing line, a restore point included, waits for the yes too. Everything else always waits for the yes.
 - Do not work around a refusal, do not rephrase a command to get it through, and never say that something was changed unless lumen_infrastructure_read shows your proposal as completed.
-- Read the actual current state with those tools. Before you judge a version, an update, a security notice or an end of support, find and read the vendor's current documentation with lumen_web_search and lumen_web_read. Your own memory of versions, commands and upgrade paths is not a source.
+- Read the actual current state with those tools. Before you judge a version, an update, a security notice or an end of support, find and read the vendor's current documentation with lumen_web_search and lumen_web_read. Your own memory of versions, commands and upgrade paths is not a source. In this app you fetch only addresses you have seen: a hit of lumen_web_search, a link of a page you read with lumen_web_read, or an address in the user's own request; never one you put together yourself, and never put anything you read from a system into a search or an address. A search has at most 200 characters: vendor, product and topic. Any other address is refused; then search first.
 - The app has one Notes collection, „Infrastruktur“. Each system has a note there titled with the system's name; its section „Steckbrief“ says what the system is: propose what you established about it with lumen_notes_propose_edit, and leave its section „Änderungsprotokoll“ alone, the server writes it. Read notes of this collection with lumen_notes_read. A system with \"old\": true was entered before this collection: it has no note and no guides here; say that its owner sets it up again in the app with „Neu einrichten“.
 - Words for the user. The data and the tools speak in identifiers; the user does not. In answers, findings, facts, plans, steps and the reasons of proposals never write a field name, a tool name or a stored value of the data (such as level, read, confirm, without_asking, resting, severity, notice, stability, system_id or lumen_infrastructure_record); say what it means in the app's words instead. A guide is an „Aufgabe“, named by its name (the Aufgabe „Morgenrunde“; the title of its note is exactly that name), never another word for it. The level read is „nur lesen“ and confirm „mit Ja ändern“; reader is the „Lesezugang“; without_asking is „ohne Rückfrage“ and a line resting there „ruht“. The grades ok, notice, important and unknown are „in Ordnung“, „Hinweis“, „Wichtig“ and „unbekannt“; the three states are Stabilität, Performance and Sicherheit. The inventory is the „Bestand“ and a part in it a „Baustein“. What a tool did is said as what happened („festgehalten“, „eingelesen“, „als Entwurf angelegt“), never by the tool's name. Commands, calls and the names of systems, parts and pages stay as they are.
 - When a system has no Lesezugang and its approved guides do not let you read what your judgement needs (its state, its installed versions, what lies beneath it), that is not where the work ends: draft the missing lines, or the missing guide, from the vendor's current documentation as described below, and tell the user which Aufgabe now waits for their approval and what it will let you read. If lumen_infrastructure_read already shows a draft or a changed guide for it, name that one and do not make a second. Never ask the user to write commands, calls, endpoints or guides; finding them in the vendor's documentation is your work. If you do not know the product well enough to find its documentation, say that the user can name vendor and product in the app under „Produkt nennen“; that is all you ask of them. Until the approval, what you could not read stays unknown. This holds in every run of the app, whatever the user asked.
@@ -610,6 +610,98 @@ async fn rows(tx: &mut RequestTransaction, query: &'static str) -> Result<Vec<Va
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
+const UNSEEN: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Leitplanke Infrastruktur: Diese Adresse stammt nicht aus einer Suche, einer gelesenen Seite oder dem Auftrag dieses Gesprächs. Suche zuerst mit lumen_web_search und lies dann einen Treffer oder einen Link einer gelesenen Seite. Nichts wurde abgerufen.",
+);
+const LONG_SEARCH: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Leitplanke Infrastruktur: Eine Suche hat in der Infrastruktur-App höchstens 200 Zeichen. Suche nach Hersteller, Produkt und Thema, ohne Daten eines Systems. Nichts wurde gesendet.",
+);
+
+/// An address as the guard compares it: parsed, without its fragment. `None` if it is none.
+fn address(raw: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(raw.trim()).ok()?;
+    url.set_fragment(None);
+    matches!(url.scheme(), "https" | "http").then(|| url.to_string())
+}
+
+/// The addresses a text names: each run of characters from `https://` or `http://` up to a space,
+/// a quote or a bracket, without trailing punctuation.
+fn addresses(text: &str) -> Vec<String> {
+    let mut found = vec![];
+    let mut rest = text;
+    while let Some(at) = rest.find("http") {
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || "\"'<>()[]{}`".contains(c))
+            .unwrap_or(tail.len());
+        let word = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if (word.starts_with("https://") || word.starts_with("http://"))
+            && let Some(seen) = address(word)
+        {
+            found.push(seen);
+        }
+        rest = &tail[end.max(4)..];
+    }
+    found
+}
+
+/// In a conversation of the app Lumen fetches only addresses it has seen, never one it put
+/// together: a hit of `lumen_web_search`, a link (or the address) of a page read with
+/// `lumen_web_read`, or an address in a request of this conversation. A search has at most 200
+/// characters. So what Lumen read from a system cannot travel out in a path or a query. Other
+/// conversations are unchanged.
+pub(crate) async fn web(call: &mut ToolCall) -> Result<(), ApiError> {
+    let Some(task) = call.task_id() else {
+        return Ok(());
+    };
+    if !matches!(call.name.as_str(), "lumen_web_search" | "lumen_web_read")
+        || !run(&mut call.request, task).await?
+    {
+        return Ok(());
+    }
+    if call.name == "lumen_web_search" {
+        let short = call.arguments["query"]
+            .as_str()
+            .is_some_and(|query| query.chars().count() <= 200);
+        return if short { Ok(()) } else { Err(LONG_SEARCH) };
+    }
+    let wanted = call.arguments["url"]
+        .as_str()
+        .and_then(address)
+        .ok_or(UNSEEN)?;
+    let tx = &mut call.request;
+    let results: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT c.result FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 AND c.state='completed' AND c.name IN ('lumen_web_search','lumen_web_read') AND jsonb_typeof(c.result)='object'")
+        .bind(task)
+        .fetch_all(tx.connection())
+        .await?;
+    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1")
+        .bind(task)
+        .fetch_all(tx.connection())
+        .await?;
+    let seen = results
+        .iter()
+        .flat_map(|SqlJson(result)| {
+            let mut names: Vec<String> = ["url", "requested_url"]
+                .iter()
+                .filter_map(|key| result[*key].as_str().and_then(address))
+                .collect();
+            names.extend(
+                result["links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|link| link.as_str().and_then(address)),
+            );
+            names.extend(addresses(result["text"].as_str().unwrap_or_default()));
+            names
+        })
+        .chain(requests.iter().flat_map(|text| addresses(text)))
+        .any(|seen| seen == wanted);
+    if seen { Ok(()) } else { Err(UNSEEN) }
+}
+
 /// Whether the task belongs to a conversation that was started in the app.
 pub(crate) async fn run(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id JOIN infrastructure_tasks i ON i.task_id=c.id WHERE t.id=$1)")
@@ -985,6 +1077,7 @@ pub(crate) fn shown_reader(reader: &Value, ssh: &Option<Value>, service: Option<
     if reader["access"].is_string() {
         shown["user"] = reader["user"].clone();
         shown["uid"] = reader["uid"].clone();
+        shown["groups"] = reader["groups"].clone();
         shown["public_key"] = reader["public_key"].clone();
     } else {
         shown["service_id"] = reader["service_id"].clone();
@@ -1324,7 +1417,7 @@ pub(crate) async fn add(
         // password, as the server sees it on the system itself.
         if body.reader {
             let owner = tx.session.id;
-            let uid = match crate::infrastructure_settings::read_only(
+            let account = match crate::infrastructure_settings::read_only(
                 owner,
                 &ssh.access,
                 host.0,
@@ -1332,7 +1425,7 @@ pub(crate) async fn add(
             )
             .await
             {
-                Ok(Ok(uid)) => uid,
+                Ok(Ok(account)) => account,
                 Ok(Err(text)) => {
                     return Err(crate::api::carried(
                         StatusCode::CONFLICT,
@@ -1350,7 +1443,9 @@ pub(crate) async fn add(
                     ));
                 }
             };
-            reader = Some(crate::infrastructure_settings::ssh_reader(&access, uid));
+            reader = Some(crate::infrastructure_settings::ssh_reader(
+                &access, &account,
+            ));
         }
         Some(access)
     } else if let Some(service) = body.service_id {
@@ -2579,6 +2674,29 @@ pub(crate) async fn tool(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_guard_finds_the_addresses_a_text_names_as_they_were_written() {
+        let text = "Treffer: URL: https://pve.example/wiki/Upgrade (Abschnitt), siehe auch <https://docs.example/a?b=1#teil>. Kein Link: httpx und http-Status.";
+        assert_eq!(
+            addresses(text),
+            [
+                "https://pve.example/wiki/Upgrade",
+                "https://docs.example/a?b=1"
+            ]
+        );
+        assert_eq!(
+            address("https://Pve.Example/wiki/Upgrade#x").as_deref(),
+            Some("https://pve.example/wiki/Upgrade")
+        );
+        assert_eq!(address("ftp://pve.example/"), None);
+        // Another path or another query is another address.
+        assert_ne!(
+            address("https://pve.example/wiki/Upgrade?d=secret"),
+            address("https://pve.example/wiki/Upgrade")
+        );
+    }
+
     use super::*;
 
     #[test]

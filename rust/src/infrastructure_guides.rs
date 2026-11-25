@@ -138,6 +138,11 @@ const FREE_SSH: ApiError = refused(
 const FREE_API: ApiError = refused(
     "Leitplanke Infrastruktur: Über den Lesezugang gehen nur lesende Aufrufe: GET oder HEAD und ein Pfad unterhalb der Adresse des Dienstzugangs, ohne Rumpf, ohne Adresse. Nichts wurde gesendet.",
 );
+const MANY: ApiError = refused(
+    "Leitplanke Infrastruktur: Höchstens 200 Aufrufe über den Lesezugang je Auftrag. Nichts wurde ausgeführt.",
+);
+/// How many lines one run may read freely, the same bound as the entries one run may record.
+const FREE_CALLS: i64 = 200;
 const HALTED: ApiError = refused(
     "Leitplanke Infrastruktur: Der Not-Aus ist an. Solange er an ist, liest Lumen auch über den Lesezugang nichts. Nichts wurde ausgeführt.",
 );
@@ -925,6 +930,7 @@ pub(crate) fn free(command: &str, values: &Map<String, Value>, way: Way) -> Opti
 /// reading freely as they hold for changing.
 async fn reader(
     tx: &mut RequestTransaction,
+    task: Uuid,
     system: Uuid,
     command: &str,
     values: &Map<String, Value>,
@@ -943,6 +949,14 @@ async fn reader(
     }
     if crate::infrastructure_changes::stopped(tx).await? {
         return Err(HALTED);
+    }
+    // This call stands in the ledger already: more than the bound is refused.
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM assistant_tool_calls WHERE task_id=$1 AND name='lumen_infrastructure_run'")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    if calls > FREE_CALLS {
+        return Err(MANY);
     }
     let reach = &found["reader"];
     let (way, ssh, service) = if reach["access"].is_string() {
@@ -966,6 +980,61 @@ async fn reader(
         guide: String::new(),
         line,
     }))
+}
+
+/// The check of an SSH Lesezugang at the start of a run (`reader.task` notes the run that last
+/// passed it). Not reached says nothing about the account: the call goes on and fails as any
+/// other. A failed check drops the Lesezugang (kept by the caller's commit) and gives the refusal.
+async fn recheck(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    system: Uuid,
+    reader: &Value,
+) -> Result<Option<ApiError>, ApiError> {
+    if reader["task"] == json!(task) {
+        return Ok(None);
+    }
+    let access = reader["access"].as_str().ok_or_else(invalid)?;
+    let host = reader["hostname"].as_str().ok_or_else(invalid)?;
+    let port = reader["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .ok_or_else(invalid)?;
+    let owner = tx.session.id;
+    match crate::infrastructure_settings::read_only(owner, access, host, port).await {
+        Ok(Ok(account)) => {
+            sqlx::query("UPDATE infrastructure_systems SET reader=reader||jsonb_build_object('task',$2::uuid,'uid',$3::bigint,'groups',$4::jsonb) WHERE id=$1 AND reader IS NOT NULL")
+                .bind(system)
+                .bind(task)
+                .bind(i64::try_from(account.uid).unwrap_or(i64::MAX))
+                .bind(SqlJson(&account.groups))
+                .execute(tx.connection())
+                .await?;
+            Ok(None)
+        }
+        Ok(Err(text)) => {
+            let main: Option<String> =
+                sqlx::query_scalar("SELECT ssh->>'access' FROM infrastructure_systems WHERE id=$1")
+                    .bind(system)
+                    .fetch_one(tx.connection())
+                    .await?;
+            crate::infrastructure_settings::drop_reader(
+                tx,
+                system,
+                access,
+                main.as_deref().unwrap_or_default(),
+            )
+            .await?;
+            Ok(Some(crate::api::carried(
+                StatusCode::FORBIDDEN,
+                &format!(
+                    "Leitplanke Infrastruktur: Lesezugang entfernt. {text} Nichts wurde ausgeführt. Ohne Lesezugang liest Lumen nur mit freigegebenen Aufgaben."
+                ),
+                "Leitplanke Infrastruktur: Lesezugang entfernt. Nichts wurde ausgeführt.",
+            )))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 /// `resolve` for a step of a plan: the line as its guide marks it. `true` for a reading line.
@@ -1191,13 +1260,22 @@ pub(crate) async fn run(mut call: ToolCall) -> Result<Value, ApiError> {
     if !crate::infrastructure::run(tx, task).await? {
         return Err(OUTSIDE);
     }
-    let resolved = match reader(tx, body.system_id, &body.command, &body.values).await? {
+    let resolved = match reader(tx, task, body.system_id, &body.command, &body.values).await? {
         Some(free) => free,
         None => resolve(tx, body.system_id, &body.command, &body.values, true).await?,
     };
     let free = resolved.guide.is_empty();
     let reach = reach(tx, &resolved, false).await?;
     let owner = tx.session.id;
+    // An SSH Lesezugang is asked again before its first line in each run; one that turned out
+    // to be root or to run something through sudo without a password goes, and nothing is sent.
+    if free
+        && let Some(ssh) = &resolved.ssh
+        && let Some(failure) = recheck(tx, task, body.system_id, ssh).await?
+    {
+        call.finish().await?;
+        return Err(failure);
+    }
     // The checks are done; no transaction waits on the system.
     call.finish().await?;
     let api = resolved.way == Way::Api;
