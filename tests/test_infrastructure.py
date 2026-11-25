@@ -872,7 +872,7 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     assert start(owner, "draft", prompt="Update einspielen", system_id=system["id"]).status_code == 422
     # A ready-made task: the draft carries its goal, whether the guide may change anything and a hint; never a name beside it.
     templates = {row["id"]: row for row in owner.get("/api/infrastructure").json()["templates"]}
-    assert len(templates) == 18 and templates["morning"] == dict(id="morning", name="Morgenrunde", goal="Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes=False, every="daily")
+    assert len(templates) == 19 and templates["morning"] == dict(id="morning", name="Morgenrunde", goal="Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes=False, every="daily")
     assert {row["every"] for row in templates.values()} == {"daily", "weekly", "monthly", ""} and templates["patch"]["changes"] is True
     reads = start(owner, "draft", template="morning", systems=[system["id"]])
     assert reads.status_code == 200, reads.text
@@ -1886,7 +1886,8 @@ def test_a_run_over_several_systems_goes_one_after_the_other_after_one_yes(monke
     assert whole(d).status_code == 422                                   # a plan without a series is no run
     assert {proposal(owner, a)["series"], proposal(owner, b)["series"]} == {proposal(owner, a)["series"]} != {""} and not list(place.iterdir())
     # One yes for the run: both plans end, in the order they were proposed.
-    assert whole(b).json() == {"plans": 2, "state": "executing"}
+    answer = whole(b).json()
+    assert answer.pop("id") and answer == {"plans": 2, "state": "executing"}
     done = [settled(owner, a), settled(owner, b)]
     assert [row["state"] for row in done] == ["completed", "completed"] and (place / "a").stat().st_mtime_ns <= (place / "b").stat().st_mtime_ns
     assert proposal(owner, d)["state"] == "pending" and whole(a).status_code == 409
