@@ -88,6 +88,51 @@ def test_login_budget_dummy_hash_and_new_password_format(rust_server):
     assert PasswordHasher().verify(saved["password_hash"], "another long test phrase")
 
 
+def test_only_failed_sign_ins_count_and_a_lock_lasts_its_window(rust_server):
+    import pyotp
+
+    migrate()
+    email = uuid.uuid4().hex + "@test.invalid"
+    user = create_user(email, "Often", PHRASE)
+    address = "127.34.0.%d" % (uuid.uuid4().int % 200 + 2)
+    right, wrong = {"email": email, "password": PHRASE}, {"email": email, "password": "wrong"}
+    with peer(rust_server, address) as client:
+        post = lambda body: client.post("/api/auth/login", json=body, headers=ORIGIN).status_code
+        # Twelve correct sign-ins in a row: each clears its own count, none is refused.
+        assert [post(right) for _ in range(12)] == [200] * 12
+        assert attempts(address, email) is None
+        # Nine failures, one success, nine failures: the success clears the count, nothing locks.
+        assert [post(wrong) for _ in range(9)] == [401] * 9
+        assert post(right) == 200 and attempts(address, email) is None
+        assert [post(wrong) for _ in range(9)] == [401] * 9
+        assert attempts(address, email) == 9
+        # The tenth failure fills the budget; the eleventh try is refused, even with the right password,
+        # and the answer does not tell whether the password was right.
+        assert post(wrong) == 401
+        locked = client.post("/api/auth/login", json=right, headers=ORIGIN)
+        assert locked.status_code == 429 and locked.json() == {"detail": "Zu viele Versuche. Bitte in zehn Minuten erneut versuchen."}
+        assert post(wrong) == 429 and attempts(address, email) == 12
+        # Only the end of the window lifts the lock; then the right password signs in again.
+        with connection() as db:
+            db.execute("UPDATE login_limits SET until=now()-interval '1 second' WHERE key=%s", (digest("account:" + address + ":" + email),))
+        assert post(right) == 200 and attempts(address, email) is None
+    # The right password with a wrong second factor is a failed sign-in.
+    with connection() as db:
+        token, csrf = new_session(db, user["id"])
+    headers = browser(rust_server, token, csrf)
+    secret = rust_server.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).json()["secret"]
+    activated = rust_server.post("/api/security/totp/activate", json={"password": PHRASE, "code": pyotp.TOTP(secret).now()}, headers=headers)
+    assert activated.status_code == 200
+    other = "127.35.0.%d" % (uuid.uuid4().int % 200 + 2)
+    with peer(rust_server, other) as client:
+        bad = "000000" if pyotp.TOTP(secret).now() != "000000" else "111111"
+        assert client.post("/api/auth/login", json={**right, "code": bad}, headers=ORIGIN).status_code == 401
+        assert attempts(other, email) == 1
+        # The code used for activation cannot be replayed; a recovery code completes the sign-in.
+        assert client.post("/api/auth/login", json={**right, "code": activated.json()["recovery_codes"][0]}, headers=ORIGIN).status_code == 200
+        assert attempts(other, email) is None
+
+
 def test_paired_sessions_keep_their_route_grants(rust_server):
     from test_mobile_scopes import paired_mobile
 

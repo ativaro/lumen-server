@@ -95,7 +95,13 @@ pub(super) fn anonymous(db: &Database, request: &Request) -> Result<String, ApiE
     Ok(peer(request))
 }
 
+fn account_key(peer: &str, subject: &str) -> String {
+    format!("account:{peer}:{}", subject.to_lowercase())
+}
+
 /// Shared brute-force budget with the Python security routes: 100 per peer, 10 per peer+subject.
+/// Every attempt is counted before its check, so concurrent tries cannot pass the budget; a complete
+/// sign-in then clears its peer+account count (`forgive`), so only failed sign-ins add up.
 pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<(), ApiError> {
     let mut tx = db.transaction().await?;
     sqlx::query("DELETE FROM login_limits WHERE until<now()-interval '1 day'")
@@ -104,7 +110,7 @@ pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<()
     let mut exceeded = false;
     for (value, budget) in [
         (format!("ip:{peer}"), 100),
-        (format!("account:{peer}:{}", subject.to_lowercase()), 10),
+        (account_key(peer, subject), 10),
     ] {
         let attempts: i32 = sqlx::query_scalar("INSERT INTO login_limits VALUES ($1,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limits.until<now() THEN 1 ELSE login_limits.attempts+1 END, until=CASE WHEN login_limits.until<now() THEN now()+interval '10 minutes' ELSE login_limits.until END RETURNING attempts")
             .bind(digest(&value)).fetch_one(&mut *tx).await?;
@@ -117,6 +123,16 @@ pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<()
             "Zu viele Versuche. Bitte in zehn Minuten erneut versuchen.",
         ));
     }
+    Ok(())
+}
+
+/// A complete sign-in (password and second factor) clears the failed attempts of this peer and account.
+/// A locked account never gets here: `limit` refuses it before the password is checked. The peer budget stays.
+async fn forgive(db: &Database, peer: &str, subject: &str) -> Result<(), ApiError> {
+    sqlx::query("DELETE FROM login_limits WHERE key=$1")
+        .bind(digest(&account_key(peer, subject)))
+        .execute(&db.pool)
+        .await?;
     Ok(())
 }
 
@@ -438,6 +454,7 @@ pub(super) async fn sign_in(
     }
     let (token, csrf) = new_session(&mut tx, id).await?;
     tx.commit().await?;
+    forgive(db, &peer, &body.email).await?;
     Ok((id, token, csrf))
 }
 
