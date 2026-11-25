@@ -113,6 +113,9 @@ struct Propose {
     #[serde(default)]
     series: String,
     reason: String,
+    /// The finding of this system the proposal fixes; the app offers it right at the finding.
+    #[serde(default)]
+    finding: Option<Uuid>,
 }
 
 /// A step of a proposal as the guard found it at the yes.
@@ -299,7 +302,7 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
 /// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
 /// only: a proposal past its time counts as expired here even before `expire` wrote it down.
 pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN (SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes') END,'series',series,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN (SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes') END,'series',series,'finding_id',finding_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -399,8 +402,19 @@ pub(crate) async fn propose(
             return Err(TWICE);
         }
     }
+    // A finding is named only if it is one of this system's.
+    if let Some(finding) = body.finding {
+        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_findings WHERE id=$1 AND system_id=$2 AND user_id=lumen_uid() AND kind='finding')")
+            .bind(finding)
+            .bind(body.system_id)
+            .fetch_one(tx.connection())
+            .await?;
+        if !known {
+            return Err(invalid());
+        }
+    }
     let lines: Vec<Value> = steps.iter().map(|step| step["line"].clone()).collect();
-    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(id) DO NOTHING")
+    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series,finding_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO NOTHING")
         .bind(id)
         .bind(body.system_id)
         .bind(task)
@@ -413,6 +427,7 @@ pub(crate) async fn propose(
         .bind(reason)
         .bind(SqlJson(&steps))
         .bind(&series)
+        .bind(body.finding)
         .execute(tx.connection())
         .await?
         .rows_affected();

@@ -97,6 +97,7 @@ mod infrastructure;
 mod infrastructure_changes;
 mod infrastructure_guides;
 mod infrastructure_probe;
+mod infrastructure_settings;
 // inbox-calendar
 mod inbox_attachment_upload;
 mod inbox_attachments;

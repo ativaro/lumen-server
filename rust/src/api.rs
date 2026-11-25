@@ -519,6 +519,18 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure::renew),
         )
         .route(
+            "/api/infrastructure/systems/{id}/general",
+            axum::routing::post(crate::infrastructure_settings::general),
+        )
+        .route(
+            "/api/infrastructure/systems/{id}/standard",
+            axum::routing::post(crate::infrastructure_settings::set_standard),
+        )
+        .route(
+            "/api/infrastructure/systems/{id}/access",
+            axum::routing::post(crate::infrastructure_settings::access),
+        )
+        .route(
             "/api/infrastructure/probe",
             axum::routing::post(crate::infrastructure_probe::probe),
         )

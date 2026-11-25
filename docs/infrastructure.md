@@ -10,8 +10,9 @@ vor, der Besitzer stimmt im Browser zu.
 
 Die App dient dazu, fremde IT-Systeme im Blick zu behalten: Virtualisierung, Speicher,
 Firewall, Switches, Server, Cloud. Sie ist nicht für Lumens eigene Umgebung da; „Lumen
-System“ bleibt unverändert. Der Code kennt keinen Hersteller und keine Schwellenwerte. Was
-ein Zustand bedeutet, entscheidet das Modell; gebaut sind nur Regeln und Werkzeuge.
+System“ bleibt unverändert. Der Code kennt keinen Hersteller und keine Schwellenwerte. Wie
+Stabilität, Performance und Sicherheit eines Systems stehen, stuft das Modell nach dem Maßstab des
+Besitzers ein; gebaut sind nur Regeln und Werkzeuge.
 
 ## Bedienung
 
@@ -22,8 +23,8 @@ die beiden Spalten haben feste Maße: Ein Wechsel der Ansicht tauscht den Inhalt
 lange Inhalte rollen in ihrer Spalte. Die Seite zeigt zuerst das Wenige, das zählt; Einzelheiten
 klappen auf Wunsch auf.
 
-- **Heute:** „Braucht dich“ (Vorschläge, die auf dein Ja warten; Befunde der Schwere „Wichtig“ und
-  „Hinweis“; eine Zeile mit der Zahl der Aufgaben, die auf deine Freigabe warten, sie führt zu
+- **Heute:** „Braucht dich“ (Vorschläge, die auf dein Ja warten; Befunde der Stufe „Wichtig“ und
+  „Hinweis“ mit System und Zustand, ein Klick öffnet die Seite des Systems oder Bausteins bei diesem Zustand; eine Zeile mit der Zahl der Aufgaben, die auf deine Freigabe warten, sie führt zu
   „Aufgaben“), „Steht an“ (Fristen, die
   abgelaufen sind oder in 60 Tagen enden, und die vorgelegten Pläne; „Alle Fristen“ klappt die
   ganze Liste nach Datum auf) und „Bereiche“: eine Zeile mit den neun Bereichen, je mit Zeichen
@@ -32,13 +33,12 @@ klappen auf Wunsch auf.
   wird nur angezeigt und lässt sich entfernen.
 - **Bestand:** links die Bereiche (Alles, Compute, Storage, Netzwerk, Sicherheit, Dienste,
   Sicherung, Arbeitsplätze, Umgebung, Cloud) mit der Zahl ihrer Bausteine, daneben die Liste mit
-  Name, Art, Standort und Zustand, zu je 50, mit Suche und „Nur Auffälliges“. Ein Baustein steht
+  Name (Art und Standort darunter), Betrieb, Stabilität, Performance und Sicherheit, zu je 50, mit
+  Suche und „Nur Auffälliges“ (ein Zustand „Hinweis“ oder „Wichtig“). Ein Baustein steht
   in dem Bereich, für den er da ist (siehe „Bestand“ unten); die eingetragenen Systeme stehen
-  selbst in der Liste. Ein Klick öffnet den Baustein in der rechten Spalte: Zustand, Art, Standort,
-  Stand und Frist; „Zugang“, „Zusammenhänge“ und bei einem System „Befunde“ klappen auf. Von dort
-  führt „Zugang und Aufgaben“ in die Ansicht des Systems: Zugang, Doku in Notes, Aufgaben
-  und „Was Lumen hier noch nicht kann“. Unter der Liste klappen die Befunde und die eingelesenen
-  Fakten des Bereichs auf, mit System, Zeit und Quellen.
+  selbst in der Liste. Ein Klick öffnet die Seite des Systems oder des Bausteins (siehe „Drei
+  Zustände, Systemseite und Einstellungen“). Unter der Liste klappen die Befunde und die eingelesenen
+  Fakten des Bereichs auf, mit System, Zustand, Zeit und Quellen.
   „System hinzufügen“ ist ein Dialog mit fester Größe: Adresse eingeben, Lumen sieht nach, was
   dort antwortet (nächster Abschnitt), Zugang, Kennenlernen. Er trägt ein System über SSH oder
   über seine Web-Schnittstelle ein; eine vorhandene persönliche
@@ -46,8 +46,8 @@ klappen auf Wunsch auf.
   Adresse), Art und Standort lassen sich anpassen. Ein Passwort gibt man nirgends ein; für eine
   Web-Schnittstelle fügt man den Token eines Lesekontos ein oder wählt einen vorhandenen
   [Dienstzugang](service-access.md) zu diesem Ziel. Höchstens 50 Systeme, jeder Name einmal. Entfernen
-  löscht den Eintrag mit Befunden, Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und
-  die Notizen bleiben.
+  (in den Einstellungen des Systems, mit eingetipptem Namen) löscht den Eintrag mit Befunden,
+  Plänen, Freigaben und dem SSH-Schlüssel; die Verbindung und die Notizen bleiben.
 - **Aufgaben:** Eine Aufgabe ist eine Liste von Befehlen, die der Besitzer für ein System
   freigegeben hat; derselbe Name auf mehreren Systemen ist eine Aufgabe. Die Zeile nennt, ob sie nur liest oder ändert und auf wie vielen
   Systemen es sie gibt. Aufgeklappt stehen die Systeme mit dem Stand ihrer Aufgabe; wählbar sind
@@ -73,15 +73,87 @@ klappen auf Wunsch auf.
 - **Regeln:** was Lumen darf, der Stand des Not-Aus, die festen Regeln zum Aufklappen und je
   System die Zahl der lesenden und ändernden Befehle, Aufrufe oder Werkzeuge.
 - **Kopfzeile:** „Not-Aus“ hält alles Ändernde an (siehe unten). Wartet ein Vorschlag, steht er
-  unter „Heute“ und in der Ansicht des Systems; ein Klick zeigt die Vorschau. „Mit Lumen
+  unter „Heute“ und auf der Seite des Systems, beim Befund, den er behebt; ein Klick zeigt die Vorschau. „Mit Lumen
   besprechen“ öffnet die Lumen-Spalte bei der Frage; in schmalen Fenstern ist das ihr Zugang.
-- **Lumen-Spalte:** „Jetzt prüfen“ startet eine Zustandsprüfung, darunter Fragen an Lumen. Beides
+- **Lumen-Spalte:** „Jetzt prüfen“ in der Kopfzeile startet eine Zustandsprüfung aller Systeme, darunter Fragen an Lumen. Beides
   sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen.
 
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
 Zug, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
 Prognose. Die Oberfläche zeigt dafür nichts an.
+
+## Drei Zustände, Systemseite und Einstellungen
+
+Seit dem 25.11.2026 nach dem freigegebenen Entwurf „Systemseite mit drei Zuständen“
+(`Documents/work/lumen-cleanup/lumen-infrastruktur-system-entwurf.html`).
+
+**Drei Zustände.** Jedes System und jeder Baustein hat **Stabilität** (läuft es und hält es seine
+Daten: Ausfälle, Fehler, Abstürze, Sicherungen), **Performance** (ist Luft da: Last, Arbeitsspeicher,
+Platz, Wartezeiten) und **Sicherheit** (Updates, Anmeldungen, was nach außen offen ist, Zertifikate),
+je **In Ordnung**, **Hinweis**, **Wichtig** oder **Unbekannt** – Zeichen und Wort, nie nur Farbe
+(●, ▲, ◆, ○). Einen einzelnen „Zustand“ gibt es nicht mehr. Lumen stuft beim Prüfen nach dem
+**Maßstab** des Systems ein und hält je Zustand einen Satz und die Messwerte fest, auf denen er
+beruht; jeder Befund gehört zu genau einem der drei, auch Befunde „In Ordnung“ („Alle 9 Dienste
+laufen“), damit sichtbar ist, was angesehen wurde. Zuordnung und Einstufung trifft Lumen, kein
+fester Code. **Unbekannt ist ein echter Wert:** Was nicht gelesen wurde, ist unbekannt. Ein
+Baustein, den Lumen nur über sein tragendes System kennt, hat keine eigene Sicherheit: Sie bleibt
+unbekannt, bis er selbst als System erfasst ist; dann zeigt die App die Sicherheit dieses Systems
+(gleicher Name). Ein gestoppter Baustein wird nicht gemessen: Seine Performance ist unbekannt.
+Beides setzt der Server fest, gleich was festgehalten wurde.
+
+**Maßstab.** Je System ein Satz je Zustand in den Worten des Besitzers, mit Vorgaben
+(`infrastructure_settings::STANDARD`), änderbar unter Einstellungen → Prüfung; leer stellt die
+Vorgabe wieder her. Er steht im Regeltext beim System und gilt ab der nächsten Prüfung; auf der
+Systemseite steht er unter dem gewählten Zustand.
+
+**Systemseite.** Pfad „Bestand › System“, Kopf mit Art, Standort und erkanntem Produkt, „Geprüft …,
+wieder …“ (der Zeitplan der Aufgabe „Zustand prüfen“), „Jetzt prüfen“ (prüft nur dieses System,
+`kind:"check"` mit `system_id`) und „Einstellungen“. Darunter die drei Zustände als Reiter (der
+dringendste ist gewählt, Pfeiltasten wechseln), links die Messwerte, rechts die Befunde mit
+„Beheben …“ beziehungsweise „Plan ansehen …“ direkt am Befund, unten der Maßstab. Steht das System
+auf „nur lesen“, ist gesperrt oder der Not-Aus an, sind die Knöpfe aus und ein Satz führt in die
+Einstellungen. Dann „Darunter“: die Bausteine als dieselbe Tabelle wie im Bestand (Betrieb, drei
+Zustände, Aktionen aus Runde 1 und 2, Auswahl mehrerer), „Neu einlesen“; daneben „Speicher“ (was
+das System als Dienst bereitstellt), „Aufgaben“ (mit Freigabestand, „Neue Aufgabe“) und „Letzte
+Änderungen“. Zugang, Host-Schlüssel und „System entfernen“ stehen nicht mehr auf der Seite. Ein
+System von vor der einen Sammlung zeigt einen kurzen Hinweis mit „Neu einrichten“.
+
+**Seite eines Bausteins.** Pfad „Bestand › System › Baustein“, die passenden Aktionen im Kopf,
+dieselben drei Zustände (Maßstab des tragenden Systems), „Kann Lumen hier noch nicht“, Frist und
+Zusammenhänge. Ein Baustein hat keine eigenen Einstellungen.
+
+**Einstellungen** (eigene Ansicht, fünf Bereiche):
+- **Zugang:** über SSH Benutzer, Adresse und Port ändern („Speichern und prüfen“), „Schlüssel
+  erneuern …“ (neuer Schlüssel, „Befehl kopieren“, „Eingetragen, jetzt prüfen“), Host-Schlüssel
+  „Neu festhalten …“ (nur mit „Stimmt überein, übernehmen“ nach dem Vergleich am System), „Zugang
+  prüfen“ und Sperren/Entsperren. Über die Web-Schnittstelle der Dienstzugang (geändert unter
+  Einstellungen → Dienstzugänge), das Zertifikat „Neu festhalten …“, „Zugang prüfen“ und Sperren;
+  über MCP die Verbindung.
+- **Was Lumen darf:** „Nur lesen“ oder „Mit Ja ändern“.
+- **Prüfung:** wie oft Lumen nachsieht – der Zeitplan der Aufgabe „Zustand prüfen“ (gibt es erst,
+  wenn sie für das System freigegeben ist; ein Zeitplan gilt je Aufgabe für alle ihre Systeme) –
+  und der Maßstab.
+- **Allgemein:** Name (nicht änderbar: er steht in der Notiz und den Abschnitten der Aufgaben),
+  Standort, Art, Produkt mit „Neu kennenlernen“, die Notiz des Systems in Notes.
+- **Entfernen:** mit eingetipptem Namen.
+
+**Vertrauensgrenzen.** Zugang ändern, Schlüssel erneuern und Host-Schlüssel oder Zertifikat neu
+festhalten geht nur durch die Person im Browser (`guides::person`), nie durch ein Gerät oder das
+Modell. Über SSH legt der Server dafür einen wartenden Zugang in der Code-Laufzeit an (mit dem
+bisherigen Schlüssel oder einem neuen) und meldet sich damit an (nur der leere Befehl `true`).
+Erst nach bestandener Anmeldung nutzt das System den neuen Zugang, und erst dann wird der alte
+gelöscht; scheitert sie, bleibt alles, wie es war. Ein neuer Schlüssel geht nur an ein System, das
+den festgehaltenen Host-Schlüssel zeigt; einen anderen Host-Schlüssel übernimmt der Server nur mit
+dem Fingerabdruck, den die Person verglichen und zurückgeschickt hat. Ein Gruppenschlüssel bleibt
+bei Adresse oder Host-Schlüssel erhalten; „Schlüssel erneuern“ gibt dem System einen eigenen.
+
+**Befunde von vor den drei Zuständen** haben keinen Zustand. Sie stehen auf der Systemseite unter
+„Aus einer Prüfung vor den drei Zuständen“ und unter „Heute“ wie bisher, bis die nächste Prüfung
+des Systems sie ersetzt; umgeschrieben wird nichts.
+
+**Nicht gebaut** (kein Mechanismus im Produkt): „Ohne Rückfrage“ (dauerhafte Freigabe einer Aktion)
+und die Wahl der Mitteilung je System; beide zeigt der Entwurf, die Oberfläche lässt sie weg.
 
 ## Nachsehen, was an einer Adresse antwortet
 
@@ -166,11 +238,13 @@ bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht 
 ändern“) startet den Auftrag `patch` ohne System: Lumen schlägt je System einen Plan mit derselben
 `series` vor.
 
-**Patchen auf Kommando.** „Patchen“ in der Ansicht eines Systems auf Stufe „mit Ja ändern“ (oder
-die Bitte an Lumen) startet den Auftrag `patch` zu diesem System (fester Wortlaut): Stand lesen,
-Doku des Herstellers prüfen, dann einen Plan vorschlagen (Vorprüfung, Rückweg, Änderung,
-Nachprüfung); fehlt die Aufgabe mit den ändernden Zeilen, entwirft Lumen „Update einspielen“,
-und der Besitzer gibt sie frei. Der Code kennt keinen Hersteller und keinen Paketmanager.
+**Befund beheben.** „Beheben …“ an einem Befund („Hinweis“ oder „Wichtig“) eines Systems auf Stufe
+„mit Ja ändern“ startet den Auftrag `fix` mit dem Befund (fester Wortlaut, der Befund als Daten):
+Stand lesen, dann einen Plan in einem Vorschlag, der den Befund nennt (`finding`): zuerst sichern,
+dann ändern, danach nachprüfen. Fehlt die Aufgabe mit den ändernden Zeilen, entwirft Lumen sie, und
+der Besitzer gibt sie frei. Steht ein solcher Plan aus, zeigt der Befund „Plan ansehen …“. Patchen
+ist damit das Beheben eines Befunds zu offenen Updates; „Patchen“ als eigener Knopf je System
+entfällt. Der Code kennt keinen Hersteller und keinen Paketmanager.
 
 **Bescheid.** Der Server legt eine Meldung an („Braucht dich“, Art `decision`, fester Wortlaut,
 Ursprung `infrastructure`; `notification_delivery::publish`). Weder die Zeile noch Lumens
@@ -226,11 +300,11 @@ Ende oder Zeitlimit.
 
 Seit dem 24.11.2026 (Runde 1: Starten, Stoppen, Neu starten), seit dem 25.11.2026 (Runde 2:
 Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen, Bereitstellen, mehrere
-Bausteine nacheinander). Der Besitzer löst eine **Aktion** im Bestand aus, an der Zeile oder in der
-rechten Spalte, ohne Gespräch, und legt mit **Bereitstellen** einen neuen Baustein auf einem System an.
+Bausteine nacheinander). Der Besitzer löst eine **Aktion** im Bestand aus, an der Zeile oder auf der
+Seite des Bausteins, ohne Gespräch, und legt mit **Bereitstellen** einen neuen Baustein auf einem System an.
 
 **Begriffe.** „Aktion“ ist das Tun am Baustein. „Betrieb“ ist läuft, gestoppt oder unbekannt
-(`infrastructure_objects.operation`, Migration 218); „Zustand“ bleibt In Ordnung, Hinweis, Wichtig.
+(`infrastructure_objects.operation`, Migration 218); daneben stehen die drei Zustände (siehe unten).
 „Sicherungspunkt“ ist der Stand eines Bausteins unter einem Namen, so wie das System ihn anlegt
 (Snapshot oder gesicherte Einstellungen); „Rückweg“ ist das Zurücksetzen darauf.
 
@@ -327,12 +401,12 @@ fünf Sekunden, bis das Erwartete da ist. Danach steht der gelesene Betrieb am B
 Aktion, aber nicht die Nachprüfung, ist er unbekannt. Der Eintrag im Änderungsprotokoll nennt den
 Klick („Ausführen“, „Endgültig löschen“, „Anlegen“), die Aktion, die Bausteine und jede Zeile.
 
-**Oberfläche.** Der Bestand zeigt je Baustein den Betrieb (Zeichen und Wort) neben dem Zustand; Art
+**Oberfläche.** Der Bestand zeigt je Baustein den Betrieb (Zeichen und Wort) neben den drei Zuständen; Art
 und Standort stehen unter dem Namen. Bausteine mit Starten, Stoppen oder Neu starten haben ein
 Kästchen; mit zwei oder mehr gewählten erscheint die Leiste „n gewählt“ mit den Aktionen, die alle
 gewählten haben, „Auswahl aufheben“ und „Löschen und Aktionen mit eigenen Angaben gehen nur
-einzeln.“ An der Zeile stehen „Neu starten“ und „Stoppen“ beziehungsweise „Starten“, in der rechten
-Spalte alle passenden Aktionen („Löschen“ rot umrandet) und darunter „Kann Lumen hier noch nicht“
+einzeln.“ An der Zeile stehen „Neu starten“ und „Stoppen“ beziehungsweise „Starten“, auf der Seite
+des Bausteins alle passenden Aktionen („Löschen“ rot umrandet) und darunter „Kann Lumen hier noch nicht“
 mit den Aktionen des Wortschatzes, für die die Zeile fehlt (gestrichelt, startet den Entwurf der
 Aufgabe „Steuern“). Steht das System auf „nur lesen“, gibt es keine Knöpfe, und die Spalte sagt
 warum. Fehlt die freigegebene Aufgabe „Steuern“ ganz: „Lumen kann das noch nicht – Aufgabe entwerfen
@@ -429,7 +503,8 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Au
 - **Art** ist das Wort des Herstellers (höchstens 40 Zeichen); die App gruppiert danach und kennt
   keine Art. **Bereich** ist einer von neun: `compute`, `storage`, `network`, `services`,
   `security`, `backup`, `workplaces`, `environment`, `cloud`. Dazu Name, Standort, „Stand“ (eine
-  kurze Angabe wie die Version), Zustand (`ok`, `notice`, `important`) mit kurzem Grund, Betrieb
+  kurze Angabe wie die Version oder die Größe), Stabilität und Performance je mit Stufe (`ok`, `notice`,
+  `important`, `unknown`) und kurzem Grund (`{grade, note}`; weggelassen heißt unbekannt), Betrieb
   (`operation`: `running`, `stopped`, `unknown`; nur, wenn das System es gesagt hat).
 - **Einlesen** geschieht mit `lumen_infrastructure_inventory`, bis zu 100 Teile je Aufruf. Ein Teil
   ist durch System, Art und Name bestimmt; erneut festgehalten wird es aktualisiert. `complete:
@@ -852,19 +927,20 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 
 | Werkzeug | Wirkung |
 | --- | --- |
-| `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Zustand mit Grund), `complete`. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_record` | Hält einen Befund (`finding`) oder ein eingelesenes Faktum (`fact`) fest, mit `system_kind` einmal auch die erkannte Art des Systems: Bereich, Schwere (`info`, `notice`, `important`), Titel, Text, System, Quellen. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Stabilität und Performance je mit Stufe und Grund), `complete`. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_propose` | Schlägt dem Besitzer eine ändernde Zeile oder einen Plan (`steps`, bis zu zwölf Zeilen in Reihenfolge) aus freigegebenen Aufgaben vor: `system_id`, `command`, `values`, `reason`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre und den Notizen ihrer Sammlung: Steckbrief, Aufgaben mit Zustand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
+| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre, Maßstab, den drei Zuständen und den Notizen ihrer Sammlung: Steckbrief, Aufgaben mit Freigabestand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen
 hat. Der Server prüft das am Beleg des Lesens und trägt dessen Zeit als Lesedatum ein; eine nicht
 gelesene Seite wird abgelehnt.
 
-**Aktuell** sind die Einträge der letzten abgeschlossenen Prüfung und alles, was danach in Fragen
-festgehalten wurde. Eine laufende Prüfung zeigt ihre Einträge erst nach Abschluss; bis dahin bleibt
+**Aktuell** sind die Befunde der letzten abgeschlossenen Prüfung ihres Systems (eine Prüfung aller
+Systeme oder nur dieses einen) und alles, was danach festgehalten wurde. Die drei Zustände gelten,
+bis Lumen sie neu festhält. Eine laufende Prüfung zeigt ihre Einträge erst nach Abschluss; bis dahin bleibt
 der vorige Stand sichtbar. Beim Start einer neuen Prüfung werden die Einträge entfernt, die eine
 abgeschlossene Prüfung überholt hat oder die eine abgebrochene hinterließ. Pläne bleiben, bis sie
 ersetzt oder entfernt werden (höchstens 50, je Auftrag höchstens 200 Einträge).
@@ -901,6 +977,11 @@ werden zu Plänen mit einem Schritt. Migration
 Zertifikats, nur bei Web-Schnittstelle).
 Migration `218_infrastructure_actions.sql`, additiv: `operation` je Teil (Betrieb); ein Vorschlag
 darf ohne Auftrag sein (`task_id` leer) und nennt dann Baustein und Aktion (`object_id`, `action`).
+Migration `220_infrastructure_states.sql`, additiv: `infrastructure_states` (je System oder Teil und
+Zustand: Stufe, Satz, Messwerte), in `infrastructure_findings` `aspect` und `object_id` und die Stufen
+`ok` und `unknown`, je System `standard`, `product` und `access_check`, je Auftrag `system_id`, je
+Vorschlag `finding_id`. Die frühere Spalte `infrastructure_objects.state`/`note` bleibt in der
+Datenbank, der Code liest und schreibt sie nicht mehr (nur additive Migrationen).
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -916,6 +997,9 @@ bleiben unberührt.
 | `DELETE /api/infrastructure/accesses/{id}` | einen nicht eingetragenen Zugang entfernen |
 | `POST /api/infrastructure/systems` | `{connection_id, name, kind, location}`, `{ssh:{access, fingerprint, group?}, intro, name, kind, location, source?}` oder `{service_id, intro?, pin?, name, kind, location}`; `kind` ist `virtualization`, `storage`, `firewall`, `switch`, `server` oder `cloud` |
 | `POST /api/infrastructure/systems/{id}/lock` | `{locked}`: Zugang eines Systems über SSH oder Web-Schnittstelle sperren oder entsperren |
+| `POST /api/infrastructure/systems/{id}/access` | Zugang in den Einstellungen (nur Person im Browser): `{step:"test"}` meldet sich an und hält das Ergebnis fest; SSH: `{step:"address", hostname, port, user}`, `{step:"key"}`, `{step:"host"}` legen einen wartenden Zugang an, `{step:"confirm", access, fingerprint}` übernimmt ihn nach bestandener Anmeldung und löscht erst dann den alten; Web-Schnittstelle: `{step:"pin"}` zeigt das Zertifikat, `{step:"pin", fingerprint}` hält es fest |
+| `POST /api/infrastructure/systems/{id}/standard` | `{aspect, text}`: Maßstab eines Zustands; leer stellt die Vorgabe wieder her |
+| `POST /api/infrastructure/systems/{id}/general` | `{location, kind}`: Standort und Art |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
 | `POST /api/infrastructure/proposals/{id}/approve` | das Ja des Besitzers für genau diesen Vorschlag (Browser); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
@@ -926,7 +1010,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Aufgabe freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
-| `POST /api/infrastructure/tasks` | Zustandsprüfung, Frage, Kennenlernen, Aufgabe entwerfen, Aufgabe ausführen oder Bestand einlesen |
+| `POST /api/infrastructure/tasks` | Zustandsprüfung (aller Systeme oder mit `system_id` eines), Frage, Kennenlernen, Befund beheben (`fix` mit `system_id` und `finding`), Aufgabe entwerfen, Aufgabe ausführen, Bestand einlesen oder alle Systeme patchen |
 | `POST /api/infrastructure/schedules` | `{guide, systems, every, timezone}`: Zeitplan einer Aufgabe setzen |
 | `DELETE /api/infrastructure/schedules/{id}` | Zeitplan wegnehmen |
 
@@ -934,7 +1018,9 @@ Alle Routen verlangen den Bereich `services`, das Anlegen eines Auftrags zusätz
 gewöhnliche Auftragszulassung. Die Antworten enthalten Titel und Ursprung einer Verbindung, nie
 Pfad, Header oder Token, und von einem SSH-Zugang nur Name, Adresse, Fingerabdruck und
 öffentlichen Schlüssel. Die Code-Laufzeit bietet dafür `/system-access` (anlegen, lesen,
-ausführen, entfernen), je Aufruf an das Konto des Besitzers gebunden.
+ausführen, entfernen), je Aufruf an das Konto des Besitzers gebunden; Zugang ändern, Schlüssel
+erneuern und Host-Schlüssel neu festhalten kommen mit diesen vier aus (ein wartender Zugang wird
+angelegt, mit ihm angemeldet, eingetragen, der alte entfernt).
 
 Alles, was aus Systemen, Protokollen oder Doku stammt, wird als begrenzter reiner Text gespeichert
 (Titel 200, Text 4.000, Rückweg 2.000 Zeichen, 30 Schritte, 10 Quellen; keine Steuerzeichen) und
@@ -1015,14 +1101,30 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
   `infrastructure_guides::tests` (Format, Aufrufe, Rümpfe, Platzhalter, Hash),
   `infrastructure::tests`.
+- `tests/test_infrastructure.py`, drei Zustände: Zustand je System und Teil mit Messwerten, Befund je
+  Zustand mit Teil, ungültige Formen abgelehnt (Befund ohne Zustand, Sicherheit eines Teils, alter
+  Einzelzustand), Sicherheit eines Teils unbekannt, gestoppt nicht gemessen, Maßstab mit Vorgabe und
+  eigenen Sätzen im Regeltext, Standort und Art, Prüfung eines Systems überholt nur dessen Befunde,
+  `fix` nur mit Befund. Vertrauensgrenzen am echten Wegwerf-sshd, je ein Test: neue Adresse (Gerät
+  und fremdes Konto abgelehnt, falscher Benutzer: nichts übernommen, alter Zugang bleibt), neuer
+  Schlüssel (vor dem Eintragen scheitert die Anmeldung, nichts übernommen; danach übernommen und der
+  alte gelöscht), anderer Host-Schlüssel (ohne oder mit falschem Vergleich nichts übernommen,
+  gesperrt nichts); Zertifikat neu festhalten nur mit verglichenem Fingerabdruck.
+- `web/tests/infrastructure-system.browser.js`: Systemseite nach dem Entwurf (drei Zustände als
+  Reiter, der dringendste zuerst, Pfeiltasten, Messwerte, Befunde mit „Plan ansehen …“ und
+  „Beheben …“, Maßstab, Befunde ohne Zuordnung, Bausteine mit drei Zuständen, Speicher, Aufgaben,
+  Letzte Änderungen, kein Zugang und kein „System entfernen“ auf der Seite), Plan mit
+  „sichert/ändert/prüft“, Seite eines Bausteins (Sicherheit unbekannt mit „Als System erfassen …“,
+  Sicherheit vom gleichnamigen System, gestoppt nicht gemessen), alle fünf Einstellungsbereiche mit
+  ihren Abläufen, Web-System mit Zertifikat, altes System mit „Neu einrichten“, schmale Ansicht.
 - `web/tests/infrastructure-design.browser.js`: feste Flächen beim Wechsel der Ansicht, in der Ansicht
   eines Systems und in den Dialogen, reiner Text, kein Bedienelement ohne Funktion, der Dialog
   „System hinzufügen“ in seinen Schritten (SSH mit eigenem und mit Gruppenschlüssel,
   Web-Schnittstelle mit vorhandenem Dienstzugang und mit Token samt Zielfreigabe durch den
   Verwalter, Web-Schnittstelle mit festgehaltenem Zertifikat, Quelle mit Einlesen, Netzsuche mit Liste zum Ankreuzen und Geräten nacheinander, MCP, nicht freigegebenes Ziel, verworfener Zugang, „Passt so“
   und „Später ansehen“), Bestand unter einer Quelle in Liste und Systemansicht, Bestand mit 136
-  Teilen (Bereiche mit Zahl, Nachladen, Suche, „Nur Auffälliges“, Baustein in der rechten Spalte
-  mit aufklappbaren Einzelheiten, alles als reiner Text), „Heute“ mit dem, was wartet und ansteht, „Braucht“ und „Wird gebraucht von“ mit Sprung zum Teil oder System, Fristen nach Datum mit
+  Teilen (Bereiche mit Zahl, Nachladen, Suche, „Nur Auffälliges“, Seite des Bausteins, alles als
+  reiner Text), „Heute“ mit dem, was wartet und ansteht, „Braucht“ und „Wird gebraucht von“ mit Sprung zum Teil oder System, Fristen nach Datum mit
   Abgelaufenem und Nahem,
   Aufgabe ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
