@@ -12,16 +12,28 @@ import "./infrastructure.css";
 type Source = { title: string; url: string; read: string };
 type Connection = { id: string; title: string; origin: string; usable: boolean };
 // A line of the task „Steuern“ is an action for a kind of part (`part`); `status` reads whether the part runs.
-type Command = { kind: "reads" | "changes"; command: string; action?: Action | "status"; part?: string };
+// A line „Bereitstellen“ (`create`) of the task of that name makes a new part of that kind.
+type Command = { kind: "reads" | "changes"; command: string; action?: Action | "create" | "status"; part?: string };
 // What the owner can tell a part to do in the inventory. The words are Lumen's own; the lines are the approved task's.
-type Action = "start" | "stop" | "restart";
-const actionWords = { start: "Starten", stop: "Stoppen", restart: "Neu starten", status: "Betrieb lesen" } as const;
+type Action = "start" | "stop" | "restart" | "snapshot" | "revert" | "delete";
+const actionWords = { start: "Starten", stop: "Stoppen", restart: "Neu starten", snapshot: "Sicherungspunkt anlegen", revert: "Auf Sicherungspunkt zurücksetzen",
+  delete: "Löschen", create: "Bereitstellen", status: "Betrieb lesen" } as const;
+const vocabulary: Action[] = ["start", "stop", "restart", "snapshot", "revert", "delete"];
+// These run for several chosen parts one after the other; the others ask for something of their own or are „Löschen“.
+const several: Action[] = ["start", "stop", "restart"];
 // Whether a part runs: a sign and a word, never colour alone.
 const operations = { running: ["●", "läuft"], stopped: ["○", "gestoppt"], unknown: ["?", "unbekannt"] } as const;
+// What the check after an action expects to read.
+const expectedWords = { running: "läuft", stopped: "gestoppt", present: "vorhanden", absent: "nicht mehr vorhanden" } as const;
 // An action fits what the part is doing: nothing running is started, nothing stopped is stopped or restarted.
-const fitting = (row: Thing) => (row.actions ?? []).filter(action => action === "start" ? row.operation !== "running" : row.operation !== "stopped");
-// What the server shows before an action runs: the exact line, the check afterwards and where both come from.
-type Preview = { name: string; kind: string; system: string; guide: string; approved: string | null; line: string; check: string; hash: string; expected: "running" | "stopped"; stopped: boolean };
+const fits = (row: Thing, action: Action) => action === "start" ? row.operation !== "running" : action === "stop" || action === "restart" ? row.operation !== "stopped" : true;
+const fitting = (row: Thing) => (row.actions ?? []).filter(action => fits(row, action));
+// What the server shows before an action runs: every exact line in order, where they come from and what the check expects.
+type Step = { kind: "reads" | "changes"; line: string; guide: string; role: "before" | "action" | "check" | "back" };
+type Preview = { object_id: string | null; word: string; name: string; kind: string; system: string; guide: string; approved: string | null; line: string; check: string; hash: string;
+  expected: keyof typeof expectedWords; steps: Step[]; stopped: boolean };
+// The name of a restore point Lumen offers: what it is for and when, in the letters a placeholder takes.
+const pointName = (what: string) => `${what}-${new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}`;
 // A note of the app's one collection „Infrastruktur“ as it holds for a system: its own note (`profile`), or a task
 // whose note has a section that names the system; a task carries what the server read from that section.
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
@@ -32,17 +44,20 @@ type Reach = Omit<Access, "id"> & { access: string; group?: string | null };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
   reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
   // `old`: entered before the one collection; it has no note and no tasks there and is entered again.
-  collection: string; old: boolean; locked: boolean; level: "read" | "confirm"; source: boolean; pin: string | null; approved: number; notes: Note[] };
+  collection: string; old: boolean; locked: boolean; level: "read" | "confirm"; source: boolean; pin: string | null; approved: number; notes: Note[];
+  // What the approved task „Bereitstellen“ can make here: the kinds, each with the placeholders the owner fills in.
+  deploy?: { kind: string; values: string[] }[] };
 // What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly this line.
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
   result: { ended: number | null; output: string; truncated: boolean; logged?: boolean } | null;
-  // An action the owner clicked at a part of the inventory: no proposal of Lumen, `part` is the part's name.
-  action: Action | ""; object_id: string | null; part: string | null;
+  // An action the owner clicked at a part of the inventory: no proposal of Lumen, `part` names the parts.
+  action: Action | "create" | ""; object_id: string | null; part: string | null;
   // Plans of several systems with the same series run one after the other after one yes; `queued` waits for its turn.
   series: string; queued: boolean;
   // A plan has several steps that run in order after one yes; a single line is a plan of one step.
-  steps: { kind: "reads" | "changes"; line: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string }[] };
+  // An action's restore point made first is `before`, its way back `back`.
+  steps: { kind: "reads" | "changes"; line: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back" }[] };
 const stepMarks = { waiting: "…", running: "●", completed: "✓", failed: "✕", uncertain: "?", skipped: "–" } as const;
 type Intro = { title: string; hash: string; purpose: string; commands: Command[] };
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
@@ -75,7 +90,9 @@ type Thing = { id: string; system_id: string; area: Area; role?: "system" | "ser
   // What the part needs to work: names of other parts or systems, as the inventory names them.
   depends_on?: string[];
   // Whether it runs, and the actions the approved task „Steuern“ of its system lists for its kind.
-  operation?: keyof typeof operations; actions?: Action[] };
+  operation?: keyof typeof operations; actions?: Action[];
+  // The restore points Lumen made at it, oldest first.
+  restore_points?: { name: string; at: string }[] };
 // A day on which something ends: of a part (a certificate, a domain) or of a record (the end of support for a version).
 type Deadline = { due: string; what: string; name: string; system_id: string | null; note: string; thing?: string };
 const days = (due: string) => Math.round((new Date(due + "T00:00:00").getTime() - new Date(new Date().toDateString()).getTime()) / 86400e3);
@@ -98,7 +115,7 @@ const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts.",
   "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit Befehlen und Aufrufen, die eine freigegebene Aufgabe als ändernd kennzeichnet. Einen Rumpf schreibt Lumen nie selbst.",
   "Jede Änderung braucht dein Ja im Browser: für genau einen Befehl oder einmal für einen Plan, dessen Schritte du alle siehst. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin Aufgabe, Zielfreigabe, Stufe oder Sperre, wird nichts ausgeführt.",
-  "Eine Aktion im Bestand (Starten, Stoppen, Neu starten) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems. Dein Klick auf „Ausführen“ ist das Ja für genau diese Zeile; Lumen setzt nur den Namen des Bausteins aus dem Bestand ein und liest danach den Betrieb.",
+  "Eine Aktion im Bestand (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems, Bereitstellen eine Zeile aus der Aufgabe „Bereitstellen“. Dein Klick auf „Ausführen“ oder „Anlegen“ ist das Ja für genau diese Zeilen; Lumen setzt nur den Namen des Bausteins und deine Angaben ein und liest danach den Betrieb. Löschen verlangt den Namen des Bausteins und geht nur einzeln.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
   "Not-Aus: Solange er an ist, wird nichts Änderndes vorgeschlagen oder ausgeführt. Lesen bleibt möglich.",
   "Über MCP führt der Server nur Werkzeuge aus, die der Dienst selbst als lesend ausweist. Alles andere lehnt er ab.",
@@ -161,7 +178,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     [task, setTask] = useState<Task | null>(null), [asked, setAsked] = useState(""), [prompt, setPrompt] = useState(""), [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(""), [adding, setAdding] = useState(false), [side, setSide] = useState(false),
     [opened, setOpened] = useState(""), [area, setArea] = useState<Area | "">(""), [viewing, setViewing] = useState(""), [drafting, setDrafting] = useState<string[] | null>(null), [deciding, setDeciding] = useState(""), [looking, setLooking] = useState(""), [product, setProduct] = useState(""),
-    [acting, setActing] = useState<{ thing: Thing; action: Action } | null>(null);
+    [acting, setActing] = useState<{ things: Thing[]; action: Action } | null>(null), [deploying, setDeploying] = useState(false);
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null);
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
@@ -435,7 +452,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           {areas.map(([id, label]) => <button key={id} aria-pressed={area === id} onClick={() => setArea(id)}>{tr(label)}<small>{count(id)}</small></button>)}</div>
         <div>
           {area && <p className="muted infra-lead">{tr("Hierher gehören")}: {tr(belongs[area])}</p>}
-          <Inventory key={area} rows={things} systems={systems} current={looking} open={setLooking} add={() => setAdding(true)} act={(thing, action) => setActing({ thing, action })}/>
+          <Inventory key={area} rows={things} systems={systems} current={looking} open={setLooking} add={() => setAdding(true)} deploy={() => setDeploying(true)} act={(chosen, action) => setActing({ things: chosen, action })}/>
           <details className="infra-more" open={open.length > 0}><summary>{tr("Befunde")} <small>{open.length}</small></summary>
             {open.length ? <ul className="infra-rows">{open.map(finding)}</ul> : <p className="muted">{tr(checked ? "Kein Befund in diesem Bereich." : "Noch nicht geprüft.")}</p>}</details>
           <details className="infra-more"><summary>{tr("Eingelesen")} <small>{facts.length}</small></summary>
@@ -521,7 +538,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           needs={(looked.depends_on ?? []).map(name => ({ name, id: parts.find(row => row.name === name)?.id }))}
           needed={objects.filter(row => row.depends_on?.includes(looked.name))}
           close={() => { setLooking(""); setSide(false); }} open={setLooking} openSystem={openSystem}
-          act={action => setActing({ thing: looked, action })} view={setViewing} rules={() => go("guard")}
+          act={action => setActing({ things: [looked], action })} view={setViewing} rules={() => go("guard")}
           draft={busy || active || !canCreate ? undefined : () => { const on = system(looked.system_id); if (on) void start("draft", "", undefined, [on], "steer"); }}/>
         : <>
         <header><h2>Lumen</h2><button className="infra-icon infra-close" aria-label={tr("Schließen")} title={tr("Schließen")} onClick={() => setSide(false)}><X size={16}/></button></header>
@@ -550,9 +567,12 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {adding && <AddSystem state={state} canCreate={canCreate} task={task} reload={load}
       adopt={(next, asked) => { setTask(next); setPrompt(""); setAsked(asked); }}
       close={id => { setAdding(false); if (id) openSystem(id); void load(); }}/>}
-    {acting && <ActionView thing={acting.thing} action={acting.action} system={system(acting.thing.system_id)} stopped={state.stopped}
-      affected={acting.action === "start" ? [] : objects.filter(row => row.depends_on?.includes(acting.thing.name)).map(row => row.name)}
+    {acting && <ActionView things={acting.things} action={acting.action} system={id => system(id)?.name ?? ""} stopped={state.stopped}
+      affected={["start", "snapshot"].includes(acting.action) ? [] : [...new Set(objects.filter(row => acting.things.some(thing => row.depends_on?.includes(thing.name))).map(row => row.name))]}
       close={() => setActing(null)} done={id => void load().then(() => { setActing(null); setDeciding(id); })}/>}
+    {deploying && <DeployView systems={guided} stopped={state.stopped} busy={busy || active || !canCreate}
+      draft={on => { setDeploying(false); void start("draft", "", undefined, [on], "deploy"); }}
+      close={() => setDeploying(false)} done={id => void load().then(() => { setDeploying(false); setDeciding(id); })}/>}
     {decided && <ChangeView proposal={decided} system={system(decided.system_id)} stopped={state.stopped} busy={busy} close={() => setDeciding("")}
       history={tab === "history" ? undefined : () => { setDeciding(""); go("history"); }}
       run={decided.series ? state.proposals.filter(row => row.series === decided.series && row.state === "pending").reverse().map(row => ({ id: row.id, name: system(row.system_id)?.name ?? "", line: row.line, steps: row.steps.length })) : []}
@@ -565,31 +585,51 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   </div>;
 }
 
-/** The components of one area or of all of them: a search and the list, fifty at a time. A row opens the component beside the list. */
-function Inventory({ rows, systems, current, open, add, act }: { rows: Thing[]; systems: System[]; current: string; open: (id: string) => void; add: () => void; act: (thing: Thing, action: Action) => void }) {
-  const [query, setQuery] = useState(""), [odd, setOdd] = useState(false), [shown, setShown] = useState(50), [wanted, setWanted] = useState<"system" | "service">("system");
+/** The components of one area or of all of them: a search and the list, fifty at a time. A row opens the component beside the list.
+ * Parts that can be started, stopped or restarted can be chosen together; such an action then runs at each, one after the other. */
+function Inventory({ rows, systems, current, open, add, deploy, act }: { rows: Thing[]; systems: System[]; current: string; open: (id: string) => void; add: () => void; deploy: () => void;
+  act: (things: Thing[], action: Action) => void }) {
+  const [query, setQuery] = useState(""), [odd, setOdd] = useState(false), [shown, setShown] = useState(50), [wanted, setWanted] = useState<"system" | "service">("system"),
+    [picked, setPicked] = useState<string[]>([]);
   const via = (row: Thing) => row.id.startsWith("system:") ? "" : systems.find(item => item.id === row.system_id)?.name ?? "";
   const needle = query.trim().toLowerCase();
   // Systems and the services they provide are two lists; without services there is nothing to choose.
   const services = rows.filter(row => row.role === "service").length, role = services ? wanted : "system";
   const found = rows.filter(row => (row.role ?? "system") === role && (!odd || row.state !== "ok") && (!needle || [row.name, row.kind, row.site, row.detail, row.note, via(row)].join(" ").toLowerCase().includes(needle)));
+  // What a part can do here: a system on „nur lesen“ has no action; the part says why.
+  const can = (row: Thing) => systems.find(item => item.id === row.system_id)?.level === "confirm" ? row.actions ?? [] : [];
+  const choosable = (row: Thing) => can(row).some(action => several.includes(action));
+  const page = found.slice(0, shown), choice = page.filter(choosable).map(row => row.id);
+  const chosen = rows.filter(row => picked.includes(row.id));
+  const pick = (ids: string[], on: boolean) => setPicked(now => on ? [...new Set([...now, ...ids])] : now.filter(id => !ids.includes(id)));
   return <div className="infra-stock">
     <div className="infra-find">{services > 0 && <div className="infra-roles" role="group" aria-label={tr("Systeme oder Dienste")}>
         {([["system", "Systeme", rows.length - services], ["service", "Dienste", services]] as const).map(([id, label, n]) =>
           <button key={id} aria-pressed={role === id} onClick={() => { setWanted(id); setShown(50); }}>{tr(label)} <small>{n}</small></button>)}</div>}
       <input value={query} maxLength={80} aria-label={tr("Im Bestand suchen")} placeholder={tr("Suchen: Name, Art, Standort …")} onChange={e => { setQuery(e.target.value); setShown(50); }}/>
       <label><input type="checkbox" checked={odd} onChange={e => setOdd(e.target.checked)}/>{tr("Nur Auffälliges")}</label>
+      <button className="primary" onClick={deploy}>{tr("Bereitstellen")} …</button>
       <button className="secondary" onClick={add}><Plus size={16}/>{tr("System hinzufügen")}</button></div>
-    {found.length ? <table className="infra-table"><thead><tr><th>{tr("Name")}</th><th>{tr("Betrieb")}</th><th>{tr("Zustand")}</th><th><span className="infra-hidden">{tr("Aktionen")}</span></th></tr></thead>
-      <tbody>{found.slice(0, shown).map(row => { const [kind, text] = row.shown ?? [thingStates[row.state][0], row.note || tr(thingStates[row.state][1])];
-        // At the row: the two actions used most. A system on „nur lesen“ has none; the part says why.
-        const can = systems.find(item => item.id === row.system_id)?.level === "confirm" ? fitting(row) : [];
-        const quick = (["start", "restart", "stop"] as const).filter(action => can.includes(action) && (action !== "restart" || row.operation === "running"));
+    {chosen.length > 0 && <div className="infra-picked" role="group" aria-label={tr("Auswahl")}>
+      <strong>{chosen.length} {tr("gewählt")}</strong>
+      {several.filter(action => chosen.every(row => can(row).includes(action))).map(action =>
+        <button key={action} className="secondary" onClick={() => { act(chosen, action); setPicked([]); }}>{tr(actionWords[action])}</button>)}
+      <button className="secondary" onClick={() => setPicked([])}>{tr("Auswahl aufheben")}</button>
+      <small className="muted">{tr("Löschen und Aktionen mit eigenen Angaben gehen nur einzeln.")}</small></div>}
+    {found.length ? <table className="infra-table"><thead><tr>
+        <th className="infra-choose">{choice.length > 0 && <input type="checkbox" aria-label={tr("Alle sichtbaren wählen")} checked={choice.every(id => picked.includes(id))}
+          onChange={e => pick(choice, e.target.checked)}/> || <span className="infra-choose-none"/>}</th>
+        <th>{tr("Name")}</th><th>{tr("Betrieb")}</th><th>{tr("Zustand")}</th><th><span className="infra-hidden">{tr("Aktionen")}</span></th></tr></thead>
+      <tbody>{page.map(row => { const [kind, text] = row.shown ?? [thingStates[row.state][0], row.note || tr(thingStates[row.state][1])];
+        // At the row: the two actions used most.
+        const quick = (["start", "restart", "stop"] as const).filter(action => can(row).includes(action) && fits(row, action) && (action !== "restart" || row.operation === "running"));
         return <tr key={row.id} className={"infra-click" + (row.id === current ? " current" : "")} onClick={() => open(row.id)}>
+          <td className="infra-choose" onClick={e => e.stopPropagation()}>{choosable(row) && <input type="checkbox" aria-label={`${row.name} ${tr("wählen")}`}
+            checked={picked.includes(row.id)} onChange={e => pick([row.id], e.target.checked)}/> || <span className="infra-choose-none"/>}</td>
           <th scope="row"><button className="infra-name">{row.name}</button><small>{[row.kind, row.site].filter(Boolean).join(" · ")}</small></th>
           <td><Operation thing={row}/></td><td><Status kind={kind}>{text}</Status></td>
           <td className="infra-quick">{quick.map(action => <button key={action} className="secondary" aria-label={`${tr(actionWords[action])}: ${row.name}`}
-            onClick={e => { e.stopPropagation(); act(row, action); }}>{tr(actionWords[action])}</button>)}</td></tr>; })}</tbody></table>
+            onClick={e => { e.stopPropagation(); act([row], action); }}>{tr(actionWords[action])}</button>)}</td></tr>; })}</tbody></table>
       : <p className="muted">{tr(rows.length ? "Nichts gefunden." : "In diesem Bereich ist noch nichts eingetragen oder eingelesen.")}</p>}
     {found.length > 0 && <p className="muted infra-note">{Math.min(shown, found.length)} {tr("von")} {found.length} {tr("angezeigt")}.{found.length > shown && <> <button className="infra-inline" onClick={() => setShown(shown + 50)}>{tr("Weitere 50 laden")}</button></>}</p>}
   </div>;
@@ -608,7 +648,11 @@ function PartPanel({ thing, system, own, found, needs, needed, close, open, open
     {carried && <section className="infra-acts" aria-label={tr("Aktionen")}>{system.level !== "confirm"
       ? <p className="muted">{tr("Keine Aktionen")}: {system.name} {tr("steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Ja ändern“.")} <button type="button" className="infra-inline" onClick={rules}>{tr("Zu den Regeln")}</button></p>
       : thing.actions?.length ? <>
-        <div className="infra-links">{fitting(thing).map(action => <button key={action} className="secondary" onClick={() => act(action)}>{tr(actionWords[action])}</button>)}</div>
+        <div className="infra-links">{fitting(thing).map(action => <button key={action} className={action === "delete" ? "secondary infra-danger" : "secondary"} onClick={() => act(action)}>{tr(actionWords[action])}</button>)}</div>
+        {vocabulary.some(action => !thing.actions!.includes(action)) && <>
+          <p className="muted">{tr("Kann Lumen hier noch nicht")}:</p>
+          <div className="infra-links">{vocabulary.filter(action => !thing.actions!.includes(action)).map(action =>
+            <button key={action} className="secondary infra-dashed" disabled={!draft} title={tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")} onClick={draft}>{tr(actionWords[action])} …</button>)}</div></>}
         <p className="muted">{tr("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von")} {system.name}.</p></>
       : steer && steer.state !== "approved" ? <>
         <p className="muted">{tr("Die Aufgabe „Steuern“ von")} {system.name} {tr("wartet auf deine Freigabe.")}</p>
@@ -677,7 +721,8 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, histo
         <p className="muted">{system?.name ?? tr("System")} · {tr("aus der freigegebenen Aufgabe")} „{proposal.guide}“</p>
         <h3>{tr(plan ? "Schritte in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
         {plan ? <ol className="infra-steps">{proposal.steps.map((step, index) => <li key={index}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
-          <div><code className="infra-cmd">{step.line}</code>{!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
+          <div><code className="infra-cmd">{step.line}</code>{step.role && <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : "Rückweg, nur wenn die Nachprüfung fehlschlägt")}</small>}
+            {!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
             {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}</div>
           <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}</ol>
           : <ol className="infra-steps"><li><code className="infra-cmd">{proposal.line}</code><span className="infra-kind changes">{tr("ändert · braucht dein Ja")}</span></li></ol>}
@@ -688,7 +733,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, histo
             <span className="infra-kind">{row.steps === 1 ? tr("1 Schritt") : `${row.steps} ${tr("Schritte")}`}</span></li>)}</ol>
           <p className="infra-sources">{tr("Mit einem Ja für den Lauf laufen die Pläne in dieser Reihenfolge, einer nach dem anderen. Endet einer nicht gut, hält der Server an: Die folgenden Systeme werden nicht angefasst. Jeden Plan kannst du vorher einzeln ansehen.")}</p>
         </>}
-        {proposal.action ? <p className="infra-sources">{tr("Ausgelöst durch deinen Klick im Bestand. Lumen hat nur den Namen des Bausteins aus dem Bestand eingesetzt; die zweite Zeile ist die Nachprüfung und liest nur.")}</p> : <>
+        {proposal.action ? <p className="infra-sources">{tr("Ausgelöst durch deinen Klick im Bestand. Lumen hat nur den Namen des Bausteins und deine Angaben eingesetzt; die lesende Zeile ist die Nachprüfung.")}</p> : <>
         <h3>{tr("Begründung von Lumen")}</h3>
         <p className="infra-text">{proposal.reason}</p>
         <p className="infra-sources">{tr(plan ? "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht."
@@ -710,42 +755,149 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, histo
   </dialog>;
 }
 
-/** An action at a part before it runs: the exact line, the check afterwards and where both come from. „Ausführen“ is the yes. */
-function ActionView({ thing, action, system, affected, stopped, close, done }: { thing: Thing; action: Action; system?: System; affected: string[]; stopped: boolean; close: () => void; done: (id: string) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null), [preview, setPreview] = useState<Preview | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
-  const ask = { object_id: thing.id, action };
+/** What runs, line by line: a restore point first, the action, the check afterwards, the way back. */
+function StepList({ preview, word, many = 0 }: { preview: Preview; word: string; many?: number }) {
+  const label = (step: Step) => step.role === "before" ? `${tr("Sicherungspunkt vorher")} · ${tr("auf")} ${preview.system}`
+    : step.role === "check" ? `${tr(many ? "Nachprüfung je Baustein" : "Nachprüfung")} · ${tr("erwartet")}: ${tr(expectedWords[preview.expected])}`
+    : step.role === "back" ? tr("Rückweg auf den Sicherungspunkt vorher, nur wenn die Nachprüfung fehlschlägt")
+    : `${tr(word)} · ${tr("auf")} ${preview.system}`;
+  return <ol className="infra-steps">{preview.steps.map((step, index) => <li key={index}><div><code className="infra-cmd">{step.line}</code><small>{label(step)}</small></div>
+    <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}
+    {many > 0 && <li><div><small className="muted">{tr("und je Baustein dieselben Zeilen mit seinem Namen")}: {many} {tr("Bausteine")}</small></div></li>}</ol>;
+}
+
+/** An action at one part, or at several parts one after the other, before it runs: the exact lines, the check afterwards and where
+ * they come from. „Ausführen“ (for „Löschen“: „Endgültig löschen“ after typing the name) is the yes. */
+function ActionView({ things, action, system, affected, stopped, close, done }: { things: Thing[]; action: Action; system: (id: string) => string; affected: string[]; stopped: boolean;
+  close: () => void; done: (id: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null), [previews, setPreviews] = useState<Preview[] | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  // Parts that do not fit the action (already stopped, say) are left out and named.
+  const fit = things.filter(thing => fits(thing, action)), thing = fit[0] ?? things[0], one = things.length === 1;
+  const points = [...(thing.restore_points ?? [])].reverse();
+  const [point, setPoint] = useState(action === "snapshot" ? pointName("punkt") : points[0]?.name ?? "");
+  // Before „Auf Sicherungspunkt zurücksetzen“ and „Löschen“ a restore point of the state as it is, if the task has the line.
+  const savable = one && (action === "revert" || action === "delete") && !!thing.actions?.includes("snapshot");
+  const [save, setSave] = useState(savable), [before] = useState(() => pointName(action === "delete" ? "vor-loeschen" : "vor-zuruecksetzen"));
+  const [typed, setTyped] = useState("");
+  const ask = (row: Thing) => ({ object_id: row.id, action, ...(one && (action === "snapshot" || action === "revert") ? { values: { punkt: point.trim() } } : {}),
+    ...(save && savable ? { before } : {}) });
+  useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
-    dialog.current?.showModal();
     let alive = true;
-    api<Preview>("/infrastructure/actions", ask).then(next => { if (alive) setPreview(next); }, e => { if (alive) setError((e as Error).message); });
-    return () => { alive = false; };
-  }, []);
+    setPreviews(null); setError("");
+    if (!fit.length || one && (action === "snapshot" || action === "revert") && !point.trim()) return;
+    // A name being typed is asked once it rests.
+    const wait = setTimeout(() => {
+      Promise.all(fit.map(row => api<Preview>("/infrastructure/actions", ask(row)))).then(next => { if (alive) setPreviews(next); }, e => { if (alive) setError((e as Error).message); });
+    }, action === "snapshot" || action === "revert" ? 300 : 0);
+    return () => { alive = false; clearTimeout(wait); };
+  }, [point, save]);
   const go = async () => {
-    if (!preview || busy) return;
+    if (!previews || busy) return;
     setBusy(true); setError("");
-    try { done((await api<{ id: string }>("/infrastructure/actions", { ...ask, line: preview.line, hash: preview.hash })).id); }
+    try {
+      done((fit.length === 1
+        ? await api<{ id: string }>("/infrastructure/actions", { ...ask(fit[0]), line: previews[0].line, hash: previews[0].hash })
+        : await api<{ id: string }>("/infrastructure/actions/series", { action, parts: fit.map((row, index) => ({ object_id: row.id, line: previews[index].line, hash: previews[index].hash })) })).id);
+    }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
-  const off = stopped || !!preview?.stopped;
+  const off = stopped || !!previews?.some(row => row.stopped), del = action === "delete", word = actionWords[action];
+  const systems = [...new Set(fit.map(row => system(row.system_id)))], changing = previews?.[0].steps.filter(step => step.kind === "changes" && step.role !== "back").length ?? 1;
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-action-title" onClose={close}>
     <div className="infra-sheet">
-      <h2 id="infra-action-title">{tr(actionWords[action])}: {thing.name}</h2>
+      <h2 id="infra-action-title">{tr(word)}: {one ? thing.name : `${fit.length} ${tr("Bausteine")}`}</h2>
       <div className="infra-sheet-body">
-        <p className="infra-links"><Operation thing={thing}/><span className="muted">{thing.kind} {tr("auf")} {system?.name ?? ""}</span></p>
+        {one ? <p className="infra-links"><Operation thing={thing}/><span className="muted">{thing.kind} {tr("auf")} {system(thing.system_id)}</span></p>
+          : <p className="muted">{fit.slice(0, 8).map(row => row.name).join(", ")}{fit.length > 8 && ` ${tr("und")} ${fit.length - 8} ${tr("weitere")}`}</p>}
+        {one && action === "snapshot" && <div className="infra-grid"><label>{tr("Name des Sicherungspunkts")}
+          <input value={point} maxLength={64} autoComplete="off" onChange={e => setPoint(e.target.value)}/></label></div>}
+        {one && action === "revert" && <div className="infra-grid"><label>{tr("Sicherungspunkt")}
+          <input value={point} maxLength={64} autoComplete="off" list="infra-points" placeholder={tr("Name des Sicherungspunkts")} onChange={e => setPoint(e.target.value)}/>
+          <datalist id="infra-points">{points.map(row => <option key={row.name + row.at} value={row.name}>{when(row.at)}</option>)}</datalist></label>
+          {!points.length && <p className="muted">{tr("Lumen hat an diesem Baustein noch keinen Sicherungspunkt angelegt. Trag den Namen ein, den das System führt.")}</p>}</div>}
         {error && <p className="error" role="alert">{tr(error)}</p>}
-        {!preview && !error && <p role="status" className="muted">{tr("Lädt")} …</p>}
-        {preview && <>
+        {!fit.length && <p className="muted">{tr("Dafür passt gerade kein Baustein: Die Aktion passt nicht zum Betrieb (zum Beispiel „Starten“ an einem laufenden Baustein).")}</p>}
+        {fit.length > 0 && !previews && !error && (action !== "revert" || point.trim()) && <p role="status" className="muted">{tr("Lädt")} …</p>}
+        {previews && <>
           <h3>{tr("Das führt Lumen aus")}</h3>
-          <ol className="infra-steps">
-            <li><div><code className="infra-cmd">{preview.line}</code><small>{tr(actionWords[action])} · {tr("auf")} {preview.system}</small></div><span className="infra-kind changes">{tr("ändert")}</span></li>
-            <li><div><code className="infra-cmd">{preview.check}</code><small>{tr("Nachprüfung")} · {tr("erwartet")}: {tr(operations[preview.expected][1])}</small></div><span className="infra-kind">{tr("liest nur")}</span></li></ol>
-          <p className="infra-sources">{tr("Zeilen aus der Aufgabe")} „{preview.guide}“ {tr("von")} {preview.system}{preview.approved ? `, ${tr("freigegeben am")} ${when(preview.approved)}` : ""}. {tr("Lumen setzt nur den Namen aus dem Bestand ein.")}</p>
-          {affected.length > 0 && <p><Status kind="warn">{tr("Währenddessen nicht erreichbar")}</Status> {affected.slice(0, 6).join(", ")}{affected.length > 6 && ` ${tr("und")} ${affected.length - 6} ${tr("weitere")}`}</p>}
-          <p className="infra-sources">{tr("Dein Klick auf „Ausführen“ ist das Ja für genau diese Zeile. Der Server sendet sie sofort; auf eine Antwort des Modells wartet dabei niemand.")}{off && <> <strong>{tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")}</strong></>}</p>
+          <StepList preview={previews[0]} word={word} many={fit.length > 1 ? fit.length - 1 : 0}/>
+          <p className="infra-sources">{tr("Zeilen aus der Aufgabe")} „{previews[0].guide}“ {tr("von")} {systems.join(", ")}{one && previews[0].approved ? `, ${tr("freigegeben am")} ${when(previews[0].approved)}` : ""}. {tr(one && (action === "snapshot" || action === "revert") ? "Lumen setzt nur den Namen aus dem Bestand und deine Angaben ein." : "Lumen setzt nur den Namen aus dem Bestand ein.")}</p>
+          {savable && <label className="infra-check"><input type="checkbox" checked={save} onChange={e => setSave(e.target.checked)}/>{tr("Vorher einen Sicherungspunkt anlegen")}: {before}</label>}
+          {action === "revert" && <p><Status kind="warn">{tr("Alles, was seit dem Sicherungspunkt geändert wurde, geht verloren.")}</Status></p>}
+          {affected.length > 0 && <p><Status kind={del ? "bad" : "warn"}>{tr(del ? "Das hängt daran und läuft danach nicht mehr" : "Währenddessen nicht erreichbar")}</Status> {affected.slice(0, 6).join(", ")}{affected.length > 6 && ` ${tr("und")} ${affected.length - 6} ${tr("weitere")}`}</p>}
+          {things.length > fit.length && <p className="muted">{things.length - fit.length === 1 ? tr("1 Baustein ist nicht dabei") : `${things.length - fit.length} ${tr("Bausteine sind nicht dabei")}`}: {tr("Die Aktion passt nicht zum Betrieb (zum Beispiel schon gestoppt).")}</p>}
+          {fit.length > 1 && <p className="muted">{tr("Nacheinander. Nach einem Fehlschlag hält Lumen an.")}</p>}
+          {del && <div className="infra-limit bad"><p>{tr("Löschen lässt sich nicht zurücknehmen. Ob der Sicherungspunkt das Löschen übersteht, hängt am System: Lies seine Zeile oben.")}</p>
+            <label>{tr("Zur Bestätigung den Namen eintippen")}: <input value={typed} autoComplete="off" placeholder={thing.name} onChange={e => setTyped(e.target.value)}/></label></div>}
+          <p className="infra-sources">{tr("Dein Klick auf")} „{tr(del ? "Endgültig löschen" : "Ausführen")}“ {tr(changing > 1 || fit.length > 1 ? "ist das Ja für genau diese Zeilen." : "ist das Ja für genau diese Zeile.")} {tr("Der Server sendet sie sofort; auf eine Antwort des Modells wartet dabei niemand.")}{off && <> <strong>{tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")}</strong></>}</p>
         </>}
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
-        <button type="button" className="primary" disabled={!preview || busy || off} onClick={() => void go()}>{tr("Ausführen")}</button></footer>
+        <button type="button" className={del ? "secondary infra-danger" : "primary"} disabled={!previews || busy || off || del && typed !== thing.name} onClick={() => void go()}>
+          {del ? tr("Endgültig löschen") : fit.length > 1 ? `${tr("Ausführen – alle")} ${fit.length} ${tr("nacheinander")}` : tr("Ausführen")}</button></footer>
+    </div>
+  </dialog>;
+}
+
+/** „Bereitstellen“: a new part on a system, from a line of its approved task „Bereitstellen“. „Anlegen“ is the yes; the line
+ * „Betrieb lesen“ of „Steuern“ checks the new part, which then stands in the inventory with its actions. */
+function DeployView({ systems, stopped, busy: blocked, draft, close, done }: { systems: System[]; stopped: boolean; busy: boolean; draft: (on: System) => void;
+  close: () => void; done: (id: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null), usable = systems.filter(row => !row.old);
+  // Systems that can make something come first.
+  const order = [...usable].sort((a, b) => Number(!!b.deploy?.length) - Number(!!a.deploy?.length));
+  const [on, setOn] = useState(order[0]?.id ?? ""), [kind, setKind] = useState(""), [name, setName] = useState(""), [values, setValues] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<Preview | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const host = usable.find(row => row.id === on), kinds = host?.deploy ?? [], way = kinds.find(row => row.kind === kind) ?? kinds[0];
+  const filled = !!way && !!name.trim() && way.values.every(key => values[key]?.trim());
+  const ask = () => ({ action: "create", system_id: on, kind: way!.kind, name: name.trim(), values: Object.fromEntries(way!.values.map(key => [key, values[key].trim()])) });
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    let alive = true;
+    setPreview(null); setError("");
+    if (!filled || host?.level !== "confirm") return;
+    const wait = setTimeout(() => {
+      api<Preview>("/infrastructure/actions", ask()).then(next => { if (alive) setPreview(next); }, e => { if (alive) setError((e as Error).message); });
+    }, 300);
+    return () => { alive = false; clearTimeout(wait); };
+  }, [on, way?.kind, name, JSON.stringify(values)]);
+  const go = async () => {
+    if (!preview || busy) return;
+    setBusy(true); setError("");
+    try { done((await api<{ id: string }>("/infrastructure/actions", { ...ask(), line: preview.line, hash: preview.hash })).id); }
+    catch (e) { setError((e as Error).message); setBusy(false); }
+  };
+  const off = stopped || !!preview?.stopped, missing = !!host && !kinds.length;
+  return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-deploy-title" onClose={close}>
+    <div className="infra-sheet">
+      <h2 id="infra-deploy-title">{tr("Bereitstellen")}</h2>
+      <div className="infra-sheet-body">
+        {!usable.length ? <p className="muted">{tr("Noch kein System mit SSH oder Web-Schnittstelle eingetragen.")}</p> : <>
+          <div className="infra-grid">
+            <label>{tr("Wo")}<select value={on} onChange={e => { setOn(e.target.value); setKind(""); setValues({}); }}>
+              {order.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
+            {kinds.length > 0 && <label>{tr("Was")}<select value={way?.kind ?? ""} onChange={e => { setKind(e.target.value); setValues({}); }}>
+              {kinds.map(row => <option key={row.kind} value={row.kind}>{row.kind}</option>)}</select></label>}
+            {kinds.length > 0 && <label>{tr("Name")}<input value={name} maxLength={64} autoComplete="off" onChange={e => setName(e.target.value)}/></label>}
+            {way?.values.map(key => <label key={key}>{key.charAt(0).toUpperCase() + key.slice(1)}
+              <input value={values[key] ?? ""} maxLength={64} autoComplete="off" onChange={e => setValues({ ...values, [key]: e.target.value })}/></label>)}
+          </div>
+          {missing ? <p className="infra-limit">{tr("Lumen kann das noch nicht")}: {tr("Für")} {host.name} {tr("gibt es keine freigegebene Aufgabe „Bereitstellen“.")}</p>
+            : host?.level !== "confirm" ? <p className="infra-limit">{host?.name} {tr("steht auf „nur lesen“. Bereitstellen gibt es erst auf der Stufe „mit Ja ändern“.")}</p> : <>
+            {error && <p className="error" role="alert">{tr(error)}</p>}
+            {!filled && <p className="muted">{tr("Trag den Namen und die Angaben ein; darunter erscheint jede Zeile, die Lumen sendet.")}</p>}
+            {filled && !preview && !error && <p role="status" className="muted">{tr("Lädt")} …</p>}
+            {preview && <>
+              <h3>{tr("Das legt Lumen an")}</h3>
+              <StepList preview={preview} word={actionWords.create}/>
+              <p className="infra-sources">{tr("Zeilen aus den Aufgaben „Bereitstellen“ und „Steuern“ von")} {preview.system}. {tr("Lumen setzt nur den Namen und deine Angaben ein. Besteht die Nachprüfung, steht der Baustein mit seinen Aktionen im Bestand.")}</p>
+              <p className="infra-limit">{tr("Dein Klick auf „Anlegen“ ist das Ja für genau diese Zeilen.")}{off && <> <strong>{tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")}</strong></>}</p></>}</>}
+        </>}
+      </div>
+      <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
+        {missing ? <button type="button" className="primary" disabled={blocked} onClick={() => draft(host)}>{tr("Aufgabe entwerfen lassen")}</button>
+          : <button type="button" className="primary" disabled={!preview || busy || off} onClick={() => void go()}>{tr("Anlegen")}</button>}</footer>
     </div>
   </dialog>;
 }
@@ -774,6 +926,7 @@ function Job({ name, rows, disabled, busy, set, run, view, plan, show }: { name:
         <Status kind={guideStates[note.state!][0]}>{tr(guideStates[note.state!][1])}</Status>
         <button className="secondary" onClick={() => view(note.id)}>{tr(note.state === "approved" ? "Ansehen" : "Prüfen")}</button></li>; })}</ul>
     {name === "Steuern" ? <p className="muted">{tr("Die Zeilen dieser Aufgabe sind die Aktionen im Bestand: Du löst sie dort am Baustein aus, jede mit deinem Klick.")}</p>
+      : name === "Bereitstellen" ? <p className="muted">{tr("Die Zeilen dieser Aufgabe sind die Wege im Dialog „Bereitstellen“ im Bestand: Du legst dort Neues an, jedes mit deinem Klick.")}</p>
       : rows.some(([row, note]) => ready(row, note)) ? <div className="infra-bar"><p className="muted">{tr(changes ? "Lumen liest zuerst und schlägt dann vor, was es ändern will. Geändert wird erst nach deinem Ja." : "Diese Aufgabe liest nur. Das Ergebnis steht danach rechts bei Lumen.")}</p>
       <select aria-label={tr("Zeitplan")} value={set?.every ?? ""} disabled={busy || !chosen.length} onChange={e => plan(e.target.value, chosen)}>
         <option value="">{tr("Nur von Hand")}</option>{Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>
@@ -802,7 +955,7 @@ function DraftGuide({ systems, chosen, templates, close, start }: { systems: Sys
       {template ? <p className="infra-card">{tr(template.goal)}<small>{tr(template.changes ? "Ändert etwas: Lumen schlägt vor, ausgeführt wird erst nach deinem Ja." : "Liest nur.")}
         {template.every && ` ${tr("Üblich")}: ${tr(rhythms[template.every][0])}.`}</small></p>
         : <label>{tr("Wofür soll die Aufgabe sein?")}<input value={purpose} maxLength={120} required onChange={e => setPurpose(e.target.value)}/></label>}
-      {systems.length > 1 && <fieldset className="infra-pick"><legend>{tr("Für welche Systeme?")}</legend>
+      {systems.length > 1 && <fieldset className="infra-choose"><legend>{tr("Für welche Systeme?")}</legend>
         {systems.map(row => <label key={row.id}><input type="checkbox" checked={picked.includes(row.id)} onChange={e => setPicked(e.target.checked ? [...picked, row.id] : picked.filter(id => id !== row.id))}/>{row.name}</label>)}</fieldset>}
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
         <button className="primary" disabled={!name || !on.length}>{tr("Entwerfen lassen")}</button></footer>

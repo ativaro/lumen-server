@@ -2035,7 +2035,8 @@ esac
     seen = dict(line=shown["line"], hash=shown["hash"])
     assert stranger.post(ACTIONS, json=dict(object_id=parts()["vm-a"]["id"], action="start", **seen)).status_code == 404
     assert agent.post(ACTIONS, json=dict(object_id=parts()["vm-a"]["id"], action="start", **seen)).status_code in (401, 403)
-    assert act(owner, "vm-a", "delete").status_code == 422 and owner.post(ACTIONS, json=dict(object_id=str(uuid4()), action="start")).status_code == 404
+    assert act(owner, "vm-a", "explode").status_code == 422 and owner.post(ACTIONS, json=dict(object_id=str(uuid4()), action="start")).status_code == 404
+    assert act(owner, "vm-a", "delete").status_code == 403                      # a word of the vocabulary, but no line for it
     assert act(owner, "ct-1", "start").status_code == 403                       # no line for this kind of part
     refused = act(owner, "vm mit leerzeichen", "start")
     assert refused.status_code == 403 and "Platzhalterwert" in refused.text     # a name the server does not fill in
@@ -2089,3 +2090,117 @@ esac
     refused = act(owner, "vm-a", "start", line=shown["line"], hash=shown["hash"])
     assert refused.status_code == 409 and "nicht mehr die, die du gesehen hast" in refused.text
     assert not list(place.iterdir()) and len(made()) == 2
+
+
+def test_restore_points_deleting_deploying_and_several_parts_are_lines_of_approved_tasks(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, _ = account()
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
+    # A synthetic carrier: a part exists while its file in `there` does and runs while its file in `running` does; a
+    # restore point is a copy of both. Going back to the point „weg“ loses the part: the check after it fails.
+    there, running, points = (tmp_path / name for name in ("there", "running", "points"))
+    for folder in (there, running, points):
+        folder.mkdir()
+    for name in ("vm-a", "vm-b"):
+        (there / name).touch()
+    tool = tmp_path / "vmctl"
+    tool.write_text(f"""#!/bin/sh
+case "$1" in
+ start) touch {running}/$2;;
+ stop) rm -f {running}/$2;;
+ snap) mkdir -p {points}/$2/$3 && cp -a {there}/$2 {points}/$2/$3/ && if [ -e {running}/$2 ]; then touch {points}/$2/$3/running; fi;;
+ rollback) if [ "$3" = weg ]; then rm -f {there}/$2 {running}/$2; exit 0; fi
+   [ -d {points}/$2/$3 ] || exit 1; cp -a {points}/$2/$3/$2 {there}/; rm -f {running}/$2; if [ -e {points}/$2/$3/running ]; then touch {running}/$2; fi;;
+ destroy) rm -f {there}/$2 {running}/$2;;
+ create) echo "$3" > {there}/$2;;
+ state) if [ ! -e {there}/$2 ]; then echo "no such vm: $2"; exit 2; elif [ -e {running}/$2 ]; then echo "$2: on"; else echo "$2: off"; exit 3; fi;;
+esac
+""")
+    tool.chmod(0o755)
+
+    def respond(task, context, check, progress):
+        items = [dict(name=name, kind="VM", area="compute") for name in ("vm-a", "vm-b")]
+        value(call(task["_native"], "lumen_infrastructure_inventory", dict(system_id=system["id"], items=items), 20))
+        check()
+        return "Eingelesen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    assert run(start(owner, "ask", prompt="Lies den Bestand ein.").json()["id"])[1]["state"] == "completed"
+    steer = sectioned("Zweck: Steuert, was das System trägt.\n\n"
+                      f"- ändert: `{tool} start <name>` · Aktion: Starten · Art: VM\n"
+                      f"- ändert: `{tool} stop <name>` · Aktion: Stoppen · Art: VM\n"
+                      f"- ändert: `{tool} snap <name> <punkt>` · Aktion: Sicherungspunkt anlegen · Art: VM\n"
+                      f"- ändert: `{tool} rollback <name> <punkt>` · Aktion: Auf Sicherungspunkt zurücksetzen · Art: VM\n"
+                      f"- ändert: `{tool} destroy <name>` · Aktion: Löschen · Art: VM\n"
+                      f"- liest: `{tool} state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<name>: on` · gestoppt: `<name>: off` · fehlt: `no such vm`\n", system["name"])
+    deploy = sectioned(f"Zweck: Legt Neues an.\n\n- ändert: `{tool} create <name> <groesse>` · Aktion: Bereitstellen · Art: VM\n", system["name"])
+    for title, body in (("Steuern", steer), ("Bereitstellen", deploy)):
+        owner.post("/api/documents", json=dict(kind="note", title=title, body=body, collection=system["collection"], ai_allowed=True)).raise_for_status()
+        current = guide(owner.get("/api/infrastructure").json(), title)
+        owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=current["id"], hash=current["hash"])).raise_for_status()
+    page = lambda: owner.get("/api/infrastructure").json()  # noqa: E731
+    parts = lambda: {row["name"]: row for row in page()["objects"]}  # noqa: E731
+    look = lambda **asked: owner.post(ACTIONS, json=asked)  # noqa: E731
+
+    def yes(**asked):
+        shown = look(**asked)
+        assert shown.status_code == 200, shown.text
+        answer = look(**asked, line=shown.json()["line"], hash=shown.json()["hash"])
+        assert answer.status_code == 200, answer.text
+        return shown.json(), settled(owner, answer.json()["id"], seconds=90)
+
+    assert parts()["vm-a"]["actions"] == ["start", "stop", "snapshot", "revert", "delete"]
+    assert page()["systems"][0]["deploy"] == [{"kind": "VM", "values": ["groesse"]}]
+    vm_a = parts()["vm-a"]["id"]
+    # A restore point under the owner's name; the server keeps it at the part.
+    shown, done = yes(object_id=vm_a, action="snapshot", values={"punkt": "p1"})
+    assert (shown["line"], shown["expected"], [step["role"] for step in shown["steps"]]) == (f"{tool} snap vm-a p1", "present", ["action", "check"])
+    assert (done["state"], done["detail"]) == ("completed", "Nachprüfung bestanden: gestoppt") and [row["name"] for row in parts()["vm-a"]["restore_points"]] == ["p1"]
+    # The owner gives only <punkt>, in the letters of a placeholder; <name> stays the inventory's.
+    for asked in ({"punkt": "p 1"}, {"punkt": "p1", "name": "vm-b"}, {"punkt": "p1", "host": "x"}, {}):
+        assert look(object_id=vm_a, action="snapshot", values=asked).status_code in (403, 422), asked
+    assert look(object_id=vm_a, action="start", values={"punkt": "p1"}).status_code == 403
+    # Back to a restore point, with one of the state as it is first. The check fails here: the way back runs.
+    shown, done = yes(object_id=vm_a, action="revert", values={"punkt": "weg"}, before="vor-1")
+    assert [(step["role"], step["line"]) for step in shown["steps"]] == [("before", f"{tool} snap vm-a vor-1"), ("action", f"{tool} rollback vm-a weg"),
+                                                                          ("check", f"{tool} state vm-a"), ("back", f"{tool} rollback vm-a vor-1")]
+    assert done["state"] == "failed" and "Rückweg: zurückgenommen auf den Sicherungspunkt davor." in done["detail"], done
+    assert [step["state"] for step in done["steps"]] == ["completed", "completed", "failed", "completed"] and done["steps"][3]["role"] == "back"
+    assert (there / "vm-a").exists() and [row["name"] for row in parts()["vm-a"]["restore_points"]] == ["p1", "vor-1"]
+    # A check that passes leaves the way back unsent.
+    shown, done = yes(object_id=vm_a, action="revert", values={"punkt": "p1"}, before="vor-2")
+    assert done["state"] == "completed" and [step["state"] for step in done["steps"]] == ["completed", "completed", "completed", "skipped"], done
+    # Deleting: a restore point first if the owner wants one; the check reads that the part is gone, and so is its row.
+    shown, done = yes(object_id=parts()["vm-b"]["id"], action="delete", before="vor-loeschen")
+    assert (shown["expected"], done["state"], done["detail"], done["part"]) == ("absent", "completed", "Nachprüfung bestanden: nicht mehr vorhanden", "vm-b"), done
+    assert "vm-b" not in parts() and not (there / "vm-b").exists() and (points / "vm-b" / "vor-loeschen").exists()
+    # „Bereitstellen“: a new part from the line of the task of that name; a name the system already has is refused.
+    taken = look(action="create", system_id=system["id"], kind="VM", name="vm-a", values={"groesse": "klein"})
+    assert taken.status_code == 409 and "schon ein Baustein" in taken.text
+    assert look(action="create", system_id=system["id"], kind="VM", name="vm-neu", values={}).status_code == 403
+    shown, done = yes(action="create", system_id=system["id"], kind="VM", name="vm-neu", values={"groesse": "klein"})
+    assert (shown["line"], shown["guide"], done["state"], done["part"]) == (f"{tool} create vm-neu klein", "Bereitstellen", "completed", "vm-neu"), done
+    assert (parts()["vm-neu"]["operation"], parts()["vm-neu"]["kind"], parts()["vm-neu"]["actions"]) == ("stopped", "VM", ["start", "stop", "snapshot", "revert", "delete"])
+    # Several parts: one of the three actions, each part as it was shown, one after the other.
+    picked = [parts()[name]["id"] for name in ("vm-a", "vm-neu")]
+    shown = [look(object_id=part, action="start").json() for part in picked]
+    for wrong in (dict(action="snapshot", parts=[]), dict(action="start", parts=[dict(object_id=picked[0], line=shown[0]["line"], hash=shown[0]["hash"])])):
+        assert owner.post(ACTIONS + "/series", json=wrong).status_code == 422
+    stale = owner.post(ACTIONS + "/series", json=dict(action="start", parts=[dict(object_id=part, line=row["line"], hash="0" * 64) for part, row in zip(picked, shown)]))
+    assert stale.status_code == 409
+    answer = owner.post(ACTIONS + "/series", json=dict(action="start", parts=[dict(object_id=part, line=row["line"], hash=row["hash"]) for part, row in zip(picked, shown)]))
+    assert answer.status_code == 200, answer.text
+    done = settled(owner, answer.json()["id"], seconds=40)
+    assert (done["state"], done["part"]) == ("completed", "vm-a, vm-neu") and [step["line"] for step in done["steps"]] == [
+        f"{tool} start vm-a", f"{tool} state vm-a", f"{tool} start vm-neu", f"{tool} state vm-neu"], done
+    assert {name: parts()[name]["operation"] for name in ("vm-a", "vm-neu")} == {"vm-a": "running", "vm-neu": "running"}
+    log = next(row for row in page()["systems"][0]["notes"] if row["kind"] == "profile")
+    body = owner.get("/api/documents/" + log["id"]).json()["body"]
+    for said in ("mit dem Klick auf „Endgültig löschen“ für die Aktion „Löschen“ an „vm-b“", "mit dem Klick auf „Anlegen“ für die Aktion „Bereitstellen“ an „vm-neu“",
+                 "Rückweg: zurückgenommen", "für die Aktion „Starten“ an „vm-a, vm-neu“"):
+        assert said in body, said

@@ -224,15 +224,19 @@ Ende oder Zeitlimit.
 
 ## Aktionen am Baustein
 
-Seit dem 24.11.2026 (Runde 1: Starten, Stoppen, Neu starten für die Bausteine, die ein System
-trägt, zum Beispiel die virtuellen Maschinen eines Hypervisors). Der Besitzer löst eine **Aktion**
-im Bestand aus, an der Zeile oder in der rechten Spalte, ohne Gespräch.
+Seit dem 24.11.2026 (Runde 1: Starten, Stoppen, Neu starten), seit dem 25.11.2026 (Runde 2:
+Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen, Bereitstellen, mehrere
+Bausteine nacheinander). Der Besitzer löst eine **Aktion** im Bestand aus, an der Zeile oder in der
+rechten Spalte, ohne Gespräch, und legt mit **Bereitstellen** einen neuen Baustein auf einem System an.
 
 **Begriffe.** „Aktion“ ist das Tun am Baustein. „Betrieb“ ist läuft, gestoppt oder unbekannt
 (`infrastructure_objects.operation`, Migration 218); „Zustand“ bleibt In Ordnung, Hinweis, Wichtig.
+„Sicherungspunkt“ ist der Stand eines Bausteins unter einem Namen, so wie das System ihn anlegt
+(Snapshot oder gesicherte Einstellungen); „Rückweg“ ist das Zurücksetzen darauf.
 
 **Woher eine Aktion kommt.** Sie ist eine ändernde Zeile der freigegebenen Aufgabe „Steuern“ des
-Systems, das den Baustein trägt. Eine Zeile nennt hinter ihrem Befehl, welche Aktion sie ist und
+Systems, das den Baustein trägt; Bereitstellen ist eine Zeile der freigegebenen Aufgabe
+„Bereitstellen“ desselben Systems. Eine Zeile nennt hinter ihrem Befehl, welche Aktion sie ist und
 für welche Art von Baustein sie gilt; der Baustein steht als Platzhalter `<name>` darin:
 
 ```
@@ -240,67 +244,122 @@ für welche Art von Baustein sie gilt; der Baustein steht als Platzhalter `<name
 - ändert: `<Befehl> <name>` · Aktion: Starten · Art: VM
 - ändert: `<Befehl> <name>` · Aktion: Stoppen · Art: VM
 - ändert: `<Befehl> <name>` · Aktion: Neu starten · Art: VM
-- liest: `<Befehl> <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<Text>` · gestoppt: `<Text>`
+- ändert: `<Befehl> <name> <punkt>` · Aktion: Sicherungspunkt anlegen · Art: VM
+- ändert: `<Befehl> <name> <punkt>` · Aktion: Auf Sicherungspunkt zurücksetzen · Art: VM
+- ändert: `<Befehl> <name>` · Aktion: Löschen · Art: VM
+- liest: `<Befehl> <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<Text>` · gestoppt: `<Text>` · fehlt: `<Text>`
 ```
 
-Die vier Wörter (Starten, Stoppen, Neu starten, Betrieb lesen) sind Lumens fester Wortschatz
-(`infrastructure_guides::ACTIONS`); die Befehle und Aufrufe stehen nur in der Aufgabe. Eine solche
-Zeile hat genau den Platzhalter `<name>`, die Art ist die, unter der die Bausteine im Bestand
-stehen (Groß- und Kleinschreibung egal), „Betrieb lesen“ ist eine lesende Zeile und nennt die zwei
-Texte, an denen die Ausgabe „läuft“ und „gestoppt“ zeigt; steht darin `<name>`, setzt der Server
-auch dort den Namen des Bausteins ein. Alles andere ist „nicht lesbar“ und
-lässt sich nicht freigeben (`infrastructure_guides::labels`). Die Angaben gehören zum Teil der
-Notiz, für den die Freigabe gilt: Wer sie ändert, muss neu freigeben. Lumen entwirft die Aufgabe
-aus der Doku des Herstellers (Vorlage „Steuern“, Regel in `RULES`). **Im Code steht kein
-Hersteller**: Welche Aktionen ein System kennt und woran „läuft“ zu erkennen ist, steht nur in
-seiner freigegebenen Aufgabe. Ohne die Zeile „Betrieb lesen“ hat eine Art keine Aktion.
+und in der Aufgabe „Bereitstellen“:
 
-**Ablauf.** `POST /api/infrastructure/actions` mit `{object_id, action}` (nur Browser-Sitzung des
-Besitzers) zeigt, was liefe: die exakte Zeile mit dem Namen des Bausteins, die Zeile der
-Nachprüfung, System, Aufgabe und Zeitpunkt der Freigabe, den erwarteten Betrieb. Ausgeführt wird
-dabei nichts. Der Dialog nennt dazu aus den Zusammenhängen, was währenddessen nicht erreichbar
-ist. Derselbe Aufruf mit `line` und `hash` aus dieser Vorschau ist das Ja („Ausführen“): Der
-Server legt den Vorschlag aus dem Klick an (zwei Schritte: Aktion, Nachprüfung; `task_id` leer,
-`object_id` und `action` gesetzt), prüft ihn wie jedes Ja (`recheck`: Not-Aus, Zeile wörtlich in
-freigegebener, unveränderter Aufgabe, Platzhalterwert, Stufe „mit Ja ändern“, Sperre,
-Zielfreigabe) und sendet sofort. Stimmen Zeile oder Inhalt nicht mehr mit dem Gezeigten überein,
-läuft nichts (409). Eine Ablehnung hinterlässt keinen Vorschlag. Auf das Modell wartet dabei
-niemand, und es gibt keine Meldung: Der Besitzer sitzt davor.
+```
+## virt-01
+- ändert: `<Befehl> <name> <abbild> <groesse>` · Aktion: Bereitstellen · Art: VM
+```
+
+Die acht Wörter (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt
+zurücksetzen, Löschen, Bereitstellen, Betrieb lesen) sind Lumens fester Wortschatz
+(`infrastructure_guides::ACTIONS`); die Befehle und Aufrufe stehen nur in den Aufgaben.
+Platzhalter: jede Zeile hat `<name>`; die beiden Zeilen für Sicherungspunkte haben dazu genau
+`<punkt>`, den Namen des Sicherungspunkts; die Zeile „Bereitstellen“ darf bis zu sechs weitere
+haben, die der Besitzer im Dialog ausfüllt; jede andere Zeile hat keinen weiteren. Die Art ist die,
+unter der die Bausteine im Bestand stehen (Groß- und Kleinschreibung egal). „Betrieb lesen“ ist eine
+lesende Zeile und nennt die Texte, an denen die Ausgabe „läuft“ und „gestoppt“ zeigt, wahlweise auch
+„fehlt“ (kein Baustein dieses Namens); keiner darf in einem anderen vorkommen. Steht darin `<name>`,
+setzt der Server auch dort den Namen des Bausteins ein. Alles andere ist „nicht lesbar“ und lässt
+sich nicht freigeben (`infrastructure_guides::labels`). Die Angaben gehören zum Teil der Notiz, für
+den die Freigabe gilt: Wer sie ändert, muss neu freigeben. Lumen entwirft die Aufgaben aus der Doku
+des Herstellers (Vorlagen „Steuern“ und „Bereitstellen“, Regel in `RULES`). **Im Code steht kein
+Hersteller**: Welche Aktionen ein System kennt und woran Betrieb und Fehlen zu erkennen sind, steht
+nur in seinen freigegebenen Aufgaben. Ohne die Zeile „Betrieb lesen“ hat eine Art keine Aktion und
+lässt sich nicht bereitstellen; ohne „fehlt“ lässt sie sich nicht löschen.
+
+**Ablauf.** `POST /api/infrastructure/actions` (nur Browser-Sitzung des Besitzers) mit
+`{object_id, action}` – dazu `values: {punkt}` für die Sicherungspunkte und wahlweise `before` (Name
+eines Sicherungspunkts vorher) für Zurücksetzen und Löschen – oder für Bereitstellen mit
+`{action: "create", system_id, kind, name, values}` zeigt, was liefe: jede Zeile in ihrer
+Reihenfolge mit ihrer Rolle (Sicherungspunkt vorher, Aktion, Nachprüfung, Rückweg), System, Aufgabe
+und Zeitpunkt der Freigabe, den erwarteten Betrieb. Ausgeführt wird dabei nichts. Derselbe Aufruf mit
+`line` und `hash` aus dieser Vorschau ist das Ja; `hash` deckt alle gezeigten Zeilen und die
+Freigaben, aus denen sie kommen. Der Server legt den Vorschlag aus dem Klick an (`task_id` leer,
+`action` gesetzt), prüft ihn wie jedes Ja (`recheck`: Not-Aus, Zeilen wörtlich in freigegebener,
+unveränderter Aufgabe, Platzhalterwerte, Stufe „mit Ja ändern“, Sperre, Zielfreigabe) und sendet
+sofort. Stimmt etwas nicht mehr mit dem Gezeigten überein, läuft nichts (409). Eine Ablehnung
+hinterlässt keinen Vorschlag. Auf das Modell wartet niemand, und es gibt keine Meldung.
+
+- **Schritte.** Starten, Stoppen, Neu starten und Sicherungspunkt anlegen: Aktion, Nachprüfung.
+  Auf Sicherungspunkt zurücksetzen: (Sicherungspunkt vorher,) Aktion, Nachprüfung, (Rückweg auf den
+  Sicherungspunkt vorher). Löschen: (Sicherungspunkt vorher,) Aktion, Nachprüfung. Bereitstellen:
+  Aktion, Nachprüfung. Der Sicherungspunkt vorher ist im Dialog vorgewählt und abwählbar, wenn die
+  Aufgabe die Zeile „Sicherungspunkt anlegen“ hat; Lumen schlägt den Namen
+  `vor-zuruecksetzen-JJJJMMTT-HHMM` bzw. `vor-loeschen-…` vor.
+- **Rückweg.** Er wird nur gesendet, wenn die Nachprüfung etwas anderes liest als erwartet; sonst
+  steht er als „Nicht nötig“ im Verlauf. Die Aktion endet dann als fehlgeschlagen mit „Rückweg:
+  zurückgenommen auf den Sicherungspunkt davor.“ Vor dem Rückweg fragt der Server die Schranke erneut
+  (Not-Aus geht vor).
+- **Sicherungspunkte am Baustein.** Jeder Sicherungspunkt, den Lumen erfolgreich anlegt, steht am
+  Baustein (`infrastructure_objects.restore_points`, Migration 219, die letzten zwanzig); der Dialog
+  „Auf Sicherungspunkt zurücksetzen“ bietet sie an, den neuesten zuerst. Einen Sicherungspunkt, den
+  das System sonst führt, trägt der Besitzer mit Namen ein.
+- **Löschen** geht nur einzeln, verlangt im Dialog den eingetippten Namen des Bausteins („Endgültig
+  löschen“) und nennt, was daran hängt. Es ist von jeder künftigen Dauerfreigabe ausgenommen. Ob ein
+  Sicherungspunkt das Löschen übersteht, hängt an der Zeile des Systems (bei vielen Systemen gehören
+  Snapshots zum Baustein und gehen mit ihm); der Dialog sagt das. Besteht die Nachprüfung („nicht
+  mehr vorhanden“), verlässt der Baustein den Bestand.
+- **Bereitstellen** (`Bereitstellen …` im Bestand): Wo (System), Was (Art aus der Aufgabe), Name und
+  die weiteren Platzhalter der Zeile. Ein Name, den das System im Bestand schon hat, wird abgelehnt.
+  Besteht die Nachprüfung (der Baustein antwortet: läuft oder gestoppt), steht er mit Bereich und
+  Rolle der Bausteine dieser Art im Bestand, sonst unter Compute. Ohne freigegebene Aufgabe
+  „Bereitstellen“: „Lumen kann das noch nicht“ und „Aufgabe entwerfen lassen“ (Vorlage `deploy`).
+- **Mehrere Bausteine** (`POST /api/infrastructure/actions/series` mit `{action, parts: [{object_id,
+  line, hash}]}`, 2 bis 20 Bausteine): nur Starten, Stoppen, Neu starten. Die Bausteine eines Systems
+  sind ein Plan (je Baustein Aktion und Nachprüfung), die Pläne mehrerer Systeme ein Lauf wie nach
+  „Ja – alle nacheinander“. Der erste Schritt, der nicht gut endet, beendet alles. Bausteine, zu
+  deren Betrieb die Aktion nicht passt (schon gestoppt), lässt der Dialog weg und nennt ihre Zahl.
 
 **Nachprüfung.** Nach der ändernden Zeile sendet der Server die Zeile „Betrieb lesen“ und liest
-den Betrieb aus ihrer Ausgabe, allein mit den zwei Texten der Aufgabe
-(`infrastructure_guides::operation`; zeigt die Ausgabe keinen oder beide, ist der Betrieb
-unbekannt). Maßgeblich ist die Ausgabe, nicht der Endcode: Eine solche Zeile darf für einen
-gestoppten Baustein mit Fehler enden. Ein Baustein braucht einen Moment: Der Server liest bis zu
-zwölfmal im Abstand von fünf Sekunden, bis der erwartete Betrieb da ist. Danach steht der gelesene
-Betrieb am Baustein; die Aktion endet mit „Nachprüfung bestanden: …“ oder als fehlgeschlagen mit
-dem gelesenen und dem erwarteten Betrieb. Lief die Nachprüfung nicht, ist der Betrieb unbekannt.
-Der Eintrag im Änderungsprotokoll nennt den Klick, die Aktion, den Baustein und beide Zeilen.
+den Betrieb aus ihrer Ausgabe, allein mit den Texten der Aufgabe
+(`infrastructure_guides::operation`; zeigt die Ausgabe keinen oder mehrere, ist der Betrieb
+unbekannt). Maßgeblich ist die Ausgabe, nicht der Endcode. Erwartet wird: läuft (Starten, Neu
+starten), gestoppt (Stoppen), vorhanden – läuft oder gestoppt – (Sicherungspunkt, Zurücksetzen,
+Bereitstellen) oder nicht mehr vorhanden (Löschen). Der Server liest bis zu zwölfmal im Abstand von
+fünf Sekunden, bis das Erwartete da ist. Danach steht der gelesene Betrieb am Baustein; lief eine
+Aktion, aber nicht die Nachprüfung, ist er unbekannt. Der Eintrag im Änderungsprotokoll nennt den
+Klick („Ausführen“, „Endgültig löschen“, „Anlegen“), die Aktion, die Bausteine und jede Zeile.
 
 **Oberfläche.** Der Bestand zeigt je Baustein den Betrieb (Zeichen und Wort) neben dem Zustand; Art
-und Standort stehen unter dem Namen. An der Zeile stehen „Neu starten“ und „Stoppen“
-beziehungsweise „Starten“, in der rechten Spalte alle passenden Aktionen. Steht das System auf
-„nur lesen“, gibt es keine Knöpfe, und die Spalte sagt warum. Fehlt die freigegebene Aufgabe
-„Steuern“ oder die Zeile für diese Art: „Lumen kann das noch nicht – Aufgabe entwerfen lassen“
-(Auftrag `draft` mit der Vorlage `steer`). Ist der Not-Aus an, bleibt „Ausführen“ gesperrt. Der
-Verlauf kennzeichnet eine Aktion mit „dein Klick“. Unter „Aufgaben“ hat „Steuern“ keinen Knopf zum
-Ausführen: Ihre Zeilen sind die Aktionen im Bestand.
+und Standort stehen unter dem Namen. Bausteine mit Starten, Stoppen oder Neu starten haben ein
+Kästchen; mit zwei oder mehr gewählten erscheint die Leiste „n gewählt“ mit den Aktionen, die alle
+gewählten haben, „Auswahl aufheben“ und „Löschen und Aktionen mit eigenen Angaben gehen nur
+einzeln.“ An der Zeile stehen „Neu starten“ und „Stoppen“ beziehungsweise „Starten“, in der rechten
+Spalte alle passenden Aktionen („Löschen“ rot umrandet) und darunter „Kann Lumen hier noch nicht“
+mit den Aktionen des Wortschatzes, für die die Zeile fehlt (gestrichelt, startet den Entwurf der
+Aufgabe „Steuern“). Steht das System auf „nur lesen“, gibt es keine Knöpfe, und die Spalte sagt
+warum. Fehlt die freigegebene Aufgabe „Steuern“ ganz: „Lumen kann das noch nicht – Aufgabe entwerfen
+lassen“. Ist der Not-Aus an, bleiben „Ausführen“, „Endgültig löschen“ und „Anlegen“ gesperrt. Der
+Verlauf kennzeichnet eine Aktion mit „dein Klick“. Unter „Aufgaben“ haben „Steuern“ und
+„Bereitstellen“ keinen Knopf zum Ausführen: Ihre Zeilen sind die Aktionen und Wege im Bestand.
 
-**Was diese Runde an den Leitplanken berührt.** (1) Ein Änderungsvorschlag entsteht hier aus dem
+**Was die Aktionen an den Leitplanken berühren.** (1) Ein Änderungsvorschlag entsteht hier aus dem
 Klick des Besitzers statt aus einem Lauf des Modells; das Ja je Ausführung und alle Prüfungen des
 Ja bleiben. (2) Enger als sonst: Für `<name>` setzt der Server nur den Namen ein, den der Bestand
-für diesen Baustein dieses Systems führt; einen anderen Wert kann die Anfrage nicht nennen. (3) Die
-lesende Nachprüfung läuft ohne Lauf des Modells. (4) Keine Dauerfreigabe, kein Wartungsfenster.
+für diesen Baustein dieses Systems führt (beim Bereitstellen den neuen Namen, den das System noch
+nicht hat); der Besitzer gibt nur `<punkt>` und die weiteren Platzhalter von „Bereitstellen“, mit
+der Platzhalter-Regel. (3) Die lesende Nachprüfung und der Rückweg laufen ohne Lauf des Modells. (4)
+Ein Ja gilt bei mehreren Bausteinen für alle gezeigten Zeilen, auch über mehrere Systeme. (5) Keine
+Dauerfreigabe, kein Wartungsfenster.
 
 **Grenzen.** Ein Name mit anderen Zeichen als Buchstaben, Ziffern, Punkt, Doppelpunkt und
 Bindestrich wird nicht eingesetzt (Platzhalter-Regel); Lumen soll Bausteine eines solchen Systems
-unter dem Namen festhalten, den dessen Befehle annehmen. Braucht ein System statt des Namens eine
-Nummer, muss der Baustein unter dieser Nummer im Bestand stehen. „Neu starten“ gilt als bestanden,
-sobald der Baustein läuft – auch wenn die Nachprüfung ihn noch vor dem Neustart antrifft. Je System
-läuft eine Änderung zugleich, also auch eine Aktion. Der Betrieb wird nur beim Einlesen
-(`operation` in `lumen_infrastructure_inventory`) und nach einer Aktion gesetzt, nicht laufend
-gemessen. Nicht in dieser Runde: Sicherungspunkt, Löschen, Mehrfachauswahl, Größe ändern,
-Verschieben, Klonen, Log, Bereitstellen, Aktionen an Diensten und an eingetragenen Systemen selbst.
+unter dem Namen festhalten, den dessen Befehle annehmen. „Neu starten“ gilt als bestanden, sobald
+der Baustein läuft – auch wenn die Nachprüfung ihn noch vor dem Neustart antrifft. Je System läuft
+eine Änderung zugleich, also auch eine Aktion. Der Betrieb wird nur beim Einlesen und nach einer
+Aktion gesetzt, nicht laufend gemessen. Bereitstellen legt einen Baustein auf **einem** System an:
+Zeilen an weiteren Systemen (Name im Namensdienst, Sicherung, Soll) und „Sag es Lumen“ /
+„Ausfüllen lassen“ gehören zu Runde 3. Ein Baustein, den Bereitstellen anlegt, hat keinen Auftrag
+des Einlesens; eine vollständige Liste beim nächsten Einlesen ersetzt ihn durch den eingelesenen
+(seine Sicherungspunkte am Baustein gehen dann verloren). Nicht gebaut: Größe ändern, Verschieben,
+Klonen, Log ansehen, Ports, Aktionen an Diensten und an eingetragenen Systemen selbst.
 
 ## Netz durchsuchen
 
@@ -944,7 +1003,13 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   gezeigt führt nichts aus; Starten und Stoppen laufen, die Nachprüfung liest erneut, bis der
   Baustein gestoppt ist, und zählt die Ausgabe statt des Endcodes; Betrieb am Baustein; Eintrag im
   Änderungsprotokoll; keine Meldung; erneutes Einlesen ohne Angabe lässt den Betrieb stehen;
-  Not-Aus; geänderte und neu freigegebene Aufgabe.
+  Not-Aus; geänderte und neu freigegebene Aufgabe. Runde 2: Sicherungspunkt mit dem Namen des
+  Besitzers und am Baustein festgehalten, falsche oder überzählige Angaben abgelehnt; Zurücksetzen
+  mit Sicherungspunkt vorher, fehlgeschlagener Nachprüfung und gesendetem Rückweg, bei bestandener
+  Nachprüfung ohne Rückweg; Löschen mit Sicherungspunkt vorher, „nicht mehr vorhanden“ und Baustein
+  aus dem Bestand; Bereitstellen mit Angabe, vergebener Name abgelehnt, neuer Baustein im Bestand mit
+  seinen Aktionen; mehrere Bausteine nacheinander, ein Baustein, fremde Aktion und anderer Inhalt
+  abgelehnt; Änderungsprotokoll mit „Endgültig löschen“, „Anlegen“ und Rückweg.
 - Cargo: `infrastructure_changes::tests` (Ausgang der Nachprüfung), `tls_pin::tests` (Fingerabdruck, nur genau dieses Zertifikat),
   `infrastructure_probe::tests` (Eingabe zu festen Zielen, kurzer reiner Text),
   `service_config::tests` (Schreibweise der SSH-Ziele und der Suchbereiche),
@@ -966,7 +1031,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Not-Aus, Sperre, Entwerfen lassen, Aktionen (Betrieb in der Liste, Knöpfe an der Zeile je nach
   Betrieb, Ausführen-Dialog mit Zeile, Nachprüfung und Betroffenem, Ergebnis, „dein Klick“ im
   Verlauf, Not-Aus sperrt „Ausführen“, „nur lesen“ mit Grund, fehlende Aufgabe mit Entwerfen
-  lassen), Aufgaben (eine je Aufgabesname, Systeme wählen, ausführen,
+  lassen; „Kann Lumen hier noch nicht“, Auswahl mehrerer Bausteine mit übersprungenem, Sicherungspunkt
+  mit Namen, Zurücksetzen mit Sicherungspunkt vorher und Rückweg, Löschen mit eingetipptem Namen,
+  Bereitstellen mit und ohne freigegebene Aufgabe), Aufgaben (eine je Aufgabesname, Systeme wählen, ausführen,
   neue Aufgabe für mehrere Systeme frei oder aus einer Vorlage, Zeitplan setzen, verschieben, wegnehmen, letzten Lauf ansehen), Prüfung, Frage, Themes, schmale Ansicht.
 - Bekannte Grenze: Ein aktuelles `sshd` bremst eine Quelle, die sich oft verbindet, ohne sich
   anzumelden (`PerSourcePenalties`). Viele Nachsehen- und Schlüssel-Abfragen in kurzer Zeit gegen

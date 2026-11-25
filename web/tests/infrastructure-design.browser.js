@@ -113,8 +113,9 @@ async (page, screenshot) => {
         Object.assign(row, {state: "completed", detail: "beendet mit 0", finished: now, result: {ended: 0, output: "<i>ok</i> neu gestartet", truncated: false, logged: true},
           steps: row.steps.map(step => ({...step, state: "completed", detail: "beendet mit 0", output: step.kind === "reads" ? "<i>0</i> Einheiten fehlgeschlagen" : ""}))});
         // An action ends with its check: the part shows the operation the server read.
-        if (row.action) { const now = row.action === "stop" ? "stopped" : "running", word = now === "stopped" ? "gestoppt" : "läuft";
-          state.objects.find(item => item.id === row.object_id).operation = now;
+        if (row.action) { const now = row.action === "stop" ? "stopped" : "running", word = now === "stopped" ? "gestoppt" : "läuft", at = state.objects.find(item => item.id === row.object_id);
+          if (at) at.operation = now;
+          if (row.action === "delete") state.objects.splice(state.objects.indexOf(at), 1);
           Object.assign(row, {detail: "Nachprüfung bestanden: " + word, steps: row.steps.map((step, n) => n ? {...step, detail: "Nachprüfung bestanden: " + word, output: "<i>state</i>: " + (now === "stopped" ? "off" : "on")} : {...step, output: ""})}); }
       }
       return send(state);
@@ -159,19 +160,39 @@ async (page, screenshot) => {
       taken.forEach((row, index) => Object.assign(row, {state: "executing", queued: index > 0, polls: -index, decided_name: "Infra QA", decided: now}));
       return send({plans: taken.length, state: "executing"});
     }
-    // An action at a part: without a line the answer shows what would run; with the line and the content shown, it is the yes.
+    // An action at a part (or „Bereitstellen“ on a system): without a line the answer shows what would run; with the line and
+    // the content shown, it is the yes.
+    const verbs = {start: "start", stop: "stop", restart: "restart", snapshot: "snap", revert: "rollback", delete: "destroy", create: "create"};
+    const planned = input => {
+      const part = input.action === "create" ? {id: null, name: input.name, kind: input.kind, system_id: input.system_id} : state.objects.find(item => item.id === input.object_id);
+      assert(part && verbs[input.action] && (input.action === "create" ? systems.find(row => row.id === input.system_id)?.deploy?.some(row => row.kind === input.kind) : part.actions?.includes(input.action)),
+        "An action names a part that has it, or a system that can make that kind: " + JSON.stringify(input));
+      const extra = Object.values(input.values ?? {}), line = ["vmctl", verbs[input.action], part.name, ...extra].join(" "), check = `vmctl state ${part.name}`;
+      const steps = [...(input.before ? [{kind: "changes", line: `vmctl snap ${part.name} ${input.before}`, guide: "Steuern", role: "before"}] : []),
+        {kind: "changes", line, guide: input.action === "create" ? "Bereitstellen" : "Steuern", role: "action"}, {kind: "reads", line: check, guide: "Steuern", role: "check"},
+        ...(input.action === "revert" && input.before ? [{kind: "changes", line: `vmctl rollback ${part.name} ${input.before}`, guide: "Steuern", role: "back"}] : [])];
+      return {part, line, check, steps, hash: (input.before ? "e" : "f").repeat(64)};
+    };
+    const made = (part, action, steps, extra = {}) => {
+      const row = {...proposed(50 + proposals.length, part.name, "executing", {decided_name: "Infra QA", decided: now}), guide: steps.find(step => step.role === "action").guide, line: steps.find(step => step.role === "action").line,
+        reason: "", action, object_id: part.id, part: part.name, polls: 0, steps: steps.map((step, n) => ({kind: step.kind, line: step.line, guide: step.guide, state: n ? "waiting" : "running", ...(step.role === "before" || step.role === "back" ? {role: step.role} : {})})), ...extra};
+      proposals.unshift(row);
+      return row;
+    };
     if (path === "/infrastructure/actions" && method === "POST") {
-      const part = state.objects.find(item => item.id === input.object_id), verb = {start: "start", stop: "stop", restart: "restart"}[input.action];
-      assert(part && verb && part.actions?.includes(input.action), "An action names a part that has it");
-      const line = `vmctl ${verb} ${part.name}`, check = `vmctl state ${part.name}`, hash = "f".repeat(64);
-      if (Object.keys(input).join() === "object_id,action")
-        return send({object_id: part.id, action: input.action, name: part.name, kind: part.kind, system_id: part.system_id, system: "virt-hauptsitz", guide: "Steuern", approved: earlier, line, check, hash,
-          expected: input.action === "stop" ? "stopped" : "running", stopped: state.stopped});
-      assert(Object.keys(input).join() === "object_id,action,line,hash" && input.line === line && input.hash === hash && !state.stopped, "The yes carries exactly the line and the content that were shown");
-      const made = {...proposed(50 + proposals.length, part.name, "executing", {decided_name: "Infra QA", decided: now}), guide: "Steuern", line, reason: "", action: input.action, object_id: part.id, part: part.name, polls: 0,
-        steps: [{kind: "changes", line, guide: "Steuern", state: "running"}, {kind: "reads", line: check, guide: "Steuern", state: "waiting"}]};
-      proposals.unshift(made);
-      return send({id: made.id, state: "executing"});
+      const {part, line, check, steps, hash} = planned(input), asked = Object.keys(input).filter(key => !["line", "hash"].includes(key)).join();
+      if (!("line" in input))
+        return send({object_id: part.id, action: input.action, word: input.action, name: part.name, kind: part.kind, system_id: part.system_id, system: "virt-hauptsitz", guide: steps.find(step => step.role === "action").guide, approved: earlier, line, check, hash,
+          expected: {stop: "stopped", start: "running", restart: "running", delete: "absent"}[input.action] ?? "present", steps, stopped: state.stopped});
+      assert(input.line === line && input.hash === hash && !state.stopped && asked.length > 0, "The yes carries exactly the line and the content that were shown");
+      return send({id: made(part, input.action, steps).id, state: "executing"});
+    }
+    // Several parts: each as it was shown, one after the other.
+    if (path === "/infrastructure/actions/series" && method === "POST") {
+      assert(Object.keys(input).join() === "action,parts" && ["start", "stop", "restart"].includes(input.action) && input.parts.length >= 2, "Several parts take one of the three actions");
+      const rows = input.parts.map(row => { const shown = planned({object_id: row.object_id, action: input.action}); assert(row.line === shown.line && row.hash === shown.hash, "Each part as it was shown"); return shown; });
+      const row = made(rows[0].part, input.action, rows.flatMap(row => row.steps), {object_id: null, part: rows.map(row => row.part.name).join(", ")});
+      return send({id: row.id, plans: 1, state: "executing"});
     }
     const decision = /^\/infrastructure\/proposals\/([^/]+)\/(approve|decline)$/.exec(path);
     if (decision && method === "POST") {
@@ -369,7 +390,7 @@ async (page, screenshot) => {
   // Part 5: the systems. The list names access way, access entry and approved guides; a row opens the system.
   await tab("Bestand").click();
   await area("Alles").click();
-  assert(await view.locator(".infra-stock thead th").allInnerTexts().then(texts => texts.map(text => text.trim()).join() === "Name,Betrieb,Zustand,Aktionen"), "The columns of the draft: kind and location stand under the name");
+  assert(await view.locator(".infra-stock thead th").allInnerTexts().then(texts => texts.map(text => text.trim()).join() === ",Name,Betrieb,Zustand,Aktionen"), "The columns of the draft: kind and location stand under the name");
   const first = await reach("virt-hauptsitz");
   assert(first.includes("SSH · Lumen darf: mit Ja ändern") && first.includes("3 von 6 Aufgaben freigegeben"), "An SSH system says how Lumen reaches it and how many guides are approved: " + first);
   assert(await reach("schnell-01").then(text => text.includes("MCP · Lumen darf") && !text.includes("Aufgaben freigegeben")), "An MCP system has no guides");
@@ -1084,7 +1105,7 @@ async (page, screenshot) => {
   await area("Compute").click();
   await shelf.locator("tbody tr").first().waitFor();
   const quickAct = async name => (await row(name).locator(".infra-quick button").allInnerTexts()).join("|");
-  assert((await shelf.locator("thead").innerText()).replace(/\s+/g, " ").startsWith("Name Betrieb Zustand"), "The list says for each part whether it runs: " + await shelf.locator("thead").innerText());
+  assert((await shelf.locator("thead").innerText()).replace(/\s+/g, " ").trim().startsWith("Name Betrieb Zustand"), "The list says for each part whether it runs: " + await shelf.locator("thead").innerText());
   assert((await row("vm-001").innerText()).includes("läuft") && await quickAct("vm-001") === "Neu starten|Stoppen", "A running part can be restarted and stopped at its row: " + await quickAct("vm-001"));
   assert((await row("vm-002").innerText()).includes("gestoppt") && await quickAct("vm-002") === "Starten", "A stopped part can be started: " + await quickAct("vm-002"));
   assert((await row("vm-003").innerText()).includes("unbekannt") && await quickAct("vm-003") === "Starten|Stoppen", "A part whose operation is unknown can be started or stopped: " + await quickAct("vm-003"));
@@ -1103,6 +1124,7 @@ async (page, screenshot) => {
     && shownAct.includes("Lumen setzt nur den Namen aus dem Bestand ein.") && shownAct.includes("Währenddessen nicht erreichbar") && shownAct.includes("db-1, db-2, db-3, db-4")
     && shownAct.includes("auf eine Antwort des Modells wartet dabei niemand"), "The dialog shows what runs and what it affects: " + shownAct);
   assert(calls.at(-1).path === "/infrastructure/actions" && Object.keys(calls.at(-1).input).join() === "object_id,action" && proposals.length === held0, "Looking at an action runs nothing");
+  assert((await actDialog.innerText()).includes("Lumen setzt nur den Namen aus dem Bestand ein.") && !(await actDialog.innerText()).includes("Sicherungspunkt"), "Stopping makes no restore point first");
   await shot("aktion-ausfuehren");
   await actDialog.getByRole("button", {name: "Ausführen"}).click();
   await until(() => proposals.length === held0 + 1, "The click on „Ausführen“ is the yes for the line that was shown");
@@ -1123,13 +1145,117 @@ async (page, screenshot) => {
   await area("Compute").click();
   await row("vm-001").getByRole("button", {name: "vm-001", exact: true}).click();
   await side.getByRole("heading", {name: "vm-001"}).waitFor();
-  assert((await side.locator(".infra-acts button").allInnerTexts()).join("|") === "Stoppen|Neu starten" && (await side.innerText()).includes("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von virt-hauptsitz."), "The side column has the part's actions: " + await side.innerText());
+  assert((await side.locator(".infra-acts button:not(.infra-dashed)").allInnerTexts()).join("|") === "Stoppen|Neu starten" && (await side.innerText()).includes("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von virt-hauptsitz."), "The side column has the part's actions: " + await side.innerText());
   await side.getByRole("button", {name: "Neu starten"}).click();
   await actDialog.getByText("vmctl restart vm-001").waitFor();
   assert(await actDialog.getByRole("button", {name: "Ausführen"}).isDisabled() && (await actDialog.innerText()).includes("Not-Aus ist an") && (await actDialog.innerText()).includes("erwartet: läuft"), "With the emergency stop on, nothing can be run");
   await actDialog.getByRole("button", {name: "Abbrechen"}).click();
   await actDialog.waitFor({state: "detached"});
   state.stopped = false;
+  // Round 2. What the task does not have yet is offered as a draft: „Kann Lumen hier noch nicht“.
+  assert((await side.locator(".infra-acts").innerText()).includes("Kann Lumen hier noch nicht") && (await side.locator(".infra-dashed").allInnerTexts()).join("|") === "Sicherungspunkt anlegen …|Auf Sicherungspunkt zurücksetzen …|Löschen …",
+    "Actions the task has no line for are named and lead to a draft: " + await side.locator(".infra-acts").innerText());
+  // The task now has every line; a part keeps the restore points Lumen made at it.
+  steer.commands.push(...[["changes", "vmctl snap <name> <punkt>", "snapshot"], ["changes", "vmctl rollback <name> <punkt>", "revert"], ["changes", "vmctl destroy <name>", "delete"]].map(([kind, command, action]) => ({kind, command, action, part: "Virtuelle Maschinen"})));
+  vms.forEach(item => { if (item.kind === "Virtuelle Maschinen") item.actions = ["start", "stop", "restart", "snapshot", "revert", "delete"]; });
+  vms[0].restore_points = [{name: "punkt-alt", at: earlier}, {name: "punkt-neu", at: now}];
+  await page.reload();
+  await tab("Bestand").click();
+  await area("Compute").click();
+  await shelf.locator("tbody tr").first().waitFor();
+  // Several parts at once: only start, stop and restart; a part the action does not fit is left out and named.
+  const pick = name => row(name).getByRole("checkbox", {name: name + " wählen"}).check();
+  await pick("vm-001"); await pick("vm-005"); await pick("vm-002");
+  const bar = shelf.locator(".infra-picked");
+  assert((await bar.innerText()).includes("3 gewählt") && (await bar.locator("button").allInnerTexts()).join("|") === "Starten|Stoppen|Neu starten|Auswahl aufheben"
+    && (await bar.innerText()).includes("Löschen und Aktionen mit eigenen Angaben gehen nur einzeln."), "The choice offers the three actions that run one after the other: " + await bar.innerText());
+  await shot("auswahl");
+  const asked2 = calls.length;
+  await bar.getByRole("button", {name: "Neu starten"}).click();
+  await actDialog.getByText("vmctl restart vm-001").waitFor();
+  const shownMany = await actDialog.innerText();
+  assert(shownMany.includes("Neu starten: 2 Bausteine") && shownMany.includes("vm-001, vm-005") && shownMany.includes("1 Baustein ist nicht dabei") && shownMany.includes("Nacheinander. Nach einem Fehlschlag hält Lumen an.")
+    && shownMany.includes("Nachprüfung je Baustein") && shownMany.includes("Währenddessen nicht erreichbar") === false && calls.length === asked2 + 2, "Several parts: each one looked at, nothing run: " + shownMany);
+  await shot("auswahl-ausfuehren");
+  await actDialog.getByRole("button", {name: "Ausführen – alle 2 nacheinander"}).click();
+  await until(() => calls.at(-1).path === "/infrastructure/actions/series", "One yes for the parts that fit");
+  assert(calls.at(-1).input.parts.map(row => row.object_id).join() === [vms[0].id, vms[4].id].join(), "The yes names the parts that fit, in order");
+  await actDialog.getByText("Nachprüfung bestanden: läuft").first().waitFor();
+  await actDialog.getByRole("button", {name: "Schließen"}).click();
+  assert(await shelf.locator(".infra-picked").count() === 0, "After the action the choice is gone");
+  // A restore point: the owner names it; the server puts the name into the line.
+  await row("vm-001").getByRole("button", {name: "vm-001", exact: true}).click();
+  await side.getByRole("button", {name: "Sicherungspunkt anlegen"}).click();
+  await actDialog.getByText(/vmctl snap vm-001 punkt-\d{8}-\d{4}/).waitFor();
+  assert(calls.at(-1).input.values.punkt.startsWith("punkt-") && !("before" in calls.at(-1).input), "The restore point has the name the dialog shows");
+  await actDialog.getByLabel("Name des Sicherungspunkts").fill("vor-update");
+  await actDialog.getByText("vmctl snap vm-001 vor-update").waitFor();
+  await actDialog.getByRole("button", {name: "Abbrechen"}).click();
+  await actDialog.waitFor({state: "detached"});
+  // Back to a restore point: the newest one Lumen made, a restore point of the state as it is first, and the way back if the check fails.
+  await side.getByRole("button", {name: "Auf Sicherungspunkt zurücksetzen"}).click();
+  await actDialog.getByText(/vmctl rollback vm-001 punkt-neu/).waitFor();
+  const shownBack = await actDialog.innerText();
+  assert(shownBack.includes("Sicherungspunkt vorher") && /vmctl snap vm-001 vor-zuruecksetzen-\d{8}-\d{4}/.test(shownBack) && shownBack.includes("Rückweg auf den Sicherungspunkt vorher, nur wenn die Nachprüfung fehlschlägt")
+    && shownBack.includes("erwartet: vorhanden") && shownBack.includes("Alles, was seit dem Sicherungspunkt geändert wurde, geht verloren.") && shownBack.includes("ist das Ja für genau diese Zeilen."), "Reverting shows every line: " + shownBack);
+  assert(await actDialog.locator("datalist option").count() === 2, "The restore points Lumen made are offered");
+  await shot("zuruecksetzen");
+  await actDialog.getByLabel(/Vorher einen Sicherungspunkt anlegen/).uncheck();
+  await page.waitForFunction(() => { const text = document.querySelector("dialog[open]").textContent; return text.includes("vmctl rollback vm-001 punkt-neu") && !text.includes("Rückweg auf"); });
+  assert(!("before" in calls.at(-1).input), "Without the restore point first there is no way back either");
+  await actDialog.getByRole("button", {name: "Abbrechen"}).click();
+  await actDialog.waitFor({state: "detached"});
+  // Deleting: only one part, its name typed, a restore point offered first; what hangs on it is named.
+  await row("vm-007").getByRole("button", {name: "vm-007", exact: true}).click();
+  await side.getByRole("button", {name: "Löschen"}).click();
+  await actDialog.getByText("vmctl destroy vm-007").waitFor();
+  const shownDel = await actDialog.innerText(), sure = actDialog.getByRole("button", {name: "Endgültig löschen"});
+  assert(shownDel.includes("Löschen: vm-007") && shownDel.includes("erwartet: nicht mehr vorhanden") && shownDel.includes("Das hängt daran und läuft danach nicht mehr") && shownDel.includes("db-1")
+    && shownDel.includes("Löschen lässt sich nicht zurücknehmen.") && await sure.isDisabled(), "Deleting asks for the name and names what hangs on the part: " + shownDel);
+  await actDialog.getByLabel("Zur Bestätigung den Namen eintippen").fill("vm-00");
+  assert(await sure.isDisabled(), "Only the whole name unlocks it");
+  await actDialog.getByLabel("Zur Bestätigung den Namen eintippen").fill("vm-007");
+  await shot("loeschen");
+  await sure.click();
+  await until(() => calls.at(-1).input?.line === "vmctl destroy vm-007", "The yes for deleting");
+  assert(calls.at(-1).input.before.startsWith("vor-loeschen-"), "Deleting makes a restore point first, as shown");
+  await actDialog.getByText(/Nachprüfung bestanden/).first().waitFor();
+  await actDialog.getByRole("button", {name: "Schließen"}).click();
+  await actDialog.waitFor({state: "detached"});
+  assert(await row("vm-007").count() === 0, "The deleted part has left the inventory");
+  // „Bereitstellen“: a line of the system's task of that name, with the owner's name and values; „Anlegen“ is the yes.
+  systems[0].deploy = [{kind: "Virtuelle Maschinen", values: ["groesse"]}];
+  await page.reload();
+  await tab("Bestand").click();
+  await area("Compute").click();
+  await shelf.getByRole("button", {name: "Bereitstellen …"}).click();
+  await actDialog.getByRole("heading", {name: "Bereitstellen"}).waitFor();
+  await actDialog.getByLabel("Name").fill("vm-neu");
+  await actDialog.getByLabel("Groesse").fill("klein");
+  await actDialog.getByText("vmctl create vm-neu klein").waitFor();
+  const shownDeploy = await actDialog.innerText();
+  assert(shownDeploy.includes("Das legt Lumen an") && shownDeploy.includes("vmctl state vm-neu") && shownDeploy.includes("Dein Klick auf „Anlegen“ ist das Ja für genau diese Zeilen."), "Deploying shows every line: " + shownDeploy);
+  await shot("bereitstellen");
+  await actDialog.getByRole("button", {name: "Anlegen"}).click();
+  await until(() => calls.at(-1).input?.line === "vmctl create vm-neu klein", "The click on „Anlegen“ is the yes");
+  assert(calls.at(-1).input.system_id === id("1", 1) && calls.at(-1).input.values.groesse === "klein" && !calls.at(-1).input.object_id, "Deploying names the system, the kind, the name and the values");
+  await actDialog.getByRole("button", {name: "Schließen"}).click();
+  await actDialog.waitFor({state: "detached"});
+  // A system without the task: Lumen cannot do it yet, and drafts it on request.
+  await shelf.getByRole("button", {name: "Bereitstellen …"}).click();
+  await actDialog.getByLabel("Wo").selectOption({label: "virt-aussen"});
+  await actDialog.getByText("Lumen kann das noch nicht").waitFor();
+  assert((await actDialog.innerText()).includes("Für virt-aussen gibt es keine freigegebene Aufgabe „Bereitstellen“."), "Without the task: why not");
+  await shot("bereitstellen-fehlt");
+  await actDialog.getByRole("button", {name: "Aufgabe entwerfen lassen"}).click();
+  await until(() => calls.at(-1).path === "/infrastructure/tasks", "The draft of the task „Bereitstellen“");
+  assert(calls.at(-1).input.template === "deploy" && calls.at(-1).input.systems.join() === id("1", 2), "The draft names the ready-made task and the system");
+  await side.getByRole("heading", {name: "Lumen"}).waitFor().catch(() => {});
+  delete systems[0].deploy; delete vms[0].restore_points;
+  // The deleted part comes back for the rest of the walk: its row is the widest of the list.
+  state.objects.splice(6, 0, vms[6]); vms[6].operation = "stopped";
+  steer.commands.splice(4);
+  vms.forEach(item => { if (item.kind === "Virtuelle Maschinen") item.actions = ["start", "stop", "restart"]; });
   // A system on „nur lesen“ gives its parts no action; the side column says why.
   systems[0].level = "read";
   await page.reload();

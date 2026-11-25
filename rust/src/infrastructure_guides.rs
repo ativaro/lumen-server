@@ -148,26 +148,53 @@ pub(crate) struct Command {
     /// … and when it is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+    /// … and, if the task says so, when the part is not there (any more): the check after „Löschen“.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 
 /// The task whose lines are the actions of the parts a system carries.
 pub(crate) const STEER: &str = "Steuern";
+/// The task whose lines make a new part on a system: a virtual machine, a container, a service.
+pub(crate) const DEPLOY: &str = "Bereitstellen";
 /// What a part can be told to do in the app, in Lumen's own fixed words, and the reading line
-/// that says whether it runs. No vendor stands here: the lines are the approved task's.
-pub(crate) const ACTIONS: [(&str, &str); 4] = [
+/// that says whether it runs. No vendor stands here: the lines are the approved task's. The first
+/// three run for several parts one after the other; the others only for one part at a time.
+/// „Bereitstellen“ is a line of the task of that name, all others of „Steuern“.
+pub(crate) const ACTIONS: [(&str, &str); 8] = [
     ("start", "Starten"),
     ("stop", "Stoppen"),
     ("restart", "Neu starten"),
+    ("snapshot", "Sicherungspunkt anlegen"),
+    ("revert", "Auf Sicherungspunkt zurücksetzen"),
+    ("delete", "Löschen"),
+    ("create", "Bereitstellen"),
     ("status", "Betrieb lesen"),
 ];
 
+/// The placeholders of a command, each once, in the order they stand.
+pub(crate) fn placeholders(command: &str) -> Vec<String> {
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
+    fill(command, |name| {
+        let mut seen = seen.borrow_mut();
+        if !seen.iter().any(|known| known == name) {
+            seen.push(name.to_owned());
+        }
+        Some(String::new())
+    });
+    seen.into_inner()
+}
+
 /// What a line says after its command: nothing, or the action it is and the kind of part it is
 /// for, as ``· Aktion: Stoppen · Art: VM``. The line that reads the operation also says what its
-/// output contains when the part runs and when it is stopped: ``· läuft: `…` · gestoppt: `…` ``.
-/// Such a line has the placeholder `<name>` and no other: the server fills in the part's name.
-fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], &'static str> {
-    const UNCLEAR: &str = "Eine Zeile für eine Aktion ist nicht lesbar. Schreibe „- ändert: `Befehl mit <name>` · Aktion: Starten · Art: VM“ (ebenso Stoppen, Neu starten) oder „- liest: `Befehl mit <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `Text` · gestoppt: `Text`“.";
-    let mut found: [Option<String>; 4] = Default::default();
+/// output contains when the part runs and when it is stopped: ``· läuft: `…` · gestoppt: `…` ``,
+/// and may say what it contains when the part is not there: ``· fehlt: `…` ``.
+/// Such a line has the placeholder `<name>`: the server fills in the part's name. The lines for a
+/// restore point also have `<punkt>`, its name; the line „Bereitstellen“ may have up to six more,
+/// which the owner fills in. No other line has another placeholder.
+fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 5], &'static str> {
+    const UNCLEAR: &str = "Eine Zeile für eine Aktion ist nicht lesbar. Schreibe „- ändert: `Befehl mit <name>` · Aktion: Starten · Art: VM“ (ebenso Stoppen, Neu starten, Löschen; Sicherungspunkt anlegen und Auf Sicherungspunkt zurücksetzen mit <name> und <punkt>; Bereitstellen in der Aufgabe „Bereitstellen“) oder „- liest: `Befehl mit <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `Text` · gestoppt: `Text`“, wahlweise mit „· fehlt: `Text`“.";
+    let mut found: [Option<String>; 5] = Default::default();
     if tail.is_empty() {
         return Ok(found);
     }
@@ -184,8 +211,12 @@ fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], 
                     .0,
             ),
             "Art" => (1, value),
-            key @ ("läuft" | "gestoppt") => (
-                if key == "läuft" { 2 } else { 3 },
+            key @ ("läuft" | "gestoppt" | "fehlt") => (
+                match key {
+                    "läuft" => 2,
+                    "gestoppt" => 3,
+                    _ => 4,
+                },
                 value
                     .strip_prefix('`')
                     .and_then(|value| value.strip_suffix('`'))
@@ -199,8 +230,14 @@ fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], 
         found[at] = Some(value.to_owned());
     }
     let reads = found[0].as_deref() == Some("status");
-    let named = command.contains("<name>")
-        && fill(command, |name| (name == "name").then(String::new)).is_some();
+    let names = placeholders(command);
+    let has = |name: &str| names.iter().any(|known| known == name);
+    let named = has("name")
+        && match found[0].as_deref() {
+            Some("snapshot" | "revert") => has("punkt") && names.len() == 2,
+            Some("create") => names.len() <= 7,
+            _ => names.len() == 1,
+        };
     let sound = found[0].is_some()
         && found[1]
             .as_ref()
@@ -209,6 +246,7 @@ fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], 
         && reads == found[2].is_some()
         && reads == found[3].is_some()
         && (!reads || found[2] != found[3])
+        && (found[4].is_none() || reads && found[4] != found[2] && found[4] != found[3])
         && named;
     if sound { Ok(found) } else { Err(UNCLEAR) }
 }
@@ -216,7 +254,12 @@ fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 4], 
 /// Whether a part runs, read from the output of the line „Betrieb lesen“ with the two texts the
 /// approved task gives for it. Nothing here knows a system: the task says what to look for. An
 /// output that shows neither or both is `unknown`.
-pub(crate) fn operation(output: &str, running: &str, stopped: &str) -> &'static str {
+pub(crate) fn operation(
+    output: &str,
+    running: &str,
+    stopped: &str,
+    missing: Option<&str>,
+) -> &'static str {
     // A text that is part of the other one (active, inactive) counts only where the other is not.
     let shows = |text: &str, other: &str| {
         if other.contains(text) {
@@ -228,6 +271,8 @@ pub(crate) fn operation(output: &str, running: &str, stopped: &str) -> &'static 
     match (shows(running, stopped), shows(stopped, running)) {
         (true, false) => "running",
         (false, true) => "stopped",
+        // Shown only by the check after „Löschen“: the part is not there.
+        (false, false) if missing.is_some_and(|missing| output.contains(missing)) => "absent",
         _ => "unknown",
     }
 }
@@ -235,9 +280,10 @@ pub(crate) fn operation(output: &str, running: &str, stopped: &str) -> &'static 
 /// The line of a system's approved task „Steuern“ for an action at a kind of part, among the
 /// notes of that system (`notes`).
 pub(crate) fn action_line<'a>(notes: &'a [Value], action: &str, kind: &str) -> Option<&'a Value> {
+    let task = if action == "create" { DEPLOY } else { STEER };
     notes
         .iter()
-        .filter(|note| note["name"] == STEER && note["state"] == "approved")
+        .filter(|note| note["name"] == task && note["state"] == "approved")
         .flat_map(|note| note["commands"].as_array().into_iter().flatten())
         .find(|line| {
             line["action"] == action
@@ -248,14 +294,49 @@ pub(crate) fn action_line<'a>(notes: &'a [Value], action: &str, kind: &str) -> O
 }
 
 /// The actions a part of this kind has: those with a line in the system's approved task
-/// „Steuern“, which also has the line that reads the operation afterwards.
+/// „Steuern“, which also has the line that reads the operation afterwards. „Löschen“ needs that
+/// line to say what its output shows for a part that is not there.
 pub(crate) fn actions(notes: &[Value], kind: &str) -> Vec<&'static str> {
-    let has = |action| action_line(notes, action, kind).is_some();
-    ACTIONS[..3]
+    let line = |action| action_line(notes, action, kind);
+    let checks = line("status");
+    ACTIONS[..6]
         .iter()
         .map(|(action, _)| *action)
-        .filter(|action| has("status") && has(action))
+        .filter(|action| {
+            checks.is_some_and(|check| *action != "delete" || check["missing"].is_string())
+                && line(action).is_some()
+        })
         .collect()
+}
+
+/// What a system can make new: each kind of part with a line „Bereitstellen“ in its approved task
+/// „Bereitstellen“ and a line „Betrieb lesen“ for that kind in „Steuern“, and the placeholders
+/// besides `<name>` that the owner fills in.
+pub(crate) fn deployable(notes: &[Value]) -> Vec<Value> {
+    let mut kinds: Vec<Value> = Vec::new();
+    for line in notes
+        .iter()
+        .filter(|note| note["name"] == DEPLOY && note["state"] == "approved")
+        .flat_map(|note| note["commands"].as_array().into_iter().flatten())
+        .filter(|line| line["action"] == "create")
+    {
+        let (Some(kind), Some(command)) = (line["part"].as_str(), line["command"].as_str()) else {
+            continue;
+        };
+        let known = kinds.iter().any(|row| {
+            row["kind"]
+                .as_str()
+                .is_some_and(|seen| seen.to_lowercase() == kind.to_lowercase())
+        });
+        if !known && action_line(notes, "status", kind).is_some() {
+            let values: Vec<String> = placeholders(command)
+                .into_iter()
+                .filter(|name| name != "name")
+                .collect();
+            kinds.push(json!({"kind":kind,"values":values}));
+        }
+    }
+    kinds
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -303,7 +384,7 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
                         && (tail.is_empty() || tail.trim_start().starts_with('·'))
                 })
                 .ok_or("Eine Befehlszeile ist nicht lesbar. Schreibe je Zeile „- liest: `Befehl`“ oder „- ändert: `Befehl`“.")?;
-            let [action, part, running, stopped] = labels(kind, command, tail.trim())?;
+            let [action, part, running, stopped, missing] = labels(kind, command, tail.trim())?;
             match (way, kind, call(command)) {
                 (Way::Ssh, "reads", _) if !simple(command) => {
                     return Err(
@@ -337,6 +418,7 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
                 part,
                 running,
                 stopped,
+                missing,
             });
         } else if let Some(rest) = line.strip_prefix("Zweck:") {
             if guide.purpose.is_empty() {
@@ -1459,24 +1541,24 @@ mod tests {
 
         // Whether a part runs is what the task's two texts say about the output, nothing else.
         assert_eq!(
-            operation("vm-a state: on\n", "state: on", "state: off"),
+            operation("vm-a state: on\n", "state: on", "state: off", None),
             "running"
         );
         assert_eq!(
-            operation("state: off", "state: on", "state: off"),
+            operation("state: off", "state: on", "state: off", None),
             "stopped"
         );
         assert_eq!(
-            operation("state: paused", "state: on", "state: off"),
+            operation("state: paused", "state: on", "state: off", None),
             "unknown"
         );
         assert_eq!(
-            operation("state: on, was state: off", "state: on", "state: off"),
+            operation("state: on, was state: off", "state: on", "state: off", None),
             "unknown"
         );
-        assert_eq!(operation("inactive", "active", "inactive"), "stopped");
-        assert_eq!(operation("active", "active", "inactive"), "running");
-        assert_eq!(operation("", "active", "inactive"), "unknown");
+        assert_eq!(operation("inactive", "active", "inactive", None), "stopped");
+        assert_eq!(operation("active", "active", "inactive", None), "running");
+        assert_eq!(operation("", "active", "inactive", None), "unknown");
 
         // The actions of a part come from the approved task „Steuern“ of its system, for its kind.
         let note = |state: &str| json!({"name":STEER,"state":state,"commands":guide.commands});
@@ -1493,6 +1575,56 @@ mod tests {
         // Without the line that reads the operation there is no action: nothing could be checked afterwards.
         let blind = [json!({"name":STEER,"state":"approved","commands":guide.commands[..2]})];
         assert!(actions(&blind, "VM").is_empty());
+    }
+
+    #[test]
+    fn restore_points_deleting_and_deploying_are_lines_too() {
+        let steer = "Zweck: x\n- ändert: `vmctl start <name>` · Aktion: Starten · Art: VM\n- ändert: `vmctl snap <name> <punkt>` · Aktion: Sicherungspunkt anlegen · Art: VM\n- ändert: `vmctl rollback <name> <punkt>` · Aktion: Auf Sicherungspunkt zurücksetzen · Art: VM\n- ändert: `vmctl destroy <name>` · Aktion: Löschen · Art: VM\n- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `on` · gestoppt: `off` · fehlt: `no such vm`";
+        let guide = parse(steer, Way::Ssh).unwrap();
+        assert_eq!(guide.commands[4].missing.as_deref(), Some("no such vm"));
+        let notes = [json!({"name":STEER,"state":"approved","commands":guide.commands})];
+        assert_eq!(
+            actions(&notes, "VM"),
+            ["start", "snapshot", "revert", "delete"]
+        );
+        // „Löschen“ needs the check to say what a part that is gone shows.
+        let blind = steer.replace(" · fehlt: `no such vm`", "");
+        let blind = [
+            json!({"name":STEER,"state":"approved","commands":parse(&blind, Way::Ssh).unwrap().commands}),
+        ];
+        assert_eq!(actions(&blind, "VM"), ["start", "snapshot", "revert"]);
+        assert_eq!(
+            operation("error: no such vm", "on", "off", Some("no such vm")),
+            "absent"
+        );
+        assert_eq!(operation("error: no such vm", "on", "off", None), "unknown");
+        // A new part: a line of the task „Bereitstellen“ with the owner's own values besides <name>.
+        let deploy = parse("Zweck: x\n- ändert: `vmctl create <name> --size <groesse> --image <abbild>` · Aktion: Bereitstellen · Art: VM", Way::Ssh).unwrap();
+        let both = [
+            notes[0].clone(),
+            json!({"name":DEPLOY,"state":"approved","commands":deploy.commands}),
+        ];
+        assert_eq!(
+            deployable(&both),
+            [json!({"kind":"VM","values":["groesse","abbild"]})]
+        );
+        // Without the line that reads the operation of that kind nothing could check the new part.
+        assert!(deployable(&both[1..]).is_empty());
+        // A line „Bereitstellen“ in „Steuern“ is no way to deploy.
+        assert!(action_line(&notes, "create", "VM").is_none());
+        for unclear in [
+            "- ändert: `vmctl snap <name>` · Aktion: Sicherungspunkt anlegen · Art: VM",
+            "- ändert: `vmctl rollback <name> <punkt> <host>` · Aktion: Auf Sicherungspunkt zurücksetzen · Art: VM",
+            "- ändert: `vmctl destroy <name> <punkt>` · Aktion: Löschen · Art: VM",
+            "- ändert: `vmctl create <size>` · Aktion: Bereitstellen · Art: VM",
+            "- ändert: `vmctl destroy <name>` · Aktion: Löschen · Art: VM · fehlt: `gone`",
+            "- liest: `vmctl state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `on` · gestoppt: `off` · fehlt: `on`",
+        ] {
+            assert!(
+                parse(&format!("Zweck: x\n{unclear}"), Way::Ssh).is_err(),
+                "{unclear}"
+            );
+        }
     }
 
     #[test]

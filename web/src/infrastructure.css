@@ -208,9 +208,9 @@ a.infra-row:hover { background: var(--soft); }
 .infra-run.running { color: var(--success); }
 .infra-run:is(.stopped, .unknown) { color: var(--muted); }
 .infra-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.infra-stock thead th:nth-child(2) { width: 120px; }
+.infra-stock thead th:nth-child(3) { width: 120px; }
 /* The column of the actions keeps its width, whatever a row offers: the list does not move after an action. */
-.infra-stock thead th:nth-child(4) { width: 232px; }
+.infra-stock thead th:nth-child(5) { width: 232px; }
 .infra-table td.infra-quick { padding-block: 6px; text-align: right; white-space: nowrap; vertical-align: middle; }
 .infra-quick button { display: inline-flex; margin-left: 8px; }
 .infra-acts { display: grid; gap: 8px; margin: 12px 0; }
@@ -218,5 +218,23 @@ a.infra-row:hover { background: var(--soft); }
 .infra-acts .infra-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .infra-dashed { border-style: dashed; justify-self: start; }
 .infra-steps li > div > small { display: block; color: var(--muted); }
+/* Parts that can be started, stopped or restarted can be chosen together. */
+.infra-table :is(td, th).infra-choose { width: 32px; padding-right: 0; vertical-align: middle; }
+.infra-table .infra-choose input[type=checkbox] { width: 17px; height: 17px; margin: 0; padding: 0; accent-color: var(--accent); }
+/* Without a checkbox the column keeps its width: the list does not move. */
+.infra-choose-none { display: inline-block; width: 17px; }
+.infra-picked { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; padding: 8px 12px; background: var(--soft); border-radius: var(--infra-part); }
+.infra-picked small { flex-basis: 100%; }
 /* At a phone's width the row keeps name, operation and state; the actions stand in the part's column. */
-@media (max-width: 760px) { .infra-quick, .infra-stock thead th:nth-child(4) { display: none; } }
+@media (max-width: 760px) { .infra-quick, .infra-stock thead th:nth-child(5) { display: none; } }
+/* „Löschen“: the one action that cannot be taken back. */
+.panorama button.infra-danger, .panorama button.infra-danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.infra-limit { margin: 0; padding: 10px 12px; font-size: 13px; border: 1px solid var(--line); border-radius: var(--infra-part); }
+.infra-limit.bad { border-color: var(--danger); border-style: dashed; }
+.infra-limit p { margin: 0 0 8px; }
+.infra-limit label { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; }
+.infra-limit label input { flex: 1 1 160px; }
+.infra-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.infra-grid label { display: grid; gap: 4px; font-size: 13px; }
+.infra-dialog label.infra-check { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; text-align: left; }
+.infra-dialog .infra-check input[type=checkbox] { flex: none; width: 17px; height: 17px; margin: 0; padding: 0; accent-color: var(--accent); }

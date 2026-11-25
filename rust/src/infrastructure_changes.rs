@@ -79,6 +79,10 @@ const SEEN: ApiError = ApiError(
 const NO_ACTION: ApiError = refused(
     "Leitplanke Infrastruktur: Für diese Aktion an dieser Art von Baustein steht keine Zeile in einer freigegebenen Aufgabe „Steuern“ des Systems, oder ihr fehlt die Zeile „Betrieb lesen“. Nichts wurde ausgeführt.",
 );
+const TAKEN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Auf diesem System steht schon ein Baustein mit diesem Namen im Bestand. Wähle einen anderen Namen.",
+);
 const MOVED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Die Aufgabe wurde seit dem Vorschlag geändert oder neu freigegeben. Nichts wurde ausgeführt.",
@@ -119,23 +123,50 @@ struct Checked {
     values: Map<String, Value>,
     /// The check after an action: this step reads whether the part runs.
     verify: Option<Verify>,
+    /// The way back of an action: sent only after the check before it read something else.
+    back: bool,
+    /// The restore point this step makes at a part; kept there once the step succeeded.
+    point: Option<(Uuid, String)>,
 }
 
-/// What the line „Betrieb lesen“ must show after an action: the part, the two texts its task
-/// gives for running and stopped, and which of the two the action leads to.
+/// What the line „Betrieb lesen“ must show after an action: the part, the texts its task gives
+/// for running, stopped and (for „Löschen“) not there, and what the action leads to.
 struct Verify {
-    part: Uuid,
+    /// `None` for a part that the action makes („Bereitstellen“).
+    part: Option<Uuid>,
     running: String,
     stopped: String,
+    missing: Option<String>,
+    /// `running`, `stopped`, `present` (either of them: it is there and answers) or `absent`.
     expected: String,
+    /// The kind and name of a part that „Bereitstellen“ makes.
+    kind: String,
+    name: String,
 }
 
-/// `POST /api/infrastructure/actions`: an action at a part of the inventory.
-#[derive(Deserialize)]
+/// `POST /api/infrastructure/actions`: an action at a part of the inventory, or „Bereitstellen“
+/// of a new part on a system.
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Act {
-    object_id: Uuid,
+    #[serde(default)]
+    object_id: Option<Uuid>,
     action: String,
+    /// „Bereitstellen“: the system, the kind and the name of the new part.
+    #[serde(default)]
+    system_id: Option<Uuid>,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    name: String,
+    /// What the owner fills in: `punkt` for a restore point, the further placeholders of the line
+    /// „Bereitstellen“.
+    #[serde(default)]
+    values: Map<String, Value>,
+    /// The name of a restore point made first, before „Auf Sicherungspunkt zurücksetzen“ and
+    /// „Löschen“; empty for none.
+    #[serde(default)]
+    before: String,
     /// The line and the content the owner saw. Without them the answer only shows what would
     /// run; with them the request is the yes for exactly that.
     #[serde(default)]
@@ -144,17 +175,40 @@ struct Act {
     hash: String,
 }
 
+/// One part of a choice of several, as the owner saw its action.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Picked {
+    object_id: Uuid,
+    line: String,
+    hash: String,
+}
+
+/// `POST /api/infrastructure/actions/series`: one action at several parts, one after the other.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Several {
+    action: String,
+    parts: Vec<Picked>,
+}
+
 fn operation_word(operation: &str) -> &'static str {
     match operation {
         "running" => "läuft",
         "stopped" => "gestoppt",
+        "present" => "vorhanden",
+        "absent" => "nicht mehr vorhanden",
         _ => "unbekannt",
     }
 }
 
 /// How the check after an action ended: the operation read is the one the action leads to, or not.
 fn verified(read: &str, expected: &str) -> (&'static str, String) {
-    if read == expected {
+    let met = match expected {
+        "present" => matches!(read, "running" | "stopped"),
+        _ => read == expected,
+    };
+    if met {
         (
             "completed",
             format!("Nachprüfung bestanden: {}", operation_word(read)),
@@ -245,7 +299,7 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
 /// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
 /// only: a proposal past its time counts as expired here even before `expire` wrote it down.
 pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600)) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'action',action,'object_id',object_id,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=object_id),'series',series,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN (SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes') END,'series',series,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -442,31 +496,43 @@ async fn recheck(
         {
             return Err(MOVED);
         }
-        // The check after an action belongs to the part the proposal names.
+        // The check after an action belongs to the part its step names (or the proposal, as in
+        // the first round of actions); the server alone wrote these fields.
         let text = |name: &str| step["verify"][name].as_str().map(str::to_owned);
-        let verify = row["object_id"]
-            .as_str()
-            .and_then(|id| id.parse().ok())
-            .zip(text("running"))
-            .zip(text("stopped").zip(text("expected")))
-            .map(|((part, running), (stopped, expected))| Verify {
-                part,
+        let verify = text("running")
+            .zip(text("stopped"))
+            .zip(text("expected"))
+            .map(|((running, stopped), expected)| Verify {
+                part: step["verify"]["part"]
+                    .as_str()
+                    .or(row["object_id"].as_str())
+                    .and_then(|id| id.parse().ok()),
                 running,
                 stopped,
+                missing: text("missing"),
                 expected,
+                kind: text("kind").unwrap_or_default(),
+                name: text("name").unwrap_or_default(),
             });
+        let point = step["point"]["part"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .zip(step["point"]["name"].as_str().map(str::to_owned));
         checked.push(Checked {
             resolved,
             reads,
             command: command.to_owned(),
             values: values.clone(),
             verify,
+            back: step["back"] == true,
+            point,
         });
     }
-    // What the proposal shows as its line is the first changing step, word for word.
+    // What the proposal shows as its line is the first changing step, word for word; a restore
+    // point made before an action is not the action.
     let shown = steps
         .iter()
-        .find(|step| step["kind"] == "changes")
+        .find(|step| step["kind"] == "changes" && step["role"] != "before")
         .ok_or_else(invalid)?;
     if ["command", "values", "line", "note_id", "hash"]
         .iter()
@@ -550,98 +616,291 @@ async fn take(
     Ok(Json(json!({"id":id,"state":"executing"})))
 }
 
-/// `POST /api/infrastructure/actions`: the owner, in the browser, starts, stops or restarts a part
-/// of the inventory. The line is the one the approved task „Steuern“ of the part's system gives
-/// for this action and this kind of part; for `<name>` the server fills in the name the inventory
-/// holds for this part of this system, nothing else. Without `line` the answer shows what would
-/// run. With the line and the content the owner saw, the request is the yes: the proposal is made
-/// from the click, checked like every yes and sent at once, followed by the line that reads the
-/// operation. No model is asked on the way.
+/// An action as it would run: its steps and what the owner sees before the yes.
+struct Planned {
+    system: Uuid,
+    part: Option<Uuid>,
+    name: String,
+    change: guides::Resolved,
+    steps: Vec<Value>,
+    preview: Value,
+}
+
+/// The steps of an action at a part, or of „Bereitstellen“ on a system, from the approved tasks
+/// of that system: a restore point first if the owner wants one (before „Auf Sicherungspunkt
+/// zurücksetzen“ and „Löschen“), the action, the line „Betrieb lesen“ as the check afterwards,
+/// and after „Auf Sicherungspunkt zurücksetzen“ the way back to that first restore point, sent
+/// only if the check fails. For `<name>` the server fills in the name the inventory holds for
+/// this part of this system (for a new part: the name given, which no part of the system has);
+/// the owner gives only `<punkt>` and the further placeholders of „Bereitstellen“. Every line is
+/// resolved like any line of a yes. Nothing is sent here.
+async fn plan(tx: &mut RequestTransaction, body: &Act) -> Result<Planned, ApiError> {
+    let action = body.action.as_str();
+    let word = guides::ACTIONS[..7]
+        .iter()
+        .find(|(known, _)| *known == action)
+        .ok_or_else(invalid)?
+        .1;
+    let (system, kind, name, part, points) = if action == "create" {
+        let system = body
+            .system_id
+            .filter(|_| body.object_id.is_none() && !body.kind.is_empty())
+            .ok_or_else(invalid)?;
+        let name = body.name.trim().to_owned();
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_objects WHERE user_id=lumen_uid() AND system_id=$1 AND name=$2)")
+            .bind(system)
+            .bind(&name)
+            .fetch_one(tx.connection())
+            .await?;
+        if taken {
+            return Err(TAKEN);
+        }
+        (system, body.kind.clone(), name, None, json!([]))
+    } else {
+        if body.system_id.is_some() || !body.kind.is_empty() || !body.name.is_empty() {
+            return Err(invalid());
+        }
+        let found: Option<(Uuid, String, String, SqlJson<Value>)> = sqlx::query_as("SELECT system_id,kind,name,restore_points FROM infrastructure_objects WHERE id=$1 AND user_id=lumen_uid()")
+            .bind(body.object_id.ok_or_else(invalid)?)
+            .fetch_optional(tx.connection())
+            .await?;
+        let (system, kind, name, SqlJson(points)) =
+            found.ok_or(ApiError(StatusCode::NOT_FOUND, "Baustein nicht gefunden."))?;
+        (system, kind, name, body.object_id, points)
+    };
+    let notes = guides::notes(tx, Some(system)).await?;
+    let line = |action: &str| {
+        guides::action_line(&notes, action, &kind)
+            .and_then(|line| line["command"].as_str().map(|command| (line, command)))
+    };
+    let ((_, change), (check, read)) = line(action).zip(line("status")).ok_or(NO_ACTION)?;
+    if action == "delete" && !check["missing"].is_string() {
+        return Err(NO_ACTION);
+    }
+    // The name of the part, as the inventory holds it for this system, and nothing else …
+    let mut named = Map::new();
+    named.insert("name".into(), json!(name));
+    // … and for the action itself what the owner filled in; a value its line has no
+    // placeholder for is refused when the line is resolved.
+    if body.values.contains_key("name") {
+        return Err(invalid());
+    }
+    let mut values = named.clone();
+    values.extend(body.values.clone());
+    let changed = guides::resolve(tx, system, change, &values, false).await?;
+    if changed.level != "confirm" {
+        return Err(READ_ONLY);
+    }
+    let checked = guides::resolve(tx, system, read, &named, true).await?;
+    let step = |kind: &str,
+                command: &str,
+                values: &Map<String, Value>,
+                resolved: &guides::Resolved| {
+        json!({"kind":kind,"command":command,"values":values,"line":resolved.line,"guide":resolved.guide,
+            "note_id":resolved.note,"hash":resolved.hash,"state":"waiting"})
+    };
+    let mut steps = Vec::new();
+    // A restore point first, under the name the owner was shown.
+    let mut saved = named.clone();
+    saved.insert("punkt".into(), json!(body.before));
+    let snapshot = line("snapshot");
+    if !body.before.is_empty() {
+        let (_, command) = snapshot
+            .filter(|_| matches!(action, "revert" | "delete"))
+            .ok_or_else(invalid)?;
+        let resolved = guides::resolve(tx, system, command, &saved, false).await?;
+        let mut first = step("changes", command, &saved, &resolved);
+        first["role"] = json!("before");
+        first["point"] = json!({"part":part,"name":body.before});
+        steps.push(first);
+    }
+    let mut main = step("changes", change, &values, &changed);
+    if action == "snapshot" {
+        main["point"] = json!({"part":part,"name":values.get("punkt")});
+    }
+    steps.push(main);
+    let expected = match action {
+        "stop" => "stopped",
+        "start" | "restart" => "running",
+        "delete" => "absent",
+        _ => "present",
+    };
+    // The texts may name the part the way the line does: `<name>` stands for its name there too.
+    let shown = |text: &Value| text.as_str().map(|text| text.replace("<name>", &name));
+    let mut after = step("reads", read, &named, &checked);
+    after["verify"] = json!({"part":part,"running":shown(&check["running"]),"stopped":shown(&check["stopped"]),
+        "missing":shown(&check["missing"]),"expected":expected,"kind":kind,"name":name});
+    steps.push(after);
+    if action == "revert" && !body.before.is_empty() {
+        let resolved = guides::resolve(tx, system, change, &saved, false).await?;
+        let mut back = step("changes", change, &saved, &resolved);
+        back["back"] = json!(true);
+        steps.push(back);
+    }
+    // What the owner saw is every line with the content it comes from: the yes holds for that.
+    let seen = guides::hash(
+        action,
+        &steps
+            .iter()
+            .map(|step| format!("{}|{}", step["line"], step["hash"]))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let approved = notes
+        .iter()
+        .find(|note| note["id"] == json!(changed.note))
+        .map(|note| note["approved"].clone());
+    let preview = json!({"object_id":part,"action":action,"word":word,"name":name,"kind":kind,"system_id":system,"system":changed.name,
+        "guide":changed.guide,"approved":approved,"line":changed.line,"check":checked.line,"hash":seen,"expected":expected,
+        "steps":steps.iter().map(|step| json!({"kind":step["kind"],"line":step["line"],"guide":step["guide"],
+            "role":if step["back"] == true { "back" } else if step["role"] == "before" { "before" } else if step["kind"] == "reads" { "check" } else { "action" }})).collect::<Vec<_>>(),
+        "points":points,"can_save":snapshot.is_some() && matches!(action, "revert" | "delete"),"before":body.before});
+    Ok(Planned {
+        system,
+        part,
+        name,
+        change: changed,
+        steps,
+        preview,
+    })
+}
+
+/// A proposal made from the owner's click, with its steps; nothing runs until it is taken.
+async fn insert(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    steps: &[Value],
+    (part, action, reason, series): (Option<Uuid>, &str, String, &str),
+) -> Result<Uuid, ApiError> {
+    let shown = steps
+        .iter()
+        .find(|step| step["kind"] == "changes" && step["role"] != "before")
+        .ok_or_else(invalid)?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,note_id,hash,guide,command,values,line,reason,steps,object_id,action,series) VALUES($1,lumen_uid(),$2,($3->>'note_id')::uuid,$3->>'hash',$3->>'guide',$3->>'command',$3->'values',$3->>'line',left($4,1000),$5,$6,$7,$8)")
+        .bind(id)
+        .bind(system)
+        .bind(SqlJson(shown))
+        .bind(reason)
+        .bind(SqlJson(steps))
+        .bind(part)
+        .bind(action)
+        .bind(series)
+        .execute(tx.connection())
+        .await?;
+    Ok(id)
+}
+
+/// `POST /api/infrastructure/actions`: the owner, in the browser, tells a part of the inventory
+/// to do something („Starten“ … „Löschen“), or makes a new part on a system („Bereitstellen“).
+/// The lines come from the approved tasks „Steuern“ and „Bereitstellen“ of that system (`plan`).
+/// Without `line` the answer shows what would run. With the line and the content the owner saw,
+/// the request is the yes: the proposal is made from the click, checked like every yes and sent
+/// at once. No model is asked on the way.
 pub(crate) async fn act(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body): (_, Act) = input(&db, request).await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    guides::person(&tx)?;
+    expire(&mut tx).await?;
+    let planned = plan(&mut tx, &body).await?;
+    if body.line.is_empty() {
+        guides::reach(&mut tx, &planned.change, true).await?;
+        let mut preview = planned.preview;
+        preview["stopped"] = json!(stopped(&mut tx).await?);
+        return Ok(Json(preview));
+    }
+    if body.line != planned.change.line || body.hash != planned.preview["hash"] {
+        return Err(SEEN);
+    }
+    let word = planned.preview["word"].as_str().unwrap_or_default();
+    let reason = if body.action == "create" {
+        format!("Dein Klick im Bestand: {word} von „{}“.", planned.name)
+    } else {
+        format!("Dein Klick im Bestand: {word} an „{}“.", planned.name)
+    };
+    let id = insert(
+        &mut tx,
+        planned.system,
+        &planned.steps,
+        (planned.part, &body.action, reason, ""),
+    )
+    .await?;
+    // From here on the click is a yes like any other: every check again, on the stored proposal.
+    // A refusal leaves nothing behind: the transaction ends with it.
+    let row = pending(&mut tx, id).await?;
+    let (steps, reach) = recheck(&mut tx, &row).await?;
+    take(db, tx, id, planned.system, steps, reach).await
+}
+
+/// `POST /api/infrastructure/actions/series`: one action („Starten“, „Stoppen“, „Neu starten“) at
+/// several parts, each as the owner saw it, one after the other. The parts of one system are one
+/// plan; the plans of several systems are one run, as after an „approve-series“. The first step
+/// that does not end well ends it all: what follows is not sent.
+pub(crate) async fn act_series(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body): (_, Several) = input(&db, request).await?;
     let word = guides::ACTIONS[..3]
         .iter()
         .find(|(action, _)| *action == body.action)
         .ok_or_else(invalid)?
         .1;
+    let mut ids: Vec<Uuid> = body.parts.iter().map(|part| part.object_id).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.len() != body.parts.len() || !(2..=20).contains(&ids.len()) {
+        return Err(invalid());
+    }
     let mut tx = begin(&db, &headers, &Method::POST).await?;
     guides::person(&tx)?;
     expire(&mut tx).await?;
-    let part: Option<(Uuid, String, String)> = sqlx::query_as("SELECT system_id,kind,name FROM infrastructure_objects WHERE id=$1 AND user_id=lumen_uid()")
-        .bind(body.object_id)
-        .fetch_optional(tx.connection())
+    let mut plans: Vec<(Uuid, Vec<Value>, Vec<String>)> = Vec::new();
+    for picked in &body.parts {
+        let ask = Act {
+            object_id: Some(picked.object_id),
+            action: body.action.clone(),
+            ..Act::default()
+        };
+        let planned = plan(&mut tx, &ask).await?;
+        if picked.line != planned.change.line || picked.hash != planned.preview["hash"] {
+            return Err(SEEN);
+        }
+        match plans.iter_mut().find(|row| row.0 == planned.system) {
+            Some(row) => {
+                row.1.extend(planned.steps);
+                row.2.push(planned.name);
+            }
+            None => plans.push((planned.system, planned.steps, vec![planned.name])),
+        }
+    }
+    let series = format!("aktion-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let mut run = Vec::new();
+    for (system, steps, names) in plans {
+        let reason = format!(
+            "Dein Klick im Bestand: {word} an {} nacheinander: {}.",
+            if names.len() == 1 {
+                "1 Baustein".into()
+            } else {
+                format!("{} Bausteinen", names.len())
+            },
+            names.join(", ")
+        );
+        let id = insert(
+            &mut tx,
+            system,
+            &steps,
+            (None, &body.action, reason, &series),
+        )
         .await?;
-    let (system, kind, name) =
-        part.ok_or(ApiError(StatusCode::NOT_FOUND, "Baustein nicht gefunden."))?;
-    let notes = guides::notes(&mut tx, Some(system)).await?;
-    let line = |action: &str| {
-        guides::action_line(&notes, action, &kind)
-            .and_then(|line| line["command"].as_str().map(|command| (line, command)))
-    };
-    let ((_, change), (check, read)) = line(&body.action).zip(line("status")).ok_or(NO_ACTION)?;
-    // The only value: the name of this part, as the inventory holds it for this system.
-    let mut values = Map::new();
-    values.insert("name".into(), json!(name));
-    let changed = guides::resolve(&mut tx, system, change, &values, false).await?;
-    if changed.level != "confirm" {
-        return Err(READ_ONLY);
+        let row = pending(&mut tx, id).await?;
+        let (steps, reach) = recheck(&mut tx, &row).await?;
+        run.push((id, system, steps, reach));
     }
-    let checked = guides::resolve(&mut tx, system, read, &values, true).await?;
-    let expected = if body.action == "stop" {
-        "stopped"
-    } else {
-        "running"
-    };
-    if body.line.is_empty() {
-        guides::reach(&mut tx, &changed, true).await?;
-        let approved = notes
-            .iter()
-            .find(|note| note["id"] == json!(changed.note))
-            .map(|note| note["approved"].clone());
-        return Ok(Json(
-            json!({"object_id":body.object_id,"action":body.action,"name":name,"kind":kind,"system_id":system,"system":changed.name,
-                "guide":changed.guide,"approved":approved,"line":changed.line,"check":checked.line,"hash":changed.hash,
-                "expected":expected,"stopped":stopped(&mut tx).await?}),
-        ));
-    }
-    if body.line != changed.line || body.hash != changed.hash {
-        return Err(SEEN);
-    }
-    let step = |kind: &str, command: &str, resolved: &guides::Resolved| {
-        json!({"kind":kind,"command":command,"values":values,"line":resolved.line,"guide":resolved.guide,
-            "note_id":resolved.note,"hash":resolved.hash,"state":"waiting"})
-    };
-    let mut steps = vec![
-        step("changes", change, &changed),
-        step("reads", read, &checked),
-    ];
-    // The two texts may name the part the way the line does: `<name>` stands for its name there too.
-    let shown = |text: &Value| text.as_str().map(|text| text.replace("<name>", &name));
-    steps[1]["verify"] = json!({"running":shown(&check["running"]),"stopped":shown(&check["stopped"]),"expected":expected});
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,note_id,hash,guide,command,values,line,reason,steps,object_id,action) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
-        .bind(id)
-        .bind(system)
-        .bind(changed.note)
-        .bind(&changed.hash)
-        .bind(&changed.guide)
-        .bind(change)
-        .bind(SqlJson(&values))
-        .bind(&changed.line)
-        .bind(format!("Dein Klick im Bestand: {word} an „{name}“."))
-        .bind(SqlJson(&steps))
-        .bind(body.object_id)
-        .bind(&body.action)
-        .execute(tx.connection())
-        .await?;
-    // From here on the click is a yes like any other: every check again, on the stored proposal.
-    // A refusal leaves nothing behind: the transaction ends with it.
-    let row = pending(&mut tx, id).await?;
-    let (steps, reach) = recheck(&mut tx, &row).await?;
-    take(db, tx, id, system, steps, reach).await
+    take_all(db, tx, run).await
 }
 
 /// How one step ended: `completed`, `failed` (it ran and ended with an error, or surely nothing
@@ -718,8 +977,8 @@ async fn execute(
         },
     );
     let (mut result, mut report) = (json!(null), Vec::new());
-    // What the check after an action read; `None` until that step ran.
-    let mut read = None;
+    // Whether the way back is due: a check after an action read something else than expected.
+    let mut back = false;
     for (index, step) in steps.iter().enumerate() {
         let api = step.resolved.way == guides::Way::Api;
         let position = |detail: &str| {
@@ -729,6 +988,19 @@ async fn execute(
                 format!("Schritt {} von {total}: {detail}", index + 1)
             }
         };
+        // The way back of an action runs only after its check failed; otherwise there is nothing
+        // to take back.
+        if step.back && !back {
+            mark(
+                db,
+                owner,
+                id,
+                index,
+                json!({"state":"skipped","detail":"Nicht nötig: Die Nachprüfung ist bestanden."}),
+            )
+            .await?;
+            continue;
+        }
         if index > 0 || later {
             let mut tx = db.mcp_actor(owner).await?;
             let still = if stopped(&mut tx).await? {
@@ -759,11 +1031,20 @@ async fn execute(
                     json!({"state":"failed","detail":error.1}),
                 )
                 .await?;
-                end = ("failed", position(error.1));
+                end = if back {
+                    (
+                        "failed",
+                        format!("{} Rückweg nicht gesendet: {}", end.1, error.1),
+                    )
+                } else {
+                    ("failed", position(error.1))
+                };
                 break;
             }
         }
         mark(db, owner, id, index, json!({"state":"running"})).await?;
+        // What the check after an action read; `None` until it read.
+        let mut read = None;
         let mut tries = 0;
         let outcome = loop {
             let outcome = guides::send(
@@ -781,10 +1062,15 @@ async fn execute(
             // until it shows that.
             // twelve reads in a minute, the same for every system; a wait of its own
             // in the task when a system needs longer.
-            let now = guides::operation(&outcome.output, &verify.running, &verify.stopped);
+            let now = guides::operation(
+                &outcome.output,
+                &verify.running,
+                &verify.stopped,
+                verify.missing.as_deref(),
+            );
             tries += 1;
             read = Some(now);
-            if now == verify.expected || tries == 12 {
+            if verified(now, &verify.expected).0 == "completed" || tries == 12 {
                 break outcome;
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -824,27 +1110,111 @@ async fn execute(
                 excerpt.replace("```", "'''").trim_end()
             ));
         }
+        // The part shows what the check read: it runs, it is stopped, it is new, it is gone.
+        if let Some(verify) = &step.verify {
+            settle_part(db, owner, (system, id), verify, read, state == "completed").await?;
+        }
+        if let Some((part, point)) = step.point.as_ref().filter(|_| state == "completed") {
+            let mut tx = db.mcp_actor(owner).await?;
+            // the latest twenty restore points per part; older ones stay on the system.
+            sqlx::query("UPDATE infrastructure_objects SET restore_points=(CASE WHEN jsonb_array_length(restore_points)>=20 THEN restore_points-0 ELSE restore_points END)||jsonb_build_array(jsonb_build_object('name',$2::text,'at',now())) WHERE id=$1")
+                .bind(part)
+                .bind(point)
+                .execute(tx.connection())
+                .await?;
+            tx.commit().await?;
+        }
+        if back {
+            end = (
+                "failed",
+                if state == "completed" {
+                    format!(
+                        "{} Rückweg: zurückgenommen auf den Sicherungspunkt davor.",
+                        end.1
+                    )
+                } else {
+                    format!("{} Rückweg: {detail}", end.1)
+                },
+            );
+            break;
+        }
         if state != "completed" {
             end = (state, position(&detail));
+            if step.verify.is_some()
+                && read.is_some()
+                && steps[index + 1..].iter().any(|next| next.back)
+            {
+                back = true;
+                continue;
+            }
+            // An action that was sent but did not end well leaves its part's operation unknown.
+            if let Some(verify) = steps
+                .get(index + 1)
+                .and_then(|next| next.verify.as_ref())
+                .filter(|_| !step.reads)
+            {
+                settle_part(db, owner, (system, id), verify, None, false).await?;
+            }
             break;
         }
         if total == 1 || step.verify.is_some() {
             end.1 = detail;
         }
     }
-    // The part shows what the check read; an action whose check never ran leaves it unknown.
-    if let Some(verify) = steps.iter().find_map(|step| step.verify.as_ref()) {
-        let mut tx = db.mcp_actor(owner).await?;
-        sqlx::query("UPDATE infrastructure_objects SET operation=$2 WHERE id=$1")
-            .bind(verify.part)
-            .bind(read.unwrap_or("unknown"))
-            .execute(tx.connection())
-            .await?;
-        tx.commit().await?;
-    }
     let ended = end.0;
     finish(db, owner, id, name, end, result, total, report).await?;
     Ok(ended)
+}
+
+/// What a check after an action leaves at the inventory: the operation it read at the part; a
+/// part that „Löschen“ removed leaves it; a part that „Bereitstellen“ made joins it, with the
+/// area and role of the parts of that kind on that system. Without a reading the operation is
+/// unknown.
+async fn settle_part(
+    db: &Database,
+    owner: Uuid,
+    (system, proposal): (Uuid, Uuid),
+    verify: &Verify,
+    read: Option<&str>,
+    passed: bool,
+) -> Result<(), ApiError> {
+    let operation = read
+        .filter(|read| matches!(*read, "running" | "stopped"))
+        .unwrap_or("unknown");
+    let mut tx = db.mcp_actor(owner).await?;
+    match verify.part {
+        Some(part) if passed && verify.expected == "absent" => {
+            sqlx::query("DELETE FROM infrastructure_objects WHERE id=$1")
+                .bind(part)
+                .execute(tx.connection())
+                .await?;
+        }
+        Some(part) => {
+            sqlx::query("UPDATE infrastructure_objects SET operation=$2 WHERE id=$1")
+                .bind(part)
+                .bind(operation)
+                .execute(tx.connection())
+                .await?;
+        }
+        None if passed => {
+            let made: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_objects(id,user_id,system_id,area,kind,name,role,operation) VALUES($1,lumen_uid(),$2,coalesce((SELECT area FROM infrastructure_objects WHERE user_id=lumen_uid() AND system_id=$2 AND lower(kind)=lower($3) LIMIT 1),'compute'),coalesce((SELECT kind FROM infrastructure_objects WHERE user_id=lumen_uid() AND system_id=$2 AND lower(kind)=lower($3) LIMIT 1),$3),$4,coalesce((SELECT role FROM infrastructure_objects WHERE user_id=lumen_uid() AND system_id=$2 AND lower(kind)=lower($3) LIMIT 1),'system'),$5) ON CONFLICT(user_id,system_id,kind,name) DO UPDATE SET operation=excluded.operation,seen=now() RETURNING id")
+                .bind(Uuid::new_v4())
+                .bind(system)
+                .bind(&verify.kind)
+                .bind(&verify.name)
+                .bind(operation)
+                .fetch_one(tx.connection())
+                .await?;
+            sqlx::query("UPDATE infrastructure_proposals SET object_id=$2 WHERE id=$1")
+                .bind(proposal)
+                .bind(made)
+                .execute(tx.connection())
+                .await?;
+        }
+        None => {}
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// `POST /api/infrastructure/proposals/{id}/approve-series`: one yes for the plans Lumen proposed
@@ -896,6 +1266,16 @@ pub(crate) async fn approve_series(
             Err(error) => return Err(error),
         }
     }
+    take_all(db, tx, run).await
+}
+
+/// Plans of a run, every one checked: all are taken at once and run one after the other. A plan
+/// that does not end well ends the run; the following ones are not sent.
+async fn take_all(
+    db: Database,
+    mut tx: RequestTransaction,
+    run: Vec<(Uuid, Uuid, Vec<Checked>, Reach)>,
+) -> Result<Json<Value>, ApiError> {
     let ids: Vec<Uuid> = run.iter().map(|plan| plan.0).collect();
     let systems: Vec<Uuid> = run.iter().map(|plan| plan.1).collect();
     let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE system_id=ANY($1) AND state='executing')")
@@ -916,7 +1296,7 @@ pub(crate) async fn approve_series(
     let notices: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
     settle(&mut tx, &notices).await?;
     tx.commit().await?;
-    let plans = ids.len();
+    let (plans, first) = (ids.len(), ids[0]);
     tokio::spawn(async move {
         let mut waiting = ids.clone();
         for (index, (proposal, system, steps, reach)) in run.into_iter().enumerate() {
@@ -953,7 +1333,7 @@ pub(crate) async fn approve_series(
             }
         }
     });
-    Ok(Json(json!({"plans":plans,"state":"executing"})))
+    Ok(Json(json!({"id":first,"plans":plans,"state":"executing"})))
 }
 
 /// What the run brought, kept with the proposal and written into the change log.
@@ -969,7 +1349,7 @@ async fn finish(
     report: Vec<String>,
 ) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=p.object_id),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1 AND p.state='executing'")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',(SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
@@ -990,8 +1370,13 @@ async fn finish(
             .iter()
             .find(|(action, _)| row["action"] == *action)
         {
-            Some((_, word)) => format!(
-                ", mit dem Klick auf „Ausführen“ für die Aktion „{word}“ an „{}“",
+            Some((action, word)) => format!(
+                ", mit dem Klick auf „{}“ für die Aktion „{word}“ an „{}“",
+                match *action {
+                    "create" => "Anlegen",
+                    "delete" => "Endgültig löschen",
+                    _ => "Ausführen",
+                },
                 row["part"].as_str().unwrap_or_default().replace('`', " ")
             ),
             None if total == 1 => String::new(),

@@ -555,6 +555,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_changes::act),
         )
         .route(
+            "/api/infrastructure/actions/series",
+            axum::routing::post(crate::infrastructure_changes::act_series),
+        )
+        .route(
             "/api/infrastructure/accesses",
             axum::routing::post(crate::infrastructure::access_add),
         )
