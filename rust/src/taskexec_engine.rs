@@ -534,10 +534,140 @@ struct Session<'a, G> {
     failure: Mutex<Option<Failure>>,
     traced: Mutex<Vec<u8>>,
     shown: Mutex<Vec<Value>>,
+    /// The engine of the exchange and its deadline, then the engine session: where the engine's
+    /// own wait for a refusing provider is read.
+    engine: OnceLock<(Arc<Slot>, Instant)>,
+    id: OnceLock<String>,
+    wait: Mutex<Wait>,
 }
 const STOPPED: ApiError = ApiError(StatusCode::CONFLICT, "Der Auftrag wurde beendet.");
 
+/// The provider refused for a limit (HTTP 429), and the engine's own retries did not help or would
+/// wait too long. The provider's words stay apart in the trace (`provider`), for the owner's app only.
+pub(crate) const LIMITED: &str = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.";
+/// The engine (OpenCode) retries a refused request itself, up to five times, as long as the provider
+/// says. A next attempt that leaves the run less than this before its deadline is not waited for.
+const ANSWER_TIME: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Wait {
+    polled: Option<Instant>,
+    /// The engine's next attempt (ms since the epoch) the trace shows.
+    shown: Option<i64>,
+    quote: Option<String>,
+}
+
+/// The provider's message as the app may show it: one line, no control characters, anything that
+/// looks like a key, token or address masked, at most 300 characters. The engine appends the raw
+/// response body to its message for some answers (`Too Many Requests: {…}`); that part never passes.
+fn quote(message: &str) -> Option<String> {
+    let message = message.split(['{', '<']).next().unwrap_or("");
+    let message = message.trim_end().trim_end_matches(':');
+    let words: Vec<String> = message
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let secret = word.chars().count() >= 20
+                && word.chars().any(|c| c.is_ascii_digit())
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./+=:%?&#~".contains(c));
+            if secret {
+                "…".to_owned()
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect();
+    let line = words.join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    Some(if line.chars().count() > 300 {
+        line.chars().take(299).collect::<String>() + "…"
+    } else {
+        line
+    })
+}
+
 impl<G: Guard> Session<'_, G> {
+    /// Shows on the task what the provider's limit means for the run now, or nothing.
+    async fn provider(&self, value: Option<Value>) {
+        let Some(generation) = self.run.stored() else {
+            return;
+        };
+        let written = async {
+            let mut tx = self.db.mcp_actor(self.run.actor).await?;
+            let changed = sqlx::query("UPDATE tasks SET engine_trace=CASE WHEN $1::jsonb IS NULL THEN coalesce(engine_trace,'{}'::jsonb)-'provider' ELSE coalesce(engine_trace,'{}'::jsonb)||jsonb_build_object('provider',$1::jsonb) END WHERE id=$2 AND generation=$3 AND state='running'")
+                .bind(value.map(SqlJson)).bind(self.run.task).bind(generation).execute(tx.connection()).await?.rows_affected();
+            if changed == 1 {
+                sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT data_owner,'task.changed',$2 FROM tasks WHERE id=$1 AND actor_id=lumen_uid()")
+                    .bind(self.run.task).bind(SqlJson(json!({"id":self.run.task}))).execute(tx.connection()).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, Failure>(())
+        }
+        .await;
+        if written.is_err() {
+            crate::worker::log("engine.provider.failed", "");
+        }
+    }
+    /// The engine's own wait for a refusing provider (`/session/status` `retry`): shown on the run
+    /// while it lasts; a next attempt past the run's answer time is not waited for.
+    async fn waited(&self) -> Result<(), Failure> {
+        let (Some((slot, deadline)), Some(id)) = (self.engine.get(), self.id.get()) else {
+            return Ok(());
+        };
+        if let Ok(mut wait) = self.wait.lock() {
+            if wait
+                .polled
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            {
+                return Ok(());
+            }
+            wait.polled = Some(Instant::now());
+        }
+        let Ok(status) = slot
+            .engine
+            .request(Method::GET, "/session/status", None)
+            .await
+        else {
+            return Ok(());
+        };
+        let status = &status[id.as_str()];
+        let retry = status["type"] == "retry";
+        let next = status["next"].as_i64().filter(|_| retry);
+        let (changed, quote) = {
+            let mut wait = self.wait.lock().map_err(|_| Failure::Other)?;
+            if let Some(said) = status["message"].as_str().filter(|_| retry) {
+                wait.quote = quote(said);
+            }
+            let changed = wait.shown != next;
+            wait.shown = next;
+            (changed, wait.quote.clone())
+        };
+        let Some(until) = next.and_then(|next| Timestamp::from_millisecond(next).ok()) else {
+            if changed {
+                self.provider(None).await;
+            }
+            return Ok(());
+        };
+        let rest = Duration::try_from(until.duration_since(Timestamp::now())).unwrap_or_default();
+        if Instant::now() + rest + ANSWER_TIME > *deadline {
+            self.provider(Some(
+                json!({"state":"refused","until":until.to_string(),"quote":quote}),
+            ))
+            .await;
+            return Err(Failure::Shown(LIMITED.into()));
+        }
+        if changed {
+            self.provider(Some(
+                json!({"state":"waiting","until":until.to_string(),"quote":quote}),
+            ))
+            .await;
+        }
+        Ok(())
+    }
     fn mark(&self, phase: &'static str) {
         if let Ok(mut marks) = self.marks.lock() {
             marks
@@ -621,9 +751,12 @@ async fn record(
 impl<G: Guard> Observer for Session<'_, G> {
     type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
-        self.current(false)
-            .await
-            .map_err(|failure| self.stop(failure))
+        async {
+            self.current(false).await?;
+            self.waited().await
+        }
+        .await
+        .map_err(|failure| self.stop(failure))
     }
     async fn text(&self, text: &str) -> Result<(), ApiError> {
         if !text.is_empty() {
@@ -664,6 +797,7 @@ impl<G: Guard> Observer for Session<'_, G> {
         Ok(())
     }
     async fn session(&self, id: &str) -> Result<(), ApiError> {
+        let _ = self.id.set(id.to_owned());
         // Session and provider setup take time; recheck consent before submitting source text.
         let saved = async {
             self.current(true).await?;
@@ -729,6 +863,9 @@ fn answer(message: &Value, structured: bool) -> Result<String, Failure> {
             "ProviderError".to_owned()
         };
         let code = &error["data"]["statusCode"];
+        if code == 429 {
+            return Err(Failure::Shown(LIMITED.into()));
+        }
         if code.is_i64() || code.is_u64() {
             label += &format!(" HTTP {code}");
         }
@@ -795,6 +932,9 @@ pub(crate) async fn respond(
         failure: Mutex::default(),
         traced: Mutex::default(),
         shown: Mutex::default(),
+        engine: OnceLock::new(),
+        id: OnceLock::new(),
+        wait: Mutex::default(),
     };
     session.mark("config_ready");
     let result = exchange(&session).await;
@@ -928,6 +1068,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     let deadline = session
         .deadline
         .unwrap_or_else(|| Instant::now() + Duration::from_secs(180));
+    let _ = session.engine.set((slot.clone(), deadline));
     let message = crate::engine_response::exchange(
         &slot.engine,
         &setup,
@@ -952,7 +1093,14 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     };
     session.guard.check().await?;
     session.unchanged().await?;
-    let text = answer(&message, structured)?;
+    let text = answer(&message, structured);
+    if matches!(&text, Err(Failure::Shown(text)) if text == LIMITED) {
+        let quote = session.wait.lock().ok().and_then(|wait| wait.quote.clone());
+        session
+            .provider(Some(json!({"state":"refused","quote":quote})))
+            .await;
+    }
+    let text = text?;
     if message["parts"].as_array().is_some_and(|parts| {
         parts.iter().any(|part| {
             part["type"] == "text" && part["text"].as_str().is_some_and(|t| !t.is_empty())
@@ -1199,8 +1347,19 @@ mod tests {
             Err(Failure::Structured(_))
         ));
         assert_eq!(
-            answer(&message(json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":429,"body":"SECRET"}}}), "a"), false),
-            Err(Failure::Shown("Modellanbieter: ProviderError HTTP 429. Anbindung oder Kontingent in Einstellungen prüfen.".into()))
+            answer(&message(json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":503,"body":"SECRET"}}}), "a"), false),
+            Err(Failure::Shown("Modellanbieter: ProviderError HTTP 503. Anbindung oder Kontingent in Einstellungen prüfen.".into()))
+        );
+        // A limit has fixed words; name, body and message of the provider never pass here.
+        assert_eq!(
+            answer(
+                &message(
+                    json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":429,"body":"SECRET","message":"SECRET"}}}),
+                    "a"
+                ),
+                false
+            ),
+            Err(Failure::Shown(LIMITED.into()))
         );
         assert_eq!(
             answer(
@@ -1216,6 +1375,27 @@ mod tests {
             ))
         );
         assert!(answer(&json!({"info":{"role":"user"}}), false).is_err());
+    }
+
+    #[test]
+    fn provider_quote_is_one_masked_bounded_line() {
+        assert_eq!(
+            quote("Rate limit\n\u{1b}[31mreached.\tKey sk-proj-a1B2c3D4e5F6g7H8i9J0 used"),
+            Some("Rate limit [31mreached. Key … used".into())
+        );
+        assert_eq!(
+            quote("see https://example.com/workspace/0123456789abcdef/go now").as_deref(),
+            Some("see … now")
+        );
+        assert_eq!(quote(" \n "), None);
+        assert_eq!(
+            quote("Too Many Requests: {\"error\":{\"code\":\"SECRET\"}}").as_deref(),
+            Some("Too Many Requests")
+        );
+        assert_eq!(quote("{\"error\":\"SECRET\"}"), None);
+        let long = quote(&"Kontingent ".repeat(60)).unwrap();
+        assert_eq!(long.chars().count(), 300);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

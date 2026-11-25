@@ -1,0 +1,73 @@
+// Lumen Infrastructure, a check the model provider refuses for its limit (HTTP 429), against synthetic responses:
+// while the engine waits the Lumen column says until when; a lasting refusal shows the fixed words and the provider's
+// own words as a marked quote; afterwards the page says the check could not run, which is no finding.
+// Playwright callback like the other *.browser.js files; `screenshot(name)` is optional, `seen` optional task rows
+// ({waiting, refused, later}) as tests/test_provider_limit.py recorded them with the real engine.
+async (page, screenshot, seen) => {
+  const origin = new URL(page.url()).origin;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) throw Error("Synthetic loopback browser only");
+  function assert(value, message) { if (!value) throw Error(message); }
+  const limited = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.";
+  const now = Date.now(), at = offset => new Date(now + offset).toISOString(), id = "70000000-0000-4000-8000-000000000001";
+  const row = (state, provider, error = null) => ({id, title: "Infrastruktur", prompt: "", state, result: null, error, revision: 1, created: at(-60e3), kind: "assistant",
+    can_write: true, engine_trace: {provider}});
+  const rows = {
+    waiting: row("running", {state: "waiting", until: at(4e3), quote: "Rate limit reached for requests. Please try again in 3s."}),
+    refused: row("failed", {state: "refused", quote: "You have reached your monthly usage limit. Key … was used."}, limited),
+    later: row("failed", {state: "refused", until: at(7200e3), quote: "Too many requests: the quota resets in 2 hours."}, limited),
+    ...(seen ?? {})};
+  for (const name of Object.keys(rows)) rows[name] = {...rows[name], id};
+  const system = {id: "10000000-0000-4000-8000-000000000001", name: "pve-01", kind: "virtualization", location: "Keller", connection_id: null, tools_seen: null, reading: 0,
+    changing: 0, access: "read_only", ssh: null, locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "",
+    standard: {}, states: {}, access_check: null, notes: [], approved: 0, notify: "important", without_asking: []};
+  let shown = rows.waiting, last = {task_id: id, state: "running", started: at(-60e3), checked: at(-86400e3)};
+  const state = () => ({access: "read_only", systems: [system], findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], inventory: [], deadlines: [],
+    last_check: last, schedules: []});
+  await page.unroute("**/api/**");
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname.slice(4), send = json => route.fulfill({status: 200, json});
+    if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
+    if (path === "/infrastructure") return send(state());
+    if (path === "/tasks/" + id) return send(shown);
+    if (path === "/tasks/" + id + "/tools") return send([]);
+    return route.fulfill({status: 403, json: {detail: "No other fixture data"}});
+  });
+  const side = page.locator(".infra-side");
+  const text = () => side.innerText();
+  const shot = async name => { if (screenshot) { await page.waitForTimeout(300); await screenshot(name); } };
+
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(origin + "/?app=infrastructure");
+  await page.locator(".provider-note").waitFor();
+  let said = await text();
+  assert(said.includes("Lumen wartet und versucht es noch einmal um") && said.includes("Der Modellanbieter schreibt:"), "The wait is not shown: " + said);
+  assert(!said.includes("APIError") && !said.includes(limited), "A waiting run shows a failure");
+  await shot("wartet");
+
+  // The refusal stands: fixed words, the provider's words as a marked quote, never the old status line.
+  shown = rows.refused;
+  await side.getByText(limited).waitFor({timeout: 5000});
+  said = await text();
+  assert(said.includes("„" + rows.refused.engine_trace.provider.quote + "“") && !said.includes("APIError") && !said.includes("HTTP 429"), "The refusal reads wrong: " + said);
+  assert(!said.includes("Lumen wartet"), "A failed run still waits");
+  await shot("abgelehnt");
+
+  // A wait past the run's time: from when on, by the provider.
+  shown = rows.later;
+  await page.reload();
+  await side.getByText("Laut Modellanbieter frühestens wieder ab", {exact: false}).waitFor();
+  assert((await text()).includes(rows.later.engine_trace.provider.quote), "The later refusal has no quote");
+  await shot("spaeter");
+
+  // Afterwards the page says the last check could not run.
+  last = {...last, state: "failed", refused: true};
+  await page.reload();
+  await side.getByText("konnte nicht laufen, weil der Modellanbieter abgelehnt hat", {exact: false}).waitFor();
+  said = await text();
+  assert(said.includes("Das ist kein Befund deiner Systeme."), "The check reads like a finding: " + said);
+  const view = await page.locator(".infra-view").innerText();
+  assert(!view.includes("Modellanbieter"), "The refusal shows up as part of the systems: " + view);
+  await shot("pruefung");
+  return "ok";
+};

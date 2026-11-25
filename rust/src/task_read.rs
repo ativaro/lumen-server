@@ -79,7 +79,10 @@ pub(crate) async fn selected_rows(
     columns: Columns,
 ) -> Result<Vec<(Uuid, Value)>, ApiError> {
     let fields = match columns {
-        Columns::Full => "to_jsonb(t)",
+        // The provider's own words on a refused run are for the run's owner only.
+        Columns::Full => {
+            "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t) ELSE to_jsonb(t)#-'{engine_trace,provider}' END"
+        }
         Columns::List => {
             "jsonb_build_object('id',t.id,'title',t.title,'state',t.state,'kind',t.kind,'revision',t.revision,'conversation_id',t.conversation_id)"
         }

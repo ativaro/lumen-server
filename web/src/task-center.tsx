@@ -14,7 +14,7 @@ import {
 import { tr, locale } from "./i18n";
 import { api, states, type Task, type WatchUsage } from "./api";
 import { PageTitle, Empty } from "./ui";
-import { Answer, ConversationHistory } from "./conversations";
+import { Answer, ConversationHistory, ProviderNote } from "./conversations";
 import { TaskHandoff } from "./handoffs";
 import { TaskChanges } from "./proposals";
 import { ToolActivity } from "./tool-activity";
@@ -482,6 +482,7 @@ export function TaskCenter({
                 {tr(selected.error)}
               </p>
             )}
+            <ProviderNote task={selected} />
             <details className="task-input">
               <summary>{tr("Auftrag und verwendeter Kontext")}</summary>
               <ConversationHistory task={selected} />

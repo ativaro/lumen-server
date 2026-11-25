@@ -6884,5 +6884,12 @@
   "Wie du von einem Befund erfährst.": "How you hear about a finding.",
   "Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung": "Important promptly, notices in the daily summary",
   "Alles in der täglichen Zusammenfassung": "Everything in the daily summary",
-  "Nur in Lumen": "Only in Lumen"
+  "Nur in Lumen": "Only in Lumen",
+  "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.": "The model provider is not accepting requests from this account right now: too many requests, or the quota is used up. Try again later, or choose another model or model provider under Settings → AI & models.",
+  "Der Modellanbieter lehnt gerade ab. Lumen wartet und versucht es noch einmal um": "The model provider is refusing right now. Lumen is waiting and will try again at",
+  "Laut Modellanbieter frühestens wieder ab": "According to the model provider, possible again from",
+  "Der Modellanbieter schreibt:": "The model provider writes:",
+  "Die Prüfung vom": "The check of",
+  "konnte nicht laufen, weil der Modellanbieter abgelehnt hat. Das ist kein Befund deiner Systeme.": "could not run because the model provider refused. This is not a finding about your systems.",
+  "vom Modellanbieter abgelehnt": "refused by the model provider"
 }

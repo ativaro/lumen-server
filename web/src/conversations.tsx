@@ -23,6 +23,7 @@ export function ConversationMessages({ task, children, result }: { task: Task; c
       <div className="conversation-message conversation-message--assistant">
         {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : states[task.state] ?? task.state)}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
+        <ProviderNote task={task}/>
       </div>
       {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(states[task.state] ?? task.state)}</small>}
       {(task.result || children) && <div className="conversation-actions">
@@ -35,6 +36,24 @@ export function ConversationMessages({ task, children, result }: { task: Task; c
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   </>;
+}
+
+/** What a limit of the model provider means for the run: Lumen waits for the next attempt, or
+ * the refusal stands. The provider's own words only as plain text, marked as theirs. */
+export function ProviderNote({ task }: { task: Task }) {
+  const note = task.engine_trace?.provider;
+  const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
+  if (!note || note.state === "waiting" && !active) return null;
+  const until = note.until ? new Date(note.until) : null;
+  const known = until && !Number.isNaN(until.getTime());
+  const time = known ? until.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+  const day = known ? until.toDateString() === new Date().toDateString() ? until.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
+    : until.toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }) : "";
+  return <div className="provider-note" role="status">
+    {note.state === "waiting" ? <p>{tr("Der Modellanbieter lehnt gerade ab. Lumen wartet und versucht es noch einmal um")} {time}.</p>
+      : day && <p>{tr("Laut Modellanbieter frühestens wieder ab")} {day}.</p>}
+    {note.quote && <p className="muted">{tr("Der Modellanbieter schreibt:")} „{note.quote}“</p>}
+  </div>;
 }
 
 export function ConversationHistory({ task, dialog = false }: { task: Task; dialog?: boolean }) {

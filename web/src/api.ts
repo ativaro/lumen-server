@@ -85,7 +85,9 @@ export type Profile = {
 };
 export type WatchUsage = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
 export type Task = {
-  engine_trace?: { watch_usage?: Record<string, WatchUsage | null> } | null;
+  engine_trace?: { watch_usage?: Record<string, WatchUsage | null>;
+    /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
+    provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;
   inbox_context?: {title:string;url:string};
   project_context?: {id:string;title:string;revision:number;purpose?:"conversation"|"analysis"|"research";format?:string|null;length?:"short"|"standard"|"detailed"}|null;
   actor_id?: string;

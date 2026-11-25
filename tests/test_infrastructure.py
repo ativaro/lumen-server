@@ -326,6 +326,23 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     step, task = run(repeated.json()["id"])
     assert task["state"] == "completed", task["error"]
     assert seen["later"].status_code == 403 and peer["methods"].count("tools/call") == 1
+    # A check the model provider refused (its limit) is no finding: the page says it could not run.
+    current = owner.get("/api/tasks/" + identity).json()
+    refused = owner.post("/api/tasks/" + identity + "/rerun", json=dict(revision=current["revision"], request_id=str(uuid4())))
+    limited = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen."
+
+    def limit(task, context, check, progress):
+        with connection() as db:
+            db.execute("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}'::jsonb)||%s::jsonb WHERE id=%s",
+                       (json.dumps({"provider": {"state": "refused", "quote": "Rate limit reached"}}), refused.json()["id"]))
+        raise RuntimeError(limited)
+
+    monkeypatch.setattr(native_worker, "respond", limit)
+    step, task = run(refused.json()["id"])
+    assert task["state"] == "failed" and task["error"] == limited
+    page = owner.get("/api/infrastructure").json()
+    assert page["last_check"]["refused"] is True and page["last_check"]["checked"]
+    assert owner.get("/api/tasks/" + refused.json()["id"]).json()["engine_trace"]["provider"]["quote"] == "Rate limit reached"
 
 
 def test_an_ordinary_conversation_keeps_the_connection_as_it_was(monkeypatch, peer, rust_server):

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { Answer } from "./answer";
+import { ProviderNote } from "./conversations";
 import { locale, tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import { ToolActivity, toolLabel } from "./tool-activity";
@@ -104,11 +105,11 @@ type Entry = { id: string; at: string; name: string; state: string; refused: boo
   // How a web interface answered the call: its HTTP status.
   http?: number | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
-  last_check: { task_id: string; state: string; started: string; checked: string | null } | null; schedules: Schedule[]; templates: Template[] };
+  last_check: { task_id: string; state: string; started: string; refused?: boolean | null; checked: string | null } | null; schedules: Schedule[]; templates: Template[] };
 // A ready-made task a draft can start from: Lumen finds the lines for each chosen system, the owner approves them.
 type Template = { id: string; name: string; goal: string; changes: boolean; every: keyof typeof rhythms | "" };
 // A task that runs on a schedule: the guide by its name, the systems and the latest run the clock started.
-type Schedule = { id: string; guide: string; systems: string[]; every: keyof typeof rhythms; next_run: string; last: { task_id: string; state: string; started: string } | null };
+type Schedule = { id: string; guide: string; systems: string[]; every: keyof typeof rhythms; next_run: string; last: { task_id: string; state: string; started: string; refused?: boolean | null } | null };
 // The clock runs a task at seven in the morning: every day, on Mondays or on the first of the month.
 const rhythms = { daily: ["täglich", "Täglich um 7 Uhr"], weekly: ["wöchentlich", "Montags um 7 Uhr"], monthly: ["monatlich", "Am 1. des Monats um 7 Uhr"] } as const;
 type Area = "compute" | "storage" | "network" | "services" | "security" | "backup" | "workplaces" | "environment" | "cloud";
@@ -647,6 +648,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         <header><h2>Lumen</h2><button className="infra-icon infra-close" aria-label={tr("Schließen")} title={tr("Schließen")} onClick={() => setSide(false)}><X size={16}/></button></header>
         <p className="muted">{last?.checked ? `${tr("Letzte Prüfung")} ${when(last.checked)}: ${systems.length === 1 ? tr("1 System") : `${systems.length} ${tr("Systeme")}`}, ${urgent.length === 1 ? tr("1 Befund braucht dich") : `${urgent.length} ${tr("Befunde brauchen dich")}`}.`
           : tr("Lumen liest deine Systeme und die Doku der Hersteller. Ohne dein Ja ändert es nichts.")}</p>
+        {last?.refused && <p role="status">{tr("Die Prüfung vom")} {when(last.started)} {tr("konnte nicht laufen, weil der Modellanbieter abgelehnt hat. Das ist kein Befund deiner Systeme.")}</p>}
         {task && <>
           <p className="infra-request">{tr("Du")}: „{asked}“</p>
           <h3>{tr("Arbeitsschritte")}</h3>
@@ -654,6 +656,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           {active && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
           {task.result && <Answer text={task.result}/>}
           {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
+          <ProviderNote task={task}/>
           {!active && !task.result && !task.error && <p role="status">{tr(states[task.state] ?? task.state)}</p>}
           {active && <button className="secondary" disabled={busy} onClick={() => void run(async () => setTask(await api<Task>("/tasks/" + task.id + "/cancel", {})))}>{tr("Stoppen")}</button>}
         </>}
@@ -1184,7 +1187,7 @@ function Job({ name, rows, disabled, busy, set, run, view, plan, show }: { name:
         <option value="">{tr("Nur von Hand")}</option>{Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>
       <button className="primary" disabled={disabled || !chosen.length} onClick={() => run(chosen)}>{chosen.length === 1 ? tr("Auf 1 System ausführen") : `${tr("Ausführen auf")} ${chosen.length} ${tr("Systemen")}`}</button></div>
       : <p className="muted">{tr("Läuft erst, wenn du die Aufgabe für ein System freigegeben hast.")}</p>}
-    {set && <div className="infra-bar"><p className="muted">{tr("Nächster Lauf")}: {when(set.next_run)} · {set.last ? `${tr("Letzter Lauf")}: ${when(set.last.started)}, ${tr(states[set.last.state] ?? set.last.state)}` : tr("Noch kein Lauf")}</p>
+    {set && <div className="infra-bar"><p className="muted">{tr("Nächster Lauf")}: {when(set.next_run)} · {set.last ? `${tr("Letzter Lauf")}: ${when(set.last.started)}, ${tr(set.last.refused ? "vom Modellanbieter abgelehnt" : states[set.last.state] ?? set.last.state)}` : tr("Noch kein Lauf")}</p>
       {set.last && <button className="secondary" onClick={() => show(set.last!.task_id)}>{tr("Letzten Lauf ansehen")}</button>}</div>}
   </details></li>;
 }
