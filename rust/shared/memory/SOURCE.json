@@ -3,12 +3,12 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/memory",
-    "revision": "19d4686f49e35cfb1744ae69d8ad800a5cfab3bd"
+    "revision": "08c6dd07130da5f340c0e647b56980f6375ebfa5"
   },
   "files": {
     "Cargo.toml": "c8f452097bf35268d646fb4d0f25e2f0441bbb77536c526ef40764d60cb5884c",
-    "README.md": "296cc77571e4150d3cc8f468297f1005c2fdac1dd0b9e8c861f4f8e7917d766b",
-    "src/lib.rs": "e37a68416202ea075f09159ecd72e4c0ec85b64a27be4f03e1f8878930fd4460",
+    "README.md": "d835426fe3c3134c6f291b5ee927ee6646fd80ee2732b889426a3bed6c4a0e54",
+    "src/lib.rs": "06e7e7bb89d3b7ea6c747b754704da06267ae976897509d2d696f0e74407e161",
     "src/unicode.rs": "e140574f5d98663a0473b70109dad4a3a69b07f7cc84ecb31979a51e40a06499",
     "src/unicode_data.rs": "c2e4d29f6486f30c5bcb996b9cc93647390581dc094a2a457912b89e747a2eaf",
     "tests/retrieval/held-out.json": "ee78d7198e116b5291b8ab0e2269a38b4cb5d29d6b23f194445d9dfbffc3d394",

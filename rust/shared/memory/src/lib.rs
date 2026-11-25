@@ -214,7 +214,8 @@ impl<K: Ord + Hash> Ranking<K> {
     ///
     /// - `semantic`: meaning scores by key, fused by reciprocal rank with the word ranking, where
     ///   rows containing the trimmed query come first; a score outside 0.35..=1.00001 or not finite
-    ///   counts as absent. `None` leaves the word ranking (the server passes `None` for no scores).
+    ///   counts as absent. A row with such a score stays only if it contains the query or at least
+    ///   two thirds of its terms; a row without a score (not indexed yet) keeps its word rank. `None` leaves the word ranking (the server passes `None` for no scores).
     /// - `first`: rows placed before the ranking (the desktop's reserved preferences; the server: none).
     /// - `browse`: an empty query lists every row, newest first, with equal texts (the server);
     ///   otherwise an empty query yields only `first`.
@@ -266,21 +267,30 @@ impl<K: Ord + Hash> Ranking<K> {
                 .then_with(|| recent(*a, *b))
         });
         if let Some(semantic) = semantic.filter(|_| !self.needle.is_empty()) {
+            let meaning = |i: usize| {
+                semantic
+                    .get(&self.rows[i].key)
+                    .copied()
+                    .filter(|s| s.is_finite() && *s >= 0.35 && *s <= 1.00001)
+            };
+            // A row the meaning search scored below its range joins on words only with the whole query
+            // or at least two thirds of its terms: otherwise common words (question words, articles)
+            // would bring it back. Rows without a score (not indexed yet) keep their word rank.
+            scores.retain(|(i, _)| {
+                let row = &self.rows[*i];
+                let hits = row.counts.iter().filter(|n| **n > 0).count();
+                !semantic.contains_key(&row.key)
+                    || meaning(*i).is_some()
+                    || row.literal
+                    || hits * 3 >= self.needle.len() * 2
+            });
             let mut combined: HashMap<usize, f64> = scores
                 .iter()
                 .enumerate()
                 .map(|(rank, (i, _))| (*i, 1.0 / (61 + rank) as f64))
                 .collect();
-            let mut vectors: Vec<_> = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| {
-                    semantic
-                        .get(&r.key)
-                        .filter(|s| s.is_finite() && **s >= 0.35 && **s <= 1.00001)
-                        .map(|s| (i, *s))
-                })
+            let mut vectors: Vec<_> = (0..self.rows.len())
+                .filter_map(|i| meaning(i).map(|s| (i, s)))
                 .collect();
             vectors.sort_by(|(a, x), (b, y)| {
                 y.total_cmp(x)
@@ -331,5 +341,18 @@ mod tests {
         let scores = HashMap::from([(3, 0.9)]);
         assert_eq!(ranking.ordered(Some(&scores), &[], true), [1, 0]);
         assert_eq!(ranking.ordered(Some(&scores), &[2], false), [2, 0]);
+    }
+
+    #[test]
+    fn fusion_keeps_word_only_rows_with_most_terms_or_without_a_score() {
+        let mut ranking = Ranking::new("Wann ist das Training");
+        ranking.push(1, "Verein", "Das Training ist dienstags.", 1.0, false);
+        ranking.push(2, "Miete", "Die Miete ist fällig.", 2.0, false);
+        ranking.push(3, "Neu", "Wann ist es?", 3.0, false);
+        ranking.push(4, "Chor", "Probe am Freitag.", 4.0, false);
+        // 2 shares only "ist" and was scored below 0.35; 3 is not scored yet; 4 only by meaning.
+        let scores = HashMap::from([(1, 0.2), (2, 0.2), (4, 0.6)]);
+        assert_eq!(ranking.ordered(Some(&scores), &[], true), [3, 0, 2]);
+        assert_eq!(ranking.ordered(None, &[], true), [0, 2, 1]);
     }
 }

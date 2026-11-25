@@ -796,9 +796,15 @@ mod tests {
     /// service and `Ranking::ordered` as `memory_retrieval` uses them, against floors measured on the
     /// set; prints the word, fused and meaning-only numbers. Runs with `LUMEN_TEST_MEMORY_HOME`
     /// pointing at a bundle (model/ and runtime/); `scripts/test-server.sh` sets it when one is installed.
-    /// Recall@5, MRR@5 and exact Recall@5 with the model per half: measured on 25.11.2026 minus 0.02,
-    /// rounded down (eingestellt 0.952, 0.760, 1.000; zurückgehalten 0.979, 0.774, 1.000).
-    const FLOORS: [(f64, f64, f64); 2] = [(0.93, 0.74, 0.98), (0.95, 0.75, 0.98)];
+    /// With the model, per half: Recall@5, MRR@5 and exact Recall@5 at least, wrong entries in the first
+    /// five per answered query and per question no entry answers at most. Measured on 25.11.2026
+    /// (two-thirds rule of `Ranking::ordered`), 0.02 and 0.1 of slack: eingestellt 0.945, 0.820,
+    /// 1.000, 2.24, 2.04; zurückgehalten 0.972, 0.857, 1.000, 2.59, 1.68. Recall stays at the floor
+    /// measured before the rule (0.952 and 0.979 minus 0.02).
+    const FLOORS: [(f64, f64, f64, f64, f64); 2] = [
+        (0.93, 0.80, 0.98, 2.34, 2.14),
+        (0.95, 0.83, 0.98, 2.69, 1.78),
+    ];
 
     #[tokio::test]
     async fn retrieval_with_the_model_meets_its_floors() {
@@ -812,7 +818,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let data = root.path();
         let service = Service::new(home.clone(), data.to_owned(), Box::new(model), usize::MAX);
-        for ((name, json), (recall, mrr, exact)) in measure::SETS.into_iter().zip(FLOORS) {
+        for ((name, json), (recall, mrr, exact, wrong, none)) in
+            measure::SETS.into_iter().zip(FLOORS)
+        {
             let set = measure::Set::load(json);
             let boundary = uuid::Uuid::new_v4().to_string();
             let rows: Vec<_> = set
@@ -840,6 +848,8 @@ mod tests {
             assert!(fused["all"].recall() >= recall, "{name}");
             assert!(fused["all"].mrr() >= mrr, "{name}");
             assert!(fused["exact"].recall() >= exact, "{name}");
+            assert!(fused["all"].wrong() <= wrong, "{name}");
+            assert!(fused["no-match"].wrong() <= none, "{name}");
         }
     }
 }
