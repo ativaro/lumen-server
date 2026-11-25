@@ -154,9 +154,11 @@ run_cargo() {
   url=$(database 65535) || return 1
   local memory=${LUMEN_TEST_MEMORY_HOME-${XDG_DATA_HOME:-$HOME/.local/share}/lumen/memory-search}
   [ -f "$memory/model/model.onnx" ] || memory=
-  echo "cargo test: memory search with the model ${memory:+measured with $memory}${memory:-left out (no bundle)}"
+  if [ -n "$memory" ]; then echo "cargo test: memory search measured with the model in $memory"
+  else echo "cargo test: memory search with the model left out (no bundle)"; fi
   for manifest in $(crates); do
-    LUMEN_TEST_MEMORY_HOME=$memory LUMEN_TEST_DATABASE_URL=$url cargo test --locked --quiet --manifest-path "$manifest" || return 1
+    # ONNX Runtime writes a device id below HOME unless telemetry is off; the loaders refuse without it.
+    ORT_DISABLE_TELEMETRY=1 LUMEN_TEST_MEMORY_HOME=$memory LUMEN_TEST_DATABASE_URL=$url cargo test --locked --quiet --manifest-path "$manifest" || return 1
   done
 }
 
