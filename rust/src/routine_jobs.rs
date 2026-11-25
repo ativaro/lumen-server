@@ -365,6 +365,13 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
     }
     // The scheduled tasks of the Infrastructure app share this clock and its one ticker.
     count += crate::infrastructure::due(db, now).await?;
+    // What the owner allowed to run without asking is sent on the same clock; it starts no task.
+    if let Err(error) = crate::infrastructure_changes::unasked(db).await {
+        eprintln!(
+            "{}",
+            json!({"event":"infrastructure.unasked_failed","status":error.0.as_u16()})
+        );
+    }
     Ok(count)
 }
 

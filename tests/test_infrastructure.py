@@ -2417,3 +2417,258 @@ def test_another_host_key_is_taken_only_as_compared_and_after_a_login(target):
     # A locked access changes nothing.
     owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json=dict(locked=True)).raise_for_status()
     assert owner.post(settings, json=dict(step="host")).status_code == 409
+
+
+ALLOWANCES = "/api/infrastructure/allowances"
+
+
+def test_a_step_runs_without_asking_only_as_its_owner_allowed_it(monkeypatch, target, rust_server, tmp_path):
+    """„Ohne Rückfrage“ loosens the yes for one exact line: each of its conditions, left out, gives the normal proposal."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = account()
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    system, _ = ssh_system(owner, target)
+    place = tmp_path / "running"
+    place.mkdir()
+    tool = tmp_path / "vmctl"
+    tool.write_text(f"""#!/bin/sh
+case "$1" in
+ start) touch {place}/$2;;
+ stop) rm -f {place}/$2;;
+ delete) rm -f {place}/$2; touch {place}/gone-$2;;
+ state) if [ -e {place}/gone-$2 ]; then echo "$2: missing"; exit 4; elif [ -e {place}/$2 ]; then echo "$2: on"; else echo "$2: off"; exit 3; fi;;
+esac
+""")
+    tool.chmod(0o755)
+
+    def respond_with(fn):
+        def respond(task, context, check, progress):
+            fn(task["_native"])
+            check()
+            return "Erledigt."
+        monkeypatch.setattr(native_worker, "respond", respond)
+
+    respond_with(lambda native: value(call(native, "lumen_infrastructure_inventory", dict(system_id=system["id"], items=[
+        dict(name=name, kind="VM", area="compute") for name in ("vm-a", "vm-b", "vm-x")]), 20)))
+    assert run(start(owner, "ask", prompt="Lies den Bestand ein.").json()["id"])[1]["state"] == "completed"
+    text = sectioned("Zweck: Steuert, was das System trägt.\n\n"
+                     f"- ändert: `{tool} start <name>` · Aktion: Starten · Art: VM\n"
+                     f"- ändert: `{tool} stop <name>` · Aktion: Stoppen · Art: VM\n"
+                     f"- ändert: `{tool} delete <name>` · Aktion: Löschen · Art: VM\n"
+                     f"- liest: `{tool} state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<name>: on` · gestoppt: `<name>: off` · fehlt: `<name>: missing`\n",
+                     system["name"])
+    note = owner.post("/api/documents", json=dict(kind="note", title="Steuern", body=text, collection=system["collection"], ai_allowed=True)).json()
+
+    def release():
+        current = guide(owner.get("/api/infrastructure").json(), "Steuern")
+        owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=current["id"], hash=current["hash"])).raise_for_status()
+
+    release()
+    sid = system["id"]
+    owner.post(f"/api/infrastructure/systems/{sid}/level", json={"level": "confirm"}).raise_for_status()
+    page = lambda: owner.get("/api/infrastructure").json()  # noqa: E731
+    parts = lambda: {row["name"]: row for row in page()["objects"]}  # noqa: E731
+
+    def click(name, action):
+        shown = owner.post(ACTIONS, json=dict(object_id=parts()[name]["id"], action=action)).json()
+        done = owner.post(ACTIONS, json=dict(object_id=parts()[name]["id"], action=action, line=shown["line"], hash=shown["hash"]))
+        assert done.status_code == 200, done.text
+        return settled(owner, done.json()["id"])
+
+    change = lambda row: row["steps"][row["allowable"] or 0]  # noqa: E731
+    allow = lambda client, row, **over: client.post(ALLOWANCES, json={  # noqa: E731
+        "proposal_id": row["id"], "line": change(row)["line"], "hash": change(row)["hash"], **over})
+    ran, gone = click("vm-a", "start"), click("vm-x", "delete")
+    assert (ran["state"], ran["allowable"], ran["unasked"]) == ("completed", 0, False)
+    assert (gone["state"], gone["allowable"]) == ("completed", None)
+    # Deleting never runs without asking: the server refuses it, not only the page.
+    refused = allow(owner, gone)
+    assert refused.status_code == 403 and "nie ohne Rückfrage" in refused.text
+    # Only the person, in the browser, for the line and content shown.
+    device = owner.post("/api/devices", json={"name": "Agent", "capabilities": ["tasks", "services"]}).json()
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    agent = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    stranger, _ = account()
+    assert allow(agent, ran).status_code in (401, 403) and allow(stranger, ran).status_code == 409
+    assert allow(owner, ran, hash="0" * 64).status_code == 409 and allow(owner, ran, line=f"{tool} start vm-b").status_code == 409
+    assert page()["systems"][0]["without_asking"] == []
+    granted = allow(owner, ran)
+    assert granted.status_code == 200, granted.text
+    allowance = granted.json()["id"]
+    (held,) = page()["systems"][0]["without_asking"]
+    assert (held["id"], held["line"], held["guide"], held["part"], held["resting"], held["last"]) == (allowance, f"{tool} start vm-a", "Steuern", "vm-a", False, None)
+    click("vm-a", "stop")
+
+    START, STATE = f"{tool} start <name>", f"{tool} state <name>"
+    fix = [(START, "vm-a"), (STATE, "vm-a")]
+
+    def turn(plan, severity="important", finding=True, part="vm-a"):
+        """One run of the model: it records a finding about a part and proposes the plan for it."""
+        seen = {}
+
+        def propose(native):
+            ids = value(call(native, "lumen_infrastructure_record", {"items": [dict(
+                kind="finding", area="compute", aspect="stability", severity=severity, title=f"{part} läuft nicht.", text="", system_id=sid, part=part)]}, 70))["ids"]
+            seen["result"] = call(native, "lumen_infrastructure_propose", dict(
+                system_id=sid, reason="Soll laufen.", steps=[dict(command=command, values={"name": name}) for command, name in plan],
+                **({"finding": ids[0]} if finding else {})), 71)
+
+        respond_with(propose)
+        task = run(start(owner, "ask", prompt="Sieh nach.").json()["id"])[1]
+        assert task["state"] == "completed", task["error"]
+        return seen["result"]
+
+    def waits(result):
+        """The normal proposal: it waits for the yes, nothing ran. Declined, so that it does not crowd the next one."""
+        shown = value(result)
+        assert (shown["status"], shown["executed"]) == ("proposed", False), shown
+        assert native_worker.routine_tick() == 0 and proposal(owner, shown["id"])["state"] == "pending"
+        owner.post(f"/api/infrastructure/proposals/{shown['id']}/decline").raise_for_status()
+        assert not (place / "vm-a").exists()
+
+    def later():
+        """An hour has passed since the allowance last ran."""
+        with connection() as db:
+            db.execute("UPDATE infrastructure_proposals SET created=created-interval '2 hours' WHERE allowance_id=%s", (allowance,))
+            db.execute("UPDATE infrastructure_allowances SET granted=granted-interval '2 hours' WHERE id=%s", (allowance,))
+
+    def unasked(result, end="completed"):
+        shown = value(result)
+        assert (shown["status"], shown["executed"]) == ("running_without_asking", False), shown
+        assert native_worker.routine_tick() == 0                    # the clock sends it; it starts no task
+        row = settled(owner, shown["id"])
+        assert (row["state"], row["unasked"], row["allowance_id"]) == (end, True, allowance), row
+        with connection() as db:
+            notices = db.execute("SELECT source_key,title,body,kind,attention FROM notifications WHERE user_id=%s AND source_key LIKE %s",
+                                 (user["id"], "%" + shown["id"])).fetchall()
+        return row, notices
+
+    # Each condition left out gives the normal proposal: no finding, a finding in order, a finding about another part,
+    # another line, a line without the check afterwards.
+    waits(turn(fix, finding=False))
+    waits(turn(fix, severity="ok"))
+    waits(turn(fix, part="vm-b"))
+    waits(turn([(START, "vm-b"), (STATE, "vm-b")]))
+    waits(turn([(START, "vm-a")]))
+    # Every point holds: it runs at once, over the way of a yes, and the server tells the owner in its own words.
+    row, notices = unasked(turn(fix))
+    assert (place / "vm-a").exists() and [step["state"] for step in row["steps"]] == ["completed", "completed"]
+    assert [(n["source_key"].split(":")[0], n["title"], n["kind"], n["attention"]) for n in notices] == [
+        ("infrastructure-unasked", "Infrastruktur: Ohne Rückfrage ausgeführt", "result", False)]
+    assert "„Steuern“" in notices[0]["body"] and "Ergebnis: alle 2 Schritte ausgeführt." in notices[0]["body"] and str(tool) not in notices[0]["body"]
+    log = next(row for row in page()["systems"][0]["notes"] if row["kind"] == "profile")
+    assert "Ohne Rückfrage: erlaubt von Test am " in owner.get("/api/documents/" + log["id"]).json()["body"]
+    assert page()["systems"][0]["without_asking"][0]["last"] is not None
+    (place / "vm-a").unlink()
+    # Within the hour: the normal proposal.
+    waits(turn(fix))
+    later()
+    # „Nur lesen“, a locked access and the emergency stop let nothing be proposed at all.
+    for switch, on, off, said in ((f"/api/infrastructure/systems/{sid}/level", {"level": "read"}, {"level": "confirm"}, "nur lesen"),
+                                  (f"/api/infrastructure/systems/{sid}/lock", {"locked": True}, {"locked": False}, "gesperrt"),
+                                  ("/api/infrastructure/stop", {"stopped": True}, {"stopped": False}, "Not-Aus")):
+        owner.post(switch, json=on).raise_for_status()
+        assert said in refusal(turn(fix)), said
+        owner.post(switch, json=off).raise_for_status()
+    assert not (place / "vm-a").exists()
+    # A run that does not end well (its check afterwards fails): told as a problem, and the allowance rests.
+    row, notices = unasked(turn([(START, "vm-a"), (STATE, "vm-b")]), end="failed")
+    assert [(n["title"], n["kind"], n["attention"]) for n in notices] == [("Infrastruktur: Ohne Rückfrage fehlgeschlagen", "problem", True)]
+    assert "Die Erlaubnis ruht, bis du sie wieder erlaubst." in notices[0]["body"] and page()["systems"][0]["without_asking"][0]["resting"] is True
+    (place / "vm-a").unlink()
+    later()
+    waits(turn(fix))
+    # Allowed again, by the person only, it runs again.
+    renew = f"{ALLOWANCES}/{allowance}/renew"
+    assert agent.post(renew).status_code in (401, 403) and stranger.post(renew).status_code == 404
+    assert owner.post(renew).status_code == 200 and page()["systems"][0]["without_asking"][0]["resting"] is False
+    later()
+    unasked(turn(fix))
+    (place / "vm-a").unlink()
+    later()
+    # Another content of its task is another allowance: the normal proposal until allowed anew.
+    current = owner.get("/api/documents/" + note["id"]).json()
+    owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], body=current["body"].rstrip() + "\n- liest: `uname -s`\n", revision=current["revision"])).raise_for_status()
+    release()
+    waits(turn(fix))
+    assert owner.post(renew).status_code == 409
+    # Taken back: at once, by the person only.
+    assert agent.delete(f"{ALLOWANCES}/{allowance}").status_code in (401, 403) and stranger.delete(f"{ALLOWANCES}/{allowance}").status_code == 404
+    assert owner.delete(f"{ALLOWANCES}/{allowance}").status_code == 200 and page()["systems"][0]["without_asking"] == []
+    assert owner.delete(f"{ALLOWANCES}/{allowance}").status_code == 404
+    # The system goes, and its allowances with it.
+    again = click("vm-a", "start")
+    assert allow(owner, again).status_code == 200
+    assert owner.delete(f"/api/infrastructure/systems/{sid}").status_code == 200
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM infrastructure_allowances WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+
+
+def test_a_check_tells_the_owner_once_per_system_as_the_system_says(monkeypatch, peer, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = account()
+    enter(owner, connect(owner, peer["origin"])).raise_for_status()
+    (system,) = owner.get("/api/infrastructure").json()["systems"]
+    assert system["notify"] == "important"
+    notify = f"/api/infrastructure/systems/{system['id']}/notify"
+    stranger, _ = account()
+    assert owner.post(notify, json={"notify": "sofort"}).status_code == 422 and stranger.post(notify, json={"notify": "inbox"}).status_code == 404
+    found = []
+
+    def respond(task, context, check, progress):
+        if found:
+            value(call(task["_native"], "lumen_infrastructure_record", {"items": [dict(
+                kind="finding", area="compute", aspect="stability", severity=severity, title=f"Befund {n}", text="", system_id=system["id"])
+                for n, severity in enumerate(found)]}, 70))
+        check()
+        return "Geprüft."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+
+    def checked(*severities):
+        found[:] = severities
+        task = run(start(owner, system_id=system["id"]).json()["id"])[1]
+        assert task["state"] == "completed", task["error"]
+        with connection() as db:
+            rows = db.execute("SELECT title,body,kind,attention,resolved,read,push_pending,push_mode,push_after,updated FROM notifications WHERE user_id=%s",
+                              (user["id"],)).fetchall()
+        assert len(rows) <= 1, rows                                  # one notice per system, updated, not stacked
+        return rows[0] if rows else None
+
+    def seen():
+        with connection() as db:
+            db.execute("UPDATE notifications SET read=true,push_pending=false WHERE user_id=%s", (user["id"],))
+
+    # Findings in order make no notice.
+    assert checked("ok") is None
+    first = checked("important", "notice", "notice")
+    assert (first["title"], first["kind"], first["attention"], first["resolved"], first["push_pending"], first["push_mode"]) == (
+        "Infrastruktur: Befunde an „virt-hauptsitz“", "problem", True, False, True, "immediate")
+    assert first["body"] == "Die Prüfung von „virt-hauptsitz“ hat 1 Befund „Wichtig“ und 2 Befunde „Hinweis“ ergeben. Öffne die Infrastruktur-App für die Einzelheiten."
+    seen()
+    # The same again: nothing reaches the owner. One more „Hinweis“: in the daily summary.
+    again = checked("important", "notice", "notice")
+    assert (again["updated"], again["read"], again["push_pending"]) == (first["updated"], True, False)
+    more = checked("important", "notice", "notice", "notice")
+    assert "3 Befunde „Hinweis“" in more["body"] and (more["read"], more["push_pending"], more["push_mode"]) == (False, True, "digest")
+    from datetime import timezone
+    assert (more["push_after"].astimezone(timezone.utc).hour, more["push_after"].minute) == (9, 0)   # the account's digest hour
+    seen()
+    # Fewer: the notice says so without reaching the owner again; none left: settled.
+    fewer = checked("notice")
+    assert "1 Befund „Hinweis“" in fewer["body"] and "Wichtig" not in fewer["body"] and (fewer["read"], fewer["attention"]) == (True, False)
+    assert checked("ok")["resolved"] is True
+    # The system's choice: everything in the daily summary, or only in Lumen.
+    assert owner.post(notify, json={"notify": "digest"}).json() == {"notify": "digest"}
+    row = checked("important")
+    assert (row["resolved"], row["read"], row["push_pending"], row["push_mode"]) == (False, False, True, "digest")
+    checked("ok")
+    assert owner.post(notify, json={"notify": "inbox"}).status_code == 200 and owner.get("/api/infrastructure").json()["systems"][0]["notify"] == "inbox"
+    row = checked("important")
+    assert (row["resolved"], row["push_pending"]) == (False, False)
+    # The system goes, and its notice is settled.
+    assert owner.delete(f"/api/infrastructure/systems/{system['id']}").status_code == 200
+    with connection() as db:
+        assert db.execute("SELECT resolved FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()["resolved"] is True

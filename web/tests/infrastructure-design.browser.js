@@ -23,7 +23,7 @@ async (page, screenshot) => {
   const graded = (grade, summary) => ({stability: {grade, summary, readings: []}, performance: unk, security: unk});
   const system = (n, name, kind, location, reading, changing) => ({id: id("1", n), name, kind, location, connection_id: id("2", n), access: "read_only", standard, states: {}, product: "", access_check: null,
     tools_seen: reading === null ? null : earlier, reading: reading ?? 0, changing: changing ?? 0, via: "mcp", ssh: null, locked: false, level: "read", approved: 0,
-    collection: "Infrastruktur", old: false, notes: [{id: id("8", n * 10), title: name, kind: "profile"}],
+    collection: "Infrastruktur", old: false, notes: [{id: id("8", n * 10), title: name, kind: "profile"}], notify: "important", without_asking: [],
     connection: {id: id("2", n), title: name + " MCP", origin: "https://" + name + ".intern.example", usable: true}});
   const guide = (n, name, state, purpose, commands, extra = {}) => ({id: id("8", n), title: name, kind: "guide", name, hash: String(n).padStart(64, "a"), state, purpose,
     commands: commands.map(([kind, command]) => ({kind, command})), sources: ["https://vendor.example/handbuch (gelesen 2026-11-22)"],

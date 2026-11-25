@@ -189,6 +189,19 @@ pub(crate) async fn publish(
     publish_in(tx, notice, prefs, &owner).await
 }
 
+/// `publish` with a delivery of its own for this one notice; the account's quiet hours and
+/// digest hour still hold. Every other notice keeps the account's choice per kind.
+pub(crate) async fn publish_as(
+    tx: &mut RequestTransaction,
+    notice: Notice<'_>,
+    prefs: &Delivery,
+    mode: Mode,
+) -> Result<i64, ApiError> {
+    let mut prefs = prefs.clone();
+    prefs.modes.insert(notice.kind.to_owned(), mode);
+    publish(tx, notice, &prefs).await
+}
+
 /// taskexec: a task's notice stays with the task's data owner, as its events do.
 pub(crate) async fn publish_in(
     tx: &mut RequestTransaction,

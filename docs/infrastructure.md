@@ -130,10 +130,13 @@ Zusammenhänge. Ein Baustein hat keine eigenen Einstellungen.
   prüfen“ und Sperren/Entsperren. Über die Web-Schnittstelle der Dienstzugang (geändert unter
   Einstellungen → Dienstzugänge), das Zertifikat „Neu festhalten …“, „Zugang prüfen“ und Sperren;
   über MCP die Verbindung.
-- **Was Lumen darf:** „Nur lesen“ oder „Mit Ja ändern“.
+- **Was Lumen darf:** „Nur lesen“ oder „Mit Ja ändern“, darunter „Ohne Rückfrage“: die Zeilen, die
+  die Person ohne ihr Ja laufen lässt, je mit „Zurücknehmen“ (und „Wieder erlauben“, wenn sie ruht).
+  Leer: „Nichts. Jede Änderung braucht dein Ja.“
 - **Prüfung:** wie oft Lumen nachsieht – der Zeitplan der Aufgabe „Zustand prüfen“ (gibt es erst,
-  wenn sie für das System freigegeben ist; ein Zeitplan gilt je Aufgabe für alle ihre Systeme) –
-  und der Maßstab.
+  wenn sie für das System freigegeben ist; ein Zeitplan gilt je Aufgabe für alle ihre Systeme) –,
+  die Mitteilung („Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung“ als Vorgabe, „Alles in
+  der täglichen Zusammenfassung“, „Nur in Lumen“) und der Maßstab.
 - **Allgemein:** Name (nicht änderbar: er steht in der Notiz und den Abschnitten der Aufgaben),
   Standort, Art, Produkt mit „Neu kennenlernen“, die Notiz des Systems in Notes.
 - **Entfernen:** mit eingetipptem Namen.
@@ -152,8 +155,49 @@ bei Adresse oder Host-Schlüssel erhalten; „Schlüssel erneuern“ gibt dem Sy
 „Aus einer Prüfung vor den drei Zuständen“ und unter „Heute“ wie bisher, bis die nächste Prüfung
 des Systems sie ersetzt; umgeschrieben wird nichts.
 
-**Nicht gebaut** (kein Mechanismus im Produkt): „Ohne Rückfrage“ (dauerhafte Freigabe einer Aktion)
-und die Wahl der Mitteilung je System; beide zeigt der Entwurf, die Oberfläche lässt sie weg.
+**Ohne Rückfrage.** Auf ausdrücklichen Wunsch des Besitzers lockert das eine Leitplanke: Ein
+einzelner, genau bekannter ändernder Schritt an einem System darf künftig ohne sein Ja laufen.
+- *Was erlaubt wird:* das System und genau eine Zeile mit der Notiz und dem Inhalts-Hash ihrer
+  freigegebenen Aufgabe (dieselbe Prüfung wie beim Ja), bei einer Aktion auch der Baustein. Kein
+  Platzhalter, keine Aktionsklasse (`infrastructure_allowances`).
+- *Wer und wann:* nur die Person im Browser (`guides::person`), nur aus einem Schritt, der an diesem
+  System mit Ja gelaufen und mit bestandener Nachprüfung beendet ist: im Dialog des Schritts unter
+  „Letzte Änderungen“ mit „Künftig ohne Rückfrage …“, der die Zeile, wofür sie gilt und die Grenze
+  zeigt, dann „Erlauben“ (`POST /api/infrastructure/allowances` mit Zeile und Hash, wie gesehen).
+  Erlaubbar ist ein Schritt mit genau einer ändernden Zeile (Sicherungspunkte davor ausgenommen) und
+  mindestens einer lesenden danach (`infrastructure_changes::unasked_step`).
+- *Nie ohne Rückfrage:* Löschen, Bereitstellen, Auf Sicherungspunkt zurücksetzen – als Aktion und
+  als Zeile, die ihre Aufgabe so markiert –, Serien, Pläne mit mehr als einer Änderung oder ohne
+  Nachprüfung. Der Server lehnt das ab, nicht nur die Oberfläche.
+- *Wann sie greift:* Kein eigenes Werkzeug. Das Modell schlägt wie sonst mit
+  `lumen_infrastructure_propose` vor; der Server nimmt den Vorschlag nur dann sofort an, wenn alles
+  gilt: seine einzige Änderung ist genau eine erlaubte Zeile (Notiz, Hash, Zeile), er nennt einen
+  offenen Befund „Hinweis“ oder „Wichtig“ dieses Systems (bei einem Baustein: dieses Bausteins oder
+  des Systems), das System steht auf „mit Ja ändern“ und ist nicht gesperrt, der Not-Aus ist aus,
+  die Erlaubnis ruht nicht, ihr letzter Lauf liegt mindestens eine Stunde zurück und am System läuft
+  keine Änderung. Sonst entsteht der normale Vorschlag. Ob die Lage die Änderung verlangt,
+  entscheidet das Modell (Regel und Prüfauftrag nennen `without_asking`).
+- *Ausführung:* Der Vorschlag wird als `unasked` genommen; der Takt der Uhr (`routine_jobs` →
+  `infrastructure_changes::unasked`, alle zwei Sekunden in der API) prüft ihn wie ein Ja erneut und
+  schickt ihn über denselben Weg (`execute`). Im Änderungsprotokoll steht „Ohne Rückfrage: erlaubt
+  von … am …“, in „Letzte Änderungen“ „ohne Rückfrage“. Danach immer eine Mitteilung in festen
+  Worten des Servers: „Ohne Rückfrage ausgeführt“ mit dem Ergebnis, sonst „… fehlgeschlagen“ oder
+  „… nicht ausgeführt“ mit dem Problem; die Zeile steht nur in der App.
+- *Ruhen:* solange das System auf „nur lesen“ steht, und nach einem Lauf, der nicht gut ausging
+  (auch nicht bestandene Nachprüfung), bis die Person sie wieder erlaubt (`…/renew`, nur solange die
+  Aufgabe den erlaubten Inhalt hat). Zurücknehmen wirkt sofort (`DELETE …/allowances/{id}`); mit dem
+  System gehen seine Erlaubnisse. Grenze fest: höchstens einmal je Stunde je Erlaubnis.
+
+**Mitteilung je System.** Bis zu dieser Stufe erzeugte ein Prüflauf keine Mitteilung zu Befunden
+(nur einen Fehlschlag des Auftrags). Jetzt schreibt der Abschluss einer Prüfung
+(`infrastructure_settings::checked`, im Abschluss des Auftrags) je geprüftem System eine Mitteilung
+mit dem Schlüssel `infrastructure-findings:<System>`: feste Worte mit dem Namen des Systems und der
+Zahl offener Befunde „Wichtig“ und „Hinweis“. Sie erreicht den Besitzer erneut nur, wenn eine der
+Zahlen gestiegen ist (ein neuer oder verschärfter Befund), so, wie das System es sagt: „Wichtig
+zeitnah, Hinweise in der täglichen Zusammenfassung“ (zeitnah, wenn die Zahl „Wichtig“ stieg, sonst
+in der Zusammenfassung), „Alles in der täglichen Zusammenfassung“ oder „Nur in Lumen“; Ruhezeiten
+und Stunde der Zusammenfassung des Kontos gelten (`notification_delivery::publish_as`). Weniger
+Befunde ändern den Text still; sind keine mehr offen, ist sie erledigt.
 
 ## Nachsehen, was an einer Adresse antwortet
 
@@ -376,7 +420,7 @@ hinterlässt keinen Vorschlag. Auf das Modell wartet niemand, und es gibt keine 
   „Auf Sicherungspunkt zurücksetzen“ bietet sie an, den neuesten zuerst. Einen Sicherungspunkt, den
   das System sonst führt, trägt der Besitzer mit Namen ein.
 - **Löschen** geht nur einzeln, verlangt im Dialog den eingetippten Namen des Bausteins („Endgültig
-  löschen“) und nennt, was daran hängt. Es ist von jeder künftigen Dauerfreigabe ausgenommen. Ob ein
+  löschen“) und nennt, was daran hängt. Es geht nie ohne Rückfrage. Ob ein
   Sicherungspunkt das Löschen übersteht, hängt an der Zeile des Systems (bei vielen Systemen gehören
   Snapshots zum Baustein und gehen mit ihm); der Dialog sagt das. Besteht die Nachprüfung („nicht
   mehr vorhanden“), verlässt der Baustein den Bestand.
@@ -420,8 +464,8 @@ Ja bleiben. (2) Enger als sonst: Für `<name>` setzt der Server nur den Namen ei
 für diesen Baustein dieses Systems führt (beim Bereitstellen den neuen Namen, den das System noch
 nicht hat); der Besitzer gibt nur `<punkt>` und die weiteren Platzhalter von „Bereitstellen“, mit
 der Platzhalter-Regel. (3) Die lesende Nachprüfung und der Rückweg laufen ohne Lauf des Modells. (4)
-Ein Ja gilt bei mehreren Bausteinen für alle gezeigten Zeilen, auch über mehrere Systeme. (5) Keine
-Dauerfreigabe, kein Wartungsfenster.
+Ein Ja gilt bei mehreren Bausteinen für alle gezeigten Zeilen, auch über mehrere Systeme. (5) Kein
+Wartungsfenster; ohne Rückfrage nur, was die Person einzeln erlaubt hat (siehe „Ohne Rückfrage“).
 
 **Grenzen.** Ein Name mit anderen Zeichen als Buchstaben, Ziffern, Punkt, Doppelpunkt und
 Bindestrich wird nicht eingesetzt (Platzhalter-Regel); Lumen soll Bausteine eines solchen Systems
@@ -982,6 +1026,9 @@ Zustand: Stufe, Satz, Messwerte), in `infrastructure_findings` `aspect` und `obj
 `ok` und `unknown`, je System `standard`, `product` und `access_check`, je Auftrag `system_id`, je
 Vorschlag `finding_id`. Die frühere Spalte `infrastructure_objects.state`/`note` bleibt in der
 Datenbank, der Code liest und schreibt sie nicht mehr (nur additive Migrationen).
+Migration `221_infrastructure_unasked.sql`, additiv: `infrastructure_allowances` (je System eine
+Zeile mit Notiz, Hash, Aufgabe, Baustein, wer und wann erlaubt; RLS, `ON DELETE CASCADE` an System
+und Baustein), je Vorschlag `allowance_id` und `unasked`, je System `notify`.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -1002,6 +1049,10 @@ bleiben unberührt.
 | `POST /api/infrastructure/systems/{id}/general` | `{location, kind}`: Standort und Art |
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
+| `POST /api/infrastructure/systems/{id}/notify` | `{notify:"important"|"digest"|"inbox"}`: wie die Mitteilung zu Befunden einer Prüfung zugestellt wird (Person im Browser) |
+| `POST /api/infrastructure/allowances` | `{proposal_id,line,hash}`: einen mit Ja gelaufenen, nachgeprüften Schritt künftig ohne Rückfrage erlauben (nur die Person im Browser) |
+| `POST /api/infrastructure/allowances/{id}/renew` | eine ruhende Erlaubnis wieder erlauben, solange ihre Aufgabe den erlaubten Inhalt hat |
+| `DELETE /api/infrastructure/allowances/{id}` | eine Erlaubnis sofort zurücknehmen |
 | `POST /api/infrastructure/proposals/{id}/approve` | das Ja des Besitzers für genau diesen Vorschlag (Browser); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
 | `POST /api/infrastructure/proposals/{id}/approve-series` | ein Ja für alle offenen Pläne desselben Laufs (Browser); sie laufen nacheinander |
 | `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |

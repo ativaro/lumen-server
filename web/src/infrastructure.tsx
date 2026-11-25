@@ -66,7 +66,13 @@ type System = { id: string; name: string; kind: string; location: string; connec
   // `old`: entered before the one collection; it has no note and no tasks there and is entered again.
   collection: string; old: boolean; locked: boolean; level: "read" | "confirm"; source: boolean; pin: string | null; approved: number; notes: Note[];
   // What the approved task „Bereitstellen“ can make here: the kinds, each with the placeholders the owner fills in.
-  deploy?: { kind: string; values: string[] }[] };
+  deploy?: { kind: string; values: string[] }[];
+  // How a check's findings reach the owner, and the lines the owner allowed to run without asking.
+  notify: Notify; without_asking: Allowance[] };
+type Notify = "important" | "digest" | "inbox";
+const notifies: [Notify, string][] = [["important", "Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung"], ["digest", "Alles in der täglichen Zusammenfassung"], ["inbox", "Nur in Lumen"]];
+// One exact line of an approved task that may run without the owner's yes; it rests after a run that did not end well.
+type Allowance = { id: string; guide: string; line: string; object_id: string | null; part: string | null; granted: string; last: string | null; resting: boolean };
 // What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly this line.
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
@@ -77,9 +83,11 @@ type Proposal = { id: string; system_id: string; guide: string; line: string; re
   series: string; queued: boolean;
   // The finding the proposal fixes: it is offered right at that finding.
   finding_id: string | null;
+  // Ran without asking under an allowance of the owner; `allowable`: the person may let its step run so from now on.
+  unasked: boolean; allowance_id: string | null; allowable?: number | null;
   // A plan has several steps that run in order after one yes; a single line is a plan of one step.
   // An action's restore point made first is `before`, its way back `back`.
-  steps: { kind: "reads" | "changes"; line: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back" }[] };
+  steps: { kind: "reads" | "changes"; line: string; hash: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back" }[] };
 const stepMarks = { waiting: "…", running: "●", completed: "✓", failed: "✕", uncertain: "?", skipped: "–" } as const;
 type Intro = { title: string; hash: string; purpose: string; commands: Command[] };
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
@@ -492,7 +500,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <section><h2>{tr("Letzte Änderungen")}</h2>
             {changes.length ? <ul className="infra-rows">{changes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}><div>
               <span>{row.action ? `${tr(actionWords[row.action])}: ${row.part ?? ""}` : `${row.guide}: ${row.line}`}</span>
-              <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.action ? ` · ${tr("dein Klick")}` : row.decided_name ? ` · ${row.decided_name}` : ""}</small></div></button></li>)}</ul>
+              <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.unasked ? ` · ${tr("ohne Rückfrage")}` : row.action ? ` · ${tr("dein Klick")}` : row.decided_name ? ` · ${row.decided_name}` : ""}</small></div></button></li>)}</ul>
               : <p className="muted">{tr("Noch keine Änderung an diesem System.")}</p>}</section>
         </div></div>;
     } else if (thing) {
@@ -671,7 +679,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {decided && <ChangeView proposal={decided} system={system(decided.system_id)} stopped={state.stopped} busy={busy} close={() => setDeciding("")}
       history={tab === "history" ? undefined : () => { setDeciding(""); go("history"); }}
       run={decided.series ? state.proposals.filter(row => row.series === decided.series && row.state === "pending").reverse().map(row => ({ id: row.id, name: system(row.system_id)?.name ?? "", line: row.line, steps: row.steps.length })) : []}
-      decide={answer => run(async () => { await api(`/infrastructure/proposals/${decided.id}/${answer}`, {}); await load(); }).finally(() => void load())}/>}
+      decide={answer => run(async () => { await api(`/infrastructure/proposals/${decided.id}/${answer}`, {}); await load(); }).finally(() => void load())}
+      allow={async body => { await api("/infrastructure/allowances", { proposal_id: decided.id, ...body }); await load(); setDeciding(""); setSaid(tr("Erlaubt. Zurücknehmen kannst du es unter Einstellungen → Was Lumen darf.")); }}/>}
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => { await api("/infrastructure/guides", { system_id: viewed.id, note_id: viewedNote.id, hash: viewedNote.hash }); await load(); })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
@@ -824,7 +833,18 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
         ["confirm", "Mit Ja ändern", "Lumen schlägt Änderungen aus freigegebenen Aufgaben vor. Ausgeführt wird erst nach deinem Ja im Browser, für einen Befehl oder einmal für einen Plan."]] as const).map(([level, label, text]) =>
         <label key={level} className="infra-opt"><input type="radio" name="infra-level" checked={system.level === level} disabled={working || system.old}
           onChange={() => void act(() => api(path + "/level", { level }))}/><span><strong>{tr(label)}</strong><small>{tr(text)}</small></span></label>)}</div>
-      : <p className="muted">{tr("Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist. Ändernde lehnt der Server ab.")}</p>}</>;
+      : <p className="muted">{tr("Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist. Ändernde lehnt der Server ab.")}</p>}
+    {guided && <div><h3>{tr("Ohne Rückfrage")}</h3><div className="infra-set">
+      {system.without_asking.length ? system.without_asking.map(row => <div key={row.id} className="infra-set-row"><div>
+        <strong className="infra-mono">{row.line}</strong>
+        <small>{tr("Aufgabe")} „{row.guide}“{row.part ? ` · ${row.part}` : ""}. {tr("Höchstens einmal je Stunde. Danach Nachprüfung und Mitteilung an dich.")}
+          {system.level === "read" && ` ${tr("Ruht, solange das System auf „nur lesen“ steht.")}`}
+          {row.resting && ` ${tr("Ruht nach einem Lauf, der nicht gut ausging, bis du sie wieder erlaubst.")}`}
+          {row.last && ` ${tr("Zuletzt ohne Rückfrage")}: ${when(row.last)}.`}</small></div>
+        <div className="infra-links">{row.resting && <button className="secondary" disabled={working} onClick={() => void act(() => api(`/infrastructure/allowances/${row.id}/renew`, {}))}>{tr("Wieder erlauben")}</button>}
+          <button className="secondary" disabled={working} onClick={() => void act(() => api(`/infrastructure/allowances/${row.id}`, undefined, "DELETE"))}>{tr("Zurücknehmen")}</button></div></div>)
+        : <div className="infra-set-row"><div><span className="muted">{tr("Nichts. Jede Änderung braucht dein Ja.")}</span></div></div>}</div>
+      <p className="muted infra-lead">{tr("Erlauben kannst du einen Schritt unter „Letzte Änderungen“, sobald er mit deinem Ja gelaufen und seine Nachprüfung bestanden ist. Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage.")}</p></div>}</>;
   else if (pane === "check") {
     const approved = guidesOf(system).some(note => note.name === check && note.state === "approved"), mine = schedule?.systems.includes(system.id) ? schedule : undefined;
     const others = (schedule?.systems ?? []).filter(id => id !== system.id).map(id => systems.find(row => row.id === id)).filter((row): row is System => !!row);
@@ -837,7 +857,10 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
           onChange={e => { const every = e.target.value, on = [...others, ...(every ? [system] : [])];
             plan(on.length ? every || schedule!.every : "", on, schedule?.id); }}>
           <option value="">{tr("Nur mit „Jetzt prüfen“")}</option>
-          {Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>}</div></div>
+          {Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>}</div>
+        <div className="infra-set-row"><div><strong>{tr("Mitteilung")}</strong><small>{tr("Wie du von einem Befund erfährst.")}</small></div>
+          <select aria-label={tr("Mitteilung")} value={system.notify} disabled={working} onChange={e => void act(() => api(path + "/notify", { notify: e.target.value }))}>
+            {notifies.map(([id, label]) => <option key={id} value={id}>{tr(label)}</option>)}</select></div></div>
       <div><h3>{tr("Maßstab")}</h3><p className="muted infra-lead">{tr("In deinen Worten. Lumen liest die Messwerte und stuft sie nach diesen Sätzen ein. Eine Änderung gilt ab der nächsten Prüfung.")}</p>
         <div className="infra-set">{aspects.map(([id, label]) => <div key={id} className="infra-set-row"><div><strong>{tr(label)}</strong><small>{system.standard[id]}</small></div>
           {edit !== id && <button className="secondary" disabled={working} onClick={() => { setRule(system.standard[id]); setEdit(id); }}>{tr("Ändern")}</button>}
@@ -909,10 +932,38 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
 }
 
 /** One proposed change: the exact line, where it comes from and Lumen's reason as the statement it is. The owner's yes runs it once. */
-function ChangeView({ proposal, system, stopped, busy, close, run, decide, history }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
-  run: { id: string; name: string; line: string; steps: number }[]; decide: (answer: "approve" | "approve-series" | "decline") => void; history?: () => void }) {
+function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow, history }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
+  run: { id: string; name: string; line: string; steps: number }[]; decide: (answer: "approve" | "approve-series" | "decline") => void;
+  allow: (body: { line: string; hash: string }) => Promise<unknown>; history?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null), open = proposal.state === "pending", [kind, text] = proposalStates[proposal.state], plan = proposal.steps.length > 1;
+  const [granting, setGranting] = useState(false), [working, setWorking] = useState(false), [error, setError] = useState("");
+  // The one change of the step the server lets the person allow; offered only while no allowance holds that line.
+  const change = proposal.allowable == null ? undefined : proposal.steps[proposal.allowable];
+  const offered = !!change && !system?.without_asking.some(row => row.line === change.line);
   useEffect(() => { dialog.current?.showModal(); }, []);
+  const grant = async () => {
+    if (!change || working) return;
+    setWorking(true); setError("");
+    try { await allow({ line: change.line, hash: change.hash }); } catch (e) { setError((e as Error).message); } finally { setWorking(false); }
+  };
+  if (granting && change) return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-change-title" onClose={close}>
+    <div className="infra-sheet">
+      <h2 id="infra-change-title">{tr("Künftig ohne Rückfrage?")}</h2>
+      <div className="infra-sheet-body">
+        <p className="muted">{system?.name ?? tr("System")}{proposal.part ? ` · ${proposal.part}` : ""} · {tr("aus der freigegebenen Aufgabe")} „{proposal.guide}“</p>
+        <h3>{tr("Diese Zeile, genau so")}</h3>
+        <ol className="infra-steps"><li><code className="infra-cmd">{change.line}</code><span className="infra-kind changes">{tr("ändert")}</span></li></ol>
+        <h3>{tr("Wann sie gilt")}</h3>
+        <p className="infra-text">{tr("Nur wenn Lumen bei einer Prüfung oder in einem Gespräch an")} {system?.name} {tr("einen Befund „Hinweis“ oder „Wichtig“ findet, den genau diese Zeile behebt, und das System auf „mit Ja ändern“ steht. Sonst wartet jede Änderung weiter auf dein Ja.")}</p>
+        <h3>{tr("Grenze")}</h3>
+        <p className="infra-text">{tr("Höchstens einmal je Stunde. Danach Nachprüfung und Mitteilung an dich. Geht ein Lauf nicht gut aus, ruht die Erlaubnis, bis du sie wieder erlaubst.")}</p>
+        <p className="infra-sources">{tr("Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage. Zurücknehmen kannst du die Erlaubnis jederzeit unter Einstellungen → Was Lumen darf.")}</p>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+      <footer><button type="button" className="secondary" onClick={() => setGranting(false)}>{tr("Abbrechen")}</button>
+        <button type="button" className="primary" disabled={working} onClick={() => void grant()}>{tr("Erlauben")}</button></footer>
+    </div>
+  </dialog>;
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-change-title" onClose={close}>
     <div className="infra-sheet">
       <h2 id="infra-change-title">{proposal.action ? `${tr(actionWords[proposal.action])}: ${proposal.part ?? ""}` : tr(open ? plan ? "Plan ausführen?" : "Ausführen?" : "Änderung")}</h2>
@@ -939,13 +990,14 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, histo
           : "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, ist allein die Zeile oben.")}</p></>}
         {open ? <p className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
           : `${tr(plan ? "Dein Ja gilt einmal für genau diesen Plan. Der Vorschlag verfällt um" : "Dein Ja gilt für genau diese eine Ausführung. Der Vorschlag verfällt um")} ${new Date(proposal.expires).toLocaleTimeString(locale(), { timeStyle: "short" })}.`}</p> : <>
-          <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
+          <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.unasked ? tr("ohne Rückfrage") : proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
           {proposal.state === "executing" && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr(proposal.queued ? "Wartet, bis die Pläne davor fertig sind" : "Wird ausgeführt")} …</p>}
           {proposal.result && <>{!plan && <><h3>{tr("Ausgabe (Auszug)")}</h3><code className="infra-cmd">{proposal.result.output || tr("Keine Ausgabe.")}</code></>}
             <p className="infra-sources">{tr(proposal.result.logged === false ? "Der Eintrag ins Änderungsprotokoll in Notes ist nicht gelungen." : "Der Eintrag steht im Änderungsprotokoll in Notes.")}</p></>}
         </>}
       </div>
       <footer>{proposal.action && history && <button type="button" className="secondary" onClick={history}>{tr("Im Verlauf ansehen")}</button>}
+        {offered && <button type="button" className="secondary" onClick={() => setGranting(true)}>{tr("Künftig ohne Rückfrage …")}</button>}
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
         {open && <button type="button" className="secondary" disabled={busy} onClick={() => decide("decline")}>{tr("Ablehnen")}</button>}
         {open && !stopped && <button type="button" className={run.length > 1 ? "secondary" : "primary"} disabled={busy} onClick={() => decide("approve")}>{tr(run.length > 1 ? "Nur dieses System" : plan ? "Ja – Plan ausführen" : "Ausführen")}</button>}

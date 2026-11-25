@@ -20,7 +20,7 @@ async (page, screenshot) => {
     commands: commands.map(([kind, command]) => ({kind, command})), sources: [], ...(state === "approved" ? {approval_id: id("9", n), approved: earlier} : {})});
   const base = (n, name, kind, location, extra) => ({id: id("1", n), name, kind, location, connection_id: null, tools_seen: null, reading: 0, changing: 0, access: "read_only",
     ssh: null, locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "", standard, states: {}, access_check: null,
-    notes: [{id: id("8", n * 100), title: name, kind: "profile"}], approved: 0, ...extra});
+    notes: [{id: id("8", n * 100), title: name, kind: "profile"}], approved: 0, notify: "important", without_asking: [], ...extra});
   const steer = guide(13, "Steuern", "approved", "Startet, stoppt und sichert die virtuellen Maschinen.", [["changes", "vmctl start <name> · Aktion: Starten"], ["changes", "vmctl stop <name> · Aktion: Stoppen"]]);
   const pve = base(1, "pve-01", "virtualization", "Keller, Schrank 1", {product: "Hypervisor VE 9.1",
     ssh: {access: "infra-" + "1".padStart(24, "0"), hostname: "192.168.120.11", port: 22, user: "lumen", fingerprint: "SHA256:SyntheticHostKeyOld", public_key: "ssh-ed25519 AAAAC3SyntheticOld lumen-infra-3d3b"},
@@ -32,6 +32,8 @@ async (page, screenshot) => {
       guide(12, "Zustand prüfen", "approved", "Liest Auslastung, Dienste und Sicherungen.", [["reads", "vmctl status"]]), steer,
       guide(14, "Bereitstellen", "draft", "Legt eine neue virtuelle Maschine an.", [["changes", "vmctl create <name> · Aktion: Bereitstellen"]])]});
   pve.approved = 3;
+  // A line allowed earlier that rests after a run that did not end well.
+  pve.without_asking = [{id: id("e", 1), guide: "Steuern", line: "vmctl start mail", object_id: id("c", 2), part: "mail", granted: earlier, last: earlier, resting: true}];
   const fw = base(2, "fw-01", "firewall", "Keller, Schrank 2", {via: "api", service_id: id("6", 2), pin: "sha256:" + "ab".repeat(32), level: "read",
     service: {id: id("6", 2), title: "Lesekonto fw-01", origin: "https://fw-01.intern.example", usable: true},
     states: {stability: held("ok", "Läuft."), performance: held("ok", "Viel Luft."), security: held("ok", "Aktuell.")}});
@@ -66,9 +68,15 @@ async (page, screenshot) => {
     created: earlier, expires: new Date(Date.now() + 600e3).toISOString(), state: "pending", action: "", object_id: null, part: null, series: "", queued: false, finding_id: id("3", 1),
     steps: [{kind: "changes", line: "vmctl snapshot all vor-update", guide: "Patchen", state: "waiting", role: "before"}, {kind: "changes", line: "upd install", guide: "Patchen", state: "waiting"},
       {kind: "reads", line: "vmctl status", guide: "Patchen", state: "waiting"}]};
-  const done = {...plan, id: id("a", 2), state: "completed", finding_id: null, action: "restart", part: "web-01", object_id: id("c", 3), created: earlier,
-    steps: [{kind: "changes", line: "vmctl reboot web-01", guide: "Steuern", state: "completed"}]};
-  const state = {access: "read_only", systems, findings, plans: [], log: [], proposals: [plan, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
+  // A step that ran with a yes and passed its check: the server lets the person allow its change (`allowable`, its position).
+  const done = {...plan, id: id("a", 2), guide: "Steuern", line: "vmctl reboot web-01", state: "completed", finding_id: null, action: "restart", part: "web-01", object_id: id("c", 3), created: earlier, decided_name: "Infra QA",
+    decided: earlier, unasked: false, allowance_id: null, allowable: 0,
+    steps: [{kind: "changes", line: "vmctl reboot web-01", hash: "d".repeat(64), guide: "Steuern", state: "completed"}, {kind: "reads", line: "vmctl state web-01", hash: "d".repeat(64), guide: "Steuern", state: "completed"}]};
+  // And one that ran without asking, under the allowance for „mail“.
+  const unasked = {...plan, id: id("a", 3), state: "failed", finding_id: id("3", 4), action: "", reason: "mail antwortet nicht.", line: "vmctl start mail", guide: "Steuern", created: earlier,
+    decided: earlier, unasked: true, allowance_id: id("e", 1), allowable: null, detail: "Schritt 2 von 2: beendet mit 3",
+    steps: [{kind: "changes", line: "vmctl start mail", hash: "d".repeat(64), guide: "Steuern", state: "completed"}, {kind: "reads", line: "vmctl state mail", hash: "d".repeat(64), guide: "Steuern", state: "failed"}]};
+  const state = {access: "read_only", systems, findings, plans: [], log: [], proposals: [plan, unasked, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
     can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: {task_id: id("7", 0), state: "completed", started: earlier, checked: earlier},
     schedules: [{id: id("d", 1), guide: "Zustand prüfen", systems: [pve.id], every: "daily", next_run: earlier, last: null}]};
   const calls = [];
@@ -90,11 +98,24 @@ async (page, screenshot) => {
       if (input.step === "confirm") { on.access_check = {ok: true, text: "Erreicht in 40 ms, angemeldet als lumen, Host-Schlüssel stimmt.", at: now}; return send({ssh: on.ssh, access_check: on.access_check}); }
       if (input.step === "pin") return send(input.fingerprint ? {pin: input.fingerprint} : {fingerprint: "sha256:" + "cd".repeat(32), changed: true});
     }
-    const setting = /^\/infrastructure\/systems\/([^/]+)\/(lock|level|standard|general|renew)$/.exec(path);
+    const allowed = /^\/infrastructure\/allowances(?:\/([^/]+))?(\/renew)?$/.exec(path);
+    if (allowed) {
+      if (method === "POST" && !allowed[1]) {
+        const from = state.proposals.find(row => row.id === input.proposal_id), step = from.steps[from.allowable];
+        if (step.line !== input.line || step.hash !== input.hash) return send({detail: "Nicht die gezeigte Zeile."}, 409);
+        pve.without_asking.push({id: id("e", 2), guide: from.guide, line: input.line, object_id: from.object_id, part: from.part, granted: now, last: null, resting: false});
+        return send({id: id("e", 2)});
+      }
+      const at = pve.without_asking.findIndex(row => row.id === allowed[1]);
+      if (allowed[2]) pve.without_asking[at].resting = false; else pve.without_asking.splice(at, 1);
+      return send({ok: true});
+    }
+    const setting = /^\/infrastructure\/systems\/([^/]+)\/(lock|level|standard|general|renew|notify)$/.exec(path);
     if (setting) {
       const on = systems.find(row => row.id === setting[1]);
       if (setting[2] === "lock") on.locked = input.locked;
       if (setting[2] === "level") on.level = input.level;
+      if (setting[2] === "notify") on.notify = input.notify;
       if (setting[2] === "standard") on.standard = {...on.standard, [input.aspect]: input.text};
       if (setting[2] === "general") Object.assign(on, {location: input.location, kind: input.kind});
       if (setting[2] === "renew") Object.assign(on, {old: false, collection: "Infrastruktur"});
@@ -143,6 +164,32 @@ async (page, screenshot) => {
   const loose = await view.locator(".infra-more").filter({hasText: "Aus einer Prüfung vor den drei Zuständen"}).innerText();
   assert(loose.includes("Älterer Befund ohne Zuordnung."), "A finding from before the three states is shown apart until the next check");
   await shot("system");
+  // „Letzte Änderungen“ says what ran without asking. A step that ran with a yes and passed its check can be allowed to,
+  // in a dialog of its own with the exact line and its limit; not as a box in the yes.
+  const recent = view.locator("section").filter({has: page.getByRole("heading", {name: "Letzte Änderungen"})});
+  assert((await recent.innerText()).includes("Steuern: vmctl start mail") && (await recent.innerText()).includes("fehlgeschlagen · ohne Rückfrage"), "A run without asking: " + await recent.innerText());
+  await recent.getByRole("button", {name: /Neu starten: web-01/}).click();
+  const change = page.locator("dialog.infra-dialog");
+  await change.getByRole("button", {name: "Künftig ohne Rückfrage …"}).click();
+  await change.getByRole("heading", {name: "Künftig ohne Rückfrage?"}).waitFor();
+  const asked = await change.innerText();
+  for (const said of ["pve-01 · web-01 · aus der freigegebenen Aufgabe „Steuern“", "vmctl reboot web-01", "Höchstens einmal je Stunde. Danach Nachprüfung und Mitteilung an dich.",
+    "Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage."]) assert(asked.includes(said), `The dialog says „${said}“: ` + asked);
+  assert(!asked.includes("vmctl state web-01"), "Only the changing line is allowed");
+  await shot("ohne-rueckfrage");
+  await change.getByRole("button", {name: "Erlauben"}).click();
+  await change.waitFor({state: "detached"});
+  await page.locator(".infra-said").filter({hasText: "Erlaubt."}).waitFor();
+  assert(JSON.stringify(last().input) === JSON.stringify({proposal_id: done.id, line: "vmctl reboot web-01", hash: "d".repeat(64)}), "The person allows exactly the line shown: " + JSON.stringify(last()));
+  await recent.getByRole("button", {name: /Neu starten: web-01/}).click();
+  await change.getByRole("button", {name: "Schließen"}).waitFor();
+  assert(await change.getByRole("button", {name: "Künftig ohne Rückfrage …"}).count() === 0, "An allowed line is not offered again");
+  await change.getByRole("button", {name: "Schließen"}).click();
+  await change.waitFor({state: "detached"});
+  await recent.getByRole("button", {name: /vmctl start mail/}).click();
+  assert((await change.innerText()).includes("ohne Rückfrage") && await change.getByRole("button", {name: "Künftig ohne Rückfrage …"}).count() === 0, "A run without asking is no yes to allow");
+  await change.getByRole("button", {name: "Schließen"}).click();
+  await change.waitFor({state: "detached"});
   // Arrow keys move along the tabs.
   await view.locator("[role=tab][aria-selected=true]").focus();
   await page.keyboard.press("ArrowLeft");
@@ -224,16 +271,39 @@ async (page, screenshot) => {
 
   await pane("Was Lumen darf");
   await view.getByRole("heading", {name: "Was Lumen darf"}).waitFor();
-  assert(await view.getByRole("radio", {name: /Mit Ja ändern/}).isChecked() && !(await view.locator(".infra-pane").innerText()).includes("Ohne Rückfrage"), "Two levels, no standing yes");
+  assert(await view.getByRole("radio", {name: /Mit Ja ändern/}).isChecked(), "Two levels");
+  // „Ohne Rückfrage“: the lines the person allowed, each with its limit; a resting one is allowed again, any is taken back.
+  const unaskedRows = view.locator(".infra-pane .infra-set-row").filter({has: page.getByRole("button", {name: "Zurücknehmen"})});
+  assert(await unaskedRows.count() === 2, "Two allowed lines");
+  const resting = await unaskedRows.nth(0).innerText();
+  assert(resting.includes("vmctl start mail") && resting.includes("Aufgabe „Steuern“ · mail.") && resting.includes("Ruht nach einem Lauf, der nicht gut ausging") && resting.includes("Zuletzt ohne Rückfrage"), "A resting line: " + resting);
+  await unaskedRows.nth(0).getByRole("button", {name: "Wieder erlauben"}).click();
+  await page.waitForTimeout(200);
+  assert(last().path === `/infrastructure/allowances/${id("e", 1)}/renew` && !(await unaskedRows.nth(0).innerText()).includes("Ruht"), "Allowed again");
+  assert((await unaskedRows.nth(1).innerText()).includes("vmctl reboot web-01") && (await view.locator(".infra-pane").innerText()).includes("Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage."), "The new one and the limit");
   await shot("einstellungen-darf");
   await view.getByRole("radio", {name: /Nur lesen/}).click();
   await page.waitForTimeout(200);
   assert(last().path.endsWith("/level") && last().input.level === "read", "Read only");
+  assert((await unaskedRows.nth(1).innerText()).includes("Ruht, solange das System auf „nur lesen“ steht."), "It rests while read only");
+  for (const row of [id("e", 1), id("e", 2)]) {
+    await unaskedRows.nth(0).getByRole("button", {name: "Zurücknehmen"}).click();
+    await page.waitForTimeout(200);
+    assert(last().method === "DELETE" && last().path === "/infrastructure/allowances/" + row, "Taken back: " + JSON.stringify(last()));
+  }
+  assert((await view.locator(".infra-pane").innerText()).includes("Nichts. Jede Änderung braucht dein Ja."), "Nothing left: every change needs the yes");
 
   await pane("Prüfung");
   await view.getByRole("heading", {name: "Prüfung"}).waitFor();
   assert(await view.getByLabel("Wie oft Lumen nachsieht").inputValue() === "daily", "How often Lumen looks: the task's schedule");
+  // How the owner hears of a finding, in the product's words for delivery.
+  const told = view.getByLabel("Mitteilung", {exact: true});
+  assert(await told.inputValue() === "important" && (await told.locator("option").allInnerTexts()).join("|") ===
+    "Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung|Alles in der täglichen Zusammenfassung|Nur in Lumen", "Three ways: " + (await told.locator("option").allInnerTexts()).join("|"));
   await shot("einstellungen-pruefung");
+  await told.selectOption("digest");
+  await page.waitForTimeout(200);
+  assert(last().path === `/infrastructure/systems/${pve.id}/notify` && last().input.notify === "digest" && await told.inputValue() === "digest", "Everything in the daily summary");
   await view.getByLabel("Wie oft Lumen nachsieht").selectOption("weekly");
   await page.waitForTimeout(200);
   assert(last().path === "/infrastructure/schedules" && last().input.every === "weekly" && last().input.guide === "Zustand prüfen" && last().input.systems.join() === pve.id, "The schedule of „Zustand prüfen“");
@@ -291,6 +361,12 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "pve-01"}).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling of the page");
   await shot("schmal");
+  // The settings narrow: the long choice of „Mitteilung“ stays within the page.
+  await view.getByRole("button", {name: "Einstellungen", exact: true}).click();
+  await pane("Prüfung");
+  await view.getByLabel("Mitteilung", {exact: true}).scrollIntoViewIfNeeded();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling in the settings");
+  await shot("schmal-pruefung");
   await page.setViewportSize({width: 1440, height: 900});
   return "ok";
 }

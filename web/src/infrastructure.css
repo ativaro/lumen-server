@@ -314,7 +314,7 @@ a.infra-row:hover { background: var(--soft); }
 .infra-field { align-self: flex-start; }
 .infra-mono { font: 12.5px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .infra-set .infra-big input { min-width: 200px; height: 34px; padding: 6px 10px; }
-.infra-pane label.infra-opt { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; }
+.infra-pane label.infra-opt { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 8px 0; cursor: pointer; }
 .infra-pane label.infra-opt input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); }
 .infra-pane label.infra-opt strong { font-weight: 500; }
 .infra-pane label.infra-opt small { display: block; color: var(--muted); font-size: 12px; line-height: 18px; }

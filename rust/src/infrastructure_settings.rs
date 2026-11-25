@@ -575,3 +575,135 @@ async fn web(
         _ => Err(invalid()),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Notify {
+    /// `important` (Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung), `digest` (alles in
+    /// der täglichen Zusammenfassung) or `inbox` (nur in Lumen).
+    notify: String,
+}
+
+/// `POST /api/infrastructure/systems/{id}/notify`: how the owner hears of a check's findings.
+pub(crate) async fn notify(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (_, value, mut tx) = input(&db, request).await?;
+    let body: Notify = serde_json::from_value(value).map_err(|_| invalid())?;
+    if !matches!(body.notify.as_str(), "important" | "digest" | "inbox") {
+        return Err(invalid());
+    }
+    let changed = sqlx::query(
+        "UPDATE infrastructure_systems SET notify=$2 WHERE id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(id)
+    .bind(&body.notify)
+    .execute(tx.connection())
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(NO_SYSTEM);
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"notify":body.notify})))
+}
+
+fn counted(count: i64, word: &str) -> String {
+    format!(
+        "{count} {} „{word}“",
+        if count == 1 { "Befund" } else { "Befunde" }
+    )
+}
+
+/// A check of the app has completed (`task`, in the transaction that completed it). For each
+/// system it covered, one notice in the server's fixed words with the number of open findings per
+/// grade, under one key per system so that it is updated, not stacked. It reaches the owner again
+/// only when there are more findings „Wichtig“ or „Hinweis“ than the last time, then the way the
+/// system says; with none left it is settled. The account's quiet hours hold as for any notice.
+pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
+    use crate::notification_delivery::{self as delivery, Mode, Notice};
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
+        "SELECT jsonb_build_object('id',s.id,'name',s.name,'notify',s.notify,'before',(SELECT n.origin FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='infrastructure-findings:'||s.id),",
+        "'counts',(SELECT jsonb_build_object('important',count(*) FILTER (WHERE f.severity='important'),'notice',count(*) FILTER (WHERE f.severity='notice')) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.system_id=s.id AND f.kind='finding' AND f.created>=",
+        crate::infrastructure::baseline!(),
+        " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks j JOIN tasks t ON t.id=j.task_id WHERE j.task_id=f.task_id AND j.kind='check' AND t.state<>'completed')))",
+        " FROM infrastructure_tasks i JOIN infrastructure_systems s ON s.user_id=i.user_id AND (i.system_id IS NULL OR s.id=i.system_id) WHERE i.task_id=$1 AND i.kind='check' ORDER BY s.created,s.id"
+    ))
+    .bind(task)
+    .fetch_all(tx.connection())
+    .await?;
+    for SqlJson(row) in rows {
+        let key = format!(
+            "infrastructure-findings:{}",
+            row["id"].as_str().unwrap_or_default()
+        );
+        let count = |of: &Value, grade: &str| of[grade].as_i64().unwrap_or(0);
+        let (important, notice) = (
+            count(&row["counts"], "important"),
+            count(&row["counts"], "notice"),
+        );
+        let before = (
+            count(&row["before"], "important"),
+            count(&row["before"], "notice"),
+        );
+        let origin = json!({"kind":"infrastructure","id":row["id"],"item_id":"findings","important":important,"notice":notice});
+        if important + notice == 0 {
+            sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,origin=$2,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
+                .bind(&key)
+                .bind(SqlJson(&origin))
+                .execute(tx.connection())
+                .await?;
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or_default();
+        let words = [(important, "Wichtig"), (notice, "Hinweis")]
+            .iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, word)| counted(*count, word))
+            .collect::<Vec<_>>()
+            .join(" und ");
+        let title = format!("Infrastruktur: Befunde an „{name}“");
+        let body = format!(
+            "Die Prüfung von „{name}“ hat {words} ergeben. Öffne die Infrastruktur-App für die Einzelheiten."
+        );
+        if important > before.0 || notice > before.1 {
+            let mode = match row["notify"].as_str() {
+                Some("inbox") => Mode::Inbox,
+                Some("digest") => Mode::Digest,
+                _ if important > before.0 => Mode::Immediate,
+                _ => Mode::Digest,
+            };
+            let prefs = delivery::settings(tx).await?;
+            delivery::publish_as(
+                tx,
+                Notice {
+                    task_id: Some(task),
+                    title: &title,
+                    body: &body,
+                    kind: "problem",
+                    key: &key,
+                    origin,
+                    attention: important > 0,
+                    proactive: false,
+                    visible: jiff::Timestamp::now(),
+                },
+                &prefs,
+                mode,
+            )
+            .await?;
+        } else if (important, notice) != before {
+            // Fewer than before: the notice says so, without reaching the owner again.
+            sqlx::query("UPDATE notifications SET title=$2,body=$3,origin=$4,attention=$5,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
+                .bind(&key)
+                .bind(&title)
+                .bind(&body)
+                .bind(SqlJson(&origin))
+                .bind(important > 0)
+                .execute(tx.connection())
+                .await?;
+        }
+    }
+    Ok(())
+}

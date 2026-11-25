@@ -951,6 +951,10 @@ impl Body {
             tx.commit().await?;
             return Ok(false);
         }
+        // A completed check of the Infrastructure app tells the owner per system what it found.
+        crate::infrastructure_settings::checked(&mut tx, self.id)
+            .await
+            .map_err(hidden)?;
         if !quiet {
             sqlx::query("SAVEPOINT task_artifact")
                 .execute(tx.connection())
