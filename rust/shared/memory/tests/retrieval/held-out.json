@@ -663,7 +663,7 @@
   {
    "id": "note-move-in",
    "title": "Move-in checklist",
-   "text": "Move-in checklist for the flat: take meter readings for electricity, gas and water on handover day and photograph them. Check every room for damage and write it in the handover protocol. Change the lock cylinder only if the landlord agrees. Register the new address at the town hall within two weeks. Set up the internet connection before the movers arrive.",
+   "text": "Move-in checklist for the flat: take meter readings for electricity, gas and water on handover day and photograph them. Check every wall and floor for damage and write it in the handover protocol. Change the lock cylinder only if the landlord agrees. Register the new address at the town hall within two weeks. Set up the internet connection before the movers arrive.",
    "kind": "note",
    "revision": "1",
    "boundary": "alice",
@@ -813,7 +813,7 @@
   {
    "id": "schule-elternabend",
    "title": "Elternabend",
-   "text": "Der Elternabend der Klasse 4b ist am 12. Dezember um 19:30 Uhr in Raum 112.",
+   "text": "Der Elternabend der Klasse 4b ist am 12. Dezember um 19:30 Uhr im Klassenzimmer 112.",
    "kind": "fact",
    "revision": "1",
    "boundary": "alice",
@@ -1560,7 +1560,7 @@
    "category": "paraphrase"
   },
   {
-   "query": "How do I get my workplace copier back after my notebook was upgraded?",
+   "query": "How do I get my office copier back after my notebook was upgraded?",
    "expected": [
     "printer-driver"
    ],

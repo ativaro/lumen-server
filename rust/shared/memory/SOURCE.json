@@ -3,7 +3,7 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/memory",
-    "revision": "08c6dd07130da5f340c0e647b56980f6375ebfa5"
+    "revision": "617f42cca977efbd6ad8e8fae0864669ce4030fb"
   },
   "files": {
     "Cargo.toml": "c8f452097bf35268d646fb4d0f25e2f0441bbb77536c526ef40764d60cb5884c",
@@ -11,8 +11,8 @@
     "src/lib.rs": "06e7e7bb89d3b7ea6c747b754704da06267ae976897509d2d696f0e74407e161",
     "src/unicode.rs": "e140574f5d98663a0473b70109dad4a3a69b07f7cc84ecb31979a51e40a06499",
     "src/unicode_data.rs": "c2e4d29f6486f30c5bcb996b9cc93647390581dc094a2a457912b89e747a2eaf",
-    "tests/retrieval/held-out.json": "ee78d7198e116b5291b8ab0e2269a38b4cb5d29d6b23f194445d9dfbffc3d394",
+    "tests/retrieval/held-out.json": "4c611b9934012809a8e9632d019cb3af1e47ccc554f63cb9538adec8c7bfdb7d",
     "tests/retrieval/measure.rs": "af3c9d7e9aa8fe27322649003ebec1ceec99ba57127e7a9eec41eac1eda9b361",
-    "tests/retrieval/tuned.json": "e0a4513316fdad29df9b4eed35f56eaa899ef4127c6cf4041a114a3aa5bc0c8c"
+    "tests/retrieval/tuned.json": "bf51035d26ba806f321add5a5611a1c475e2b03d6167d3566274aa1f502e3abe"
   }
 }

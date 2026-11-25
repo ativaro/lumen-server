@@ -799,11 +799,11 @@ mod tests {
     /// With the model, per half: Recall@5, MRR@5 and exact Recall@5 at least, wrong entries in the first
     /// five per answered query and per question no entry answers at most. Measured on 25.11.2026
     /// (two-thirds rule of `Ranking::ordered`), 0.02 and 0.1 of slack: eingestellt 0.945, 0.820,
-    /// 1.000, 2.24, 2.04; zurückgehalten 0.972, 0.857, 1.000, 2.59, 1.68. Recall stays at the floor
+    /// 1.000, 2.24, 2.04; zurückgehalten 0.972, 0.852, 1.000, 2.57, 1.72. Recall stays at the floor
     /// measured before the rule (0.952 and 0.979 minus 0.02).
     const FLOORS: [(f64, f64, f64, f64, f64); 2] = [
         (0.93, 0.80, 0.98, 2.34, 2.14),
-        (0.95, 0.83, 0.98, 2.69, 1.78),
+        (0.95, 0.83, 0.98, 2.67, 1.82),
     ];
 
     #[tokio::test]

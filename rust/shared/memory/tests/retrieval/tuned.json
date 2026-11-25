@@ -583,7 +583,7 @@
   {
    "id": "smart-plugs",
    "title": "Smart plugs",
-   "text": "I control the lamps in the living room with Zigbee smart plugs through Home Assistant.",
+   "text": "I control the lamps in the lounge with Zigbee smart plugs through Home Assistant.",
    "kind": "fact",
    "revision": "1",
    "boundary": "alice",
