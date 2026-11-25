@@ -19,13 +19,17 @@ async (page, screenshot) => {
     ssh: {access: "infra-" + String(n).padStart(24, "0"), hostname: "10.0.0." + n, port: 22, user: "lumen-lesen", fingerprint: "SHA256:Synthetic" + n, public_key: "ssh-ed25519 AAAAC3Synthetic" + n},
     via: "ssh", locked: false, level: "read", collection: "Infrastruktur", old: false, source: false, pin: null, product: "", standard, states: {}, access_check: null,
     notes: [{id: id("8", n * 100), title: name, kind: "profile"}, ...notes], approved: 0, notify: "important", without_asking: [], reader: null, ...more});
-  // A system with a Lesezugang as its only access: a reading draft asks for nothing, a changing one still waits.
+  // A system with a Lesezugang as its only access: it is never changed, so neither its reading nor its changing draft asks
+  // for anything.
   const reading = system(1, "infra-test", [guide(1, "Zustand prüfen", "draft", [["reads", "uptime"]], {drafted: true}), guide(2, "Dienste neu starten", "draft", [["changes", "svc restart web"]], {drafted: true})],
     {reader: {way: "ssh", own: true, user: "lumen-lesen", uid: 1001, at: earlier, public_key: "ssh-ed25519 AAAAC3Synthetic1"},
      states: {stability: held("ok", "Alle 9 Dienste laufen."), performance: held("notice", "Arbeitsspeicher 91 %; ein Verlauf über 5 Tage ist heute nicht lesbar."), security: held("important", "3 Sicherheitsupdates offen.")}});
   // Without a Lesezugang: a task the person changed after the approval is not „drafted by Lumen“.
   const plain = system(2, "infra-zwei", [guide(3, "Zustand prüfen", "changed", [["reads", "uptime"]]), guide(4, "Speicher prüfen", "draft", [["reads", "df -h"]])], {level: "confirm"});
-  const systems = [reading, plain];
+  // A Lesezugang beside an access that changes: a changing draft there still waits.
+  const beside = system(3, "infra-neben", [guide(5, "Dienste neu starten", "draft", [["changes", "svc restart web"]], {drafted: true}), guide(6, "Zustand prüfen", "draft", [["reads", "uptime"]], {drafted: true})],
+    {reader: {way: "ssh", own: false, user: "lumen-lesen", uid: 1001, at: earlier, public_key: "ssh-ed25519 AAAAC3Synthetic3"}});
+  const systems = [reading, plain, beside];
   const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: [{kind: "reads", command: "uname -a"}]}, can_add_ssh: true, admin: true, ranges: [], templates: [], last_check: null, schedules: []};
   const tasks = new Map(), calls = [];
@@ -95,12 +99,19 @@ async (page, screenshot) => {
   const rows = await needs.locator("li").allInnerTexts();
   const waiting = rows.find(row => row.includes("„Zustand prüfen“"));
   assert(rows.length === 3 && waiting.includes("infra-zwei") && !waiting.includes("infra-test"), "A reading task waits only where there is no Lesezugang: " + rows.join(" | "));
+  assert(!rows.join().includes("infra-test"), "Nothing waits on a system whose only access reads: " + rows.join(" | "));
   await shot("reader-braucht-dich-hell");
 
-  // The system page says that Lumen reads it freely; the band names only the changing task, and that Lumen drafted it.
+  // The system page of the one that can only be read has no band at all.
   await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
   await view.getByRole("button", {name: "infra-test", exact: true}).click();
   await view.getByRole("heading", {name: "infra-test"}).waitFor();
+  await view.getByText("Lesezugang: Lumen liest dieses System ohne einzelne Freigabe.", {exact: false}).waitFor();
+  assert(await view.getByRole("group", {name: "Wartet auf deine Freigabe"}).count() === 0, "No band where the only access reads");
+  // Beside an access that changes: the page says that Lumen reads it freely; the band names only the changing task, and that Lumen drafted it.
+  await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
+  await view.getByRole("button", {name: "infra-neben", exact: true}).click();
+  await view.getByRole("heading", {name: "infra-neben"}).waitFor();
   await view.getByText("Lesezugang: Lumen liest dieses System ohne einzelne Freigabe. Was das Konto darüber hinaus ändern kann, begrenzt nur das Konto selbst.").waitFor();
   const band = view.getByRole("group", {name: "Wartet auf deine Freigabe"});
   const said = await band.innerText();

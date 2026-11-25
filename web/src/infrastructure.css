@@ -332,3 +332,16 @@ a.infra-row:hover { background: var(--soft); }
   .infra-finding > :is(button, a) { grid-column: 2; justify-self: start; margin-top: 0; }
   .infra-stock .infra-table { min-width: 560px; }
 }
+/* A plan before the yes: every line readable word for word; a changing line stands out by its mark and its edge. */
+.infra-plan li.changes { margin-left: -8px; padding-left: 6px; border-left: 2px solid var(--warning); }
+.infra-plan .infra-free { color: var(--warning); }
+.infra-plan .infra-free a { color: inherit; }
+.infra-adopt { display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 520px) {
+  .infra-plan li { flex-wrap: wrap; }
+  .infra-plan li > div { flex-basis: calc(100% - 32px); }
+  .infra-plan li > .infra-kind { margin-left: 32px; }
+  .infra-dialog footer { flex-wrap: wrap; }
+}
+/* A line breaks at its spaces where it can, within a word only where a word is longer than the line. */
+.infra-plan .infra-cmd { word-break: normal; overflow-wrap: anywhere; }

@@ -92,6 +92,7 @@ async (page, screenshot) => {
   // What Lumen proposed: one line of an approved guide each, with its reason as the data it is.
   const proposed = (n, name, state_, extra = {}) => ({id: id("a", n), system_id: id("1", 1), guide: "Dienste neu starten", line: "systemctl restart " + name, reason: n === 1 ? hostile : "Der Dienst antwortet seit 10 Minuten nicht.",
     state: state_, detail: "", decided_name: "", decided: null, finished: null, result: null, created: earlier, expires: new Date(Date.now() + 600e3).toISOString(), series: "", queued: false,
+    plan: String(n).padStart(64, "b"), risk: "", rollback: "", sources: [],
     steps: [{kind: "changes", line: "systemctl restart " + name, guide: "Dienste neu starten", state: "waiting"}], ...extra});
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
@@ -162,7 +163,7 @@ async (page, screenshot) => {
     const whole = /^\/infrastructure\/proposals\/([^/]+)\/approve-series$/.exec(path);
     if (whole && method === "POST") {
       const series = proposals.find(item => item.id === whole[1]).series, taken = proposals.filter(item => item.series === series && item.state === "pending");
-      assert(series && JSON.stringify(input) === "{}", "The yes for a run names one of its plans and carries nothing else");
+      assert(series && JSON.stringify(input) === JSON.stringify({plans: Object.fromEntries(taken.map(row => [row.id, row.plan]))}), "The yes for a run names one of its plans and exactly the plans shown");
       taken.forEach((row, index) => Object.assign(row, {state: "executing", queued: index > 0, polls: -index, decided_name: "Infra QA", decided: now}));
       return send({plans: taken.length, state: "executing"});
     }
@@ -203,7 +204,7 @@ async (page, screenshot) => {
     const decision = /^\/infrastructure\/proposals\/([^/]+)\/(approve|decline)$/.exec(path);
     if (decision && method === "POST") {
       const row = proposals.find(item => item.id === decision[1]);
-      assert(row.state === "pending" && JSON.stringify(input) === "{}", "A decision names the proposal and carries nothing else");
+      assert(row.state === "pending" && JSON.stringify(input) === JSON.stringify(decision[2] === "approve" ? {plan: row.plan} : {}), "A decision names the proposal and, for the yes, exactly the plan shown");
       Object.assign(row, decision[2] === "approve" ? {state: "executing", polls: 0, decided_name: "Infra QA", decided: now} : {state: "declined", detail: "Abgelehnt.", decided_name: "Infra QA", decided: now});
       return send({id: row.id, state: row.state});
     }
@@ -460,7 +461,7 @@ async (page, screenshot) => {
   await view.locator(".infra-row").filter({hasText: "systemctl restart nginx"}).click();
   const change = await sheet.innerText();
   assert(await box() === guideBox, "The preview has the size of the other dialogs");
-  for (const part of ["Ausführen?", "virt-hauptsitz · aus der freigegebenen Aufgabe „Dienste neu starten“", "Befehl über SSH", "systemctl restart nginx", "ändert · braucht dein Ja",
+  for (const part of ["Ausführen?", "virt-hauptsitz · aus der freigegebenen Aufgabe „Dienste neu starten“", "Befehl über SSH", "systemctl restart nginx", "ändert",
     "Begründung von Lumen", "<img src=x onerror=", "Das ist Lumens Angabe, keine geprüfte Tatsache", "Dein Ja gilt für genau diese eine Ausführung"])
     assert(change.includes(part), "The preview shows: " + part);
   assert(await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra-dialog img, .infra-dialog b")), "The reason is shown literally");
@@ -585,7 +586,7 @@ async (page, screenshot) => {
   await page.reload();
   await page.locator(".infra-row").filter({hasText: "apt-get -y dist-upgrade"}).first().click();
   const planned = await sheet.innerText();
-  for (const part of ["Plan ausführen?", "Schritte in dieser Reihenfolge", "apt list --upgradable", "apt-get -y dist-upgrade", "systemctl --failed", "prüft", "Dein Ja gilt einmal für genau diesen Plan", "hält der Server an"])
+  for (const part of ["Plan ausführen?", "Zeilen in dieser Reihenfolge", "aus der freigegebenen Aufgabe „Update einspielen“", "apt list --upgradable", "apt-get -y dist-upgrade", "systemctl --failed", "liest nur", "Dein Ja gilt einmal für genau diesen Plan", "hält der Server an"])
     assert(planned.includes(part), "The preview of a plan shows: " + part);
   assert(await sheet.locator(".infra-steps li").count() === 3 && await box() === guideBox
     && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ja – Plan ausführen"), "Every step is shown before the one yes, in the frame of the other dialogs");

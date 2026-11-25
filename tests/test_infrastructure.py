@@ -1653,8 +1653,22 @@ def settled(client, identity, seconds=20):
         time.sleep(0.1)
 
 
-def approve(client, identity):
-    return client.post(f"/api/infrastructure/proposals/{identity}/approve")
+def shown_plan(client, identity):
+    """The hash of the plan as the page shows it; the yes names it. Zeros for a proposal the page does not show."""
+    row = next((row for row in client.get("/api/infrastructure").json().get("proposals", []) if row["id"] == identity), None)
+    return row["plan"] if row else "0" * 64
+
+
+def approve(client, identity, plan=None):
+    return client.post(f"/api/infrastructure/proposals/{identity}/approve", json={"plan": plan or shown_plan(client, identity)})
+
+
+def approve_series(client, identity):
+    """The yes for a run, naming every open plan of its series as the page shows it."""
+    rows = client.get("/api/infrastructure").json().get("proposals", [])
+    series = next((row["series"] for row in rows if row["id"] == identity), "")
+    plans = {row["id"]: row["plan"] for row in rows if series and row["series"] == series and row["state"] == "pending"}
+    return client.post(f"/api/infrastructure/proposals/{identity}/approve-series", json={"plans": plans})
 
 
 def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, target, rust_server, tmp_path):
@@ -1840,7 +1854,7 @@ def test_a_plan_runs_in_order_after_one_yes_and_stops_at_the_first_step_that_fai
         current = guide(owner.get("/api/infrastructure").json(), "Update einspielen")
         owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=current["id"], hash=current["hash"])).raise_for_status()
 
-    yes = lambda identity: owner.post(f"/api/infrastructure/proposals/{identity}/approve", json={})  # noqa: E731
+    yes = lambda identity: approve(owner, identity)  # noqa: E731
     release()
     owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
     # A plan is lines of approved guides in order, at least one of them changing, at most twelve.
@@ -1913,7 +1927,7 @@ def test_a_run_over_several_systems_goes_one_after_the_other_after_one_yes(monke
         assert task["state"] == "completed", task["error"]
         return seen["results"]
 
-    whole = lambda identity: owner.post(f"/api/infrastructure/proposals/{identity}/approve-series", json={})  # noqa: E731
+    whole = lambda identity: approve_series(owner, identity)  # noqa: E731
     good = lambda name: [(touch, {"name": name}), (there, {"name": name})]  # noqa: E731
     first, second, twice, alone = propose([("eins", "lauf", good("a")), ("zwei", "lauf", good("b")), ("eins", "lauf", good("c")), ("zwei", "", good("d"))])
     a, b, d = value(first)["id"], value(second)["id"], value(alone)["id"]
@@ -1932,6 +1946,98 @@ def test_a_run_over_several_systems_goes_one_after_the_other_after_one_yes(monke
     failed, skipped = settled(owner, bad), settled(owner, after)
     assert failed["state"] == "failed" and (skipped["state"], skipped["detail"]) == ("expired", "Nicht ausgeführt: Ein früherer Plan dieses Laufs endete nicht gut.")
     assert (place / "e").exists() and not (place / "f").exists() and {step["state"] for step in skipped["steps"]} == {"waiting"}
+
+
+def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, _ = account()
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    system, _ = ssh_system(owner, target)
+    owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
+    place = tmp_path / "frei"
+    place.mkdir()
+    page = "https://vendor.example/doku/dateien"
+
+    def plan(name, steps=None):
+        return dict(system_id=system["id"], reason="Synthetic reason.", risk="low", rollback=f"rm {place}/{name}",
+                    sources=[dict(title="Doku", url=page)],
+                    steps=steps or [dict(command=f"test -d {place}", kind="reads", source=page), dict(command=f"touch {place}/{name}", kind="changes", source=page),
+                                    dict(command=f"test -f {place}/{name}", kind="reads", source=page)])
+
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        number = iter(range(20, 200))
+        propose = lambda body: call(native, "lumen_infrastructure_propose", body, next(number))  # noqa: E731
+        # Only on pages this conversation read, and only once the system itself was read in it.
+        # (Each call differs: the connection ends a writing call repeated word for word.)
+        seen["unsourced"] = refusal(propose(plan("null")))
+        with connection() as db:
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,finished)
+                SELECT %s,id,data_owner,actor_id,'lumen_web_read',%s,'completed',now() FROM tasks WHERE id=%s""",
+                       (uuid4(), json.dumps({"url": page}), task["id"]))
+        seen["unread"] = refusal(propose(plan("halb")))
+        value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -a"), next(number)))
+        # What every plan of its own needs: the kind of a line, its source, the check afterwards, the form of a task's line.
+        seen["kind"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/x", source=page), dict(command="uname -a")])))
+        seen["source"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/x", kind="changes"), dict(command="uname -a")])))
+        seen["check"] = refusal(propose(plan("x", steps=[dict(command="uname -a"), dict(command=f"touch {place}/x", kind="changes", source=page)])))
+        seen["pipe"] = refusal(propose(plan("x", steps=[dict(command=f"ls {place} | head", kind="reads", source=page),
+                                                        dict(command=f"touch {place}/x", kind="changes", source=page), dict(command="uname -a")])))
+        seen["tick"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/`id`", kind="changes", source=page), dict(command="uname -a")])))
+        seen["plans"] = [value(propose(plan(name))) for name in ("eins", "zwei", "drei", "vier")]
+        seen["state"] = value(call(native, "lumen_infrastructure_read", {}, next(number)))
+        check()
+        return "Vorgeschlagen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    step, task = run(start(owner, "ask", prompt="Lege die Datei an.").json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert "lumen_web_read" in seen["unsourced"] and "lumen_infrastructure_run" in seen["unread"]
+    assert "kind" in seen["kind"] and "source" in seen["source"] and "Nachprüfung" in seen["check"]
+    assert "einfacher Befehl" in seen["pipe"] and "Form einer Zeile" in seen["tick"]
+    one, two, three, four = (row["id"] for row in seen["plans"])
+    assert all(row["status"] == "proposed" and row["executed"] is False for row in seen["plans"])
+    # Proposed is not run. The page shows every exact line, in order, each marked as from no approved task, with its source.
+    assert not list(place.iterdir()) and [row["state"] for row in seen["state"]["proposals"][:4]] == ["pending"] * 4
+    shown = proposal(owner, one)
+    assert [(row["kind"], row["line"], row["free"], row["source"]) for row in shown["steps"]] == [
+        ("reads", f"test -d {place}", True, page), ("changes", f"touch {place}/eins", True, page), ("reads", f"test -f {place}/eins", True, page)]
+    assert (shown["guide"], shown["risk"], shown["rollback"], [row["url"] for row in shown["sources"]]) == ("", "low", f"rm {place}/eins", [page])
+    # The yes names exactly the plan shown: any other hash is refused and nothing runs, the plan stays open.
+    other = approve(owner, one, plan="0" * 64)
+    assert other.status_code == 409 and "nicht mehr der, den du gesehen hast" in other.text and proposal(owner, one)["state"] == "pending"
+    assert approve(owner, one, plan=proposal(owner, two)["plan"]).status_code == 409 and not list(place.iterdir())
+    assert owner.post(f"/api/infrastructure/proposals/{one}/approve", json={}).status_code == 422
+    # One yes: exactly these lines run, in this order, and the check afterwards passes.
+    answer = approve(owner, one)
+    assert answer.status_code == 200, answer.text
+    done = settled(owner, one)
+    assert done["state"] == "completed" and [row["state"] for row in done["steps"]] == ["completed"] * 3, done
+    assert [path.name for path in place.iterdir()] == ["eins"] and approve(owner, one).status_code == 409
+    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
+    body = owner.get("/api/documents/" + log["id"]).json()["body"]
+    assert "· Plan von Lumen" in body and f"Aus keiner Aufgabe · Befehl: `touch {place}/eins` · ändert" in body
+    # A line that stood only in a plan is never allowed to run without asking.
+    allowed = owner.post(ALLOWANCES, json=dict(proposal_id=one, line=f"touch {place}/eins", hash=""))
+    assert allowed.status_code == 403 and "nur in einem Plan" in allowed.text and proposal(owner, one).get("allowable") is None
+    # No changes nothing; the lock and the emergency stop hold a plan of its own too.
+    assert owner.post(f"/api/infrastructure/proposals/{two}/decline").json()["state"] == "declined"
+    owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json={"locked": True}).raise_for_status()
+    locked = approve(owner, three)
+    assert locked.status_code == 403 and "gesperrt" in locked.text and proposal(owner, three)["state"] == "expired"
+    owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json={"locked": False}).raise_for_status()
+    owner.post("/api/infrastructure/stop", json={"stopped": True}).raise_for_status()
+    assert approve(owner, four).status_code == 409 and proposal(owner, four)["detail"] == "Not-Aus."
+    owner.post("/api/infrastructure/stop", json={"stopped": False}).raise_for_status()
+    assert [path.name for path in place.iterdir()] == ["eins"]
+    # A plan that ran and passed its check becomes a draft of a task with exactly its lines; nothing else does.
+    drafted = start(owner, "draft", prompt="Datei anlegen", systems=[system["id"]], proposal=one)
+    assert drafted.status_code == 200 and f"- ändert: `touch {place}/eins`" in drafted.json()["prompt"], drafted.text
+    assert start(owner, "draft", prompt="Datei anlegen", systems=[system["id"]], proposal=two).status_code == 409
+    assert start(owner, "guide", prompt="Datei anlegen", systems=[system["id"]], proposal=one).status_code == 422
 
 
 def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, device, rust_server):
@@ -1956,7 +2062,8 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
         ('POST /api/v1/update/install {"version":"1.10.0","reboot":true}', None), ("POST /api/v1/update/install", None),
         ("DELETE /api/v1/volumes/<name>", {"name": "daten-02"}), (install, {"version": '1","reboot":true,"x":"'}), ("GET /api/v1/status", None)])
     first, second, failing = (value(result)["id"] for result in seen["results"][:3])
-    for result in seen["results"][3:6]:
+    assert "Einen Rumpf sendet der Server nur" in refusal(seen["results"][3])     # a body of the model's own is never sent
+    for result in seen["results"][4:6]:
         assert "keiner freigegebenen Aufgabe" in refusal(result)
     assert "Platzhalterwert" in refusal(seen["results"][6]) and "als lesend" in refusal(seen["results"][7])
     assert device.requests == [] and device.bodies == []                         # proposing sends nothing
@@ -2795,6 +2902,11 @@ def test_a_lesezugang_over_ssh_reads_freely_and_never_changes(monkeypatch, targe
         # Nothing that changes is proposed through it, not even a changing line of an approved task.
         seen["propose"] = refusal(call(native, "lumen_infrastructure_propose", dict(
             system_id=system["id"], command=f"touch {marker}", reason="Synthetic."), next(number)))
+        # Nor a plan of lines of its own.
+        seen["plan"] = refusal(call(native, "lumen_infrastructure_propose", dict(
+            system_id=system["id"], reason="Synthetic.", risk="low", rollback="Datei löschen.",
+            steps=[dict(command="id -un", kind="reads"), dict(command=f"touch {marker}", kind="changes", source="https://vendor.example/doku"),
+                   dict(command=f"test -f {marker}", kind="reads")]), next(number)))
         # The lock and the emergency stop hold reading freely as well.
         owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json={"locked": True}).raise_for_status()
         seen["locked"] = refusal(run_("uname -s"))
@@ -2818,7 +2930,7 @@ def test_a_lesezugang_over_ssh_reads_freely_and_never_changes(monkeypatch, targe
     assert seen["piped"]["output"] == "LINUX\n" and seen["piped"]["reader"] is True and "guide" not in seen["piped"]
     assert seen["unlisted"]["output"].strip() == target.user and "untrusted" in seen["unlisted"]["data"]
     assert "höchstens 1000 Zeichen" in seen["option"]
-    assert "nur einen Lesezugang" in seen["propose"] and not marker.exists()
+    assert "nur einen Lesezugang" in seen["propose"] and "nur einen Lesezugang" in seen["plan"] and not marker.exists()
     assert "gesperrt" in seen["locked"] and "Not-Aus" in seen["stopped"]
     # Every call stands in the log, read freely or refused.
     log = [(row["command"], row["refused"]) for row in reversed(owner.get("/api/infrastructure").json()["log"]) if row["name"] == "lumen_infrastructure_run"]

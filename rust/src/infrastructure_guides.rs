@@ -138,6 +138,15 @@ const FREE_SSH: ApiError = refused(
 const FREE_API: ApiError = refused(
     "Leitplanke Infrastruktur: Über den Lesezugang gehen nur lesende Aufrufe: GET oder HEAD und ein Pfad unterhalb der Adresse des Dienstzugangs, ohne Rumpf, ohne Adresse. Nichts wurde gesendet.",
 );
+const FORM: ApiError = refused(
+    "Leitplanke Infrastruktur: Eine Zeile des Plans hat nicht die Form einer Zeile einer Aufgabe: ein Befehl oder Aufruf ohne Backtick und ohne Zusatz. Nichts wurde vorgeschlagen.",
+);
+const BODY: ApiError = refused(
+    "Leitplanke Infrastruktur: Einen Rumpf sendet der Server nur, wenn er wörtlich in einer freigegebenen Aufgabe steht. Ein Aufruf des Plans, der in keiner Aufgabe steht, hat keinen Rumpf. Nichts wurde vorgeschlagen.",
+);
+const KIND: ApiError = refused(
+    "Leitplanke Infrastruktur: Diese Zeile steht in keiner freigegebenen Aufgabe des Systems. Gib für sie kind an: reads für eine Zeile, die nach der Doku des Herstellers nichts ändert, sonst changes. Nichts wurde vorgeschlagen.",
+);
 const MANY: ApiError = refused(
     "Leitplanke Infrastruktur: Höchstens 200 Aufrufe über den Lesezugang je Auftrag. Nichts wurde ausgeführt.",
 );
@@ -829,29 +838,7 @@ pub(crate) async fn resolve(
     values: &Map<String, Value>,
     reads: bool,
 ) -> Result<Resolved, ApiError> {
-    let found: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('name',name,'ssh',ssh,'service_id',service_id,'locked',locked,'level',level,'pin',pin,'reader',reader) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()",
-    )
-    .bind(system)
-    .fetch_optional(tx.connection())
-    .await?;
-    let SqlJson(found) = found.ok_or(ApiError(StatusCode::NOT_FOUND, "System nicht gefunden."))?;
-    let ssh = Some(found["ssh"].clone()).filter(Value::is_object);
-    let service = found["service_id"]
-        .as_str()
-        .and_then(|id| id.parse::<Uuid>().ok());
-    let way = match (&ssh, service) {
-        (Some(_), _) => Way::Ssh,
-        (None, Some(_)) => Way::Api,
-        _ => return Err(NOT_SSH),
-    };
-    if found["locked"] == true {
-        return Err(LOCKED);
-    }
-    // The system's only access is its Lesezugang: nothing that changes goes through it.
-    if !reads && only_reader(&found) {
-        return Err(READER_CHANGES);
-    }
+    let (found, ssh, service, way) = target(tx, system, reads).await?;
     let listed = |note: &Value, kind: &str| {
         note["commands"].as_array().is_some_and(|commands| {
             commands
@@ -892,6 +879,72 @@ pub(crate) async fn resolve(
             .ok_or_else(invalid)?,
         hash: text(&guide["hash"])?,
         guide: text(&guide["title"])?,
+        line,
+    })
+}
+
+/// The system a line goes to, over its own access (never its Lesezugang): the caller's, reached
+/// over SSH or a web interface, not locked, and for a changing line not one whose only access is
+/// its Lesezugang.
+async fn target(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    reads: bool,
+) -> Result<(Value, Option<Value>, Option<Uuid>, Way), ApiError> {
+    let found: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('name',name,'ssh',ssh,'service_id',service_id,'locked',locked,'level',level,'pin',pin,'reader',reader) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(system)
+    .fetch_optional(tx.connection())
+    .await?;
+    let SqlJson(found) = found.ok_or(ApiError(StatusCode::NOT_FOUND, "System nicht gefunden."))?;
+    let ssh = Some(found["ssh"].clone()).filter(Value::is_object);
+    let service = found["service_id"]
+        .as_str()
+        .and_then(|id| id.parse::<Uuid>().ok());
+    let way = match (&ssh, service) {
+        (Some(_), _) => Way::Ssh,
+        (None, Some(_)) => Way::Api,
+        _ => return Err(NOT_SSH),
+    };
+    if found["locked"] == true {
+        return Err(LOCKED);
+    }
+    // The system's only access is its Lesezugang: nothing that changes goes through it.
+    if !reads && only_reader(&found) {
+        return Err(READER_CHANGES);
+    }
+    Ok((found, ssh, service, way))
+}
+
+/// A line of a plan that stands in no approved task: Lumen wrote it from the vendor's
+/// documentation, and only the owner's yes to the whole plan lets it run. It has exactly the form
+/// a line of an approved task could have (`parse`: one line between backticks, at most 500
+/// characters, no control character, over SSH not beginning with „-“ and when reading one plain
+/// command; over a web interface a call whose method fits `reads`, without a body), its values are checked as in
+/// a task, and everything about the system holds as for `resolve`. There is no task, no note
+/// (`Uuid::nil`) and no hash.
+pub(crate) async fn unlisted(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    command: &str,
+    values: &Map<String, Value>,
+    reads: bool,
+) -> Result<Resolved, ApiError> {
+    let (found, ssh, service, way) = target(tx, system, reads).await?;
+    shaped(command, way, reads)?;
+    let line = filled(command, values, way, reads).ok_or(VALUES)?;
+    let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(invalid);
+    Ok(Resolved {
+        name: text(&found["name"])?,
+        way,
+        level: text(&found["level"])?,
+        ssh,
+        service,
+        pin: found["pin"].as_str().map(str::to_owned),
+        note: Uuid::nil(),
+        hash: String::new(),
+        guide: String::new(),
         line,
     })
 }
@@ -1051,6 +1104,85 @@ pub(crate) async fn resolve_step(
         }
         Err(error) => Err(error),
     }
+}
+
+/// A line of a plan Lumen proposes, checked for one system: as an approved task of the system
+/// marks it, or, where no approved task lists it (or only one changed since its approval), as a
+/// line of its own (`unlisted`) of the kind Lumen gives (`reads` or `changes`). The mark of an
+/// approved task wins over the kind given. A `single` line is a changing one: one that a task
+/// marks as reading is refused as before. `(line, reads, free)`.
+pub(crate) async fn plan_step(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    command: &str,
+    values: &Map<String, Value>,
+    kind: Option<&str>,
+    single: bool,
+) -> Result<(Resolved, bool, bool), ApiError> {
+    let listed = if single {
+        resolve(tx, system, command, values, false)
+            .await
+            .map(|resolved| (resolved, false))
+    } else {
+        resolve_step(tx, system, command, values).await
+    };
+    match listed {
+        Ok((resolved, reads)) => Ok((resolved, reads, false)),
+        Err(error) if error.1 == UNLISTED.1 || error.1 == STALE.1 => {
+            let reads = match kind {
+                Some("reads") => true,
+                Some("changes") => false,
+                _ => return Err(KIND),
+            };
+            Ok((
+                unlisted(tx, system, command, values, reads).await?,
+                reads,
+                true,
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A step of a proposal checked again, the way it was checked when it was proposed: a line of an
+/// approved task, or a line of its own (`free`).
+pub(crate) async fn again(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    command: &str,
+    values: &Map<String, Value>,
+    reads: bool,
+    free: bool,
+) -> Result<Resolved, ApiError> {
+    if free {
+        unlisted(tx, system, command, values, reads).await
+    } else {
+        resolve(tx, system, command, values, reads).await
+    }
+}
+
+/// Whether a line of a plan of its own has the form a line of an approved task could have: read
+/// as a task with this one line, it is exactly this line (no backtick, nothing after it). A call
+/// carries no body: a body goes out only as it stands in an approved task.
+fn shaped(command: &str, way: Way, reads: bool) -> Result<(), ApiError> {
+    let mark = if reads { "liest" } else { "ändert" };
+    let guide = parse(&format!("Zweck: Plan\n- {mark}: `{command}`"), way).map_err(|problem| {
+        crate::api::carried(
+            StatusCode::FORBIDDEN,
+            &format!("Leitplanke Infrastruktur: Eine Zeile des Plans hat nicht die Form einer Zeile einer Aufgabe. {problem} Nichts wurde vorgeschlagen."),
+            FORM.1,
+        )
+    })?;
+    if guide.commands.len() != 1
+        || guide.commands[0].command != command
+        || guide.commands[0].action.is_some()
+    {
+        return Err(FORM);
+    }
+    if way == Way::Api && call(command).is_some_and(|call| call.body.is_some()) {
+        return Err(BODY);
+    }
+    Ok(())
 }
 
 /// How a checked line reaches its system, settled inside the transaction that checked it.
@@ -1323,6 +1455,38 @@ pub(crate) async fn note_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_a_plan_of_its_own_has_the_form_of_a_line_of_a_task() {
+        // What a task allows, a plan of its own allows: chained changes over SSH, a plain reading command.
+        assert!(shaped("apt-get update && apt-get -y upgrade", Way::Ssh, false).is_ok());
+        assert!(shaped("systemctl is-active nginx", Way::Ssh, true).is_ok());
+        assert!(shaped("touch /tmp/lumen-<name>", Way::Ssh, false).is_ok());
+        // What a task refuses stays refused: a reading line that chains or substitutes, a leading dash,
+        // a backtick that would end the line, something after it, a control character, a call of the wrong kind.
+        for (command, way, reads) in [
+            ("cat /etc/passwd | head", Way::Ssh, true),
+            ("echo $(id)", Way::Ssh, true),
+            ("-rf /", Way::Ssh, false),
+            ("echo `id`", Way::Ssh, false),
+            ("rm x` · Aktion: Löschen · Art: VM", Way::Ssh, false),
+            ("ls\nrm -rf /", Way::Ssh, false),
+            ("POST /api/v1/reboot", Way::Api, true),
+            ("GET /api/v1/status", Way::Api, false),
+            ("POST https://elsewhere.example/x", Way::Api, false),
+        ] {
+            assert!(shaped(command, way, reads).is_err(), "{command}");
+        }
+        assert!(shaped(&"a".repeat(501), Way::Ssh, false).is_err());
+        // Lumen never writes a body: a call of its own goes without one.
+        assert!(shaped("POST /api/v1/services/web/restart", Way::Api, false).is_ok());
+        assert_eq!(
+            shaped(r#"POST /api/v1/update {"reboot":true}"#, Way::Api, false)
+                .unwrap_err()
+                .1,
+            BODY.1
+        );
+    }
 
     fn commands(guide: &Guide) -> Vec<(&str, &str)> {
         guide

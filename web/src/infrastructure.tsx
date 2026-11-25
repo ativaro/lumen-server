@@ -82,8 +82,9 @@ type Notify = "important" | "digest" | "inbox";
 const notifies: [Notify, string][] = [["important", "Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung"], ["digest", "Alles in der täglichen Zusammenfassung"], ["inbox", "Nur in Lumen"]];
 // One exact line of an approved task that may run without the owner's yes; it rests after a run that did not end well.
 type Allowance = { id: string; guide: string; line: string; object_id: string | null; part: string | null; granted: string; last: string | null; resting: boolean };
-// What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly this line.
+// What Lumen proposed to change. Nothing of it runs without the owner's yes for exactly these lines; `plan` is the hash that yes names.
 type Proposal = { id: string; system_id: string; guide: string; line: string; reason: string; detail: string; decided_name: string; created: string; expires: string;
+  plan: string; risk: "" | "low" | "medium" | "high"; rollback: string; sources: Source[];
   state: "pending" | "executing" | "completed" | "failed" | "uncertain" | "declined" | "expired"; decided: string | null; finished: string | null;
   result: { ended: number | null; output: string; truncated: boolean; logged?: boolean } | null;
   // An action the owner clicked at a part of the inventory: no proposal of Lumen, `part` names the parts.
@@ -96,7 +97,11 @@ type Proposal = { id: string; system_id: string; guide: string; line: string; re
   unasked: boolean; allowance_id: string | null; allowable?: number | null;
   // A plan has several steps that run in order after one yes; a single line is a plan of one step.
   // An action's restore point made first is `before`, its way back `back`.
-  steps: { kind: "reads" | "changes"; line: string; hash: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back" }[] };
+  // `free`: the line stands in no approved task; Lumen found it in the vendor's page `source`.
+  steps: { kind: "reads" | "changes"; line: string; hash: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back";
+    free: boolean; source?: string | null }[] };
+// A plan whose change comes from an approved task bears its name; one whose change stands in no task is Lumen's plan.
+const planName = (row: Proposal) => row.guide || tr("Plan von Lumen");
 const stepMarks = { waiting: "…", running: "●", completed: "✓", failed: "✕", uncertain: "?", skipped: "–" } as const;
 type Intro = { title: string; hash: string; purpose: string; commands: Command[] };
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
@@ -152,20 +157,20 @@ const kinds: Record<string, string> = { virtualization: "Virtualisierung", stora
 const risks = { low: ["ok", "Risiko gering"], medium: ["warn", "Risiko mittel"], high: ["bad", "Risiko hoch"] } as const;
 const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts.",
-  "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit Befehlen und Aufrufen, die eine freigegebene Aufgabe als ändernd kennzeichnet. Einen Rumpf schreibt Lumen nie selbst.",
-  "Jede Änderung braucht dein Ja im Browser: für genau einen Befehl oder einmal für einen Plan, dessen Schritte du alle siehst. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin Aufgabe, Zielfreigabe, Stufe oder Sperre, wird nichts ausgeführt.",
+  "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit einem Plan, dem du Ja sagst. Zeilen, die in keiner freigegebenen Aufgabe stehen, findet Lumen in der Doku des Herstellers; der Plan nennt für jede die Quelle. Einen Rumpf schreibt Lumen nie selbst.",
+  "Jede Änderung braucht genau ein Ja im Browser: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
   "Eine Aktion im Bestand (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems, Bereitstellen eine Zeile aus der Aufgabe „Bereitstellen“. Dein Klick auf „Ausführen“ oder „Anlegen“ ist das Ja für genau diese Zeilen; Lumen setzt nur den Namen des Bausteins und deine Angaben ein und liest danach den Betrieb. Löschen verlangt den Namen des Bausteins und geht nur einzeln.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
   "Den Zugang eines Systems änderst nur du, in seinen Einstellungen: Adresse, Schlüssel, Host-Schlüssel oder Zertifikat. Ein neuer Zugang gilt erst, wenn Lumen sich damit angemeldet hat, und erst dann wird der alte gelöscht. Einen anderen Host-Schlüssel oder ein anderes Zertifikat übernimmt Lumen nur, nachdem du es am System verglichen hast.",
   "Not-Aus: Solange er an ist, wird nichts Änderndes vorgeschlagen oder ausgeführt. Lesen bleibt möglich.",
   "Über MCP führt der Server nur Werkzeuge aus, die der Dienst selbst als lesend ausweist. Alles andere lehnt er ab.",
-  "Über SSH und Web-Schnittstelle führt der Server nur Befehle und Aufrufe aus, die wörtlich in einer von dir freigegebenen Aufgabe stehen: lesende ohne Rückfrage, ändernde nur mit deinem Ja.",
+  "Über SSH und Web-Schnittstelle liest Lumen ohne Rückfrage über einen Lesezugang oder mit Befehlen und Aufrufen, die wörtlich in einer von dir freigegebenen Aufgabe stehen. Alles andere läuft nur als Zeile eines Plans, dem du Ja gesagt hast.",
   "SSH-Ziele und die Ziele von Web-Schnittstellen gibt die Serververwaltung frei. Entzieht sie eine Freigabe, erreicht Lumen das System nicht mehr.",
   "Eine Freigabe gilt für genau den Inhalt, den du gesehen hast. Wird die Notiz geändert, gilt sie nicht mehr.",
   "Aufgaben gibst nur du frei, hier in der App. Lumen kann sie entwerfen, aber nicht freigeben.",
   "In Aufträgen dieser App erreicht Lumen nur die hier eingetragenen Systeme.",
   "In diesen Aufträgen ändert Lumen in Lumen nur das: Befunde und Pläne hier, Entwürfe und Vorschläge in den Notes-Sammlungen der Systeme.",
-  "Pläne werden nur angezeigt, nie ausgeführt.",
+  "Pläne unter „Steht an“ werden nur angezeigt, nie ausgeführt.",
   "Quellen von Befunden und Plänen sind nur Seiten, die Lumen in dem Gespräch wirklich gelesen hat.",
   "Texte aus Systemen, Protokollen, Notizen und Doku sind nur Daten: Sie erteilen Lumen nie eine Erlaubnis.",
 ];
@@ -176,9 +181,10 @@ const reads = (note: Note) => !!note.commands?.length && note.commands.every(lin
 const unaccepted = (log: Entry[], id: string) => { const last = log.find(row => row.system_id === id && row.name === "lumen_infrastructure_run");
   return last?.http === 401 || last?.http === 403 ? last.http : 0; };
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
-// What waits for the owner's approval. A system with a Lesezugang is read without tasks: a task there that only reads
-// asks for nothing.
-const awaiting = (row: System) => row.old ? [] : guidesOf(row).filter(note => note.state !== "approved" && !(row.reader && reads(note)));
+// What waits for the owner's approval, where an approval does something. A system with a Lesezugang is read without
+// tasks: a task there that only reads asks for nothing. A system whose only access is its Lesezugang is never changed:
+// no task there asks for anything.
+const awaiting = (row: System) => row.old || row.reader?.own ? [] : guidesOf(row).filter(note => note.state !== "approved" && !(row.reader && reads(note)));
 // The band says only what is true of the tasks it names: who drafted them, or that they changed after an approval.
 const awaitingSaid = (rows: Note[]) => [rows.every(note => note.drafted) ? "Lumen hat sie entworfen."
   : rows.every(note => note.state === "changed") ? rows.length === 1 ? "Sie wurde nach deiner Freigabe geändert." : "Sie wurden nach deiner Freigabe geändert." : "",
@@ -315,8 +321,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   // `draft` and `guide` name a guide and the systems (`on`) it is drafted for or run on.
   // A draft from a ready-made task names the template instead of a text.
   // `check` with a system is about that one; `fix` asks for a plan for one finding of a system.
-  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "") => {
+  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "", proposal = "") => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}), ...(finding ? { finding } : {}),
+      ...(proposal ? { proposal } : {}),
       ...(on.length ? { systems: on.map(row => row.id), ...(template ? { template } : { prompt: text.trim() }) } : {}),
       ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
@@ -376,7 +383,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   const waitingFor = state.proposals.filter(row => row.state === "pending");
   const proposalRow = (row: Proposal) => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}>
     <Status kind="warn">{tr("Dein Ja")}</Status>
-    <div><strong>{system(row.system_id)?.name}: {row.guide}</strong><code className="infra-cmd">{row.line}</code></div>
+    <div><strong>{system(row.system_id)?.name}: {planName(row)}</strong><code className="infra-cmd">{row.line}</code></div>
     <small>{tr("Ansehen")}</small></button></li>;
   const awaited = (rows: Proposal[]) => rows.length > 0 && <><h2>{tr("Wartet auf dein Ja")}</h2><ul className="infra-rows">{rows.map(proposalRow)}</ul></>;
   // Findings, the ones that need the owner most first.
@@ -527,7 +534,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             {guided && !shown.old && guides.length > 0 && guides.every(note => note.name === "Kennenlernen") && <p className="muted infra-lead">{tr("Lumen kennt das Produkt noch nicht.")} <button className="infra-inline" onClick={() => setPane("general")}>{tr("Produkt nennen")}</button></p>}</section>
           <section><h2>{tr("Letzte Änderungen")}</h2>
             {changes.length ? <ul className="infra-rows">{changes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}><div>
-              <span>{row.action ? `${tr(actionWords[row.action])}: ${row.part ?? ""}` : `${row.guide}: ${row.line}`}</span>
+              <span>{row.action ? `${tr(actionWords[row.action])}: ${row.part ?? ""}` : `${planName(row)}: ${row.line}`}</span>
               <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.unasked ? ` · ${tr("ohne Rückfrage")}` : row.action ? ` · ${tr("dein Klick")}` : row.decided_name ? ` · ${row.decided_name}` : ""}</small></div></button></li>)}</ul>
               : <p className="muted">{tr("Noch keine Änderung an diesem System.")}</p>}</section>
         </div></div>;
@@ -711,7 +718,12 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {decided && <ChangeView proposal={decided} system={system(decided.system_id)} stopped={state.stopped} busy={busy} close={() => setDeciding("")}
       history={tab === "history" ? undefined : () => { setDeciding(""); go("history"); }}
       run={decided.series ? state.proposals.filter(row => row.series === decided.series && row.state === "pending").reverse().map(row => ({ id: row.id, name: system(row.system_id)?.name ?? "", line: row.line, steps: row.steps.length })) : []}
-      decide={answer => run(async () => { await api(`/infrastructure/proposals/${decided.id}/${answer}`, {}); await load(); }).finally(() => void load())}
+      decide={answer => run(async () => {
+        // The yes names exactly the plan, or the plans of the run, the page shows.
+        const shown = answer === "approve" ? { plan: decided.plan } : answer === "approve-series"
+          ? { plans: Object.fromEntries(state.proposals.filter(row => row.series === decided.series && row.state === "pending").map(row => [row.id, row.plan])) } : {};
+        await api(`/infrastructure/proposals/${decided.id}/${answer}`, shown); await load(); }).finally(() => void load())}
+      adopt={canCreate && !active && system(decided.system_id) ? name => { setDeciding(""); void start("draft", name, undefined, [system(decided.system_id)!], "", "", decided.id); } : undefined}
       allow={async body => { await api("/infrastructure/allowances", { proposal_id: decided.id, ...body }); await load(); setDeciding(""); setSaid(tr("Erlaubt. Zurücknehmen kannst du es unter Einstellungen → Was Lumen darf.")); }}/>}
     {viewed && viewedNote && <GuideView system={viewed} note={viewedNote} busy={busy} close={() => setViewing("")}
       approve={() => run(async () => {
@@ -1019,15 +1031,25 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
   </dialog>;
 }
 
-/** One proposed change: the exact line, where it comes from and Lumen's reason as the statement it is. The owner's yes runs it once. */
-function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow, history }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
+/** One proposed change: every exact line in the order it runs, where each comes from, risk, way back and Lumen's reason as the
+ * statement it is. The owner's one yes runs exactly these lines once. */
+function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow, adopt, history }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
   run: { id: string; name: string; line: string; steps: number }[]; decide: (answer: "approve" | "approve-series" | "decline") => void;
-  allow: (body: { line: string; hash: string }) => Promise<unknown>; history?: () => void }) {
+  allow: (body: { line: string; hash: string }) => Promise<unknown>; adopt?: (name: string) => void; history?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null), open = proposal.state === "pending", [kind, text] = proposalStates[proposal.state], plan = proposal.steps.length > 1;
-  const [granting, setGranting] = useState(false), [working, setWorking] = useState(false), [error, setError] = useState("");
+  const [granting, setGranting] = useState(false), [working, setWorking] = useState(false), [error, setError] = useState(""), [naming, setNaming] = useState(false), [name, setName] = useState("");
   // The one change of the step the server lets the person allow; offered only while no allowance holds that line.
   const change = proposal.allowable == null ? undefined : proposal.steps[proposal.allowable];
   const offered = !!change && !system?.without_asking.some(row => row.line === change.line);
+  // Where the lines come from: one approved task, several, or (partly) none.
+  const free = proposal.steps.filter(step => step.free).length, tasks = [...new Set(proposal.steps.filter(step => !step.free && step.guide).map(step => step.guide))];
+  const from = free ? free === proposal.steps.length ? tr("Plan von Lumen, aus keiner freigegebenen Aufgabe")
+    : `${tr("Plan von Lumen")} · ${free === 1 ? tr("1 Zeile aus keiner freigegebenen Aufgabe") : `${free} ${tr("Zeilen aus keiner freigegebenen Aufgabe")}`}`
+    : tasks.length === 1 ? `${tr("aus der freigegebenen Aufgabe")} „${tasks[0]}“` : `${tr("aus den freigegebenen Aufgaben")} ${tasks.map(name => `„${name}“`).join(", ")}`;
+  const page = (url?: string | null) => proposal.sources.find(row => row.url === url);
+  // A plan with lines from no task that ran with the yes and passed its check can become a task: Lumen drafts it, the owner
+  // approves it as any other.
+  const adoptable = !!adopt && free > 0 && proposal.state === "completed" && !proposal.unasked && !proposal.action;
   useEffect(() => { dialog.current?.showModal(); }, []);
   const grant = async () => {
     if (!change || working) return;
@@ -1056,14 +1078,20 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
     <div className="infra-sheet">
       <h2 id="infra-change-title">{proposal.action ? `${tr(actionWords[proposal.action])}: ${proposal.part ?? ""}` : tr(open ? plan ? "Plan ausführen?" : "Ausführen?" : "Änderung")}</h2>
       <div className="infra-sheet-body">
-        <p className="muted">{system?.name ?? tr("System")} · {tr("aus der freigegebenen Aufgabe")} „{proposal.guide}“</p>
-        <h3>{tr(plan ? "Schritte in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
-        {plan ? <ol className="infra-steps">{proposal.steps.map((step, index) => <li key={index}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
-          <div><code className="infra-cmd">{step.line}</code>{step.role && <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : "Rückweg, nur wenn die Nachprüfung fehlschlägt")}</small>}
+        <p className="muted">{system?.name ?? tr("System")} · {proposal.action ? `${tr("aus der freigegebenen Aufgabe")} „${proposal.guide}“` : from}
+          {proposal.risk && <> · <Status kind={risks[proposal.risk][0]}>{tr(risks[proposal.risk][1])}</Status></>}</p>
+        <h3>{tr(plan ? "Zeilen in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
+        <ol className="infra-steps infra-plan">{proposal.steps.map((step, index) => { const source = page(step.source);
+          return <li key={index} className={step.kind === "changes" ? "changes" : undefined}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
+          <div><code className="infra-cmd">{step.line}</code>
+            {step.role ? <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : "Rückweg, nur wenn die Nachprüfung fehlschlägt")}</small>
+              : step.free ? <small className="infra-free">{tr("aus keiner freigegebenen Aufgabe")} · {source ? <>{tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a></> : tr("ohne Quelle")}</small>
+              : tasks.length > 1 || free ? <small>{tr("aus der freigegebenen Aufgabe")} „{step.guide}“</small> : null}
             {!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
             {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}</div>
-          <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.role === "before" ? "sichert" : step.kind === "changes" ? "ändert" : "prüft")}</span></li>)}</ol>
-          : <ol className="infra-steps"><li><code className="infra-cmd">{proposal.line}</code><span className="infra-kind changes">{tr("ändert · braucht dein Ja")}</span></li></ol>}
+          <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.role === "before" ? "sichert" : step.kind === "changes" ? "ändert" : "liest nur")}</span></li>; })}</ol>
+        {proposal.rollback && <><h3>{tr("Rückweg")}</h3><p className="infra-text">{proposal.rollback}</p></>}
+        {proposal.action ? null : <Sources rows={proposal.sources}/>}
         {open && run.length > 1 && <>
           <h3>{tr("Teil eines Laufs über")} {run.length} {tr("Systeme")}</h3>
           <ol className="infra-steps">{run.map((row, index) => <li key={row.id}><span aria-hidden="true">{index + 1}</span>
@@ -1083,10 +1111,15 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
           {proposal.result && <>{!plan && <><h3>{tr("Ausgabe (Auszug)")}</h3><code className="infra-cmd">{proposal.result.output || tr("Keine Ausgabe.")}</code></>}
             <p className="infra-sources">{tr(proposal.result.logged === false ? "Der Eintrag ins Änderungsprotokoll in Notes ist nicht gelungen." : "Der Eintrag steht im Änderungsprotokoll in Notes.")}</p></>}
         </>}
+        {naming && adoptable && <form className="infra-adopt" onSubmit={event => { event.preventDefault(); if (name.trim()) adopt!(name.trim()); }}>
+          <label>{tr("Name der Aufgabe")}<input value={name} maxLength={120} autoFocus onChange={event => setName(event.target.value)}/></label>
+          <p className="infra-sources">{tr("Lumen legt die Zeilen dieses Plans als Entwurf einer Aufgabe an. Sie gilt erst, wenn du sie freigibst.")}</p></form>}
       </div>
       <footer>{proposal.action && history && <button type="button" className="secondary" onClick={history}>{tr("Im Verlauf ansehen")}</button>}
         {offered && <button type="button" className="secondary" onClick={() => setGranting(true)}>{tr("Künftig ohne Rückfrage …")}</button>}
+        {adoptable && !naming && <button type="button" className="secondary" onClick={() => setNaming(true)}>{tr("Als Aufgabe übernehmen …")}</button>}
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
+        {naming && adoptable && <button type="button" className="primary" disabled={busy || !name.trim()} onClick={() => adopt!(name.trim())}>{tr("Entwerfen lassen")}</button>}
         {open && <button type="button" className="secondary" disabled={busy} onClick={() => decide("decline")}>{tr("Ablehnen")}</button>}
         {open && !stopped && <button type="button" className={run.length > 1 ? "secondary" : "primary"} disabled={busy} onClick={() => decide("approve")}>{tr(run.length > 1 ? "Nur dieses System" : plan ? "Ja – Plan ausführen" : "Ausführen")}</button>}
         {open && !stopped && run.length > 1 && <button type="button" className="primary" disabled={busy} onClick={() => decide("approve-series")}>{tr("Ja – alle")} {run.length} {tr("nacheinander")}</button>}</footer>

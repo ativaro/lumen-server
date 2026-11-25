@@ -66,6 +66,7 @@ async (page, screenshot) => {
     {...finding(7, null, "notice", "Älterer Befund ohne Zuordnung."), aspect: null}];
   const plan = {id: id("a", 1), system_id: pve.id, guide: "Patchen", line: "upd install", reason: "Drei Sicherheitsupdates sind offen.", detail: "", decided_name: "", decided: null, finished: null, result: null,
     created: earlier, expires: new Date(Date.now() + 600e3).toISOString(), state: "pending", action: "", object_id: null, part: null, series: "", queued: false, finding_id: id("3", 1),
+    plan: "b".repeat(64), risk: "", rollback: "", sources: [],
     steps: [{kind: "changes", line: "vmctl snapshot all vor-update", guide: "Patchen", state: "waiting", role: "before"}, {kind: "changes", line: "upd install", guide: "Patchen", state: "waiting"},
       {kind: "reads", line: "vmctl status", guide: "Patchen", state: "waiting"}]};
   // A step that ran with a yes and passed its check: the server lets the person allow its change (`allowable`, its position).
@@ -200,7 +201,7 @@ async (page, screenshot) => {
   await panel.getByRole("button", {name: "Plan ansehen …"}).click();
   const sheet = page.locator("dialog.infra-dialog");
   await sheet.waitFor();
-  assert((await sheet.locator(".infra-kind").allInnerTexts()).join("|") === "sichert|ändert|prüft", "The plan's steps: " + (await sheet.locator(".infra-kind").allInnerTexts()).join("|"));
+  assert((await sheet.locator(".infra-kind").allInnerTexts()).join("|") === "sichert|ändert|liest nur", "The plan's steps: " + (await sheet.locator(".infra-kind").allInnerTexts()).join("|"));
   await shot("plan");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});

@@ -1,14 +1,14 @@
-//! Infrastructure, changing a system. Lumen can only propose: one line that an approved guide of
-//! the system marks as changing, with its checked values and a reason. Nothing runs until a
-//! person says yes in the browser, and that yes is the execution of exactly this proposal: bound
-//! to the system, the approved content of the guide, the line and its values, once, before it
-//! expires. Every check of the proposal is made again at the yes. The server, not the model,
-//! tells the owner that a proposal waits and writes the change log into the system's notes.
-//!
-//! A proposal is one changing line or a plan: up to twelve lines of approved guides in the order
-//! they run, reading ones for the checks before and after. One yes holds for the whole plan. The
-//! server sends the steps one after the other, asks the guard again before each, and ends the run
-//! at the first step that does not end well; what follows is not sent.
+//! Infrastructure, changing a system. Lumen can only propose: a plan of up to twelve lines in the
+//! order they run, reading ones for the checks before and after, at least one changing. A line
+//! that stands in an approved guide of the system is taken as the guide marks it; any other line is
+//! the plan's own (`free`), found in the vendor's documentation, of the kind Lumen gives and with
+//! its source. Nothing runs until a person says yes in the browser, and that one yes is the
+//! execution of exactly this plan: bound to the system and its lines in their order (`plan_hash`),
+//! for a line of a guide also to the guide's approved content, once, before it expires. Every
+//! check of the proposal is made again at the yes. The server sends the steps one after the other
+//! over the system's own access, asks the guard again before each, and ends the run at the first
+//! step that does not end well; what follows is not sent. The server, not the model, tells the
+//! owner that a proposal waits and writes the change log into the system's notes.
 //!
 //! An action at a part of the inventory (start, stop, restart) is such a proposal without a run of
 //! the model: the owner clicks it in the browser, the server takes the line from the approved task
@@ -83,6 +83,22 @@ const TAKEN: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Auf diesem System steht schon ein Baustein mit diesem Namen im Bestand. Wähle einen anderen Namen.",
 );
+const SHOWN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Der Plan ist nicht mehr der, den du gesehen hast. Nichts wurde ausgeführt. Lade die Seite neu und sieh ihn dir noch einmal an.",
+);
+const UNREAD: ApiError = refused(
+    "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, ruht auf dem Stand des Systems, den du in diesem Gespräch gelesen hast. Lies das System zuerst mit lumen_infrastructure_run. Nichts wurde vorgeschlagen.",
+);
+const UNSOURCED: ApiError = refused(
+    "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, nennt risk, rollback und als sources die Seiten der Herstellerdoku, die du in diesem Gespräch mit lumen_web_read gelesen hast; jede solche Zeile nennt in source die Adresse ihrer Seite. Nichts wurde vorgeschlagen.",
+);
+const UNCHECKED: ApiError = refused(
+    "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, endet mit mindestens einer lesenden Zeile nach der letzten ändernden: der Nachprüfung. Nichts wurde vorgeschlagen.",
+);
+const PLAN_ONLY: ApiError = refused(
+    "Leitplanke Infrastruktur: Diese Zeile stand nur in einem Plan von Lumen, in keiner freigegebenen Aufgabe. Ohne Rückfrage geht nur eine Zeile einer freigegebenen Aufgabe. Übernimm den Plan als Aufgabe und gib sie frei.",
+);
 const MOVED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Die Aufgabe wurde seit dem Vorschlag geändert oder neu freigegeben. Nichts wurde ausgeführt.",
@@ -94,6 +110,12 @@ struct Line {
     command: String,
     #[serde(default)]
     values: Map<String, Value>,
+    /// For a line that stands in no approved task: `reads` or `changes`, by the vendor's
+    /// documentation, and the address of the page among `sources` it comes from.
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -116,12 +138,48 @@ struct Propose {
     /// The finding of this system the proposal fixes; the app offers it right at the finding.
     #[serde(default)]
     finding: Option<Uuid>,
+    /// The risk (`low`, `medium`, `high`) and the way back, in words for the user, and the pages
+    /// of the vendor's documentation read in this conversation that the lines rest on. Needed for
+    /// a plan with a line that stands in no approved task.
+    #[serde(default)]
+    risk: String,
+    #[serde(default)]
+    rollback: String,
+    #[serde(default)]
+    sources: Vec<crate::infrastructure::Source>,
+}
+
+/// `POST /api/infrastructure/proposals/{id}/approve`: the plan as the owner saw it (`plan_hash`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Yes {
+    plan: String,
+}
+
+/// `POST /api/infrastructure/proposals/{id}/approve-series`: every plan of the run as the owner
+/// saw it, by proposal.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Yeses {
+    plans: Map<String, Value>,
+}
+
+/// What the owner's yes is bound to: this system and exactly these lines, each with its kind, in
+/// this order. A plan that differs in anything has another hash.
+pub(crate) fn plan_hash(system: &Value, steps: &[Value]) -> String {
+    let lines: Vec<Value> = steps
+        .iter()
+        .map(|step| json!([step["kind"], step["line"]]))
+        .collect();
+    guides::hash("plan", &json!([system, lines]).to_string())
 }
 
 /// A step of a proposal as the guard found it at the yes.
 struct Checked {
     resolved: guides::Resolved,
     reads: bool,
+    /// A line that stands in no approved task: checked again as such before it is sent.
+    free: bool,
     command: String,
     values: Map<String, Value>,
     /// The check after an action: this step reads whether the part runs.
@@ -302,7 +360,20 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
 /// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
 /// only: a proposal past its time counts as expired here even before `expire` wrote it down.
 pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END) ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN (SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes') END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows = listed(tx).await?;
+    // The hash of what the page shows: the owner's yes names it.
+    Ok(rows
+        .into_iter()
+        .map(|mut row| {
+            let steps = row["steps"].as_array().cloned().unwrap_or_default();
+            row["plan"] = json!(plan_hash(&row["system_id"], &steps));
+            row
+        })
+        .collect())
+}
+
+async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN (SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes') END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -343,6 +414,10 @@ pub(crate) fn unasked_step(
     points_before: bool,
 ) -> Option<usize> {
     if ASKED.contains(&action) || !series.is_empty() {
+        return None;
+    }
+    // A plan with a line that stands in no approved task always waits for the yes.
+    if steps.iter().any(|step| step["free"] == true) {
         return None;
     }
     let mut changes = Vec::new();
@@ -465,6 +540,9 @@ pub(crate) async fn allow(
         .ok_or_else(invalid)?;
     let notes = guides::notes(&mut tx, Some(system)).await?;
     let steps = row["steps"].as_array().ok_or_else(invalid)?;
+    if steps.iter().any(|step| step["free"] == true) {
+        return Err(PLAN_ONLY);
+    }
     let index = unasked_step(
         row["action"].as_str().unwrap_or_default(),
         row["series"].as_str().unwrap_or_default(),
@@ -694,9 +772,10 @@ async fn announce(
     Ok(())
 }
 
-/// `lumen_infrastructure_propose`: Lumen proposes one changing line of an approved guide. The
-/// same checks as for reading, for a line the guide marks as changing; the system must stand on
-/// "mit Ja ändern" and the emergency stop must be off. Nothing is executed. The owner is told by
+/// `lumen_infrastructure_propose`: Lumen proposes a plan, or one changing line of an approved
+/// guide. The same checks as for reading for every line, a line of the plan's own in the form of a
+/// line of a guide; the system must stand on "mit Ja ändern" and the emergency stop must be off. A
+/// plan with lines of its own rests on what this conversation read. Nothing is executed. The owner is told by
 /// a notice of the server.
 pub(crate) async fn propose(
     call: &mut ToolCall,
@@ -739,26 +818,41 @@ pub(crate) async fn propose(
         vec![Line {
             command: body.command.clone(),
             values: body.values.clone(),
+            kind: Some("changes".into()),
+            source: None,
         }]
     } else {
         body.steps
     };
+    if !matches!(body.risk.as_str(), "" | "low" | "medium" | "high")
+        || !crate::infrastructure::plain(&body.rollback, 2000, false)
+    {
+        return Err(invalid());
+    }
     let mut steps = Vec::new();
     let mut changing = None;
     for line in &asked {
-        // A single line must be a changing one; in a plan each line is taken as its guide marks it.
-        let (resolved, reads) = if single {
-            let resolved =
-                guides::resolve(tx, body.system_id, &line.command, &line.values, false).await?;
-            (resolved, false)
-        } else {
-            guides::resolve_step(tx, body.system_id, &line.command, &line.values).await?
-        };
+        // Each line as an approved task of the system marks it, or, standing in none, as a line
+        // of the plan's own of the kind Lumen gives. A single line must be a changing one.
+        let (resolved, reads, free) = guides::plan_step(
+            tx,
+            body.system_id,
+            &line.command,
+            &line.values,
+            line.kind.as_deref(),
+            single,
+        )
+        .await?;
         if resolved.level != "confirm" {
             return Err(READ_ONLY);
         }
-        steps.push(json!({"kind":if reads { "reads" } else { "changes" },"command":line.command,"values":line.values,
-            "line":resolved.line,"guide":resolved.guide,"note_id":resolved.note,"hash":resolved.hash,"state":"waiting"}));
+        let mut step = json!({"kind":if reads { "reads" } else { "changes" },"command":line.command,"values":line.values,
+            "line":resolved.line,"guide":resolved.guide,"note_id":resolved.note,"hash":resolved.hash,"state":"waiting"});
+        if free {
+            step["free"] = json!(true);
+            step["source"] = json!(line.source.as_deref().unwrap_or_default());
+        }
+        steps.push(step);
         if !reads && changing.is_none() {
             changing = Some((resolved, line));
         }
@@ -766,6 +860,43 @@ pub(crate) async fn propose(
     let (resolved, first) = changing.ok_or(NO_CHANGE)?;
     if stopped(tx).await? {
         return Err(STOPPED);
+    }
+    // A plan with lines of its own rests on what Lumen read: the state of this system in this
+    // conversation and the vendor's pages it names; it says its risk and its way back and ends
+    // with the check afterwards.
+    let free = steps.iter().any(|step| step["free"] == true);
+    let sources = crate::infrastructure::sources(tx, task, body.sources).await?;
+    if free {
+        let urls: Vec<&str> = sources
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| source["url"].as_str())
+            .collect();
+        if body.risk.is_empty()
+            || body.rollback.trim().is_empty()
+            || urls.is_empty()
+            || steps.iter().any(|step| {
+                step["free"] == true
+                    && !step["source"]
+                        .as_str()
+                        .is_some_and(|source| urls.contains(&source))
+            })
+        {
+            return Err(UNSOURCED);
+        }
+        let last = steps.iter().rposition(|step| step["kind"] == "changes");
+        if !last.is_some_and(|last| steps[last + 1..].iter().any(|step| step["kind"] == "reads")) {
+            return Err(UNCHECKED);
+        }
+        let read: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 AND c.name='lumen_infrastructure_run' AND c.state='completed' AND c.arguments->>'system_id'=($2::uuid)::text)")
+            .bind(task)
+            .bind(body.system_id)
+            .fetch_one(tx.connection())
+            .await?;
+        if !read {
+            return Err(UNREAD);
+        }
     }
     // The target is asked now and again at the yes: a proposal for an unreachable system is none.
     guides::reach(tx, &resolved, false).await?;
@@ -800,7 +931,7 @@ pub(crate) async fn propose(
         }
     }
     let lines: Vec<Value> = steps.iter().map(|step| step["line"].clone()).collect();
-    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series,finding_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO NOTHING")
+    let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series,finding_id,risk,rollback,sources) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(id) DO NOTHING")
         .bind(id)
         .bind(body.system_id)
         .bind(task)
@@ -814,6 +945,9 @@ pub(crate) async fn propose(
         .bind(SqlJson(&steps))
         .bind(&series)
         .bind(body.finding)
+        .bind(&body.risk)
+        .bind(body.rollback.trim())
+        .bind(SqlJson(&sources))
         .execute(tx.connection())
         .await?
         .rows_affected();
@@ -843,7 +977,7 @@ pub(crate) async fn propose(
             Notice {
                 task_id: Some(task),
                 title: "Infrastruktur: Eine Änderung wartet auf dein Ja",
-                body: "Lumen schlägt einen ändernden Befehl aus einer freigegebenen Aufgabe vor. Öffne die Infrastruktur-App, sieh dir den genauen Befehl an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach 15 Minuten.",
+                body: "Lumen schlägt eine Änderung vor. Öffne die Infrastruktur-App, sieh dir die genauen Zeilen an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach 15 Minuten.",
                 kind: "decision",
                 key: &key(&json!(id)),
                 origin: json!({"kind":"infrastructure","id":id}),
@@ -857,7 +991,7 @@ pub(crate) async fn propose(
     }
     Ok(
         json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,"expires_in_minutes":15,
-            "note":"Nothing was executed. Only the user can say yes, in the app, for exactly this line. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
+            "note":"Nothing was executed. Only the user can say yes, in the app, for exactly these lines in this order. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
     )
 }
 
@@ -867,6 +1001,15 @@ async fn begin(
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
     Ok(db.begin(headers, method, Scope::Area("services")).await?)
+}
+
+/// Whether the owner saw exactly this plan: its hash is the one the page showed.
+fn seen(row: &Value, shown: Option<&str>) -> bool {
+    let steps = row["steps"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    !steps.is_empty() && shown == Some(plan_hash(&row["system_id"], steps).as_str())
 }
 
 async fn pending(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
@@ -904,8 +1047,8 @@ async fn recheck(
             .as_str()
             .zip(step["values"].as_object())
             .ok_or_else(invalid)?;
-        let reads = step["kind"] == "reads";
-        let resolved = guides::resolve(tx, system, command, values, reads).await?;
+        let (reads, free) = (step["kind"] == "reads", step["free"] == true);
+        let resolved = guides::again(tx, system, command, values, reads, free).await?;
         if resolved.level != "confirm" {
             return Err(READ_ONLY);
         }
@@ -940,6 +1083,7 @@ async fn recheck(
         checked.push(Checked {
             resolved,
             reads,
+            free,
             command: command.to_owned(),
             values: values.clone(),
             verify,
@@ -970,12 +1114,17 @@ async fn recheck(
 pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let (headers, body): (_, Yes) = input(&db, request).await?;
     let mut tx = begin(&db, &headers, &Method::POST).await?;
     guides::person(&tx)?;
     expire(&mut tx).await?;
     let row = pending(&mut tx, id).await?;
+    // The yes holds for the plan the owner saw, nothing else.
+    if !seen(&row, Some(&body.plan)) {
+        return Err(SHOWN);
+    }
     let (steps, reach) = match recheck(&mut tx, &row).await {
         Ok(checked) => checked,
         // A reason of the guard closes the proposal for good; anything else is an error.
@@ -1425,8 +1574,15 @@ async fn execute(
             let still = if stopped(&mut tx).await? {
                 Err(STOPPED)
             } else {
-                match guides::resolve(&mut tx, system, &step.command, &step.values, step.reads)
-                    .await
+                match guides::again(
+                    &mut tx,
+                    system,
+                    &step.command,
+                    &step.values,
+                    step.reads,
+                    step.free,
+                )
+                .await
                 {
                     Ok(now) if now.level != "confirm" => Err(READ_ONLY),
                     Ok(now)
@@ -1512,8 +1668,12 @@ async fn execute(
         .await?;
         result = json!({"ended":outcome.ended,"output":excerpt,"truncated":truncated});
         report.push(format!(
-            "- Aufgabe: „{}“ · {}: `{}` · {} · {}",
-            step.resolved.guide,
+            "- {} · {}: `{}` · {} · {}",
+            if step.free {
+                "Aus keiner Aufgabe".to_owned()
+            } else {
+                format!("Aufgabe: „{}“", step.resolved.guide)
+            },
             if api { "Aufruf" } else { "Befehl" },
             step.resolved.line,
             if step.reads { "liest" } else { "ändert" },
@@ -1662,8 +1822,9 @@ async fn settle_part(
 pub(crate) async fn approve_series(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let (headers, body): (_, Yeses) = input(&db, request).await?;
     let mut tx = begin(&db, &headers, &Method::POST).await?;
     guides::person(&tx)?;
     expire(&mut tx).await?;
@@ -1677,6 +1838,15 @@ pub(crate) async fn approve_series(
         .bind(&series)
         .fetch_all(tx.connection())
         .await?;
+    // The yes holds for exactly the plans the owner saw: each of them, and no other.
+    if rows.len() != body.plans.len()
+        || rows.iter().any(|SqlJson(row)| {
+            let shown = row["id"].as_str().and_then(|id| body.plans.get(id));
+            !seen(row, shown.and_then(Value::as_str))
+        })
+    {
+        return Err(SHOWN);
+    }
     let mut run = Vec::new();
     for SqlJson(row) in &rows {
         let ids = row["id"]
@@ -1797,7 +1967,11 @@ async fn finish(
     };
     // The change log is a note of the system's collection, written by the server, before the
     // proposal shows its end: what is shown as ended also says whether the entry was written.
-    let guide = row["guide"].as_str().unwrap_or_default();
+    // A plan whose change stands in no approved task is Lumen's plan.
+    let guide = row["guide"]
+        .as_str()
+        .filter(|guide| !guide.is_empty())
+        .unwrap_or("Plan von Lumen");
     let unasked = row["unasked"] == true;
     // A run without asking names who allowed it and when, instead of a yes.
     let consent = if unasked {
@@ -2012,6 +2186,62 @@ mod tests {
         let (state, detail) = verified("running", "stopped");
         assert!(state == "failed" && detail.contains("„läuft“") && detail.contains("„gestoppt“"));
         assert_eq!(verified("unknown", "running").0, "failed");
+    }
+
+    #[test]
+    fn the_yes_is_bound_to_these_lines_in_this_order_at_this_system() {
+        let system = json!("6c1e0a52-6a4e-4d43-9a0e-2f1a7c3b9d10");
+        let step = |kind: &str, line: &str| json!({"kind":kind,"line":line,"free":true});
+        let plan = [
+            step("reads", "systemctl is-active web"),
+            step("changes", "systemctl restart web"),
+            step("reads", "systemctl is-active web"),
+        ];
+        let shown = plan_hash(&system, &plan);
+        assert_eq!(shown.len(), 64);
+        // Anything else is another plan: another order, another line, another kind, a line more, another system.
+        let mut swapped = plan.clone();
+        swapped.swap(0, 1);
+        let mut other = plan.clone();
+        other[1] = step("changes", "systemctl restart web ");
+        let mut marked = plan.clone();
+        marked[1] = step("reads", "systemctl restart web");
+        let longer = [plan.as_slice(), &[step("changes", "reboot")]].concat();
+        for differs in [
+            plan_hash(&system, &swapped),
+            plan_hash(&system, &other),
+            plan_hash(&system, &marked),
+            plan_hash(&system, &longer),
+            plan_hash(&json!("1c1e0a52-6a4e-4d43-9a0e-2f1a7c3b9d10"), &plan),
+        ] {
+            assert_ne!(differs, shown);
+        }
+        let row = json!({"system_id":system,"steps":plan});
+        assert!(seen(&row, Some(&shown)));
+        assert!(!seen(&row, Some(&"0".repeat(64))) && !seen(&row, None));
+        assert!(!seen(
+            &json!({"system_id":system,"steps":[]}),
+            Some(&plan_hash(&system, &[]))
+        ));
+    }
+
+    #[test]
+    fn a_line_that_stood_only_in_a_plan_never_runs_without_asking() {
+        let notes = [json!({"state":"approved","commands":[{"command":"systemctl restart web"}]})];
+        let guided = [
+            json!({"kind":"changes","command":"systemctl restart web"}),
+            json!({"kind":"reads","command":"systemctl is-active web"}),
+        ];
+        assert_eq!(unasked_step("", "", &guided, &notes, false), Some(0));
+        // The same change with a reading line of the plan's own, or the change itself of its own: never.
+        let mut free_check = guided.clone();
+        free_check[1]["free"] = json!(true);
+        assert_eq!(unasked_step("", "", &free_check, &notes, false), None);
+        let mut free_change = guided.clone();
+        free_change[0]["free"] = json!(true);
+        assert_eq!(unasked_step("", "", &free_change, &notes, true), None);
+        let row = json!({"state":"completed","unasked":false,"action":"","series":"","steps":free_change});
+        assert_eq!(allowable(&row, &notes), None);
     }
 
     #[test]
