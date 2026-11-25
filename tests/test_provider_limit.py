@@ -94,7 +94,9 @@ def test_the_engine_waits_and_a_lasting_limit_is_said_in_fixed_words(provider, r
 
     def watch(identity):
         """Runs the task in the worker and keeps what the app shows of it while it waits."""
-        done = threading.Thread(target=native_worker.step, args=(f"execute:{identity}:1",))
+        # The release binary runs a task only from its queue job, as the worker does.
+        assert native_worker.step("outbox")["dispatched"] == 1
+        done = threading.Thread(target=native_worker.drain, args=("default",))
         done.start()
         while done.is_alive():
             row = client.get(f"/api/tasks/{identity}").json()
