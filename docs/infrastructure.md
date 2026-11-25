@@ -164,22 +164,27 @@ einzelner, genau bekannter ändernder Schritt an einem System darf künftig ohne
   System mit Ja gelaufen und mit bestandener Nachprüfung beendet ist: im Dialog des Schritts unter
   „Letzte Änderungen“ mit „Künftig ohne Rückfrage …“, der die Zeile, wofür sie gilt und die Grenze
   zeigt, dann „Erlauben“ (`POST /api/infrastructure/allowances` mit Zeile und Hash, wie gesehen).
-  Erlaubbar ist ein Schritt mit genau einer ändernden Zeile (Sicherungspunkte davor ausgenommen) und
-  mindestens einer lesenden danach (`infrastructure_changes::unasked_step`).
+  Erlaubt wird immer genau die eine ändernde Zeile, die der Dialog zeigt, mit mindestens einer lesenden
+  danach (`infrastructure_changes::unasked_step`). Ein mit Ja gelaufener Plan, der vor dieser Zeile
+  Sicherungspunkte angelegt hat, kann Ausgangspunkt sein; die Sicherungspunkte gehören nicht zur
+  Erlaubnis.
 - *Nie ohne Rückfrage:* Löschen, Bereitstellen, Auf Sicherungspunkt zurücksetzen – als Aktion und
   als Zeile, die ihre Aufgabe so markiert –, Serien, Pläne mit mehr als einer Änderung oder ohne
   Nachprüfung. Der Server lehnt das ab, nicht nur die Oberfläche.
 - *Wann sie greift:* Kein eigenes Werkzeug. Das Modell schlägt wie sonst mit
   `lumen_infrastructure_propose` vor; der Server nimmt den Vorschlag nur dann sofort an, wenn alles
-  gilt: seine einzige Änderung ist genau eine erlaubte Zeile (Notiz, Hash, Zeile), er nennt einen
+  gilt: seine einzige ändernde Zeile – auch ein Sicherungspunkt zählt als solche – ist genau eine
+  erlaubte Zeile (Notiz, Hash, Zeile) mit mindestens einer lesenden danach, er nennt einen
   offenen Befund „Hinweis“ oder „Wichtig“ dieses Systems (bei einem Baustein: dieses Bausteins oder
   des Systems), das System steht auf „mit Ja ändern“ und ist nicht gesperrt, der Not-Aus ist aus,
   die Erlaubnis ruht nicht, ihr letzter Lauf liegt mindestens eine Stunde zurück und am System läuft
   keine Änderung. Sonst entsteht der normale Vorschlag. Ob die Lage die Änderung verlangt,
   entscheidet das Modell (Regel und Prüfauftrag nennen `without_asking`).
 - *Ausführung:* Der Vorschlag wird als `unasked` genommen; der Takt der Uhr (`routine_jobs` →
-  `infrastructure_changes::unasked`, alle zwei Sekunden in der API) prüft ihn wie ein Ja erneut und
-  schickt ihn über denselben Weg (`execute`). Im Änderungsprotokoll steht „Ohne Rückfrage: erlaubt
+  `infrastructure_changes::unasked`, alle zwei Sekunden in der API) prüft ihn wie ein Ja erneut, dazu
+  ob die Erlaubnis noch besteht und nicht ruht, und schickt ihn über denselben Weg (`execute`). Wurde
+  sie inzwischen zurückgenommen oder ruht sie, endet er als „verfallen“ mit „Nicht ausgeführt: Die
+  Erlaubnis wurde zurückgenommen.“ bzw. „… ruht.“; nichts wird gesendet. Im Änderungsprotokoll steht „Ohne Rückfrage: erlaubt
   von … am …“, in „Letzte Änderungen“ „ohne Rückfrage“. Danach immer eine Mitteilung in festen
   Worten des Servers: „Ohne Rückfrage ausgeführt“ mit dem Ergebnis, sonst „… fehlgeschlagen“ oder
   „… nicht ausgeführt“ mit dem Problem; die Zeile steht nur in der App.

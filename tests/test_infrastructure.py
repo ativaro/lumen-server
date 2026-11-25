@@ -2436,6 +2436,7 @@ def test_a_step_runs_without_asking_only_as_its_owner_allowed_it(monkeypatch, ta
 case "$1" in
  start) touch {place}/$2;;
  stop) rm -f {place}/$2;;
+ snap) echo "Sicherungspunkt $3";;
  delete) rm -f {place}/$2; touch {place}/gone-$2;;
  state) if [ -e {place}/gone-$2 ]; then echo "$2: missing"; exit 4; elif [ -e {place}/$2 ]; then echo "$2: on"; else echo "$2: off"; exit 3; fi;;
 esac
@@ -2455,6 +2456,7 @@ esac
     text = sectioned("Zweck: Steuert, was das System trägt.\n\n"
                      f"- ändert: `{tool} start <name>` · Aktion: Starten · Art: VM\n"
                      f"- ändert: `{tool} stop <name>` · Aktion: Stoppen · Art: VM\n"
+                     f"- ändert: `{tool} snap <name> <punkt>` · Aktion: Sicherungspunkt anlegen · Art: VM\n"
                      f"- ändert: `{tool} delete <name>` · Aktion: Löschen · Art: VM\n"
                      f"- liest: `{tool} state <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `<name>: on` · gestoppt: `<name>: off` · fehlt: `<name>: missing`\n",
                      system["name"])
@@ -2501,7 +2503,7 @@ esac
     assert (held["id"], held["line"], held["guide"], held["part"], held["resting"], held["last"]) == (allowance, f"{tool} start vm-a", "Steuern", "vm-a", False, None)
     click("vm-a", "stop")
 
-    START, STATE = f"{tool} start <name>", f"{tool} state <name>"
+    START, STATE, SNAP = f"{tool} start <name>", f"{tool} state <name>", f"{tool} snap <name> <punkt>"
     fix = [(START, "vm-a"), (STATE, "vm-a")]
 
     def turn(plan, severity="important", finding=True, part="vm-a"):
@@ -2512,7 +2514,7 @@ esac
             ids = value(call(native, "lumen_infrastructure_record", {"items": [dict(
                 kind="finding", area="compute", aspect="stability", severity=severity, title=f"{part} läuft nicht.", text="", system_id=sid, part=part)]}, 70))["ids"]
             seen["result"] = call(native, "lumen_infrastructure_propose", dict(
-                system_id=sid, reason="Soll laufen.", steps=[dict(command=command, values={"name": name}) for command, name in plan],
+                system_id=sid, reason="Soll laufen.", steps=[dict(command=command, values={"name": name} if isinstance(name, str) else name) for command, name in plan],
                 **({"finding": ids[0]} if finding else {})), 71)
 
         respond_with(propose)
@@ -2552,6 +2554,16 @@ esac
     waits(turn(fix, part="vm-b"))
     waits(turn([(START, "vm-b"), (STATE, "vm-b")]))
     waits(turn([(START, "vm-a")]))
+    # A restore point is a change too: a plan with one before the allowed line waits for the yes. Run with the yes,
+    # such a plan may be where the person allows the line from; what is allowed is that one line, not the restore point.
+    saved = [(SNAP, {"name": "vm-a", "punkt": "vorher"}), (START, "vm-a"), (STATE, "vm-a")]
+    shown = value(turn(saved))
+    assert (shown["status"], shown["executed"]) == ("proposed", False) and native_worker.routine_tick() == 0
+    assert approve(owner, shown["id"]).status_code == 200
+    planned = settled(owner, shown["id"])
+    assert (planned["state"], planned["allowable"], change(planned)["line"]) == ("completed", 1, f"{tool} start vm-a")
+    assert allow(owner, planned).json()["id"] == allowance and [row["line"] for row in page()["systems"][0]["without_asking"]] == [f"{tool} start vm-a"]
+    (place / "vm-a").unlink()
     # Every point holds: it runs at once, over the way of a yes, and the server tells the owner in its own words.
     row, notices = unasked(turn(fix))
     assert (place / "vm-a").exists() and [step["state"] for step in row["steps"]] == ["completed", "completed"]
@@ -2588,6 +2600,18 @@ esac
     unasked(turn(fix))
     (place / "vm-a").unlink()
     later()
+    # Taken back after the proposal was taken but before the clock sends it: nothing runs, the proposal ends as not
+    # run and blocks nothing, and the owner is not told that an allowance rests.
+    shown = value(turn(fix))
+    assert shown["status"] == "running_without_asking"
+    assert owner.delete(f"{ALLOWANCES}/{allowance}").status_code == 200
+    assert native_worker.routine_tick() == 0
+    row = proposal(owner, shown["id"])
+    assert (row["state"], row["detail"], row["unasked"]) == ("expired", "Nicht ausgeführt: Die Erlaubnis wurde zurückgenommen.", True) and not (place / "vm-a").exists()
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE source_key LIKE %s", ("%" + shown["id"],)).fetchone()["n"] == 0
+    allowance = allow(owner, ran).json()["id"]
+    renew = f"{ALLOWANCES}/{allowance}/renew"
     # Another content of its task is another allowance: the normal proposal until allowed anew.
     current = owner.get("/api/documents/" + note["id"]).json()
     owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], body=current["body"].rstrip() + "\n- liest: `uname -s`\n", revision=current["revision"])).raise_for_status()

@@ -331,13 +331,16 @@ fn marked<'a>(notes: &'a [Value], command: &str) -> Option<&'a str> {
 }
 
 /// The one step of a proposal that may run without asking, by its position: its only changing
-/// line (restore points made before it aside), followed by at least one reading line, the check
-/// afterwards. `None` for an action or a line that always asks, for a series and for anything else.
+/// line, followed by at least one reading line, the check afterwards. A restore point is a change
+/// like any other. Only where the person picks the line from a plan that ran with a yes
+/// (`points_before`) may that plan have made restore points before it; what is allowed is still
+/// that one line. `None` for an action or a line that always asks, for a series and for anything else.
 pub(crate) fn unasked_step(
     action: &str,
     series: &str,
     steps: &[Value],
     notes: &[Value],
+    points_before: bool,
 ) -> Option<usize> {
     if ASKED.contains(&action) || !series.is_empty() {
         return None;
@@ -353,19 +356,21 @@ pub(crate) fn unasked_step(
         }
         changes.push((index, mark == Some("snapshot")));
     }
-    let change = match changes
-        .iter()
-        .filter(|(_, point)| !point)
-        .collect::<Vec<_>>()[..]
-    {
-        [(index, _)]
-            if changes
-                .iter()
-                .all(|(other, point)| other <= index || !point) =>
-        {
-            *index
+    let change = match changes[..] {
+        [(index, _)] => index,
+        _ if points_before => {
+            let mut others = changes.iter().filter(|(_, point)| !point);
+            match (others.next(), others.next()) {
+                (Some(&(index, _)), None)
+                    if changes
+                        .iter()
+                        .all(|&(other, point)| !point || other < index) =>
+                {
+                    index
+                }
+                _ => return None,
+            }
         }
-        [] if changes.len() == 1 => changes[0].0,
         _ => return None,
     };
     steps[change + 1..]
@@ -385,6 +390,7 @@ pub(crate) fn allowable(row: &Value, notes: &[Value]) -> Option<usize> {
         row["series"].as_str().unwrap_or_default(),
         row["steps"].as_array()?,
         notes,
+        true,
     )
 }
 
@@ -405,7 +411,7 @@ async fn allowance(
         return Ok(None);
     };
     let notes = guides::notes(tx, Some(system)).await?;
-    let Some(index) = unasked_step("", series, steps, &notes) else {
+    let Some(index) = unasked_step("", series, steps, &notes, false) else {
         return Ok(None);
     };
     let step = &steps[index];
@@ -464,6 +470,7 @@ pub(crate) async fn allow(
         row["series"].as_str().unwrap_or_default(),
         steps,
         &notes,
+        true,
     )
     .ok_or(NEVER)?;
     let step = &steps[index];
@@ -574,6 +581,26 @@ pub(crate) async fn unasked(db: &Database) -> Result<(), ApiError> {
             .fetch_one(tx.connection())
             .await?;
         if busy {
+            continue;
+        }
+        // The allowance must still hold now: taken back or resting in the meantime, nothing is
+        // sent. Held for this transaction, so that taking it back waits until the step is taken.
+        let held: Option<bool> = sqlx::query_scalar("SELECT coalesce((SELECT p.state NOT IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted AND p.id<>$2 ORDER BY p.created DESC LIMIT 1),true) FROM infrastructure_allowances a WHERE a.id=$1 FOR SHARE")
+            .bind(row["allowance_id"].as_str().and_then(|id| id.parse::<Uuid>().ok()))
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+        if held != Some(true) {
+            sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail=$2 WHERE id=$1")
+                .bind(id)
+                .bind(if held.is_none() {
+                    "Nicht ausgeführt: Die Erlaubnis wurde zurückgenommen."
+                } else {
+                    "Nicht ausgeführt: Die Erlaubnis ruht."
+                })
+                .execute(tx.connection())
+                .await?;
+            tx.commit().await?;
             continue;
         }
         match recheck(&mut tx, &row).await {
@@ -1989,15 +2016,26 @@ mod tests {
             step("changes", "vm snap <name> <punkt>"),
         );
         let at = |action: &str, series: &str, steps: &[Value]| {
-            unasked_step(action, series, steps, &notes)
+            unasked_step(action, series, steps, &notes, false)
         };
         assert_eq!(
             at("", "", &[read.clone(), start.clone(), read.clone()]),
             Some(1)
         );
+        // A restore point is a change too: without asking only the one allowed line runs. Picked
+        // from a plan that ran with a yes, the line after its restore points is what may be allowed.
+        let planned = [read.clone(), snap.clone(), start.clone(), read.clone()];
+        assert_eq!(at("", "", &planned), None);
+        assert_eq!(unasked_step("", "", &planned, &notes, true), Some(2));
         assert_eq!(
-            at("", "", &[snap.clone(), start.clone(), read.clone()]),
-            Some(1)
+            unasked_step(
+                "",
+                "",
+                &[start.clone(), snap.clone(), read.clone()],
+                &notes,
+                true
+            ),
+            None
         );
         assert_eq!(at("snapshot", "", &[snap.clone(), read.clone()]), Some(0));
         assert_eq!(
