@@ -1,10 +1,10 @@
 {
-  "cargo_lock_sha256": "28a4ec21d43cc9c5510ab458d12824ae9b288acdbc8d6c087071820749a9fea2",
+  "cargo_lock_sha256": "b3dcb3c9141515e5bbe3940265f72ab205c1762c139f6cf323c651e5b7ad270f",
   "scope": "Every package locked for the program on SSH build machines (lumen-code-agent); original notice texts. It links musl 1.2.5 of the Rust musl targets statically: musl-COPYRIGHT is https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5.",
   "packages": [
     {
       "name": "base64",
-      "version": "0.22.1",
+      "version": "0.23.1",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/marshallpierce/rust-base64",
       "notices": [
@@ -15,8 +15,8 @@
         },
         {
           "upstream_path": "LICENSE-MIT",
-          "file": "0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7.txt",
-          "sha256": "0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7"
+          "file": "ab499c75a0f0da8e0fe83bf9ba3a27e5c39705310f07107c6c66b69958d2401c.txt",
+          "sha256": "ab499c75a0f0da8e0fe83bf9ba3a27e5c39705310f07107c6c66b69958d2401c"
         }
       ]
     },
@@ -523,7 +523,7 @@
     },
     {
       "name": "rustix",
-      "version": "1.1.5",
+      "version": "1.1.6",
       "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
       "repository": "https://github.com/bytecodealliance/rustix",
       "notices": [

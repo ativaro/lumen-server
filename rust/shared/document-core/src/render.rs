@@ -793,7 +793,7 @@ fn picture(
                     _ => return bad("Ungültige JPEG-/JPX-Farbkomponenten."),
                 };
                 let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
-                    &encoded[..],
+                    zune_jpeg::zune_core::bytestream::ZCursor::new(&encoded[..]),
                     DecoderOptions::default().jpeg_set_out_colorspace(wanted),
                 );
                 let Ok(pixels) = decoder.decode() else {
@@ -1341,6 +1341,7 @@ impl Shade {
             let end = if r1 >= r0 { (c[3], c[4]) } else { (c[0], c[1]) };
             tiny_skia::RadialGradient::new(
                 point(c[0] + apex * (c[3] - c[0]), c[1] + apex * (c[4] - c[1])),
+                0.0,
                 point(end.0, end.1),
                 largest as f32,
                 stops,
@@ -1497,6 +1498,7 @@ impl Renderer<'_> {
             blend_mode: blend,
             anti_alias: true,
             force_hq_pipeline: false,
+            colorspace: tiny_skia::ColorSpace::Linear,
         }
     }
 
@@ -1604,6 +1606,7 @@ impl Renderer<'_> {
                     blend_mode: state.blend,
                     anti_alias: true,
                     force_hq_pipeline: false,
+                    colorspace: tiny_skia::ColorSpace::Linear,
                 };
                 target.fill_path(path, &paint, rule, transform(device), Some(&mask));
             }
@@ -1613,6 +1616,7 @@ impl Renderer<'_> {
                     blend_mode: state.blend,
                     anti_alias: true,
                     force_hq_pipeline: false,
+                    colorspace: tiny_skia::ColorSpace::Linear,
                 };
                 if let Some(all) = rect_path(
                     0.0,
@@ -1745,6 +1749,7 @@ impl Renderer<'_> {
                     blend_mode: state.blend,
                     anti_alias: true,
                     force_hq_pipeline: false,
+                    colorspace: tiny_skia::ColorSpace::Linear,
                 };
                 target.fill_path(path, &paint, rule, matrix, state.clip.as_deref());
                 return Ok(());

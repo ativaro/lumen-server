@@ -3,8 +3,8 @@
 `lumen-memory` is Lumen's one implementation of how the memory and Notes search split, fold and rank
 text. The server uses it for memories and notes (`rust/src/memory_retrieval.rs`), the entries of its
 meaning search (`rust/src/worker/encoder.rs`), its Notes tags and the fingerprints of forgotten texts;
-the desktop's service `lumen-service` (`native/service`) is to use it in place of
-`files/memory_core.py`. The server keeps a pinned, hash-checked copy in `rust/shared/memory`
+the desktop's service `lumen-service` (`native/service/src/recall.rs`) uses it for the memory,
+in place of the earlier `files/memory_core.py`. The server keeps a pinned, hash-checked copy in `rust/shared/memory`
 (`scripts/update_shared_crates.py`).
 
 Callers hand in rows they have just authorized; neither text nor meaning scores grant access to a

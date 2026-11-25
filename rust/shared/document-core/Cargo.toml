@@ -15,16 +15,16 @@ name = "lumen-document"
 path = "src/main.rs"
 
 [dependencies]
-roxmltree = "0.20"
+roxmltree = "0.21"
 zip = { version = "9.2.3", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "glyph-names"] }
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
-zune-jpeg = { version = "0.4", default-features = false, features = ["std"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 jpeg-decoder = { version = "0.3", default-features = false }
-md-5 = { version = "0.10", default-features = false }
-sha2 = { version = "0.10", default-features = false }
-aes = { version = "0.8", default-features = false }
+md-5 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+aes = { version = "0.9", default-features = false }
 libc = { version = "0.2", default-features = false }
 moxcms = "0.9"
 hayro-jpeg2000 = { version = "0.5", default-features = false }

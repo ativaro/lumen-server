@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "70481439478ca57e50dbc9760836bd5b06f06d7a85d1b2a7e5df25f8a8a16a81",
+  "cargo_lock_sha256": "1ba718741f0e9e1e36b315cd3663e5308d56d1975e72f0fe414d09ca29a707b6",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -5279,10 +5279,15 @@
     },
     {
       "name": "rustix",
-      "version": "1.1.5",
+      "version": "1.1.6",
       "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
       "repository": "https://github.com/bytecodealliance/rustix",
       "notices": [
+        {
+          "upstream_path": "COPYRIGHT",
+          "file": "377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9.txt",
+          "sha256": "377c2e7c53250cc5905c0b0532d35973392af16ffb9596a41d99d202cf3617c9"
+        },
         {
           "upstream_path": "LICENSE-APACHE",
           "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",

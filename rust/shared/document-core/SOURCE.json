@@ -3,11 +3,11 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/document-core",
-    "revision": "0b66340a0d2c73c313779c5fef2bb9b4336c0496"
+    "revision": "6bf8757b8962cd1e84241be94f3ab5da869e9b05"
   },
   "files": {
-    "Cargo.lock": "fb1659b8d13c8009b34c1b5c056ccbdcdc172785befeb55781be8b4def87bd4f",
-    "Cargo.toml": "de0d1fc17458a654a5dca946cd6333d24f244178f73e55c4163b6b3a30068f84",
+    "Cargo.lock": "cf127eaff99186fc2b71cd1b1b79392dd50c9c5c870e97703f6de73dc913ee56",
+    "Cargo.toml": "daecc1c14686383aa1b219a3b7d8aaca1407e260249023b11c9c07cd5a7e108c",
     "README.md": "362b7dfc2ab9cfe1956713881719e4a62ad161e7f4906131e2d13560294e140b",
     "src/blocks.rs": "285d5cbaa477e33ddfd596636a07e0903dafd0b681d0d3c3548051bca0075177",
     "src/calculator.rs": "314fada77ce3face0f1e2dc2b7459c9721d7927a3356ea7198f23a72d4beb52c",
@@ -16,9 +16,9 @@
     "src/main.rs": "f971ba9d80fe9a96a299b5d049aa1b0009f2939ce1801ab6b9045209af2bf5bc",
     "src/office.rs": "61ad3a3f24274693a88dda9c96a32ff8b0031b819640ba39b040fdba5cedbc63",
     "src/pdf.rs": "004b90d112f55176331f1013abaccbde1b881141bb0733c4ca7373f803a8bcdb",
-    "src/render.rs": "8c6682b453acfa193067398030e82ef1690fbbd7c758c0cc6387e5b58d8f891c",
+    "src/render.rs": "db097e83abfb15d8556ef40771b20a74461d37b025ccaf5ece972e6007112fcf",
     "src/search.rs": "696691c3f10f567c79eb9ffe6bc529d1202120c48148df89ec577216a348ae2d",
-    "src/security.rs": "3aac4ad994894d97e9dfe3833d6e10aa5d6faef922bb84f093abf85f31797d1f",
+    "src/security.rs": "9e031a842814accf507582c031cff28451a9bbeca71b6b490bce6fd9e59cbb8c",
     "src/text.rs": "b5b79f01766431c14118c628630b47359a9a4f1a8532729b3ad356ccf2ab8425",
     "src/translate.rs": "33bba6c8267772141e0646803f5daa834af74b54e069823cec21e2cc2bd320b4",
     "src/type1.rs": "6f91f21bf92d0717241b65df9b8bea50183366b655550eb12a6ba1aee29d55a1",

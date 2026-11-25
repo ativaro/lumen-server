@@ -3,7 +3,7 @@
 //! MD5, SHA-2 and the AES block cipher are general primitives from RustCrypto.
 use std::rc::Rc;
 
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use md5::{Digest, Md5};
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -67,14 +67,14 @@ impl Cipher {
         }
     }
     fn decrypt(&self, block: &mut [u8]) {
-        let block = GenericArray::from_mut_slice(block);
+        let block = <&mut aes::Block>::try_from(block).expect("AES works on 16-byte blocks");
         match self {
             Cipher::Small(cipher) => cipher.decrypt_block(block),
             Cipher::Large(cipher) => cipher.decrypt_block(block),
         }
     }
     fn encrypt(&self, block: &mut [u8]) {
-        let block = GenericArray::from_mut_slice(block);
+        let block = <&mut aes::Block>::try_from(block).expect("AES works on 16-byte blocks");
         match self {
             Cipher::Small(cipher) => cipher.encrypt_block(block),
             Cipher::Large(cipher) => cipher.encrypt_block(block),

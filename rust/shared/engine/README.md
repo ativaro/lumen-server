@@ -2,7 +2,7 @@
 
 `lumen-engine` is Lumen's one implementation of talking to the OpenCode engine (`opencode serve`,
 release `VERSION` = 1.18.34). The server uses it for every model run; the desktop's service
-`lumen-service` (`native/service`) is to use it for the conversations of the Qt view. The server
+`lumen-service` (`native/service`) uses it for the conversations of the Qt views. The server
 keeps a pinned, hash-checked copy in `rust/shared/engine` (`scripts/update_shared_crates.py`).
 
 The crate speaks only to an engine that already runs. Starting it, its profile and sandbox, the
@@ -17,7 +17,9 @@ side.
   2 MiB per answer. `directory()` adds `?directory=` to every request, `limit()` changes the answer
   limit and `page()` makes the reply loop read only the newest messages of a session. `request()`
   wants a successful JSON answer; `call()` also returns a refusal with its status, for callers that
-  show the engine's own message. `health()` and `events()` are the health check and the event stream.
+  show the engine's own message; `raw()` returns status, content type and body of any answer (the
+  desktop's setup diagnosis counts them). `health()` and `events()` are the health check and the
+  event stream.
 - `reap()`: TERM, five seconds, then KILL; with `group` the whole process group of the engine.
 - `response()`: one prompt (`prompt_async`, or `POST …/message` with a structured `format`) and its
   final assistant message. Message polls (one per second) decide completion; the event stream only

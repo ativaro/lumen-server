@@ -473,9 +473,9 @@ SQLx 0.9.1, SHA-2 0.11.1 and UUID 1.29.3 (MIT OR Apache-2.0), and Subtle 2.6.1
 (BSD-3-Clause). Serde 1.0.229 and Serde JSON 1.0.154 (MIT OR Apache-2.0)
 serialize API responses. UUID v5 uses sha1_smol 1.0.1 (MIT OR Apache-2.0)
 to preserve existing result identifiers; content integrity uses SHA-256.
-File reading adds Object Store 0.14.1 (MIT OR Apache-2.0), Reqwest 0.13.5
+File reading adds Object Store 0.14.2 (MIT OR Apache-2.0), Reqwest 0.13.5
 (MIT OR Apache-2.0), Rustls 0.23.46 (Apache-2.0 OR ISC OR MIT), ring 0.17.14
-(Apache-2.0 AND ISC), rustix 1.1.5 (Apache-2.0 OR Apache-2.0 WITH
+(Apache-2.0 AND ISC), rustix 1.1.6 (Apache-2.0 OR Apache-2.0 WITH
 LLVM-exception OR MIT), and Fernet 0.2.2 (MPL-2.0). The unmodified Fernet source
 archive is included at `licenses/rust/sources/fernet-0.2.2.crate`; its license
 applies to those files. Base64, percent-encoding, tempfile and tokio-stream
@@ -549,4 +549,4 @@ the Rust manifest. stop-token 0.7.0 omits a separate license file upstream;
 its original license declaration, source archive and selected Apache-2.0
 license text are supplied without changing the upstream terms.
 
-Project output presentation files use zip 9.8.2 (MIT); the shared document core keeps zip 9.2.3 with its own lock. The backend lock also includes its typed-path (MIT OR Apache-2.0), nix and cfg_aliases (MIT) dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.
+Project output presentation files use zip 9.8.2 (MIT); the shared document core keeps zip 9.5.1 with its own lock. The backend lock also includes its typed-path (MIT OR Apache-2.0), nix and cfg_aliases (MIT) dependencies. Exact versions, original notices and their hashes are in `licenses/rust/manifest.json`.

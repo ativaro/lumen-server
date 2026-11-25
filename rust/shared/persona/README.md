@@ -2,8 +2,9 @@
 
 `lumen-persona` is Lumen's one implementation of the persona: how Lumen talks in a conversation.
 Style grants no data, memory or tool permissions. The server uses it for its account persona and
-every model run; the desktop's service `lumen-service` (`native/service`) is to use it for the local
-persona, the account persona it reads over the server bridge, the settings view and every turn. The
+every model run; the desktop's service `lumen-service` (`native/service`, `src/persona.rs`) uses it
+for the local persona, the account persona it reads over the server bridge, the settings view and
+every turn. The
 server keeps a pinned, hash-checked copy in `rust/shared/persona` (`scripts/update_shared_crates.py`).
 
 Storage (QSettings, `lumen.sqlite3`, PostgreSQL), connections, the choice between the local and the

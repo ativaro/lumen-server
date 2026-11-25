@@ -27,3 +27,5 @@ web/tests/.code-content-capabilities.json
 
 /rust/target/
 /rust/shared/*/target/
+/rust/code-agent/target/
+/rust/photo-ai/target/

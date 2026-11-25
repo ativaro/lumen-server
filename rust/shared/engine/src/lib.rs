@@ -196,6 +196,25 @@ impl Client {
         Ok((status, value))
     }
 
+    /// The status, content type and body of any answer, for callers that judge it themselves: the
+    /// desktop's setup diagnosis counts sizes and tells API data from a web page.
+    pub async fn raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, String, Vec<u8>), Error> {
+        let response = self.send(method, path, body).await?;
+        let status = response.status();
+        let kind = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        Ok((status, kind, self.body(response).await?))
+    }
+
     /// Whether the engine answers its health check within `limit`.
     pub async fn health(&self, limit: Duration) -> bool {
         self.client
