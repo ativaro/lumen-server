@@ -426,8 +426,9 @@ def target(tmp_path, monkeypatch):
     state = SimpleNamespace(host=address, port=port, origin=f"ssh://{address}:{port}", keys=keys, daemon=None, user=getpass.getuser(),
                             root=tmp_path / "code")
 
-    def serve(name):
-        """(Re)start the daemon with a fresh host key of this name: a second call is a changed host."""
+    def serve(name, extra=""):
+        """(Re)start the daemon with a fresh host key of this name: a second call is a changed host. `extra` adds
+        lines to its configuration."""
         if state.daemon:
             state.daemon.terminate()
             state.daemon.wait(timeout=5)
@@ -436,7 +437,7 @@ def target(tmp_path, monkeypatch):
         config = tmp_path / (name + ".conf")
         config.write_text(f"Port {port}\nListenAddress {address}\nHostKey {host}\nPidFile {tmp_path}/{name}.pid\n"
                           f"AuthorizedKeysFile {keys}\nStrictModes no\nPasswordAuthentication no\n"
-                          "KbdInteractiveAuthentication no\nUsePAM no\nLogLevel ERROR\n")
+                          "KbdInteractiveAuthentication no\nUsePAM no\nLogLevel ERROR\n" + extra)
         state.daemon = subprocess.Popen([sshd, "-D", "-e", "-f", str(config)], stderr=subprocess.DEVNULL)
         deadline = time.monotonic() + 5
         while True:
@@ -2713,3 +2714,237 @@ def test_a_check_tells_the_owner_once_per_system_as_the_system_says(monkeypatch,
     assert owner.delete(f"/api/infrastructure/systems/{system['id']}").status_code == 200
     with connection() as db:
         assert db.execute("SELECT resolved FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()["resolved"] is True
+
+
+# --- Lesezugang: an access that itself can only read -------------------------------------------------------------
+
+
+def account_as(target, tmp_path, uid="1001", sudo="1"):
+    """The system answers the server's questions about the account as told: its user ID, and whether sudo runs without a
+    password (exit code 0). Every other command runs as usual. Nothing here calls the real sudo."""
+    answers = tmp_path / "answers"
+    answers.mkdir(exist_ok=True)
+    (answers / "uid").write_text(uid + "\n")
+    (answers / "sudo").write_text(sudo)
+    wrapper = tmp_path / "account.sh"
+    wrapper.write_text("#!/bin/sh\n"
+                       f'case "$SSH_ORIGINAL_COMMAND" in\n  "id -u") cat {answers}/uid;;\n  "sudo -n true") exit "$(cat {answers}/sudo)";;\n'
+                       '  "doas -n true") exit 127;;\n  *) exec /bin/sh -c "$SSH_ORIGINAL_COMMAND";;\nesac\n')
+    wrapper.chmod(0o755)
+    target.serve("reader-host", f"ForceCommand {wrapper}\n")
+    return answers
+
+
+def test_a_lesezugang_over_ssh_reads_freely_and_never_changes(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    answers = account_as(target, tmp_path, uid="0")
+    address = dict(hostname=target.host, port=target.port, user=target.user)
+    access = owner.post("/api/infrastructure/accesses", json=address).json()
+    with target.keys.open("a") as keys:
+        keys.write(access["public_key"] + "\n")
+    body = dict(ssh=dict(access=access["id"], fingerprint=access["fingerprint"]), reader=True, name="lesen-01", kind="server")
+    # A Lesezugang has no first task to approve, and root is never one: the server asks the system itself.
+    intro = owner.get("/api/infrastructure").json()["intro"]["hash"]
+    assert owner.post("/api/infrastructure/systems", json={**body, "intro": intro}).status_code == 422
+    root = owner.post("/api/infrastructure/systems", json=body)
+    assert root.status_code == 409 and "root" in root.json()["detail"], root.text
+    (answers / "uid").write_text("1001\n")
+    (answers / "sudo").write_text("0")
+    sudo = owner.post("/api/infrastructure/systems", json=body)
+    assert sudo.status_code == 409 and "sudo ohne Passwort" in sudo.json()["detail"], sudo.text
+    assert owner.get("/api/infrastructure").json()["systems"] == []
+    (answers / "sudo").write_text("1")
+    saved = owner.post("/api/infrastructure/systems", json=body)
+    assert saved.status_code == 200, saved.text
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    reader = system["reader"]
+    assert (reader["way"], reader["own"], reader["user"], reader["uid"]) == ("ssh", True, target.user, 1001)
+    # No task waits: the system has only its own note.
+    assert [note["kind"] for note in system["notes"]] == ["profile"] and system["level"] == "read"
+    # Its only access reads: nothing can make it change.
+    level = owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"})
+    assert level.status_code == 409 and "Lesezugang" in level.json()["detail"]
+    marker = tmp_path / "changed"
+    owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=system["collection"], ai_allowed=True, body=sectioned(
+        f"Zweck: Wartung.\n\n- liest: `uname -s`\n- ändert: `touch {marker}`\n", system["name"]))).raise_for_status()
+    maintenance = guide(owner.get("/api/infrastructure").json(), "Wartung")
+    owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=maintenance["id"], hash=maintenance["hash"])).raise_for_status()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen["context"] = context
+        number = iter(range(20, 200))
+        run_ = lambda command: call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=command), next(number))  # noqa: E731
+        # Any reading line, pipes included, and none of it stands in an approved task.
+        seen["piped"] = value(run_("uname -s | tr a-z A-Z"))
+        seen["unlisted"] = value(run_("id -un"))
+        seen["option"] = refusal(run_("-oProxyCommand=x"))
+        # Nothing that changes is proposed through it, not even a changing line of an approved task.
+        seen["propose"] = refusal(call(native, "lumen_infrastructure_propose", dict(
+            system_id=system["id"], command=f"touch {marker}", reason="Synthetic."), next(number)))
+        # The lock and the emergency stop hold reading freely as well.
+        owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json={"locked": True}).raise_for_status()
+        seen["locked"] = refusal(run_("uname -s"))
+        owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json={"locked": False}).raise_for_status()
+        owner.post("/api/infrastructure/stop", json={"stopped": True}).raise_for_status()
+        seen["stopped"] = refusal(run_("uname -s"))
+        owner.post("/api/infrastructure/stop", json={"stopped": False}).raise_for_status()
+        check()
+        return "Geprüft."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    # Getting to know it is its first check, at once and without any approval.
+    started = start(owner, "learn", system_id=system["id"])
+    assert started.status_code == 200 and "zum ersten Mal" in started.json()["prompt"] and "Lesezugang" in started.json()["prompt"], started.text
+    with connection() as db:
+        noted = db.execute("SELECT kind,system_id FROM infrastructure_tasks WHERE task_id=%s", (started.json()["id"],)).fetchone()
+    assert (noted["kind"], str(noted["system_id"])) == ("check", system["id"])
+    step, task = run(started.json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert '"reader": "only"' in seen["context"] and "Lesezugang" in seen["context"]
+    assert seen["piped"]["output"] == "LINUX\n" and seen["piped"]["reader"] is True and "guide" not in seen["piped"]
+    assert seen["unlisted"]["output"].strip() == target.user and "untrusted" in seen["unlisted"]["data"]
+    assert "höchstens 1000 Zeichen" in seen["option"]
+    assert "nur einen Lesezugang" in seen["propose"] and not marker.exists()
+    assert "gesperrt" in seen["locked"] and "Not-Aus" in seen["stopped"]
+    # Every call stands in the log, read freely or refused.
+    log = [(row["command"], row["refused"]) for row in reversed(owner.get("/api/infrastructure").json()["log"]) if row["name"] == "lumen_infrastructure_run"]
+    assert log == [("uname -s | tr a-z A-Z", False), ("id -un", False), ("-oProxyCommand=x", True), ("uname -s", True), ("uname -s", True)]
+
+    # Every check of the access asks again; an account that now has sudo without a password is no Lesezugang any more.
+    (answers / "sudo").write_text("0")
+    checked = owner.post(f"/api/infrastructure/systems/{system['id']}/access", json={"step": "test"}).json()["access_check"]
+    assert checked["ok"] is False and "entfernt" in checked["reader"] and "sudo ohne Passwort" in checked["reader"]
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    assert system["reader"] is None and system["ssh"]["access"] == access["id"]
+    # Without it the system is read only with approved lines again, as before.
+    seen.clear()
+
+    def after(task, context, check, progress):
+        seen["unlisted"] = refusal(call(task["_native"], "lumen_infrastructure_run", dict(system_id=system["id"], command="id -un"), 20))
+        seen["listed"] = value(call(task["_native"], "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -s"), 21))
+        check()
+        return "Gelesen."
+
+    monkeypatch.setattr(native_worker, "respond", after)
+    step, task = run(start(owner, "check", system_id=system["id"]).json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert "keiner freigegebenen Aufgabe" in seen["unlisted"] and seen["listed"]["guide"] == "Wartung"
+
+
+def test_a_lesezugang_beside_the_access_that_changes(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    answers = account_as(target, tmp_path)
+    access, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    path = f"/api/infrastructure/systems/{system['id']}"
+    assert system["reader"] is None
+    # A second account at the same address, with its own key; the server checks it before it counts.
+    made = owner.post(path + "/access", json=dict(step="address", hostname=target.host, port=target.port, user=target.user)).json()
+    with target.keys.open("a") as keys:
+        keys.write(made["public_key"] + "\n")
+    (answers / "uid").write_text("0\n")
+    refused = owner.post(path + "/reader", json={"access": made["pending"]})
+    assert refused.status_code == 409 and "root" in refused.json()["detail"]
+    (answers / "uid").write_text("1001\n")
+    assert owner.post(path + "/reader", json={"access": made["pending"], "own": True}).status_code == 422
+    added = owner.post(path + "/reader", json={"access": made["pending"]})
+    assert added.status_code == 200, added.text
+    assert added.json()["reader"]["own"] is False and added.json()["reader"]["uid"] == 1001
+    assert owner.post(path + "/reader", json={"own": True}).status_code == 409  # one Lesezugang per system
+    # Beside it the system still changes with a yes, through its own access only.
+    assert owner.post(path + "/level", json={"level": "confirm"}).status_code == 200
+    seen = {}
+
+    def respond(task, context, check, progress):
+        seen["context"] = context
+        seen["free"] = value(call(task["_native"], "lumen_infrastructure_run", dict(system_id=system["id"], command="echo frei | wc -c"), 20))
+        check()
+        return "Gelesen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    step, task = run(start(owner, "check", system_id=system["id"]).json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert '"reader": "beside"' in seen["context"] and seen["free"]["output"].strip() == "5"
+    # Both keys are kept while a new pending access replaces an unused one; removing the Lesezugang drops its key.
+    keys = lambda: sorted(path_.stem for path_ in (target.root / ".ssh-targets").glob("infra-*.json"))  # noqa: E731
+    owner.post("/api/infrastructure/accesses", json=dict(hostname=target.host, port=target.port, user=target.user)).raise_for_status()
+    assert set(keys()) >= {access["id"], made["pending"]}
+    assert owner.delete(path + "/reader").json() == {"ok": True}
+    assert made["pending"] not in keys() and access["id"] in keys()
+    assert owner.delete(path + "/reader").status_code == 404
+    # A system's removal takes its Lesezugang with it.
+    made = owner.post(path + "/access", json=dict(step="address", hostname=target.host, port=target.port, user=target.user)).json()
+    with target.keys.open("a") as keys_:
+        keys_.write(made["public_key"] + "\n")
+    owner.post(path + "/level", json={"level": "read"}).raise_for_status()
+    assert owner.post(path + "/reader", json={"access": made["pending"]}).status_code == 200
+    assert owner.delete(path).json() == {"ok": True}
+    assert not [key for key in keys() if key in (access["id"], made["pending"])]
+
+
+def test_a_lesezugang_over_a_web_interface_sends_only_get_and_head(monkeypatch, device, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, _ = account()
+    assert admin.post(ORIGINS, json={"origin": device.origin}).status_code == 200
+    service = service_access(owner, device)
+    saved = owner.post("/api/infrastructure/systems", json=dict(service_id=service["id"], reader=True, name="speicher-lesen", kind="storage"))
+    assert saved.status_code == 200, saved.text
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    assert (system["reader"]["way"], system["reader"]["own"]) == ("api", True) and [note["kind"] for note in system["notes"]] == ["profile"]
+    seen = {}
+
+    def respond(task, context, check, progress):
+        number = iter(range(20, 200))
+        run_ = lambda command: call(task["_native"], "lumen_infrastructure_run", dict(system_id=system["id"], command=command), next(number))  # noqa: E731
+        seen["get"] = value(run_("GET /api/v1/volumes/daten-02"))
+        seen["head"] = value(run_("HEAD /api/v1/status"))
+        seen["refused"] = [refusal(run_(line)) for line in ("POST /api/v1/update/install", "PUT /api/v1/status", "DELETE /api/v1/status",
+                                                           "PATCH /api/v1/status", "GET https://other.example/api", "GET //other.example/x")]
+        seen["propose"] = refusal(call(task["_native"], "lumen_infrastructure_propose", dict(
+            system_id=system["id"], command="POST /api/v1/update/install", reason="Synthetic."), next(number)))
+        check()
+        return "Gelesen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    before = len(device.requests)
+    step, task = run(start(owner, "check", system_id=system["id"]).json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert seen["get"]["http_status"] == 200 and '"volume":"daten-02"' in seen["get"]["output"] and seen["get"]["reader"] is True
+    assert seen["head"]["http_status"] == 200
+    assert all("nur lesende Aufrufe" in text for text in seen["refused"]), seen["refused"]
+    assert "Leitplanke Infrastruktur" in seen["propose"]
+    # Only the reads reached the device, each with the stored credential.
+    assert device.requests[before:] == [("GET", "/api/v1/volumes/daten-02", "Bearer " + SECRET), ("HEAD", "/api/v1/status", "Bearer " + SECRET)]
+    log = [(row["command"], row["refused"]) for row in reversed(owner.get("/api/infrastructure").json()["log"]) if row["name"] == "lumen_infrastructure_run"]
+    assert log[:2] == [("GET /api/v1/volumes/daten-02", False), ("HEAD /api/v1/status", False)] and all(refused for _, refused in log[2:])
+
+
+def test_a_draft_is_said_to_be_lumens_only_while_nobody_changed_it(monkeypatch, target, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    text = sectioned("Zweck: Lesen.\n\n- liest: `uname -r`\n", system["name"])
+
+    def respond(task, context, check, progress):
+        value(call(task["_native"], "lumen_notes_create", dict(title="Von Lumen", body=text, collection=system["collection"]), 20))
+        check()
+        return "Entworfen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    step, task = run(start(owner, "ask", prompt="Entwirf.").json()["id"])
+    assert task["state"] == "completed", task["error"]
+    owner.post("/api/documents", json=dict(kind="note", title="Von mir", body=text, collection=system["collection"], ai_allowed=True)).raise_for_status()
+    page = owner.get("/api/infrastructure").json()
+    assert guide(page, "Von Lumen")["drafted"] is True and guide(page, "Von mir")["drafted"] is False
+    note = guide(page, "Von Lumen")
+    current = owner.get("/api/documents/" + note["id"]).json()
+    owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], body=text + "\n- liest: `id`\n", revision=current["revision"])).raise_for_status()
+    assert guide(owner.get("/api/infrastructure").json(), "Von Lumen")["drafted"] is False

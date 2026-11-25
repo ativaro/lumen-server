@@ -1965,6 +1965,17 @@ pub(crate) async fn level(
     }
     let mut tx = begin(&db, &headers, &Method::POST).await?;
     guides::person(&tx)?;
+    // A system whose only access is its Lesezugang has nothing that could change it.
+    let only: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('ssh',ssh,'service_id',service_id,'reader',reader) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()")
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    if body.level == "confirm" && only.is_some_and(|SqlJson(system)| guides::only_reader(&system)) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieses System hat nur einen Lesezugang. Zum Ändern braucht es einen Zugang, der ändern kann: Entferne dafür unter Einstellungen → Zugang den Lesezugang.",
+        ));
+    }
     let changed = sqlx::query("UPDATE infrastructure_systems SET level=$2 WHERE id=$1 AND user_id=lumen_uid() AND connection_id IS NULL")
         .bind(id)
         .bind(&body.level)

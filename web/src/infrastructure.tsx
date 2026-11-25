@@ -39,7 +39,9 @@ const pointName = (what: string) => { const now = new Date(), two = (n: number) 
 // A note of the app's one collection „Infrastruktur“ as it holds for a system: its own note (`profile`), or a task
 // whose note has a section that names the system; a task carries what the server read from that section.
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
-  purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string };
+  purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string;
+  // Lumen drafted it in a run, and nobody changed it since.
+  drafted?: boolean };
 type Access = { id: string; hostname: string; port: number; user: string; fingerprint: string; public_key: string };
 // One key can serve the group of SSH systems at one location; `group` names that location.
 type Reach = Omit<Access, "id"> & { access: string; group?: string | null };
@@ -60,7 +62,10 @@ const filled = (held: Partial<States> | undefined): States => ({ stability: held
 // The state that needs the owner most; a tie goes to the first.
 const worst = (held: States) => aspects.map(([id]) => id).reduce((a, b) => rank.indexOf(held[b].grade) > rank.indexOf(held[a].grade) ? b : a);
 const odd = (held: States) => aspects.some(([id]) => held[id].grade === "notice" || held[id].grade === "important");
-type Check = { ok: boolean; text: string; at: string };
+type Check = { ok: boolean; text: string; at: string; reader?: string };
+// A Lesezugang: an access that itself can only read. Lumen reads through it without an approved line. `own`: it is
+// the system's only access. Over SSH the server checked the account's user ID and that sudo needs a password.
+type Reader = { way: Way; own: boolean; at?: string; user?: string; uid?: number; public_key?: string; service_id?: string };
 type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
   product: string; standard: Record<Aspect, string>; states: Partial<States>; access_check: Check | null;
   reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
@@ -69,7 +74,7 @@ type System = { id: string; name: string; kind: string; location: string; connec
   // What the approved task „Bereitstellen“ can make here: the kinds, each with the placeholders the owner fills in.
   deploy?: { kind: string; values: string[] }[];
   // How a check's findings reach the owner, and the lines the owner allowed to run without asking.
-  notify: Notify; without_asking: Allowance[] };
+  notify: Notify; without_asking: Allowance[]; reader: Reader | null };
 type Notify = "important" | "digest" | "inbox";
 const notifies: [Notify, string][] = [["important", "Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung"], ["digest", "Alles in der täglichen Zusammenfassung"], ["inbox", "Nur in Lumen"]];
 // One exact line of an approved task that may run without the owner's yes; it rests after a run that did not end well.
@@ -168,6 +173,14 @@ const reads = (note: Note) => !!note.commands?.length && note.commands.every(lin
 const unaccepted = (log: Entry[], id: string) => { const last = log.find(row => row.system_id === id && row.name === "lumen_infrastructure_run");
   return last?.http === 401 || last?.http === 403 ? last.http : 0; };
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
+// What waits for the owner's approval. A system with a Lesezugang is read without tasks: a task there that only reads
+// asks for nothing.
+const awaiting = (row: System) => row.old ? [] : guidesOf(row).filter(note => note.state !== "approved" && !(row.reader && reads(note)));
+// The band says only what is true of the tasks it names: who drafted them, or that they changed after an approval.
+const awaitingSaid = (rows: Note[]) => [rows.every(note => note.drafted) ? "Lumen hat sie entworfen."
+  : rows.every(note => note.state === "changed") ? rows.length === 1 ? "Sie wurde nach deiner Freigabe geändert." : "Sie wurden nach deiner Freigabe geändert." : "",
+  rows.some(reads) ? "Gibst du sie frei, prüft Lumen das System von selbst." : rows.length === 1 ? "Sie gilt erst, wenn du sie freigibst." : "Sie gelten erst, wenn du sie freigibst."]
+  .filter(Boolean).map(text => tr(text)).join(" ");
 /** What Lumen read beneath a source, by kind of thing: the group and the names in it. */
 const beneath = (things: Thing[], id: string) => [...things.filter(row => row.system_id === id)
   .reduce((groups, row) => groups.set(row.kind, [...(groups.get(row.kind) ?? []), row.name]), new Map<string, string[]>())];
@@ -380,7 +393,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     .reduce((all, pair) => all.set(pair[1].name!, [...(all.get(pair[1].name!) ?? []), pair]), new Map<string, (readonly [System, Note])[]>())]
     .sort(([a], [b]) => a.localeCompare(b, locale()));
   // Tasks that wait for the owner's approval, by name, each with the systems it waits on.
-  const unapproved = jobs.map(([name, rows]) => [name, rows.filter(([, note]) => note.state !== "approved")] as const).filter(([, rows]) => rows.length > 0);
+  const unapproved = jobs.map(([name, rows]) => [name, rows.filter(([on, note]) => awaiting(on).includes(note))] as const).filter(([, rows]) => rows.length > 0);
   const needing = waitingFor.length + urgent.length + unapproved.length;
   const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", units.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
@@ -453,13 +466,13 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     const why = (on: System, rows: Finding[]) => !fixable(on) && on.via !== "mcp" && !on.old && rows.some(row => row.severity === "notice" || row.severity === "important") &&
       <p className="muted infra-why">{tr(state.stopped ? "Not-Aus ist an." : on.locked ? "Der Zugang ist gesperrt." : "Das System steht auf „nur lesen“.")} {tr("Ändern kann Lumen hier gerade nichts.")}
         {!state.stopped && <> <button className="infra-inline" onClick={() => openPane(on.id, on.locked ? "access" : "may")}>{tr("In den Einstellungen ändern")}</button></>}</p>;
-    if (shown && pane) content = <SystemSettings key={shown.id} system={shown} pane={pane} choose={setPane} log={state.log} busy={busy} canLearn={!(busy || active || !canCreate)}
+    if (shown && pane) content = <SystemSettings key={shown.id} system={shown} pane={pane} choose={setPane} log={state.log} busy={busy} canLearn={!(busy || active || !canCreate)} services={state.services}
       schedule={state.schedules.find(row => row.guide === check)} systems={systems} back={() => setPane("")} home={() => { setPane(""); setOpened(""); }}
       learn={text => void start("learn", text, shown)} reload={load} said={setSaid}
       removed={() => { setOpened(""); setPane(""); void load(); }} plan={(every, on, id) => void setPlan(check, every, on, id)}/>;
     else if (shown) {
       const held = filled(shown.states), chosen = aspect || worst(held), guides = guidesOf(shown), guided = shown.via !== "mcp", stopped = blocked(shown);
-      const waiting = shown.old ? [] : guides.filter(note => note.state !== "approved");
+      const waiting = awaiting(shown);
       const own = found.filter(row => row.system_id === shown.id && !row.object_id), loose = own.filter(row => !row.aspect);
       const beneath = objects.filter(row => row.system_id === shown.id), units = beneath.filter(row => row.role !== "service"), stores = beneath.filter(row => row.role === "service");
       const changes = state.proposals.filter(row => row.system_id === shown.id && row.state !== "pending").slice(0, 5);
@@ -468,7 +481,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       content = <div className="infra-page">
         <div><nav className="infra-crumb" aria-label={tr("Pfad")}><button className="infra-inline" onClick={() => setOpened("")}>{tr("Bestand")}</button><span aria-hidden="true">›</span><span>{shown.name}</span></nav>
           <div className="infra-headline"><div><h2 className="infra-title">{shown.name}</h2>
-            <p className="muted">{[tr(kinds[shown.kind] ?? shown.kind), shown.location, shown.product].filter(Boolean).join(" · ")}</p></div>
+            <p className="muted">{[tr(kinds[shown.kind] ?? shown.kind), shown.location, shown.product].filter(Boolean).join(" · ")}</p>
+            {shown.reader && <p className="muted infra-meta">{tr("Lesezugang: Lumen liest dieses System frei, ohne Freigabe je Aufgabe, und ändert darüber nichts.")}</p>}</div>
             <div className="infra-tools"><span className="muted infra-meta">{checking ? tr("Prüfung läuft") + " …" : at ? `${tr("Geprüft")} ${when(at)}` : tr("Noch nicht geprüft")}{every && `, ${tr("wieder")} ${tr(rhythms[every.every][0])}`}</span>
               <button className="secondary" disabled={busy || checking || shown.locked || shown.old || !canCreate} onClick={() => void start("check", "", shown)}>{tr("Jetzt prüfen")}</button>
               <button className="secondary" onClick={() => setPane("access")}>{tr("Einstellungen")}</button></div></div></div>
@@ -478,7 +492,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
             <button className="secondary" onClick={() => setPane("access")}>{tr(shown.locked ? "Zugang öffnen" : "Zugang ansehen")}</button></div>}
         {waiting.length > 0 && <div className="infra-notice" role="group" aria-label={tr("Wartet auf deine Freigabe")}>
           <span><strong>{waiting.length === 1 ? tr("1 Aufgabe wartet auf deine Freigabe.") : `${waiting.length} ${tr("Aufgaben warten auf deine Freigabe.")}`}</strong>{" "}
-            {tr(waiting.some(reads) ? "Lumen hat sie entworfen. Gibst du sie frei, prüft Lumen das System von selbst." : "Lumen hat sie entworfen. Sie gilt erst, wenn du sie freigibst.")}</span>
+            {awaitingSaid(waiting)}</span>
           {waiting.map(note => <button key={note.id} className="secondary" onClick={() => setViewing(`${shown.id}/${note.id}`)}>„{note.name}“ {tr("ansehen")}</button>)}</div>}
         <StateTabs id={"infra-state-" + shown.id} held={held} found={own} chosen={chosen} choose={setAspect} act={fix(shown)}
           empty={() => at ? "Ohne Angabe." : "Noch nicht geprüft."}
@@ -492,7 +506,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <span className="muted infra-meta">{units.length === 1 ? tr("1 Baustein") : `${units.length} ${tr("Bausteine")}`}{units.some(row => row.operation === "running") && `, ${units.filter(row => row.operation === "running").length} ${tr("laufen")}`}</span>
           {guided && !shown.old && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button>}</div>
           {units.length ? <Inventory key={shown.id} within rows={units} systems={systems} current="" open={openPart} add={() => setAdding(true)} deploy={() => setDeploying(true)} act={(chosen, action) => setActing({ things: chosen, action })}/>
-            : <p className="muted">{tr(shown.source || guided ? "Noch nichts eingelesen. „Neu einlesen“ liest ein, was unter diesem System liegt, sobald eine freigegebene Aufgabe es auflistet." : "Darunter ist nichts eingelesen.")}</p>}</section>
+            : <p className="muted">{tr(shown.reader ? "Noch nichts eingelesen. „Neu einlesen“ liest ein, was unter diesem System liegt." : shown.source || guided ? "Noch nichts eingelesen. „Neu einlesen“ liest ein, was unter diesem System liegt, sobald eine freigegebene Aufgabe es auflistet." : "Darunter ist nichts eingelesen.")}</p>}</section>
         <div className="infra-three">
           <section><h2>{tr("Speicher")}</h2>
             {stores.length ? <ul className="infra-rows">{stores.map(row => <li key={row.id}><button className="infra-row" onClick={() => openPart(row.id)}>
@@ -625,7 +639,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         <tbody>{systems.map(row => {
           const lines = guidesOf(row).filter(note => note.state === "approved").flatMap(note => note.commands ?? []), changing = lines.filter(line => line.kind === "changes").length;
           const none = row.via !== "mcp" ? !changing : !!row.tools_seen && !row.changing;
-          return <tr key={row.id}><th scope="row">{row.name}<small>{row.via !== "mcp" ? `${tr(ways[row.via])} · ${lines.length - changing} ${tr("lesende")}, ${changing} ${tr(row.ssh ? "ändernde Befehle in freigegebenen Aufgaben" : "ändernde Aufrufe in freigegebenen Aufgaben")}`
+          return <tr key={row.id}><th scope="row">{row.name}<small>{row.via !== "mcp" ? `${tr(ways[row.via])} · ${lines.length - changing} ${tr("lesende")}, ${changing} ${tr(row.ssh ? "ändernde Befehle in freigegebenen Aufgaben" : "ändernde Aufrufe in freigegebenen Aufgaben")}${row.reader ? ` · ${tr("Lesezugang: liest frei")}` : ""}`
             : "MCP · " + (row.tools_seen ? `${row.reading} ${tr("lesende")}, ${row.changing} ${tr("ändernde Werkzeuge")}` : tr("Werkzeuge noch nicht eingelesen"))}</small></th>
             <td>{row.locked ? <Status kind="info">{tr("gesperrt")}</Status> : <Status kind="ok">{tr("erlaubt")}</Status>}</td>
             <td>{row.level === "confirm" && !row.locked ? <Status kind="warn">{tr("mit Ja")}</Status> : none ? <span className="muted">{tr("gibt es nicht")}</span> : <Status kind="info">{tr("gesperrt")}</Status>}</td></tr>;
@@ -764,14 +778,16 @@ function Inventory({ rows, systems, current, open, add, deploy, act, within = fa
 /** The settings of one system: how Lumen reaches it, what it may do, how and by what it checks, what the system is,
  * and removing it. Changing the access is the person's own step: a new address, key or host key counts only after a
  * login with it passed, and the old access goes only then. */
-function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, systems, back, home, learn, reload, said, removed, plan }: { system: System; pane: Pane; choose: (pane: Pane) => void;
+function SystemSettings({ system, pane, choose, log, busy, canLearn, services, schedule, systems, back, home, learn, reload, said, removed, plan }: { system: System; pane: Pane; choose: (pane: Pane) => void; services: Service[];
   log: Entry[]; busy: boolean; canLearn: boolean; schedule?: Schedule; systems: System[]; back: () => void; home: () => void; learn: (product: string) => void; reload: () => Promise<unknown>; said: (text: string) => void;
   removed: () => void; plan: (every: string, on: System[], id?: string) => void }) {
   const [working, setWorking] = useState(false), [error, setError] = useState(""), [edit, setEdit] = useState(""), [copied, setCopied] = useState(false),
     [address, setAddress] = useState({ user: "", host: "", port: "" }), [rule, setRule] = useState(""), [product, setProduct] = useState(""),
     [place, setPlace] = useState(system.location), [kind, setKind] = useState(system.kind), [typed, setTyped] = useState(""),
     // A step of the access that waits for the person: a new key to enter, a host key or certificate to compare.
-    [flow, setFlow] = useState<{ kind: "key" | "host" | "address" | "pin"; pending?: string; fingerprint: string; public_key?: string; changed?: boolean } | null>(null);
+    [flow, setFlow] = useState<{ kind: "key" | "host" | "address" | "pin"; pending?: string; fingerprint: string; public_key?: string; changed?: boolean } | null>(null),
+    // A second SSH account for the Lesezugang: its pending access with the key to enter; or the chosen service access.
+    [reading, setReading] = useState<{ pending: string; public_key: string; user: string } | null>(null), [readerUser, setReaderUser] = useState(""), [readerService, setReaderService] = useState("");
   const ssh = system.ssh, path = `/infrastructure/systems/${system.id}`, guided = system.via !== "mcp";
   const act = async (fn: () => Promise<unknown>) => {
     if (working) return;
@@ -783,6 +799,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
   const confirm = (pending: string, fingerprint: string, done: string) => act(async () => { await step({ step: "confirm", access: pending, fingerprint }); setFlow(null); setEdit(""); said(tr(done)); });
   const checkRow = <div className="infra-set-row"><div><strong>{working && !flow ? tr("Lumen prüft den Zugang") + " …" : system.access_check
     ? <><Mark grade={system.access_check.ok ? "ok" : "important"} word={false}/> {system.access_check.text}</> : tr("Noch nicht geprüft")}</strong>
+    {system.access_check?.reader && <small>{system.access_check.reader}</small>}
     <small>{system.access_check && `${tr("Zuletzt geprüft")} ${when(system.access_check.at)}`}</small></div>
     <button className="secondary" disabled={working || system.locked} onClick={() => void act(() => step({ step: "test" }))}>{tr("Zugang prüfen")}</button></div>;
   const lockRow = <div className="infra-set-row"><div><strong>{tr(system.locked ? "Gesperrt" : "Offen")}</strong>
@@ -797,6 +814,41 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
       {what !== "pin" && <div className="infra-copy"><code className="infra-cmd">{hostKeys}</code><button type="button" className="secondary" onClick={() => { void navigator.clipboard?.writeText(hostKeys); setCopied(true); }}>{tr(copied ? "In der Zwischenablage" : "Befehl kopieren")}</button></div>}</>}
     <div className="infra-links">{flow.changed !== false && <button className="primary" disabled={working} onClick={take}>{tr("Stimmt überein, übernehmen")}</button>}
       <button className="secondary" onClick={() => setFlow(null)}>{tr(flow.changed === false ? "Schließen" : "Abbrechen")}</button></div></div>;
+  // The Lesezugang: Lumen reads through it without an approved line and never changes anything through it.
+  const reader = system.reader, others = services.filter(row => row.origin === system.service?.origin && row.id !== system.service?.id);
+  const own = () => void act(async () => { await api(path + "/reader", { own: true }); setEdit(""); said(tr(ssh ? "Geprüft: Das Konto kann nur lesen. Lumen liest jetzt frei." : "Lesezugang hinzugefügt. Lumen liest jetzt frei.")); });
+  const ownButton = <button type="button" className="secondary" disabled={working || system.level === "confirm"} onClick={own}>{tr(ssh ? "Der Zugang oben kann nur lesen" : "Der Dienstzugang oben liest nur")}</button>;
+  const readerRow = <div className="infra-set-row"><div>
+    <strong>{reader ? reader.own ? tr("Lesezugang: der Zugang oben") : reader.way === "ssh" ? `${tr("Lesezugang")}: ${reader.user}@${ssh?.hostname ?? ""}`
+      : `${tr("Lesezugang")}: ${tr("Dienstzugang")} „${services.find(row => row.id === reader.service_id)?.title ?? ""}“` : tr("Kein Lesezugang")}</strong>
+    <small>{reader ? <>{tr("Lumen liest darüber frei, ohne Freigabe je Aufgabe, und ändert darüber nichts.")}
+      {reader.uid !== undefined && <> {tr("Geprüft: Benutzer-ID")} {reader.uid}, {tr("sudo und doas gehen nicht ohne Passwort.")}</>}
+      {reader.own && <> {tr("Es ist der einzige Zugang: Das System bleibt auf „Nur lesen“.")}</>}</>
+      : tr("Mit einem Lesezugang liest Lumen frei, was es für sein Urteil braucht, ohne dass du jede Aufgabe zum Lesen freigibst. Darüber ändert Lumen nie etwas. Richte das Konto so ein, dass es nichts ändern kann.")}</small></div>
+    {reader ? <button className="secondary" disabled={working} onClick={() => void act(async () => { await api(path + "/reader", undefined, "DELETE"); said(tr("Lesezugang entfernt. Lumen liest wieder nur mit freigegebenen Aufgaben.")); })}>{tr("Entfernen")}</button>
+      : edit !== "reader" && <button className="secondary" disabled={working || system.locked} onClick={() => { setFlow(null); setReading(null); setReaderUser(""); setReaderService(others[0]?.id ?? ""); setEdit("reader"); }}>{tr("Lesezugang hinzufügen")} …</button>}
+    {!reader && edit === "reader" && (ssh ? reading ? <div className="infra-sub">
+      <span>{tr("Trag Lumens Schlüssel auf")} {system.name} {tr("ein, angemeldet als")} {reading.user}{tr(". Danach prüft Lumen, dass das Konto nicht root ist und sudo ohne Passwort nicht geht.")}</span>
+      <code className="infra-cmd">{install(reading.public_key) || reading.public_key}</code>
+      <div className="infra-links"><button className="secondary" onClick={() => { void navigator.clipboard?.writeText(install(reading.public_key) || reading.public_key); setCopied(true); }}>{tr(copied ? "In der Zwischenablage" : "Befehl kopieren")}</button>
+        <button className="primary" disabled={working} onClick={() => void act(async () => { await api(path + "/reader", { access: reading.pending }); setReading(null); setEdit(""); said(tr("Geprüft: Das Konto kann nur lesen. Lumen liest jetzt frei.")); })}>{tr("Eingetragen, jetzt prüfen")}</button>
+        <button className="secondary" onClick={() => { setReading(null); setEdit(""); }}>{tr("Abbrechen")}</button></div></div>
+      : <form className="infra-sub" onSubmit={e => { e.preventDefault(); void act(async () => {
+        const made = await step({ step: "address", hostname: ssh.hostname, port: ssh.port, user: readerUser.trim() });
+        if (made.changed) throw new Error(tr("Das System zeigt einen anderen Host-Schlüssel als den festgehaltenen. Halte ihn zuerst neu fest, nach einem Vergleich am System."));
+        setReading({ pending: made.pending!, public_key: made.public_key!, user: readerUser.trim() }); setCopied(false); }); }}>
+        <span>{tr("Ein zweites Konto auf diesem System, das nur lesen kann: nicht root und ohne sudo ohne Passwort. Lumen prüft das beim Hinzufügen und bei jeder Zugangsprüfung.")}</span>
+        <label>{tr("Benutzer")}<input value={readerUser} size={14} maxLength={64} required autoCapitalize="none" spellCheck={false} onChange={e => setReaderUser(e.target.value)}/></label>
+        <div className="infra-links"><button className="primary" disabled={working || !readerUser.trim()}>{tr("Schlüssel erzeugen")}</button>{ownButton}
+          <button type="button" className="secondary" onClick={() => setEdit("")}>{tr("Abbrechen")}</button></div>
+        {system.level === "confirm" && <small className="muted">{tr("Der Zugang oben soll ändern können, solange das System auf „Mit Ja ändern“ steht.")}</small>}</form>
+      : <div className="infra-sub">
+        <span>{tr("Ein zweiter Dienstzugang zu derselben Adresse, den du als nur lesend angibst. Lumen sendet darüber nur GET und HEAD.")}</span>
+        {others.length ? <label>{tr("Dienstzugang")}<select value={readerService} onChange={e => setReaderService(e.target.value)}>{others.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
+          : <span className="muted">{tr("Zu dieser Adresse gibt es keinen weiteren Dienstzugang.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></span>}
+        <div className="infra-links">{others.length > 0 && <button className="primary" disabled={working || !readerService} onClick={() => void act(async () => { await api(path + "/reader", { service_id: readerService }); setEdit(""); said(tr("Lesezugang hinzugefügt. Lumen liest jetzt frei.")); })}>{tr("Als Lesezugang hinzufügen")}</button>}
+          {ownButton}<button className="secondary" onClick={() => setEdit("")}>{tr("Abbrechen")}</button></div>
+        {system.level === "confirm" && <small className="muted">{tr("Der Zugang oben soll ändern können, solange das System auf „Mit Ja ändern“ steht.")}</small>}</div>)}</div>;
   let body: ReactNode;
   if (pane === "access") body = <>
     <div><h2>{tr("Zugang")}</h2><p className="muted">{tr("So kommt Lumen auf")} {system.name}. {tr(guided ? "Nach jeder Änderung prüft Lumen den Zugang sofort." : "")}</p></div>
@@ -829,7 +881,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
         {flow?.kind !== "host" && <button className="secondary" disabled={working || system.locked} onClick={() => void act(async () => { setEdit("");
           const made = await step({ step: "host" }); setFlow({ kind: "host", pending: made.pending, fingerprint: made.fingerprint!, changed: made.changed }); setCopied(false); })}>{tr("Neu festhalten")} …</button>}
         {flow?.kind === "host" && compare("host", () => void confirm(flow.pending!, flow.fingerprint, "Host-Schlüssel neu festgehalten und geprüft."))}</div>
-      {checkRow}{lockRow}</div>
+      {readerRow}{checkRow}{lockRow}</div>
     : system.via === "api" ? <div className="infra-set">
       <div className="infra-set-row"><div><strong>{tr("Web-Schnittstelle")}</strong><small>{tr("Lumen ruft das System über deinen Dienstzugang auf. Die Zugangsdaten sieht Lumen nie.")}</small></div></div>
       <div className="infra-set-row"><div><strong>{tr("Dienstzugang")} „{system.service?.title ?? ""}“</strong>
@@ -841,7 +893,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
         {flow?.kind !== "pin" && <button className="secondary" disabled={working || system.locked} onClick={() => void act(async () => {
           const made = await step({ step: "pin" }); setFlow({ kind: "pin", fingerprint: made.fingerprint!, changed: made.changed }); })}>{tr("Neu festhalten")} …</button>}
         {flow?.kind === "pin" && compare("pin", () => void act(async () => { await step({ step: "pin", fingerprint: flow.fingerprint }); setFlow(null); said(tr("Zertifikat neu festgehalten.")); }))}</div>}
-      {checkRow}{lockRow}</div>
+      {readerRow}{checkRow}{lockRow}</div>
     : <div className="infra-set">
       <div className="infra-set-row"><div><strong>{tr("MCP-Verbindung")} „{system.connection?.title ?? ""}“</strong>
         <small>{system.connection?.origin} · {tr(system.connection?.usable ? "Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist." : "Verbindung nicht nutzbar")}</small></div>
@@ -851,9 +903,10 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, schedule, s
     {guided ? <div role="radiogroup" aria-label={tr("Was Lumen darf")} className="infra-set">
       {([["read", "Nur lesen", "Lumen liest Zustand und Messwerte. Änderungen schlägt Lumen nicht vor, und die Knöpfe dafür sind abgeschaltet."],
         ["confirm", "Mit Ja ändern", "Lumen schlägt Änderungen aus freigegebenen Aufgaben vor. Ausgeführt wird erst nach deinem Ja im Browser, für einen Befehl oder einmal für einen Plan."]] as const).map(([level, label, text]) =>
-        <label key={level} className="infra-opt"><input type="radio" name="infra-level" checked={system.level === level} disabled={working || system.old}
+        <label key={level} className="infra-opt"><input type="radio" name="infra-level" checked={system.level === level} disabled={working || system.old || level === "confirm" && !!system.reader?.own}
           onChange={() => void act(() => api(path + "/level", { level }))}/><span><strong>{tr(label)}</strong><small>{tr(text)}</small></span></label>)}</div>
       : <p className="muted">{tr("Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist. Ändernde lehnt der Server ab.")}</p>}
+    {system.reader?.own && <p className="muted infra-lead">{tr("Dieses System hat nur einen Lesezugang. Zum Ändern braucht es einen Zugang, der ändern kann: Entferne dafür unter „Zugang“ den Lesezugang.")}</p>}
     {guided && <div><h3>{tr("Ohne Rückfrage")}</h3><div className="infra-set">
       {system.without_asking.length ? system.without_asking.map(row => <div key={row.id} className="infra-set-row"><div>
         <strong className="infra-mono">{row.line}</strong>
@@ -1257,7 +1310,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
     [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false), [product, setProduct] = useState(""),
     // How a new token is sent to a web interface, and the first reading call the person approves with it.
-    [sent, setSent] = useState<"bearer" | "api_key" | "token_pair">("bearer"), [header, setHeader] = useState("X-API-KEY"), [tokenId, setTokenId] = useState(""), [prefix, setPrefix] = useState("Token"), [first, setFirst] = useState("/");
+    [sent, setSent] = useState<"bearer" | "api_key" | "token_pair">("bearer"), [header, setHeader] = useState("X-API-KEY"), [tokenId, setTokenId] = useState(""), [prefix, setPrefix] = useState("Token"), [first, setFirst] = useState("/"),
+    // The access is a Lesezugang: Lumen reads through it without tasks, and the first check runs at once.
+    [readOnly, setReadOnly] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); };
@@ -1266,7 +1321,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   // The group of a location has a key as soon as one of its SSH systems was entered with it.
   const place = location.trim(), group = grouped && !!place, known = state.systems.some(row => row.ssh?.group === place);
   const system = state.systems.find(row => row.id === entered), learned = task?.id === learning.current ? task : null;
-  const drafts = system && learned && terminal(learned.state) ? guidesOf(system).filter(note => note.state !== "approved" && !note.problem) : [];
+  const drafts = system && learned && terminal(learned.state) ? awaiting(system).filter(note => !note.problem) : [];
   // A copy button stands apart from the text and says what it did; `copied` names the last one used.
   const copy = (text: string, what = "text") => { void navigator.clipboard?.writeText(text); setCopied(what); };
   const copyable = (text: string, what: string, label: string, main = false) => <div className="infra-copy"><code className="infra-cmd">{text}</code>
@@ -1302,6 +1357,10 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       {ask(who)}{told}</details></>;
   const lines = (rows: Command[]) => <ol className="infra-steps">{rows.map((line, index) => <li key={index}><code className="infra-cmd">{line.command}</code>
     <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind === "changes" ? "ändert · System steht auf nur lesen" : "liest nur")}</span></li>)}</ol>;
+  const readerBox = <label className="infra-opt"><input type="checkbox" checked={readOnly} onChange={e => setReadOnly(e.target.checked)}/>
+    <span><strong>{tr("Als Lesezugang eintragen")}</strong><small>{tr(way?.way === "api"
+      ? "Lumen liest darüber, was es braucht, ohne dass du jedes Lesen freigibst, und sendet darüber nur lesende Aufrufe (GET und HEAD). Richte den Token so ein, dass er nichts ändern kann."
+      : "Lumen liest darüber, was es braucht, ohne dass du jedes Lesen freigibst, und ändert darüber nie etwas. Richte das Konto so ein, dass es nichts ändern kann: nicht root, kein sudo ohne Passwort. Lumen prüft beides beim Verbinden.")}</small></span></label>;
   const fields = <><label>{tr("Name")}<input value={name} maxLength={80} required onChange={e => setName(e.target.value)}/></label>
     <div className="infra-fields">
       <label>{tr("Art")}<select value={kind} onChange={e => setKind(e.target.value)}>{Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{tr(label)}</option>)}</select></label>
@@ -1340,7 +1399,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     if (!canCreate || mcp) { await reload(); leave(saved.id); return; }
     // Getting to know the system is an ordinary Lumen request; its steps show here and in the Lumen column.
     const next = await api<Task>("/infrastructure/tasks", { kind: "learn", idempotency_key: crypto.randomUUID(), system_id: saved.id, ...(product.trim() ? { prompt: product.trim() } : {}) });
-    learning.current = next.id; adopt(next, `${tr("Lerne das System kennen")}: ${name.trim()}`); setStep(3); await reload();
+    learning.current = next.id; adopt(next, `${tr(readOnly ? "Lerne das System kennen und prüfe es" : "Lerne das System kennen")}: ${name.trim()}`); setStep(3); await reload();
   });
   const connect = () => {
     if (!way) return;
@@ -1350,7 +1409,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       const made = await api<Access>("/infrastructure/accesses", { hostname: found!.host, port: way.port, user: user.trim(), ...(group ? { group: place } : {}) });
       unused.current = made.id; setAccess(made); setCopied("");
     });
-    if (access) return enter({ ssh: { access: access.id, fingerprint: access.fingerprint, ...(group ? { group: true } : {}) }, intro: state.intro.hash });
+    if (access) return enter({ ssh: { access: access.id, fingerprint: access.fingerprint, ...(group ? { group: true } : {}) }, ...(readOnly ? { reader: true } : { intro: state.intro.hash }) });
     return act(async () => {
       let id = service;
       if (!stored) {
@@ -1362,13 +1421,14 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         setService(id); setToken("");
       }
       const intro = (await reload())?.services.find(row => row.id === id)?.intro;
-      await enter({ service_id: id, ...(intro ? { intro: intro.hash } : {}), ...(way.certificate ? { pin: way.certificate } : {}) });
+      await enter({ service_id: id, ...(readOnly ? { reader: true } : intro ? { intro: intro.hash } : {}), ...(way.certificate ? { pin: way.certificate } : {}) });
     });
   };
   const finish = () => act(async () => {
     for (const note of drafts) await api("/infrastructure/guides", { system_id: entered, note_id: note.id, hash: note.hash });
-    // A source is read in once its guides hold; after that only when a guide was just approved for it.
-    if (source && canCreate && (step === 3 || drafts.length > 0)) {
+    // A source is read in once its guides hold; after that only when a guide was just approved for it. Over a
+    // Lesezugang the first check already read it in.
+    if (source && canCreate && !readOnly && (step === 3 || drafts.length > 0)) {
       const next = await api<Task>("/infrastructure/tasks", { kind: "inventory", idempotency_key: crypto.randomUUID(), system_id: entered });
       learning.current = next.id; adopt(next, `${tr("Lies ein, was darunter liegt")}: ${name.trim()}`); setStep(4); await reload();
       return;
@@ -1377,7 +1437,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   });
   const back = () => { setError(""); drop(); if (step === 2) setStep(1); else { setStep(0); setMcp(!state.can_add_ssh); } };
   const head = (title: string, at = 0) => <div className="infra-bar"><h2 id="infra-add-title">{tr(title)}</h2>
-    {at > 0 && <span className="infra-dots" role="img" aria-label={`${tr("Schritt")} ${at} ${tr("von")} ${source ? 4 : 3}`}>{(source ? [1, 2, 3, 4] : [1, 2, 3]).map(index => <i key={index} className={index <= at ? "on" : ""}/>)}</span>}</div>;
+    {at > 0 && <span className="infra-dots" role="img" aria-label={`${tr("Schritt")} ${at} ${tr("von")} ${source && !readOnly ? 4 : 3}`}>{(source && !readOnly ? [1, 2, 3, 4] : [1, 2, 3]).map(index => <i key={index} className={index <= at ? "on" : ""}/>)}</span>}</div>;
   const cancel = <>{queue.length > 0 && <button type="button" className="secondary infra-queue" disabled={busy} onClick={() => { drop(); leave(entered || undefined); }}>{tr("Überspringen")} · {tr("noch")} {queue.length}</button>}
     <button type="button" className="secondary" onClick={() => dialog.current?.close(entered || undefined)}>{tr("Abbrechen")}</button></>;
   const goBack = <button type="button" className="secondary" disabled={busy} onClick={back}>{tr("Zurück")}</button>;
@@ -1474,6 +1534,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       {ssh && !access && <>
         <label>{tr("Benutzer auf dem System")}<input value={user} maxLength={64} required autoFocus autoCapitalize="none" spellCheck={false} onChange={e => setUser(e.target.value)}/></label>
         <p className="muted infra-sources">{tr("Lumen benutzt einen eigenen Schlüssel und liest den Host-Schlüssel des Systems. Ein Passwort gibst du nirgends ein. Ein Konto, das nur lesen darf, genügt.")}</p>
+        {readerBox}
         {place ? <fieldset className="infra-ways"><legend>{tr("Schlüssel")}</legend>
           <label className="infra-opt"><input type="radio" name="key" checked={!grouped} onChange={() => setGrouped(false)}/>
             <span>{tr("Schlüssel nur für dieses System")}<small>{tr("Am sichersten. Bei jedem weiteren System trägst du einen neuen ein.")}</small></span></label>
@@ -1491,9 +1552,11 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
         <p className="infra-text">{tr("So zeigt das System seine eigenen Schlüssel an. Eine der Zeilen muss mit der Zeichenfolge oben übereinstimmen:")}</p>
         {copyable(hostKeys, "host", "Befehl kopieren")}
         <p className="muted infra-sources">{tr("Lumen hält ihn fest und führt nichts aus, wenn das System später einen anderen zeigt.")}</p>
-        <h3>3. {tr("Erste Aufgabe")}: {state.intro.title}</h3>
-        {lines(state.intro.commands)}
-        <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
+        {readOnly ? <><h3>3. {tr("Lesezugang")}</h3>
+          <p className="infra-text">{tr("Beim Verbinden prüft Lumen, dass das Konto nicht root ist und sudo ohne Passwort nicht geht. Danach liest Lumen frei, ohne Freigabe je Aufgabe, und prüft das System gleich zum ersten Mal.")}</p></>
+          : <><h3>3. {tr("Erste Aufgabe")}: {state.intro.title}</h3>
+          {lines(state.intro.commands)}
+          <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p></>}
       </>}
       {!ssh && way.certificate && <>
         <h3>{tr("Zertifikat des Systems")}</h3>
@@ -1519,13 +1582,15 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
             <p className="muted infra-sources">{tr("Lumen liest die Doku des Herstellers und sagt, wie der Token gesendet wird und welcher lesende Aufruf mit JSON antwortet. Du trägst es oben ein. Das System ruft Lumen dabei nicht auf.")}</p>
             {ask("")}{told}</details>
         </>}
+        {readerBox}
         {stored && !stored.usable && <p className="muted infra-sources">{tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></p>}
-        {(!stored || stored.intro) && <>
+        {readOnly && <p className="muted infra-sources">{tr("Lumen liest frei, ohne Freigabe je Aufgabe, und prüft das System gleich nach dem Verbinden zum ersten Mal.")}</p>}
+        {!readOnly && (!stored || stored.intro) && <>
           <h3>{tr("Erste Aufgabe")}: {tr("Kennenlernen")}</h3>
           {lines(stored?.intro ? stored.intro.commands : [{ kind: "reads", command: `${startCall.method} ${call || "/"}` }])}
           <p className="muted infra-sources">{tr("Mit „Verbinden und kennenlernen“ gibst du diese lesenden Aufrufe frei. Lumen liest dazu die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p>
         </>}
-        {stored && !stored.intro && <p className="muted infra-sources">{tr("Beim Hinzufügen ruft Lumen das System nicht auf. Es liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“ in Notes; erst deine Freigabe erlaubt den ersten Aufruf.")}</p>}
+        {!readOnly && stored && !stored.intro && <p className="muted infra-sources">{tr("Beim Hinzufügen ruft Lumen das System nicht auf. Es liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“ in Notes; erst deine Freigabe erlaubt den ersten Aufruf.")}</p>}
       </>}
       {failed}</div></>;
     footer = <>{goBack}{cancel}<button className="primary" disabled={busy || (ssh ? !access && !user.trim() : !stored && (!tokenReady || approve && !share))}>
@@ -1548,7 +1613,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
       <p className="infra-text">{note.purpose}</p>{lines(note.commands ?? [])}</div>);
     submit = finish;
     if (step === 3) {
-      body = <>{head("Lumen lernt das System kennen", 3)}<div className="infra-sheet-body">
+      // Over a Lesezugang the first check already ran: its three states and what lies beneath, without any approval.
+      const held = system && filled(system.states), count = parts.reduce((all, [, names]) => all + names.length, 0);
+      body = <>{head(readOnly ? "Lumen lernt das System kennen und prüft es" : "Lumen lernt das System kennen", 3)}<div className="infra-sheet-body">
         {progress}
         {refused && <>
           <p className="error" role="alert">{tr("Das System hat Lumens Schlüssel abgelehnt: Er ist dort noch nicht eingetragen. Nichts wurde ausgeführt.")}</p>
@@ -1565,17 +1632,21 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
             <small>{tr("So führt Lumen das System nach dem Kennenlernen.")}</small></p>}
           {profile && <p className="infra-card"><strong>{tr("Steckbrief")}</strong> · <a href={noteLink(profile.id)}>{tr("In Notes öffnen")}</a>
             <small>{tr("Was Lumen herausgefunden hat, schlägt es dort als Änderung vor.")}</small></p>}
+          {readOnly && held && <><ul className="infra-rows">{aspects.map(([id, label]) => <li key={id} className="infra-row"><Mark grade={held[id].grade}/>
+            <div><strong>{tr(label)}</strong>{held[id].summary && <small className="infra-text">{held[id].summary}</small>}</div></li>)}</ul>
+            <p className="muted infra-sources">{count === 1 ? tr("1 Baustein im Bestand.") : count ? `${count} ${tr("Bausteine im Bestand.")}` : tr("Im Bestand steht nichts darunter.")} {tr("Ohne eine einzige Freigabe gelesen; darüber geändert hat Lumen nichts.")}</p></>}
           {drafted}
           {drafts.length ? <p className="muted infra-sources">{tr("Mit „Passt so“ gibst du diese Aufgabe für genau diesen Inhalt frei; ändern kannst du sie später in Notes.")}</p>
-            : <>
+            : !readOnly && <>
               {/* No task drafted: mostly the product stayed unknown. Naming it is what the person can do now. */}
               <p className="infra-text">{tr("Lumen hat keine Aufgabe entworfen, meist weil es das Produkt nicht erkannt hat. Nenne Hersteller und Produkt, dann entwirft Lumen die Aufgaben aus dessen Doku.")}</p>
               <div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Hersteller und Produkt")} placeholder={tr("Hersteller und Produkt")} onChange={e => setProduct(e.target.value)}/>
                 <button type="button" className="secondary" disabled={busy || !product.trim() || !canCreate} onClick={again}>{tr("Produkt nennen")}</button></div></>}
         </>}
         {failed}</div></>;
-      footer = <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
-        {(!done || drafts.length > 0 || source) && <button className="primary" disabled={busy || !done}>{tr(source ? "Passt so – einlesen" : "Passt so – hinzufügen")}</button>}</>;
+      footer = readOnly && !drafts.length ? <button type="button" className={done ? "primary" : "secondary"} onClick={() => leave(entered)}>{tr(done ? "Fertig" : "Später ansehen")}</button>
+        : <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>
+        {(!done || drafts.length > 0 || source) && <button className="primary" disabled={busy || !done}>{tr(source && !readOnly ? "Passt so – einlesen" : "Passt so – hinzufügen")}</button>}</>;
     } else {
       // A source: what lies beneath it, as Lumen recorded it; or the guide it still needs for that.
       body = <>{head("Lumen liest ein", 4)}<div className="infra-sheet-body">

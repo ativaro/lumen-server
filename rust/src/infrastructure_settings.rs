@@ -7,6 +7,12 @@
 //! system use it and is the old access removed. A host key other than the held one is taken only
 //! with the fingerprint the person compared (`fingerprint`), never on its own. A web system's
 //! certificate is held anew the same way.
+//!
+//! A Lesezugang (`reader`) is an access that can only read; Lumen reads through it without an
+//! approved line. Over SSH the server itself checks, when it is set up and at every check of the
+//! access, that the account is not root and that neither sudo nor doas runs without a password;
+//! otherwise it is refused, or dropped, with the reason. Over a web interface it is a service
+//! access the person declares as reading only; only GET and HEAD go out through it.
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -184,10 +190,12 @@ struct Found {
     service: Option<Uuid>,
     pin: Option<String>,
     locked: bool,
+    reader: Option<Value>,
+    level: String,
 }
 
 async fn found(tx: &mut RequestTransaction, id: Uuid) -> Result<Found, ApiError> {
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('ssh',ssh,'service_id',service_id,'pin',pin,'locked',locked) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('ssh',ssh,'service_id',service_id,'pin',pin,'locked',locked,'reader',reader,'level',level) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
@@ -197,6 +205,8 @@ async fn found(tx: &mut RequestTransaction, id: Uuid) -> Result<Found, ApiError>
         service: row["service_id"].as_str().and_then(|id| id.parse().ok()),
         pin: row["pin"].as_str().map(str::to_owned),
         locked: row["locked"] == true,
+        reader: Some(row["reader"].clone()).filter(Value::is_object),
+        level: row["level"].as_str().unwrap_or_default().to_owned(),
     })
 }
 
@@ -214,29 +224,118 @@ async fn keep(tx: &mut RequestTransaction, id: Uuid, seen: &Value) -> Result<(),
     Ok(())
 }
 
-/// Log in with an access and run nothing but the empty command `true`; whether that command exists
-/// there does not matter, logging in does. `Ok` with the time it took, or the reason in words.
-async fn login(owner: Uuid, access: &str, host: &str, port: u16) -> Result<u128, String> {
+/// One plain command with an access, for the server's own look at the system: the exit code and
+/// the output, or the reason in words why it did not run.
+async fn ran(
+    owner: Uuid,
+    access: &str,
+    host: &str,
+    port: u16,
+    command: &str,
+) -> Result<(Option<i64>, String), String> {
     let addresses = crate::service_config::addresses(host, port)
         .await
         .map_err(|_| "Die Adresse ist nicht erreichbar oder nicht erlaubt.".to_owned())?;
-    let started = std::time::Instant::now();
     let result = guides::access(
         Method::POST,
         &format!("/{access}/run"),
-        json!({"command":"true","address":addresses[0].ip(),"seconds":15,"whole":false}),
+        json!({"command":command,"address":addresses[0].ip(),"seconds":15,"whole":false}),
         owner,
         35,
     )
     .await
     .map_err(|error| error.1.to_owned())?;
     match result["failure"].as_str() {
-        None => Ok(started.elapsed().as_millis()),
+        None => Ok((
+            result["exit_code"].as_i64(),
+            result["output"].as_str().unwrap_or_default().to_owned(),
+        )),
         Some("host_key") => Err("Das System zeigt einen anderen Host-Schlüssel als den festgehaltenen. Lumen führt nichts aus.".into()),
         Some("denied") => Err("Das System hat den Schlüssel abgelehnt.".into()),
         Some("slow") => Err("Das System hat nicht rechtzeitig geantwortet.".into()),
         _ => Err("Das System ist nicht erreichbar.".into()),
     }
+}
+
+/// Log in with an access and run nothing but the empty command `true`; whether that command exists
+/// there does not matter, logging in does. `Ok` with the time it took, or the reason in words.
+async fn login(owner: Uuid, access: &str, host: &str, port: u16) -> Result<u128, String> {
+    let started = std::time::Instant::now();
+    ran(owner, access, host, port, "true").await?;
+    Ok(started.elapsed().as_millis())
+}
+
+/// What the server asks an SSH account before it counts as a Lesezugang: its user ID, and whether
+/// sudo or doas runs for it without a password. Each is one plain command, so any login shell
+/// reads it; a command that is not there ends with an error, which is what is wanted.
+const READ_ONLY: [&str; 3] = ["id -u", "sudo -n true", "doas -n true"];
+
+/// The answers to `READ_ONLY` judged: the account's user ID, or why it is no Lesezugang.
+fn judged(answers: &[(Option<i64>, String)]) -> Result<u64, String> {
+    let uid = answers
+        .first()
+        .filter(|(code, _)| *code == Some(0))
+        .and_then(|(_, output)| output.lines().map(str::trim).rfind(|line| !line.is_empty()))
+        .and_then(|line| line.parse::<u64>().ok())
+        .ok_or("Lumen konnte die Benutzer-ID des Kontos nicht lesen („id -u“). Ohne sie gilt es nicht als Lesezugang.")?;
+    if uid == 0 {
+        return Err("Das Konto ist root (Benutzer-ID 0). Root ist nie ein Lesezugang.".into());
+    }
+    for ((code, _), tool) in answers.iter().skip(1).zip(["sudo", "doas"]) {
+        if *code == Some(0) {
+            return Err(format!(
+                "Für das Konto geht {tool} ohne Passwort. Damit kann es ändern; es ist kein Lesezugang."
+            ));
+        }
+        if code.is_none() {
+            return Err(format!(
+                "Lumen konnte nicht feststellen, ob {tool} für das Konto ohne Passwort geht."
+            ));
+        }
+    }
+    Ok(uid)
+}
+
+/// Whether an SSH account can only read, as far as the server can tell: not root, and neither
+/// sudo nor doas without a password. The outer error says the system was not reached (which says
+/// nothing about the account), the inner one why the account is no Lesezugang; `Ok(Ok(uid))`
+/// with its user ID. What else the account may change (its own files, the rights of its groups)
+/// the server does not see.
+pub(crate) async fn read_only(
+    owner: Uuid,
+    access: &str,
+    host: &str,
+    port: u16,
+) -> Result<Result<u64, String>, String> {
+    let mut answers = vec![];
+    for command in READ_ONLY {
+        answers.push(ran(owner, access, host, port, command).await?);
+    }
+    Ok(judged(&answers))
+}
+
+/// A refusal of a Lesezugang over SSH, in the server's words.
+fn not_reader(reached: Result<Result<u64, String>, String>) -> Result<u64, ApiError> {
+    match reached {
+        Ok(Ok(uid)) => Ok(uid),
+        Ok(Err(text)) => Err(crate::api::carried(
+            StatusCode::CONFLICT,
+            &format!("{text} Nichts wurde übernommen."),
+            "Das Konto ist kein Lesezugang. Nichts wurde übernommen.",
+        )),
+        Err(text) => Err(crate::api::carried(
+            StatusCode::BAD_GATEWAY,
+            &format!("{text} Nichts wurde übernommen."),
+            "Das System ist nicht erreichbar. Nichts wurde übernommen.",
+        )),
+    }
+}
+
+/// What the settings show and the server keeps of a checked SSH Lesezugang.
+pub(crate) fn ssh_reader(access: &Value, uid: u64) -> Value {
+    json!({"access":access["id"].as_str().or(access["access"].as_str()),"hostname":access["hostname"],"port":access["port"],
+        "user":access["user"],"fingerprint":access["fingerprint"],"public_key":access["public_key"],
+        "uid":uid,"at":jiff::Timestamp::now().to_string()})
 }
 
 fn port(ssh: &Value) -> Result<u16, ApiError> {
@@ -274,9 +373,7 @@ async fn pending(
             "Dieses SSH-Ziel ist nicht freigegeben.",
         ));
     }
-    let keep: Vec<String> = sqlx::query_scalar("SELECT ssh->>'access' FROM infrastructure_systems WHERE user_id=lumen_uid() AND ssh IS NOT NULL")
-        .fetch_all(tx.connection())
-        .await?;
+    let keep = crate::infrastructure::kept(tx).await?;
     let address = crate::service_config::addresses(host, port).await?[0].ip();
     guides::access(
         Method::POST,
@@ -329,7 +426,7 @@ pub(crate) async fn access(
             }
             let name = ssh["access"].as_str().ok_or_else(invalid)?.to_owned();
             tx.commit().await?;
-            let seen = match login(owner, &name, &here.0, here.1).await {
+            let mut seen = match login(owner, &name, &here.0, here.1).await {
                 Ok(ms) => outcome(
                     true,
                     &format!(
@@ -339,10 +436,40 @@ pub(crate) async fn access(
                 ),
                 Err(text) => outcome(false, &text),
             };
+            // A Lesezugang is checked anew with every check of the access: an account that now
+            // turns out to be root or to have sudo without a password is no longer one.
+            let mut dropped = None;
+            if let Some(reader) = &system.reader
+                && let Some(access) = reader["access"].as_str()
+            {
+                let port = port(reader)?;
+                let host = reader["hostname"].as_str().ok_or_else(invalid)?;
+                let user = reader["user"].as_str().unwrap_or_default();
+                match read_only(owner, access, host, port).await {
+                    Ok(Ok(uid)) => {
+                        seen["reader"] = json!(format!(
+                            "Lesezugang {user}: Benutzer-ID {uid}, sudo und doas gehen nicht ohne Passwort."
+                        ));
+                    }
+                    Ok(Err(text)) => {
+                        seen["ok"] = json!(false);
+                        seen["reader"] = json!(format!("Lesezugang {user} entfernt: {text}"));
+                        dropped = Some(access.to_owned());
+                    }
+                    // Not reached says nothing about the account; it stays as it is.
+                    Err(text) => {
+                        seen["ok"] = json!(false);
+                        seen["reader"] = json!(format!("Lesezugang {user}: {text}"));
+                    }
+                }
+            }
             let mut tx = db
                 .begin(&headers, &Method::POST, Scope::Area("services"))
                 .await?;
             keep(&mut tx, id, &seen).await?;
+            if let Some(access) = &dropped {
+                drop_reader(&mut tx, id, access, &name).await?;
+            }
             tx.commit().await?;
             Ok(Json(json!({"access_check":seen})))
         }
@@ -445,16 +572,46 @@ pub(crate) async fn access(
                 reach["group"] = ssh["group"].clone();
             }
             let user = made["user"].as_str().unwrap_or_default().to_owned();
-            let seen = outcome(
+            let mut seen = outcome(
                 true,
                 &format!("Erreicht in {ms} ms, angemeldet als {user}, Host-Schlüssel stimmt."),
             );
-            sqlx::query("UPDATE infrastructure_systems SET ssh=$2,access_check=$3 WHERE id=$1")
-                .bind(id)
-                .bind(SqlJson(&reach))
-                .bind(SqlJson(&seen))
-                .execute(tx.connection())
-                .await?;
+            // Was the old access also the Lesezugang, the new one is it only once checked anew.
+            let mut reader = now.reader.clone();
+            if reader
+                .as_ref()
+                .is_some_and(|reader| reader["access"] == ssh["access"])
+            {
+                tx.commit().await?;
+                reader = match read_only(owner, pending, &host, port).await {
+                    Ok(Ok(uid)) => Some(ssh_reader(&reach, uid)),
+                    Ok(Err(text)) | Err(text) => {
+                        seen["reader"] = json!(format!("Lesezugang entfernt: {text}"));
+                        None
+                    }
+                };
+                tx = db
+                    .begin(&headers, &Method::POST, Scope::Area("services"))
+                    .await?;
+                let again = found(&mut tx, id).await?;
+                if again.ssh.as_ref().map(|ssh| &ssh["access"]) != Some(&ssh["access"])
+                    || again.locked
+                {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Der Zugang wurde inzwischen geändert. Nichts wurde übernommen.",
+                    ));
+                }
+            }
+            sqlx::query(
+                "UPDATE infrastructure_systems SET ssh=$2,access_check=$3,reader=$4 WHERE id=$1",
+            )
+            .bind(id)
+            .bind(SqlJson(&reach))
+            .bind(SqlJson(&seen))
+            .bind(reader.map(SqlJson))
+            .execute(tx.connection())
+            .await?;
             tx.commit().await?;
             // Only now the old access goes. Its key line on the system is the owner's to remove.
             let old = ssh["access"].as_str().unwrap_or_default();
@@ -574,6 +731,225 @@ async fn web(
         }
         _ => Err(invalid()),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reader {
+    /// The system's own access is the Lesezugang.
+    #[serde(default)]
+    own: bool,
+    /// A pending SSH access to the system's address for an account that can only read, made with
+    /// the step `address` of the access.
+    #[serde(default)]
+    access: Option<String>,
+    /// Another service access of the caller to the same address.
+    #[serde(default)]
+    service_id: Option<Uuid>,
+}
+
+const NO_READER: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Dieses System hat keinen Lesezugang.",
+);
+
+/// Whether an SSH access or a service access already belongs to a system, as its access or as
+/// its Lesezugang.
+async fn taken(
+    tx: &mut RequestTransaction,
+    access: Option<&str>,
+    service: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid() AND ($1::text IS NOT NULL AND $1 IN (ssh->>'access',reader->>'access') OR $2::uuid IS NOT NULL AND ($2=service_id OR $2::text=reader->>'service_id')))")
+        .bind(access)
+        .bind(service)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// `POST /api/infrastructure/systems/{id}/reader`: the system gets a Lesezugang. With `own` its
+/// own access is one; the system then has no access that changes, so it must stand on „nur
+/// lesen“. Over SSH, `access` is a second account at the same address with the held host key;
+/// over a web interface, `service_id` a second service access to the same origin. An SSH account
+/// is checked first (`read_only`): if it fails, nothing changes and the reason is said.
+pub(crate) async fn reader(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, mut tx) = input(&db, request).await?;
+    let body: Reader = serde_json::from_value(value).map_err(|_| invalid())?;
+    if usize::from(body.own)
+        + usize::from(body.access.is_some())
+        + usize::from(body.service_id.is_some())
+        != 1
+    {
+        return Err(invalid());
+    }
+    let system = found(&mut tx, id).await?;
+    if system.locked {
+        return Err(LOCKED);
+    }
+    if system.reader.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieses System hat schon einen Lesezugang. Entferne ihn zuerst.",
+        ));
+    }
+    if body.own && system.level == "confirm" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Das System steht auf „Mit Ja ändern“: Sein Zugang soll ändern können. Stelle es zuerst auf „Nur lesen“.",
+        ));
+    }
+    let owner = tx.session.id;
+    let reader = if let Some(ssh) = &system.ssh {
+        if body.service_id.is_some() {
+            return Err(invalid());
+        }
+        let access = if body.own {
+            ssh.clone()
+        } else {
+            let pending = body
+                .access
+                .as_deref()
+                .filter(|name| crate::infrastructure::access_name(name))
+                .ok_or_else(invalid)?;
+            if taken(&mut tx, Some(pending), None).await? {
+                return Err(invalid());
+            }
+            let mut made = guides::access(
+                Method::POST,
+                &format!("/{pending}/read"),
+                json!({}),
+                owner,
+                40,
+            )
+            .await?;
+            // The same system: its address, its port and the host key held for it.
+            if made["hostname"] != ssh["hostname"] || port(&made)? != port(ssh)? {
+                return Err(invalid());
+            }
+            if made["fingerprint"] != ssh["fingerprint"] {
+                return Err(OTHER_HOST);
+            }
+            made["access"] = json!(pending);
+            made
+        };
+        let name = access["access"].as_str().ok_or_else(invalid)?.to_owned();
+        let host = access["hostname"].as_str().ok_or_else(invalid)?.to_owned();
+        let at = port(&access)?;
+        if !crate::infrastructure::ssh_permitted(&mut tx, &host, at).await? {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses SSH-Ziel ist nicht mehr freigegeben.",
+            ));
+        }
+        tx.commit().await?;
+        let uid = not_reader(read_only(owner, &name, &host, at).await)?;
+        tx = db
+            .begin(&headers, &Method::POST, Scope::Area("services"))
+            .await?;
+        let again = found(&mut tx, id).await?;
+        if again.ssh.as_ref().map(|now| &now["access"]) != Some(&ssh["access"])
+            || again.reader.is_some()
+            || again.locked
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Zugang wurde inzwischen geändert. Nichts wurde übernommen.",
+            ));
+        }
+        ssh_reader(&access, uid)
+    } else if let Some(service) = system.service {
+        if body.access.is_some() {
+            return Err(invalid());
+        }
+        let chosen = body.service_id.unwrap_or(service);
+        if !body.own {
+            if taken(&mut tx, None, Some(chosen)).await? {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Dieser Dienstzugang gehört schon zu einem System.",
+                ));
+            }
+            // The same system: a service access of the caller to exactly the same origin.
+            let (_, own) = crate::service_access::owned(&mut tx, service).await?;
+            let (_, other) = crate::service_access::owned(&mut tx, chosen).await?;
+            if own["origin"] != other["origin"] {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Ein Lesezugang geht an dieselbe Adresse wie der Dienstzugang des Systems.",
+                ));
+            }
+        }
+        json!({"service_id":chosen,"at":jiff::Timestamp::now().to_string()})
+    } else {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Über eine MCP-Verbindung liest Lumen ohnehin nur mit den lesenden Werkzeugen des Dienstes.",
+        ));
+    };
+    sqlx::query("UPDATE infrastructure_systems SET reader=$2 WHERE id=$1")
+        .bind(id)
+        .bind(SqlJson(&reader))
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"reader":crate::infrastructure::shown_reader(&reader, &system.ssh, system.service)}),
+    ))
+}
+
+/// Drop a system's Lesezugang. A second SSH access goes with it; the system's own access and
+/// any service access stay.
+async fn drop_reader(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    access: &str,
+    main: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE infrastructure_systems SET reader=NULL WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    if access != main && crate::infrastructure::access_name(access) {
+        let owner = tx.session.id;
+        match guides::access(Method::DELETE, &format!("/{access}"), json!({}), owner, 40).await {
+            Err(error) if error.0 != StatusCode::NOT_FOUND => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `DELETE /api/infrastructure/systems/{id}/reader`: the system has no Lesezugang any more and is
+/// read again only with the lines of its approved tasks.
+pub(crate) async fn remove_reader(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::DELETE, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let system = found(&mut tx, id).await?;
+    let reader = system.reader.ok_or(NO_READER)?;
+    let main = system
+        .ssh
+        .as_ref()
+        .and_then(|ssh| ssh["access"].as_str())
+        .unwrap_or_default();
+    drop_reader(
+        &mut tx,
+        id,
+        reader["access"].as_str().unwrap_or_default(),
+        main,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 #[derive(Deserialize)]
@@ -706,4 +1082,46 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(code: i64, output: &str) -> (Option<i64>, String) {
+        (Some(code), output.into())
+    }
+
+    #[test]
+    fn root_and_sudo_without_a_password_are_never_a_lesezugang() {
+        let reader = [
+            answer(0, "1001\n"),
+            answer(1, "sudo: a password is required"),
+            answer(127, ""),
+        ];
+        assert_eq!(judged(&reader), Ok(1001));
+        // A shell that greets first: the last line is the answer.
+        assert_eq!(
+            judged(&[
+                answer(0, "Welcome\n1002\n"),
+                answer(127, ""),
+                answer(127, "")
+            ]),
+            Ok(1002)
+        );
+        let root = judged(&[answer(0, "0\n"), answer(1, ""), answer(127, "")]).unwrap_err();
+        assert!(root.contains("root"), "{root}");
+        let sudo = judged(&[answer(0, "1001\n"), answer(0, ""), answer(127, "")]).unwrap_err();
+        assert!(sudo.contains("sudo ohne Passwort"), "{sudo}");
+        let doas = judged(&[answer(0, "1001\n"), answer(1, ""), answer(0, "")]).unwrap_err();
+        assert!(doas.contains("doas ohne Passwort"), "{doas}");
+        // What cannot be read is no Lesezugang either.
+        for unread in [
+            vec![answer(127, "id: not found"), answer(1, ""), answer(1, "")],
+            vec![answer(0, "uid=1001(lesen)"), answer(1, ""), answer(1, "")],
+            vec![answer(0, "1001"), (None, String::new()), answer(1, "")],
+        ] {
+            assert!(judged(&unread).is_err(), "{unread:?}");
+        }
+    }
 }

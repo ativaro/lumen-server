@@ -636,7 +636,8 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Weiter"}).click();
   await step("Zugang");
   assert(await sheet.getByRole("radio").count() === 2 && await sheet.getByRole("radio", {name: /^Schlüssel nur für dieses System/}).isChecked(), "A key of its own is the default; the group of the location is the other choice");
-  assert(await sheet.getByLabel("Benutzer auf dem System").inputValue() === "lumen-lesen" && await sheet.getByRole("checkbox").count() === 0
+  assert(await sheet.getByLabel("Benutzer auf dem System").inputValue() === "lumen-lesen" && await sheet.getByRole("checkbox").count() === 1
+    && !(await sheet.getByRole("checkbox", {name: /Als Lesezugang eintragen/}).isChecked())
     && await sheet.locator("input[type=password], input[type=url], textarea").count() === 0 && (await sheet.innerText()).includes("Ein Passwort gibst du nirgends ein"), "Over SSH no secret is entered, and who does not administer approves no target");
   await sheet.getByRole("button", {name: "Schlüssel erzeugen"}).click();
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).waitFor();
@@ -805,7 +806,7 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Weiter"}).click();
   await step("Zugang");
   const fresh = await sheet.innerText();
-  assert(await sheet.getByRole("checkbox").isChecked() && fresh.includes("Ziel freigeben") && fresh.includes("https://neu-05.intern.example:8443") && fresh.includes("GET /") && fresh.includes("zeigt ihn danach nie wieder an")
+  assert(await sheet.getByRole("checkbox", {name: /Ziel freigeben/}).isChecked() && !(await sheet.getByRole("checkbox", {name: /Als Lesezugang eintragen/}).isChecked()) && fresh.includes("Ziel freigeben") && fresh.includes("https://neu-05.intern.example:8443") && fresh.includes("GET /") && fresh.includes("zeigt ihn danach nie wieder an")
     && await sheet.locator("input[type=password]").count() === 1 && await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).isDisabled() && await box() === addBox, "The administrator approves the target here; the token goes into one password field");
   await sheet.getByLabel("Zugangstoken einfügen").fill("synthetic-token-123");
   await shot("hinzufuegen-web-token");
