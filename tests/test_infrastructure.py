@@ -2173,6 +2173,7 @@ esac
     assert done["state"] == "failed" and "Rückweg: zurückgenommen auf den Sicherungspunkt davor." in done["detail"], done
     assert [step["state"] for step in done["steps"]] == ["completed", "completed", "failed", "completed"] and done["steps"][3]["role"] == "back"
     assert (there / "vm-a").exists() and [row["name"] for row in parts()["vm-a"]["restore_points"]] == ["p1", "vor-1"]
+    assert parts()["vm-a"]["operation"] == "stopped"                            # read once more after the way back
     # A check that passes leaves the way back unsent.
     shown, done = yes(object_id=vm_a, action="revert", values={"punkt": "p1"}, before="vor-2")
     assert done["state"] == "completed" and [step["state"] for step in done["steps"]] == ["completed", "completed", "completed", "skipped"], done

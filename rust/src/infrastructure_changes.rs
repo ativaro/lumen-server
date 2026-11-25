@@ -1125,6 +1125,25 @@ async fn execute(
             tx.commit().await?;
         }
         if back {
+            // After the way back the part shows what it is now: the check's line, read once more.
+            if let Some((check, verify)) = steps[..index]
+                .iter()
+                .rev()
+                .find_map(|earlier| earlier.verify.as_ref().map(|verify| (earlier, verify)))
+                .filter(|_| state == "completed")
+            {
+                let again =
+                    guides::send(reach.clone(), owner, &check.resolved.line, 30, false).await;
+                let now = again.failure.is_none().then(|| {
+                    guides::operation(
+                        &again.output,
+                        &verify.running,
+                        &verify.stopped,
+                        verify.missing.as_deref(),
+                    )
+                });
+                settle_part(db, owner, (system, id), verify, now, false).await?;
+            }
             end = (
                 "failed",
                 if state == "completed" {

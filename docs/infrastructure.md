@@ -296,7 +296,7 @@ hinterlässt keinen Vorschlag. Auf das Modell wartet niemand, und es gibt keine 
 - **Rückweg.** Er wird nur gesendet, wenn die Nachprüfung etwas anderes liest als erwartet; sonst
   steht er als „Nicht nötig“ im Verlauf. Die Aktion endet dann als fehlgeschlagen mit „Rückweg:
   zurückgenommen auf den Sicherungspunkt davor.“ Vor dem Rückweg fragt der Server die Schranke erneut
-  (Not-Aus geht vor).
+  (Not-Aus geht vor); danach liest er den Betrieb mit der Zeile „Betrieb lesen“ einmal neu.
 - **Sicherungspunkte am Baustein.** Jeder Sicherungspunkt, den Lumen erfolgreich anlegt, steht am
   Baustein (`infrastructure_objects.restore_points`, Migration 219, die letzten zwanzig); der Dialog
   „Auf Sicherungspunkt zurücksetzen“ bietet sie an, den neuesten zuerst. Einen Sicherungspunkt, den

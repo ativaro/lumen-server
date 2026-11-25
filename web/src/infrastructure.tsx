@@ -33,7 +33,8 @@ type Step = { kind: "reads" | "changes"; line: string; guide: string; role: "bef
 type Preview = { object_id: string | null; word: string; name: string; kind: string; system: string; guide: string; approved: string | null; line: string; check: string; hash: string;
   expected: keyof typeof expectedWords; steps: Step[]; stopped: boolean };
 // The name of a restore point Lumen offers: what it is for and when, in the letters a placeholder takes.
-const pointName = (what: string) => `${what}-${new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}`;
+const pointName = (what: string) => { const now = new Date(), two = (n: number) => String(n).padStart(2, "0");
+  return `${what}-${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}`; };
 // A note of the app's one collection „Infrastruktur“ as it holds for a system: its own note (`profile`), or a task
 // whose note has a section that names the system; a task carries what the server read from that section.
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
@@ -756,14 +757,15 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, histo
 }
 
 /** What runs, line by line: a restore point first, the action, the check afterwards, the way back. */
-function StepList({ preview, word, many = 0 }: { preview: Preview; word: string; many?: number }) {
+function StepList({ preview, word, others = [] }: { preview: Preview; word: string; others?: string[] }) {
+  const many = others.length;
   const label = (step: Step) => step.role === "before" ? `${tr("Sicherungspunkt vorher")} · ${tr("auf")} ${preview.system}`
     : step.role === "check" ? `${tr(many ? "Nachprüfung je Baustein" : "Nachprüfung")} · ${tr("erwartet")}: ${tr(expectedWords[preview.expected])}`
     : step.role === "back" ? tr("Rückweg auf den Sicherungspunkt vorher, nur wenn die Nachprüfung fehlschlägt")
     : `${tr(word)} · ${tr("auf")} ${preview.system}`;
   return <ol className="infra-steps">{preview.steps.map((step, index) => <li key={index}><div><code className="infra-cmd">{step.line}</code><small>{label(step)}</small></div>
     <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}
-    {many > 0 && <li><div><small className="muted">{tr("und je Baustein dieselben Zeilen mit seinem Namen")}: {many} {tr("Bausteine")}</small></div></li>}</ol>;
+    {many > 0 && <li><div><small className="muted">{tr("und dieselben Zeilen für")} {others.slice(0, 6).join(", ")}{many > 6 && ` ${tr("und")} ${many - 6} ${tr("weitere")}`}</small></div></li>}</ol>;
 }
 
 /** An action at one part, or at several parts one after the other, before it runs: the exact lines, the check afterwards and where
@@ -821,7 +823,7 @@ function ActionView({ things, action, system, affected, stopped, close, done }: 
         {fit.length > 0 && !previews && !error && (action !== "revert" || point.trim()) && <p role="status" className="muted">{tr("Lädt")} …</p>}
         {previews && <>
           <h3>{tr("Das führt Lumen aus")}</h3>
-          <StepList preview={previews[0]} word={word} many={fit.length > 1 ? fit.length - 1 : 0}/>
+          <StepList preview={previews[0]} word={word} others={fit.slice(1).map(row => row.name)}/>
           <p className="infra-sources">{tr("Zeilen aus der Aufgabe")} „{previews[0].guide}“ {tr("von")} {systems.join(", ")}{one && previews[0].approved ? `, ${tr("freigegeben am")} ${when(previews[0].approved)}` : ""}. {tr(one && (action === "snapshot" || action === "revert") ? "Lumen setzt nur den Namen aus dem Bestand und deine Angaben ein." : "Lumen setzt nur den Namen aus dem Bestand ein.")}</p>
           {savable && <label className="infra-check"><input type="checkbox" checked={save} onChange={e => setSave(e.target.checked)}/>{tr("Vorher einen Sicherungspunkt anlegen")}: {before}</label>}
           {action === "revert" && <p><Status kind="warn">{tr("Alles, was seit dem Sicherungspunkt geändert wurde, geht verloren.")}</Status></p>}

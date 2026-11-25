@@ -6739,7 +6739,6 @@
   "gibt es noch keine freigegebene Aufgabe „Steuern“.": "there is no approved task “Steuern” yet.",
   "Lumen kann das noch nicht – Aufgabe entwerfen lassen": "Lumen cannot do this yet – have the task drafted",
   "Aktion im Bestand": "Action in the inventory",
-  "Ausgelöst durch deinen Klick im Bestand. Lumen hat nur den Namen des Bausteins aus dem Bestand eingesetzt; die zweite Zeile ist die Nachprüfung und liest nur.": "Started by your click in the inventory. Lumen only filled in the name of the part from the inventory; the second line is the check afterwards and only reads.",
   "Im Verlauf ansehen": "View in the history",
   "auf": "on",
   "Das führt Lumen aus": "Lumen runs this",
@@ -6750,7 +6749,6 @@
   "Lumen setzt nur den Namen aus dem Bestand ein.": "Lumen only fills in the name from the inventory.",
   "Währenddessen nicht erreichbar": "Not reachable meanwhile",
   "weitere": "more",
-  "Dein Klick auf „Ausführen“ ist das Ja für genau diese Zeile. Der Server sendet sie sofort; auf eine Antwort des Modells wartet dabei niemand.": "Your click on “Run” is the yes for exactly this line. The server sends it at once; nobody waits for an answer of the model.",
   "Die Zeilen dieser Aufgabe sind die Aktionen im Bestand: Du löst sie dort am Baustein aus, jede mit deinem Klick.": "The lines of this task are the actions in the inventory: you start them there at the part, each with your click.",
   "„Neu einrichten“ behält Zugang und Befunde und legt die Notiz des Systems neu an; die erste Aufgabe gibst du danach wieder frei.": "“Set up again” keeps access and findings and makes the system's note anew; you approve the first task again afterwards.",
   "Neu einrichten": "Set up again",
@@ -6797,7 +6795,6 @@
   "gibt es keine freigegebene Aufgabe „Bereitstellen“.": "has no approved task “Bereitstellen”.",
   "nicht mehr vorhanden": "no longer there",
   "steht auf „nur lesen“. Bereitstellen gibt es erst auf der Stufe „mit Ja ändern“.": "is set to “read only”. Deploying needs the level “change with yes”.",
-  "und je Baustein dieselben Zeilen mit seinem Namen": "and for each part the same lines with its name",
   "vorhanden": "there",
   "wählen": "select",
   "Endgültig löschen": "Delete for good",
@@ -6805,5 +6802,6 @@
   "ist das Ja für genau diese Zeilen.": "is the yes for exactly these lines.",
   "ist das Ja für genau diese Zeile.": "is the yes for exactly this line.",
   "Das hängt daran und läuft danach nicht mehr": "This depends on it and stops working afterwards",
-  "Ausführen – alle": "Run – all"
+  "Ausführen – alle": "Run – all",
+  "und dieselben Zeilen für": "and the same lines for"
 }
