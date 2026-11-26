@@ -1987,6 +1987,7 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
         seen["pipe"] = refusal(propose(plan("x", steps=[dict(command=f"ls {place} | head", kind="reads", source=page),
                                                         dict(command=f"touch {place}/x", kind="changes", source=page), dict(command="uname -a")])))
         seen["tick"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/`id`", kind="changes", source=page), dict(command="uname -a")])))
+        seen["hidden"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/a\u202eb", kind="changes", source=page), dict(command="uname -a")])))
         seen["plans"] = [value(propose(plan(name))) for name in ("eins", "zwei", "drei", "vier")]
         seen["state"] = value(call(native, "lumen_infrastructure_read", {}, next(number)))
         check()
@@ -1997,7 +1998,7 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
     assert task["state"] == "completed", task["error"]
     assert "lumen_web_read" in seen["unsourced"] and "lumen_infrastructure_run" in seen["unread"]
     assert "kind" in seen["kind"] and "source" in seen["source"] and "Nachprüfung" in seen["check"]
-    assert "einfacher Befehl" in seen["pipe"] and "Form einer Zeile" in seen["tick"]
+    assert "einfacher Befehl" in seen["pipe"] and "Form einer Zeile" in seen["tick"] and "unsichtbares" in seen["hidden"]
     one, two, three, four = (row["id"] for row in seen["plans"])
     assert all(row["status"] == "proposed" and row["executed"] is False for row in seen["plans"])
     # Proposed is not run. The page shows every exact line, in order, each marked as from no approved task, with its source.
@@ -2020,6 +2021,7 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
     log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
     body = owner.get("/api/documents/" + log["id"]).json()["body"]
     assert "· Plan von Lumen" in body and f"Aus keiner Aufgabe · Befehl: `touch {place}/eins` · ändert" in body
+    assert f"Aus keiner Aufgabe · Befehl: `test -f {place}/eins` · laut Lumen nur lesend" in body   # Lumen's word, not a checked fact
     # A line that stood only in a plan is never allowed to run without asking.
     allowed = owner.post(ALLOWANCES, json=dict(proposal_id=one, line=f"touch {place}/eins", hash=""))
     assert allowed.status_code == 403 and "nur in einem Plan" in allowed.text and proposal(owner, one).get("allowable") is None

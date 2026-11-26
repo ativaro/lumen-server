@@ -345,3 +345,6 @@ a.infra-row:hover { background: var(--soft); }
 }
 /* A line breaks at its spaces where it can, within a word only where a word is longer than the line. */
 .infra-plan .infra-cmd { word-break: normal; overflow-wrap: anywhere; }
+/* A run over several systems before its one yes: every plan with all its lines. */
+.infra-series { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 8px; text-align: left; border-top: 1px solid var(--line); }
+.infra-series > p { margin: 0; }

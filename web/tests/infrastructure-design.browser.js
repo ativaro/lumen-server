@@ -462,7 +462,7 @@ async (page, screenshot) => {
   const change = await sheet.innerText();
   assert(await box() === guideBox, "The preview has the size of the other dialogs");
   for (const part of ["Ausführen?", "virt-hauptsitz · aus der freigegebenen Aufgabe „Dienste neu starten“", "Befehl über SSH", "systemctl restart nginx", "ändert",
-    "Begründung von Lumen", "<img src=x onerror=", "Das ist Lumens Angabe, keine geprüfte Tatsache", "Dein Ja gilt für genau diese eine Ausführung"])
+    "Begründung von Lumen", "<img src=x onerror=", "Das ist Lumens Angabe, keine geprüfte Tatsache", "Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus."])
     assert(change.includes(part), "The preview shows: " + part);
   assert(await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra-dialog img, .infra-dialog b")), "The reason is shown literally");
   assert(await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ausführen"), "The owner decides: yes or no");
@@ -586,7 +586,7 @@ async (page, screenshot) => {
   await page.reload();
   await page.locator(".infra-row").filter({hasText: "apt-get -y dist-upgrade"}).first().click();
   const planned = await sheet.innerText();
-  for (const part of ["Plan ausführen?", "Zeilen in dieser Reihenfolge", "aus der freigegebenen Aufgabe „Update einspielen“", "apt list --upgradable", "apt-get -y dist-upgrade", "systemctl --failed", "liest nur", "Dein Ja gilt einmal für genau diesen Plan", "hält der Server an"])
+  for (const part of ["Plan ausführen?", "Zeilen in dieser Reihenfolge", "aus der freigegebenen Aufgabe „Update einspielen“", "apt list --upgradable", "apt-get -y dist-upgrade", "systemctl --failed", "liest nur", "Lumen führt genau diese 3 Zeilen aus", "hält der Server an"])
     assert(planned.includes(part), "The preview of a plan shows: " + part);
   assert(await sheet.locator(".infra-steps li").count() === 3 && await box() === guideBox
     && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ja – Plan ausführen"), "Every step is shown before the one yes, in the frame of the other dialogs");

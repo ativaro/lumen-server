@@ -224,10 +224,12 @@ function Operation({ thing }: { thing: Thing }) {
   const [sign, word] = operations[thing.operation];
   return <span className={"infra-run " + thing.operation}><span aria-hidden="true">{sign}</span> {tr(word)}</span>;
 }
+// The host of an address: a title is free text of the model, the host says where the page is.
+const host = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 function Sources({ rows }: { rows: Source[] }) {
   if (!rows.length) return null;
   return <p className="infra-sources">{tr("Quellen")}: {rows.map((row, index) => <span key={row.url}>{index > 0 && " · "}
-    <a href={row.url} target="_blank" rel="noreferrer noopener">{row.title}</a> ({tr("gelesen")} {when(row.read)})</span>)}</p>;
+    <a href={row.url} target="_blank" rel="noreferrer noopener">{row.title}</a> ({host(row.url)}, {tr("gelesen")} {when(row.read)})</span>)}</p>;
 }
 /** A grade as a sign and a word; where only the sign shows (`word` false) the word is still read out. */
 function Mark({ grade, word = true }: { grade: Grade; word?: boolean }) {
@@ -717,7 +719,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       close={() => setDeploying(false)} done={id => void load().then(() => { setDeploying(false); setDeciding(id); })}/>}
     {decided && <ChangeView proposal={decided} system={system(decided.system_id)} stopped={state.stopped} busy={busy} close={() => setDeciding("")}
       history={tab === "history" ? undefined : () => { setDeciding(""); go("history"); }}
-      run={decided.series ? state.proposals.filter(row => row.series === decided.series && row.state === "pending").reverse().map(row => ({ id: row.id, name: system(row.system_id)?.name ?? "", line: row.line, steps: row.steps.length })) : []}
+      run={decided.series ? state.proposals.filter(row => row.series === decided.series && row.state === "pending").reverse().map(row => ({ name: system(row.system_id)?.name ?? "", plan: row })) : []}
       decide={answer => run(async () => {
         // The yes names exactly the plan, or the plans of the run, the page shows.
         const shown = answer === "approve" ? { plan: decided.plan } : answer === "approve-series"
@@ -1034,7 +1036,7 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
 /** One proposed change: every exact line in the order it runs, where each comes from, risk, way back and Lumen's reason as the
  * statement it is. The owner's one yes runs exactly these lines once. */
 function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow, adopt, history }: { proposal: Proposal; system?: System; stopped: boolean; busy: boolean; close: () => void;
-  run: { id: string; name: string; line: string; steps: number }[]; decide: (answer: "approve" | "approve-series" | "decline") => void;
+  run: { name: string; plan: Proposal }[]; decide: (answer: "approve" | "approve-series" | "decline") => void;
   allow: (body: { line: string; hash: string }) => Promise<unknown>; adopt?: (name: string) => void; history?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null), open = proposal.state === "pending", [kind, text] = proposalStates[proposal.state], plan = proposal.steps.length > 1;
   const [granting, setGranting] = useState(false), [working, setWorking] = useState(false), [error, setError] = useState(""), [naming, setNaming] = useState(false), [name, setName] = useState("");
@@ -1046,7 +1048,19 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
   const from = free ? free === proposal.steps.length ? tr("Plan von Lumen, aus keiner freigegebenen Aufgabe")
     : `${tr("Plan von Lumen")} · ${free === 1 ? tr("1 Zeile aus keiner freigegebenen Aufgabe") : `${free} ${tr("Zeilen aus keiner freigegebenen Aufgabe")}`}`
     : tasks.length === 1 ? `${tr("aus der freigegebenen Aufgabe")} „${tasks[0]}“` : `${tr("aus den freigegebenen Aufgaben")} ${tasks.map(name => `„${name}“`).join(", ")}`;
-  const page = (url?: string | null) => proposal.sources.find(row => row.url === url);
+  // Every line of a plan word for word, in order, where it comes from and what it does by its task or by Lumen's word.
+  const lines = (shown: Proposal) => { const named = new Set(shown.steps.filter(step => !step.free && step.guide).map(step => step.guide)), mixed = named.size > 1 || shown.steps.some(step => step.free);
+    return <ol className="infra-steps infra-plan">{shown.steps.map((step, index) => { const source = shown.sources.find(row => row.url === step.source);
+      return <li key={index} className={step.kind === "changes" ? "changes" : undefined}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
+      <div><code className="infra-cmd">{step.line}</code>
+        {step.role ? <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : "Rückweg, nur wenn die Nachprüfung fehlschlägt")}</small>
+          : step.free ? <small className="infra-free">{tr("aus keiner freigegebenen Aufgabe")} · {source ? <>{tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a> ({host(source.url)})</> : tr("ohne Quelle")}</small>
+          : mixed ? <small>{tr("aus der freigegebenen Aufgabe")} „{step.guide}“</small> : null}
+        {!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
+        {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}</div>
+      <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.role === "before" ? "sichert" : step.kind === "changes" ? "ändert" : step.free ? "laut Lumen nur lesend" : "liest nur")}</span></li>; })}</ol>; };
+  // All lines the one yes releases: of this plan, or of every plan of the run.
+  const count = (run.length > 1 ? run.map(row => row.plan) : [proposal]).reduce((sum, row) => sum + row.steps.length, 0);
   // A plan with lines from no task that ran with the yes and passed its check can become a task: Lumen drafts it, the owner
   // approves it as any other.
   const adoptable = !!adopt && free > 0 && proposal.state === "completed" && !proposal.unasked && !proposal.action;
@@ -1080,23 +1094,18 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
       <div className="infra-sheet-body">
         <p className="muted">{system?.name ?? tr("System")} · {proposal.action ? `${tr("aus der freigegebenen Aufgabe")} „${proposal.guide}“` : from}
           {proposal.risk && <> · <Status kind={risks[proposal.risk][0]}>{tr(risks[proposal.risk][1])}</Status></>}</p>
-        <h3>{tr(plan ? "Zeilen in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
-        <ol className="infra-steps infra-plan">{proposal.steps.map((step, index) => { const source = page(step.source);
-          return <li key={index} className={step.kind === "changes" ? "changes" : undefined}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
-          <div><code className="infra-cmd">{step.line}</code>
-            {step.role ? <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : "Rückweg, nur wenn die Nachprüfung fehlschlägt")}</small>
-              : step.free ? <small className="infra-free">{tr("aus keiner freigegebenen Aufgabe")} · {source ? <>{tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a></> : tr("ohne Quelle")}</small>
-              : tasks.length > 1 || free ? <small>{tr("aus der freigegebenen Aufgabe")} „{step.guide}“</small> : null}
-            {!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
-            {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}</div>
-          <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.role === "before" ? "sichert" : step.kind === "changes" ? "ändert" : "liest nur")}</span></li>; })}</ol>
-        {proposal.rollback && <><h3>{tr("Rückweg")}</h3><p className="infra-text">{proposal.rollback}</p></>}
-        {proposal.action ? null : <Sources rows={proposal.sources}/>}
+        {!(open && run.length > 1) && <>
+          <h3>{tr(plan ? "Zeilen in dieser Reihenfolge" : system?.ssh ? "Befehl über SSH" : "Aufruf der Web-Schnittstelle")}</h3>
+          {lines(proposal)}
+          {proposal.rollback && <><h3>{tr("Rückweg")}</h3><p className="infra-text">{proposal.rollback}</p></>}</>}
+        {proposal.action ? null : <Sources rows={[...new Map((open && run.length > 1 ? run.map(row => row.plan) : [proposal]).flatMap(row => row.sources).map(row => [row.url, row])).values()]}/>}
         {open && run.length > 1 && <>
           <h3>{tr("Teil eines Laufs über")} {run.length} {tr("Systeme")}</h3>
-          <ol className="infra-steps">{run.map((row, index) => <li key={row.id}><span aria-hidden="true">{index + 1}</span>
-            <div><strong>{row.name}</strong><code className="infra-cmd">{row.line}</code></div>
-            <span className="infra-kind">{row.steps === 1 ? tr("1 Schritt") : `${row.steps} ${tr("Schritte")}`}</span></li>)}</ol>
+          {run.map((row, index) => <div key={row.plan.id} className="infra-series" role="group" aria-label={`${index + 1}. ${row.name}`}>
+            <p><strong>{index + 1}. {row.name}</strong> · {row.plan.steps.length === 1 ? tr("1 Schritt") : `${row.plan.steps.length} ${tr("Schritte")}`}
+              {row.plan.risk && <> · <Status kind={risks[row.plan.risk][0]}>{tr(risks[row.plan.risk][1])}</Status></>}</p>
+            {lines(row.plan)}
+            {row.plan.rollback && <p className="infra-sources">{tr("Rückweg")}: {row.plan.rollback}</p>}</div>)}
           <p className="infra-sources">{tr("Mit einem Ja für den Lauf laufen die Pläne in dieser Reihenfolge, einer nach dem anderen. Endet einer nicht gut, hält der Server an: Die folgenden Systeme werden nicht angefasst. Jeden Plan kannst du vorher einzeln ansehen.")}</p>
         </>}
         {proposal.action ? <p className="infra-sources">{tr("Ausgelöst durch deinen Klick im Bestand. Lumen hat nur den Namen des Bausteins und deine Angaben eingesetzt; die lesende Zeile ist die Nachprüfung.")}</p> : <>
@@ -1105,7 +1114,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
         <p className="infra-sources">{tr(plan ? "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht."
           : "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, ist allein die Zeile oben.")}</p></>}
         {open ? <p className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
-          : `${tr(plan ? "Dein Ja gilt einmal für genau diesen Plan. Der Vorschlag verfällt um" : "Dein Ja gilt für genau diese eine Ausführung. Der Vorschlag verfällt um")} ${new Date(proposal.expires).toLocaleTimeString(locale(), { timeStyle: "short" })}.`}</p> : <>
+          : `${count === 1 ? tr("Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus.") : `${tr("Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese")} ${count} ${tr("Zeilen aus, in dieser Reihenfolge.")}`} ${tr("Der Vorschlag verfällt um")} ${new Date(proposal.expires).toLocaleTimeString(locale(), { timeStyle: "short" })}.`}</p> : <>
           <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.unasked ? tr("ohne Rückfrage") : proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
           {proposal.state === "executing" && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr(proposal.queued ? "Wartet, bis die Pläne davor fertig sind" : "Wird ausgeführt")} …</p>}
           {proposal.result && <>{!plan && <><h3>{tr("Ausgabe (Auszug)")}</h3><code className="infra-cmd">{proposal.result.output || tr("Keine Ausgabe.")}</code></>}

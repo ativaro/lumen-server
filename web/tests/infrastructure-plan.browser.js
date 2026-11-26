@@ -1,5 +1,5 @@
 // Lumen Infrastructure, a plan of Lumen before the one yes, against synthetic responses: every line word for word in
-// the order it runs, „liest nur“ or „ändert“ (changing lines stand out), where each comes from (an approved task, or
+// the order it runs, „liest nur“, „laut Lumen nur lesend“ or „ändert“ (changing lines stand out), where each comes from (an approved task, or
 // none with its source), risk, way back and sources; the yes names exactly the plan shown (its hash), „Ablehnen“ sends
 // nothing else; a plan that ran and passed its check can be kept as a task. A system whose only access is its
 // Lesezugang names no task that waits. Atelier and Graphit, wide and 390 px.
@@ -35,7 +35,11 @@ async (page, screenshot) => {
   const open = proposal(1, "pending"), other = proposal(2, "pending", {line: "touch /tmp/lumen-zwei", steps: [step("changes", "touch /tmp/lumen-zwei"), step("reads", "test -f /tmp/lumen-zwei")]});
   const ran = proposal(3, "completed", {decided_name: "Infra QA", decided: earlier, finished: earlier, detail: "alle 4 Schritte ausgeführt", result: {ended: 0, output: "", truncated: false, logged: true},
     steps: steps.map(row => ({...row, state: "completed"}))});
-  const state = {access: "confirm", systems: [test, reader], findings: [], plans: [], log: [], proposals: [open, other, ran], stopped: false, objects: [], connections: [], services: [],
+  // A run over two systems: the one yes releases every line of both plans, so both stand in full before it.
+  const zwei = system(3, "infra-drei", [learn]);
+  const runA = proposal(4, "pending", {series: "t:lauf", line: "touch /tmp/lauf-a", steps: [step("changes", "touch /tmp/lauf-a"), step("reads", "test -f /tmp/lauf-a")]});
+  const runB = proposal(5, "pending", {series: "t:lauf", system_id: zwei.id, line: "touch /tmp/lauf-b", steps: [step("reads", "id -un"), step("changes", "touch /tmp/lauf-b"), step("reads", "test -f /tmp/lauf-b")]});
+  const state = {access: "confirm", systems: [test, reader, zwei], findings: [], plans: [], log: [], proposals: [runB, runA, open, other, ran], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];
@@ -47,6 +51,13 @@ async (page, screenshot) => {
     if (method !== "GET") calls.push({method, path, input});
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") return send(state);
+    const whole = /^\/infrastructure\/proposals\/([^/]+)\/approve-series$/.exec(path);
+    if (whole && method === "POST") {
+      const taken = state.proposals.filter(row => row.series === "t:lauf" && row.state === "pending");
+      if (JSON.stringify(input) !== JSON.stringify({plans: Object.fromEntries(taken.map(row => [row.id, row.plan]))})) return send({detail: "Der Plan ist nicht mehr der, den du gesehen hast."}, 409);
+      taken.forEach(row => { row.state = "executing"; });
+      return send({plans: taken.length, state: "executing"});
+    }
     const decided = /^\/infrastructure\/proposals\/([^/]+)\/(approve|decline)$/.exec(path);
     if (decided && method === "POST") {
       const row = state.proposals.find(item => item.id === decided[1]);
@@ -68,7 +79,7 @@ async (page, screenshot) => {
   const needs = view.locator(".infra-rows").first();
   await needs.getByText("infra-test: Plan von Lumen").first().waitFor();
   const rows = await needs.locator("li").allInnerTexts();
-  assert(rows.length === 2 && rows.every(row => row.includes("Plan von Lumen")) && !rows.join().includes("Wartung"), "Only the plans need the owner: " + rows.join(" | "));
+  assert(rows.length === 4 && rows.every(row => row.includes("Plan von Lumen")) && !rows.join().includes("Wartung"), "Only the plans need the owner: " + rows.join(" | "));
 
   // The dialog: every line word for word, in order, with its kind and where it comes from.
   await needs.locator("li").filter({hasText: long}).getByRole("button").click();
@@ -76,11 +87,11 @@ async (page, screenshot) => {
   const lines = dialog.locator(".infra-plan > li");
   assert(await lines.count() === 4, "Four lines");
   assert(JSON.stringify(await lines.locator("code.infra-cmd").allInnerTexts()) === JSON.stringify(steps.map(row => row.line)), "Each line word for word, in order");
-  assert(JSON.stringify(await lines.locator(".infra-kind").allInnerTexts()) === JSON.stringify(["liest nur", "liest nur", "ändert", "liest nur"]), "Kind of each line");
+  assert(JSON.stringify(await lines.locator(".infra-kind").allInnerTexts()) === JSON.stringify(["laut Lumen nur lesend", "liest nur", "ändert", "laut Lumen nur lesend"]), "Kind of each line: by its task, or by Lumen's word");
   assert(await lines.nth(2).evaluate(node => node.classList.contains("changes") && getComputedStyle(node).borderLeftStyle === "solid"), "The changing line stands out");
   const text = await dialog.innerText();
-  for (const part of ["infra-test · Plan von Lumen · 3 Zeilen aus keiner freigegebenen Aufgabe", "Risiko gering", "aus keiner freigegebenen Aufgabe · Quelle: Dienste verwalten – Herstellerdoku",
-    "aus der freigegebenen Aufgabe „Kennenlernen“", "Rückweg", open.rollback, "Quellen: Dienste verwalten – Herstellerdoku", "Begründung von Lumen", "Dein Ja gilt einmal für genau diesen Plan."])
+  for (const part of ["infra-test · Plan von Lumen · 3 Zeilen aus keiner freigegebenen Aufgabe", "Risiko gering", "aus keiner freigegebenen Aufgabe · Quelle: Dienste verwalten – Herstellerdoku (hersteller.example)",
+    "aus der freigegebenen Aufgabe „Kennenlernen“", "Rückweg", open.rollback, "Quellen: Dienste verwalten – Herstellerdoku", "Begründung von Lumen", "Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese 4 Zeilen aus, in dieser Reihenfolge."])
     assert(text.includes(part), "The dialog says: " + part + "\n" + text);
   assert(await dialog.getByRole("link", {name: page1.title}).first().getAttribute("href") === page1.url, "The source opens the vendor's page");
   await shot("plan-hell");
@@ -115,6 +126,19 @@ async (page, screenshot) => {
   await dialog.getByRole("button", {name: "Ablehnen"}).click();
   await page.waitForFunction(() => document.querySelector("dialog.infra-dialog h2")?.textContent === "Änderung");
   assert(calls.length === declined + 1 && calls.at(-1).path.endsWith("/decline"), "Only the decline: " + JSON.stringify(calls.slice(declined)));
+  await dialog.getByRole("button", {name: "Schließen"}).click();
+
+  // A run: every plan of it with all its lines, before „Ja – alle 2 nacheinander“, which names both plans by their hashes.
+  await needs.locator("li").filter({hasText: "touch /tmp/lauf-a"}).getByRole("button").click();
+  await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
+  const shownRun = await dialog.locator(".infra-series code.infra-cmd").allInnerTexts();
+  assert(JSON.stringify(shownRun) === JSON.stringify([...runA.steps, ...runB.steps].map(row => row.line)), "Every line of every plan of the run: " + JSON.stringify(shownRun));
+  assert((await dialog.innerText()).includes("Lumen führt genau diese 5 Zeilen aus"), "The yes says how many lines it releases");
+  await shot("lauf");
+  const ran0 = calls.length;
+  await dialog.getByRole("button", {name: "Ja – alle 2 nacheinander"}).click();
+  await page.waitForFunction(() => document.querySelector("dialog.infra-dialog h2")?.textContent === "Änderung");
+  assert(calls.length === ran0 + 1 && calls.at(-1).path.endsWith("/approve-series") && Object.keys(calls.at(-1).input.plans).length === 2, "One yes for exactly the two plans shown: " + JSON.stringify(calls.slice(ran0)));
   await dialog.getByRole("button", {name: "Schließen"}).click();
 
   // A plan that ran with the yes and passed its check: kept as a task, Lumen drafts it, the owner approves it as any other.

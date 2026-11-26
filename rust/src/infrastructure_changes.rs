@@ -1676,7 +1676,12 @@ async fn execute(
             },
             if api { "Aufruf" } else { "Befehl" },
             step.resolved.line,
-            if step.reads { "liest" } else { "ändert" },
+            // That a line of the plan's own only reads is Lumen's statement, not a checked fact.
+            match (step.reads, step.free) {
+                (true, true) => "laut Lumen nur lesend",
+                (true, false) => "liest",
+                _ => "ändert",
+            },
             match state {
                 "completed" => format!("ausgeführt, {detail}"),
                 "failed" => format!("fehlgeschlagen, {detail}"),

@@ -6439,7 +6439,6 @@
   "Aufruf der Web-Schnittstelle": "Call of the web interface",
   "Begründung von Lumen": "Lumen's reason",
   "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, ist allein die Zeile oben.": "This is Lumen's statement, not a checked fact. What is executed is the line above and nothing else.",
-  "Dein Ja gilt für genau diese eine Ausführung. Der Vorschlag verfällt um": "Your yes holds for exactly this one execution. The proposal expires at",
   "Ausgabe (Auszug)": "Output (excerpt)",
   "Keine Ausgabe.": "No output.",
   "Der Eintrag ins Änderungsprotokoll in Notes ist nicht gelungen.": "The entry in the change log in Notes did not succeed.",
@@ -6512,7 +6511,6 @@
   "Patchen": "Patch",
   "Plan ausführen?": "Run the plan?",
   "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht.": "This is Lumen’s statement, not a verified fact. What runs is only the lines above, in this order. If a step does not end well, the server stops and does not send the following ones.",
-  "Dein Ja gilt einmal für genau diesen Plan. Der Vorschlag verfällt um": "Your yes holds once for exactly this plan. The proposal expires at",
   "Ja – Plan ausführen": "Yes – run the plan",
   "Arbeitsplätze": "Workplaces",
   "Cloud": "Cloud",
@@ -6964,5 +6962,11 @@
   "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, ruht auf dem Stand des Systems, den du in diesem Gespräch gelesen hast. Lies das System zuerst mit lumen_infrastructure_run. Nichts wurde vorgeschlagen.": "Infrastructure guard: A plan with lines that stand in no approved task rests on the state of the system you read in this conversation. Read the system first with lumen_infrastructure_run. Nothing was proposed.",
   "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, nennt risk, rollback und als sources die Seiten der Herstellerdoku, die du in diesem Gespräch mit lumen_web_read gelesen hast; jede solche Zeile nennt in source die Adresse ihrer Seite. Nichts wurde vorgeschlagen.": "Infrastructure guard: A plan with lines that stand in no approved task gives risk, rollback and as sources the vendor's pages you read in this conversation with lumen_web_read; each such line names the address of its page in source. Nothing was proposed.",
   "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, endet mit mindestens einer lesenden Zeile nach der letzten ändernden: der Nachprüfung. Nichts wurde vorgeschlagen.": "Infrastructure guard: A plan with lines that stand in no approved task ends with at least one reading line after its last changing one: the check afterwards. Nothing was proposed.",
-  "Als Aufgabe übernehmen kannst du nur einen Plan mit Zeilen aus keiner Aufgabe, der mit deinem Ja gelaufen ist und dessen Nachprüfung bestanden ist.": "You can keep as a task only a plan with lines from no task that ran with your yes and passed its check."
+  "Als Aufgabe übernehmen kannst du nur einen Plan mit Zeilen aus keiner Aufgabe, der mit deinem Ja gelaufen ist und dessen Nachprüfung bestanden ist.": "You can keep as a task only a plan with lines from no task that ran with your yes and passed its check.",
+  "laut Lumen nur lesend": "read-only by Lumen's word",
+  "Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus.": "Your yes releases this one line: Lumen runs exactly it.",
+  "Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese": "Your yes releases every line shown, reading or changing: Lumen runs exactly these",
+  "Zeilen aus, in dieser Reihenfolge.": "lines, in this order.",
+  "Der Vorschlag verfällt um": "The proposal expires at",
+  "Eine Zeile enthält ein unsichtbares oder die Anzeige umordnendes Zeichen (etwa ein geschütztes Leerzeichen, ein Leerzeichen ohne Breite oder eine Richtungsmarke). Schreibe sie nur mit sichtbaren Zeichen und dem normalen Leerzeichen.": "A line contains a character that is invisible or reorders the display (such as a non-breaking space, a zero-width space or a direction mark). Write it with visible characters and the plain space only."
 }

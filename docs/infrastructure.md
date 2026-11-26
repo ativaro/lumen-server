@@ -278,7 +278,12 @@ aus keiner Aufgabe** (`free`): Lumen hat sie in der aktuellen Doku des Herstelle
 ob sie liest oder ändert (`kind`), und nennt die Seite (`source`). Für einen Plan mit solchen Zeilen
 verlangt der Server zusätzlich:
 - die Form einer Zeile einer Aufgabe (`infrastructure_guides::shaped`, dieselbe Prüfung wie beim
-  Lesen einer Aufgabe): eine Zeile ohne Backtick, höchstens 500 Zeichen, keine Steuerzeichen, über
+  Lesen einer Aufgabe): eine Zeile ohne Backtick, höchstens 500 Zeichen, keine Steuerzeichen und
+  kein Zeichen, das man nicht sieht oder das die Anzeige umordnet (weiches Trennzeichen,
+  Zeichen ohne Breite, Richtungsmarken und -einbettungen, Zeilen- und Absatztrenner, unsichtbare
+  Operatoren, Bytereihenfolge-Marke, Tag-Zeichen, jedes Leerzeichen außer dem normalen; gilt seit
+  Block 1c auch für jede Zeile einer Aufgabe beim Lesen eines Entwurfs, bereits freigegebene Aufgaben
+  laufen aus ihren gespeicherten Zeilen weiter), über
   SSH nicht mit „-“ beginnend und lesend ein einzelner einfacher Befehl ohne Verkettung, Umleitung
   oder Ersetzung (ändernde SSH-Zeilen dürfen verkettet sein, wie in einer Aufgabe); über die
   Web-Schnittstelle `METHOD /pfad` unterhalb des Ursprungs, lesend `GET`/`HEAD`, ändernd
@@ -294,9 +299,16 @@ Schritt Art, Zeile, Werte und die exakte Zeile, die gesendet würde, bei Zeilen 
 `free` und `source` (Notiz `nil`, Hash leer), dazu `risk`, `rollback` und `sources` (Migration 223).
 
 **Plan mit einem Ja.** Die Vorschau zeigt jede Zeile wortgleich in der Reihenfolge der Ausführung,
-je Schritt „liest nur“ oder „ändert“ (ändernde hervorgehoben), woher sie kommt („aus der
-freigegebenen Aufgabe …“ oder „aus keiner freigegebenen Aufgabe · Quelle: …“), Risiko, Rückweg,
-Quellen und Lumens Begründung als dessen Angabe. „Ja – Plan ausführen“ gilt einmal für genau diesen
+je Schritt „liest nur“ (so von einer freigegebenen Aufgabe gekennzeichnet), „laut Lumen nur
+lesend“ (eine Zeile aus keiner Aufgabe, die Lumen als lesend angibt – das prüft niemand) oder
+„ändert“ (ändernde hervorgehoben), woher sie kommt („aus der freigegebenen Aufgabe …“ oder „aus
+keiner freigegebenen Aufgabe · Quelle: Titel (Host der Adresse)“ – der Titel ist Lumens Text, der
+Host sagt, wo die Seite liegt), Risiko, Rückweg, Quellen und Lumens Begründung als dessen Angabe.
+Am Ja steht, wie viele Zeilen es freigibt („Lumen führt genau diese N Zeilen aus“): Die Person gibt
+jede gezeigte Zeile frei, lesend oder ändernd. Bei einem Lauf über mehrere Systeme zeigt der Dialog
+jeden Plan des Laufs mit allen Zeilen, bevor „Ja – alle n nacheinander“ möglich ist, und das Ja nennt
+den Hash jedes gezeigten Plans (`{plans:{id:plan}}`); ein fehlender oder anderer Plan wird abgelehnt.
+Der Hash belegt, dass die Seite genau diesen Plan geladen hat, nicht, dass die Person ihn gelesen hat. „Ja – Plan ausführen“ gilt einmal für genau diesen
 Plan: Die Seite sendet den Hash des gezeigten Plans (`plan`, gebildet aus System und Art und Zeile
 jedes Schritts in ihrer Reihenfolge, `infrastructure_changes::plan_hash`); ein anderer Hash wird
 abgelehnt („Der Plan ist nicht mehr der, den du gesehen hast“), und nichts läuft. Eine geänderte
@@ -310,7 +322,8 @@ ohne Erfolg, Ablehnung, unklarer Ausgang), beendet den Lauf; die folgenden werde
 und als „nicht gesendet“ gezeigt. Jeder Schritt zeigt seinen Ausgang, sobald er feststeht. Ob eine
 Nachprüfung bestanden ist, entscheidet allein ihr Exit-Code beziehungsweise HTTP-Status; der Server
 deutet keine Ausgabe. Das Änderungsprotokoll nennt das eine Ja und jeden Schritt, eine Zeile aus
-keiner Aufgabe als „Aus keiner Aufgabe“ und einen solchen Plan als „Plan von Lumen“.
+keiner Aufgabe als „Aus keiner Aufgabe“ (eine lesende davon als „laut Lumen nur lesend“) und einen
+solchen Plan als „Plan von Lumen“.
 
 **Aus Plan wird Aufgabe.** Nach einem Plan, der mit Ja gelaufen und nachgeprüft ist, bietet die
 Vorschau „Als Aufgabe übernehmen …“: Name eingeben, „Entwerfen lassen“ startet `kind:"draft"` mit

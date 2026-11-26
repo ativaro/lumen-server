@@ -411,6 +411,10 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
                         && (tail.is_empty() || tail.trim_start().starts_with('·'))
                 })
                 .ok_or("Eine Befehlszeile ist nicht lesbar. Schreibe je Zeile „- liest: `Befehl`“ oder „- ändert: `Befehl`“.")?;
+            // What the person approves is what they see: no character that is invisible or reorders the display.
+            if command.chars().any(unseen) {
+                return Err(UNSEEN);
+            }
             let [action, part, running, stopped, missing] = labels(kind, command, tail.trim())?;
             match (way, kind, call(command)) {
                 (Way::Ssh, "reads", _) if !simple(command) => {
@@ -484,6 +488,19 @@ pub(crate) fn api_intro(service: &Value) -> Option<String> {
 pub(crate) fn shown(text: &str, way: Way) -> Value {
     let guide = parse(text, way).unwrap_or_default();
     json!({"title":INTRO_TITLE,"hash":hash(INTRO_TITLE, text),"purpose":guide.purpose,"commands":guide.commands})
+}
+
+const UNSEEN: &str = "Eine Zeile enthält ein unsichtbares oder die Anzeige umordnendes Zeichen (etwa ein geschütztes Leerzeichen, ein Leerzeichen ohne Breite oder eine Richtungsmarke). Schreibe sie nur mit sichtbaren Zeichen und dem normalen Leerzeichen.";
+
+/// A character a person reading the line would not see, or one that reorders how it is shown:
+/// soft hyphen, Arabic letter mark, zero-width and direction marks, line and paragraph separators,
+/// embeddings and isolates, word joiner and invisible operators, the byte order mark, interlinear
+/// annotation, tag characters, and every white space besides the plain space.
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202F}' | '\u{2060}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
+        || c.is_whitespace() && c != ' '
 }
 
 /// A placeholder name such as `host` or `test-vm`.
@@ -1478,6 +1495,28 @@ mod tests {
             assert!(shaped(command, way, reads).is_err(), "{command}");
         }
         assert!(shaped(&"a".repeat(501), Way::Ssh, false).is_err());
+        // Nothing the person would not see or that reorders the line: in a plan's own line as in a task's.
+        for hidden in [
+            '\u{00A0}',
+            '\u{200B}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{FEFF}',
+            '\u{E0041}',
+            '\u{00AD}',
+            '\u{3000}',
+            '\u{2009}',
+        ] {
+            let line = format!("rm -rf /tmp/a{hidden}b");
+            let refused = shaped(&line, Way::Ssh, false).unwrap_err();
+            assert!(refused.1.contains("unsichtbares"), "{hidden:?}");
+            assert!(
+                parse(&format!("Zweck: x\n- ändert: `{line}`"), Way::Ssh).is_err(),
+                "{hidden:?}"
+            );
+        }
+        assert!(shaped("echo\tx", Way::Ssh, false).is_err());
+        assert!(shaped("echo grün > /tmp/ä", Way::Ssh, false).is_ok());
         // Lumen never writes a body: a call of its own goes without one.
         assert!(shaped("POST /api/v1/services/web/restart", Way::Api, false).is_ok());
         assert_eq!(
