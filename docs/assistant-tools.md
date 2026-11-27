@@ -92,6 +92,15 @@ refresh leaves old turn metadata discoverable but cannot restore its old text.
 Project tool permissions are declared once in `tool_contract.json` and used by
 both the native reader and the remaining worker handlers.
 
+`lumen_about` answers questions about Lumen itself, one section per call (`lumen`,
+`apps`, `settings`, `version`, `account`, `limits`). Apps, Settings areas, search
+modes, limits and „Was ist neu“ come from `server/lumen_about.json`, the file the
+web navigation, app catalog and Settings read; `account` reads the caller's own
+model, memory, search mode, devices, service accesses by name and last provider
+limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller's
+own failed runs only, the reason as the app shows it (`error`) and
+`provider_refused`, never the provider's words.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

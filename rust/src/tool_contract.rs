@@ -5,8 +5,20 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 static CONTRACTS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../server/tool_contract.json"))
-        .expect("packaged tool contracts")
+    let mut contracts: Value =
+        serde_json::from_str(include_str!("../../server/tool_contract.json"))
+            .expect("packaged tool contracts");
+    // The apps `lumen_app_diagnose` knows are those of the shared description of Lumen.
+    let apps: Vec<&Value> = crate::about::ABOUT["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|app| app["diagnose"].is_object())
+        .map(|app| &app["id"])
+        .collect();
+    contracts["tools"]["lumen_app_diagnose"]["inputSchema"]["properties"]["app"]["enum"] =
+        serde_json::json!(apps);
+    contracts
 });
 
 pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {

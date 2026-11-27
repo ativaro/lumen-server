@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
+import about from "../../server/lumen_about.json";
 
-const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "calendar", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "media", "routines", "desktop-system", "infrastructure"]);
+// Every page is an app or place of the shared description of Lumen (`lumen_about`).
+const pages = new Set(about.apps.map(app => app.id));
 export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;occurrence?:string;page?:number;offset?:number } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {

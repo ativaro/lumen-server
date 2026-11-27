@@ -1,20 +1,14 @@
 import { tr, locale } from "./i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Camera,
-  Headphones,
   House,
   ArrowRight,
-  BookOpen,
   ChevronRight,
   Cpu,
   Database,
-  Folder,
-  GitBranch,
   Globe,
   Languages,
   LockKeyhole,
-  Mail,
   Monitor,
   Server,
   ShieldCheck,
@@ -22,58 +16,11 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
+import about from "../../server/lumen_about.json";
 import { LumenHalo } from "./lumen-halo";
 import "./today.css";
 import {Observations} from './observations';
 
-const appIcons: Record<string, string> = {
-  code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
-  inbox: "inbox", translate: "translate", projects: "workbench",
-  notifications: "notification", household: "household", media: "meetings",
-  reader: "reader", "desktop-system": "system", backups: "backups", infrastructure: "server",
-};
-
-const apps = [
-  { id:"code", name:"Code & Automation", icon:Cpu, text:"Eigene Apps, Werkzeuge und Abläufe in einer Sammlung." },
-  { id: "photos", name: "Photos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
-  {
-    id: "files",
-    name: "Drive",
-    icon: Folder,
-    text: "Deine Dateien. Immer da.",
-  },
-  {
-    id: "note",
-    name: "Notes",
-    icon: BookOpen,
-    text: "Sammeln. Finden. Verstehen.",
-  },
-  {
-    id: "vault",
-    name: "Vault",
-    icon: LockKeyhole,
-    text: "Passwörter und Geheimnisse.",
-  },
-  {
-    id: "backups",
-    name: "Sicherungen",
-    icon: ShieldCheck,
-    text: "Sicherungsstände und Wiederherstellung deiner Geräte prüfen.",
-  },
-  {
-    id: "inbox",
-    name: "Inbox",
-    icon: Mail,
-    text: "Private Post. Bewusst versenden.",
-  },
-  {
-    id: "projects",
-    name: "Projekte",
-    icon: GitBranch,
-    text: "Projekte, Vorhaben und Aufgaben.",
-  },
-  { id: "infrastructure", name: "Infrastruktur", icon: Cpu, text: "Fremde IT-Systeme im Blick. Lumen ändert nur mit deinem Ja." },
-];
 export function AppCatalog({
   go,
   compact = false,
@@ -83,27 +30,9 @@ export function AppCatalog({
 }) {
   return (
     <div className={compact ? "server-apps" : "server-apps catalog"}>
-      {[
-        ...apps,
-        ...(!compact
-          ? [
-              {
-                id: "media",
-                name: "Audio Studio",
-                icon: Headphones,
-                text: tr("Aufnahmen, Texte und Hörskripte."),
-              },
-              {
-                id: "desktop-system",
-                name: tr("System"),
-                icon: Cpu,
-                text: tr("System, Sound und Arbeitsmodi am Desktop."),
-              },
-            ]
-          : []),
-      ].map((app) => (
+      {[...about.catalog, ...(compact ? [] : about.catalog_full)].map(id => about.apps.find(row => row.id === id)!).map((app) => (
         <button key={app.id} onClick={() => go(app.id)}>
-    {appIcons[app.id] ? <AppIcon name={appIcons[app.id]} size={compact ? 56 : 72} variant="app" /> : <app.icon size={31} strokeWidth={1.6} />}
+          <AppIcon name={app.icon!} size={compact ? 56 : 72} variant="app" />
           <strong>{tr(app.name)}</strong>
           <small>{tr(app.text)}</small>
         </button>

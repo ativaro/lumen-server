@@ -96,6 +96,7 @@ impl Database {
                     | "lumen_inbox_search"
                     | "lumen_inbox_thread"
                     | "lumen_inbox_attachment_read"
+                    | "lumen_about"
                     | "lumen_system_status"
                     | "lumen_app_diagnose"
                     | "lumen_devices_list"
@@ -501,6 +502,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_code_material_read" => ("code", true, &[]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
         "lumen_system_status" => ("tasks", false, &[]),
+        "lumen_about" => ("tasks", false, &["tasks"]),
         "lumen_backups_status" => ("backup", true, &[]),
         "lumen_devices_list"
         | "lumen_desktop_diagnose"

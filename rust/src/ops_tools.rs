@@ -61,24 +61,20 @@ struct App {
 }
 
 async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
-    let (area, stores): (&str, &[&str]) = match app {
-        "lumen" => ("tasks", &[]),
-        "drive" => ("drive", &["data"]),
-        "photos" => ("photos", &["photos"]),
-        "notes" => ("notes", &["app_data"]),
-        "projects" => ("projects", &["app_data"]),
-        "code" => ("code", &["app_data"]),
-        "compose" => ("translate", &["app_data"]),
-        "audio" => ("media", &["data", "app_data"]),
-        "vault" => ("vault_sync", &["vault"]),
-        "inbox" => ("inbox", &[]),
-        _ => return Err(invalid()),
-    };
+    // The apps and their data areas are those of the shared description of Lumen (`lumen_about`).
+    let plan = crate::about::diagnosis(app).ok_or_else(invalid)?;
+    let area = plan["area"].as_str().ok_or_else(invalid)?;
+    let stores: Vec<&str> = plan["stores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     if caller(call).is_some() && !capable(call, area) {
         return Err(crate::access::Error::DeviceCapability.into());
     }
     let user = call.request.session.id;
-    let engines = !matches!(app, "drive" | "photos" | "vault");
+    let engines = plan["engine"] == true;
     let mut checks = vec![
         json!({"component":"session","state":"ready","evidence":"authenticated_current_caller"}),
     ];
@@ -97,7 +93,7 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
         checks.push(json!({"component":"worker","state":if ready {"ready"} else {"unavailable"},"evidence":"heartbeat",
             "age_seconds":age.map(|age| (age * 10.).round() / 10.)}));
     }
-    for category in stores {
+    for &category in &stores {
         let row: Option<(SqlJson<Value>, bool)> = sqlx::query_as("SELECT to_jsonb(t.checked_at),(SELECT coalesce(sum(size + CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0) FROM storage_objects WHERE target_id=t.id)>=t.budget_bytes FROM storage_classes c JOIN storage_targets t ON t.id=c.target_id WHERE c.name=$1")
             .bind(category).fetch_optional(&mut *conn).await?;
         let (state, evidence) = match &row {
@@ -123,7 +119,7 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
             "evidence":"account_configuration_only","inference":"not_tested"}));
     }
     call.request.actor_role().await?;
-    if app == "audio" {
+    if plan["speech"] == true {
         for (component, ready) in [
             ("speech_recognition", crate::media_catalog::speech_ready()),
             ("speech_output", crate::media_catalog::voice_ready()),
@@ -177,7 +173,7 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
                         "Die lokale Sprachausgabe ist nicht bereit."
                     }
                 ),
-                "?app=audio",
+                "?app=media",
             ),
             _ => continue,
         };

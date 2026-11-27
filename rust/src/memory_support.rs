@@ -119,6 +119,14 @@ pub(crate) async fn status(
         .await?;
     let (actor, admin) = (tx.session.id, tx.session.admin);
     tx.commit().await?;
+    let mut value = search(actor).await?;
+    let supported = value.as_object_mut().and_then(|v| v.remove("supported"));
+    value["can_install"] = json!(admin && supported == Some(json!(true)));
+    Ok(Json(value))
+}
+
+/// The memory search of one account as Settings → Lokale Suche shows it; also read by `lumen_about`.
+pub(crate) async fn search(actor: uuid::Uuid) -> Result<Value, ApiError> {
     let data = data()?;
     let support = support(&crate::memory_model::location(&data));
     let loaded = crate::memory_model::loaded(&data).await;
@@ -157,9 +165,9 @@ pub(crate) async fn status(
             }
         }
     }
-    Ok(Json(
-        json!({"mode":mode,"ready":ready,"total":total,"ram_mib":support["ram_mib"],"model_bytes":support["model_bytes"],"model_loaded":loaded,"can_install":admin && support["supported"]==true}),
-    ))
+    Ok(
+        json!({"mode":mode,"ready":ready,"total":total,"ram_mib":support["ram_mib"],"model_bytes":support["model_bytes"],"model_loaded":loaded,"supported":support["supported"]}),
+    )
 }
 pub(crate) async fn setup(
     State(db): State<Database>,

@@ -2,7 +2,8 @@
 
 `lumen_app_diagnose(app)` is a read-only assistant tool, discovered through
 `lumen_server_tools` and invoked through `lumen_server_read`. The same function
-serves server conversations. `app` is a fixed enum; there are no identity,
+serves server conversations. `app` is one of the app ids in `server/lumen_about.json` that carry a `diagnose`
+entry (the same list the web navigation and `lumen_about` use); there are no identity,
 filesystem, URL, repair or credential arguments. Current task audience and
 device grants apply, including a fresh check for the selected app.
 

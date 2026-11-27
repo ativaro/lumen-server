@@ -7,7 +7,7 @@ ADD --checksum=sha256:7cb2a09467de032332c743bc967007f016598c66c9c9ebc54a5b66d3d9
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/tool_contract.json server/native_skills.json \
-    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json ./server/
+    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json server/lumen_about.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \

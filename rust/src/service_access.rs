@@ -104,6 +104,22 @@ pub(crate) async fn list_values(tx: &mut RequestTransaction) -> Result<Value, Ap
     Ok(json!(values))
 }
 
+/// The caller's own service accesses by name and kind only (`lumen_about`); no address, operation,
+/// lock state (it lives in the API process) or secret.
+pub(crate) async fn names(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created")
+        .fetch_all(tx.connection()).await?;
+    let mut values = Vec::new();
+    for row in rows {
+        let cfg = service_config::config(&row.0)?;
+        let mcp = cfg["kind"] == "remote_mcp";
+        values.push(
+            json!({"name":row.0["title"],"kind":if mcp {"MCP-Verbindung"} else {"Dienstzugang"}}),
+        );
+    }
+    Ok(json!(values))
+}
+
 pub(crate) fn metadata(row: &Value, cfg: &Value) -> Result<Value, ApiError> {
     Ok(
         json!({"id":row["id"],"title":row["title"],"origin":row["origin"],"revision":row["revision"],"revoked":row["revoked"],"always_on":cfg["always_on"],"unlocked":row["revoked"]!=true && unlocked(row,cfg)?,"operations":cfg["operations"]}),

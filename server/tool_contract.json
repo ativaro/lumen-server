@@ -1,29 +1,47 @@
 {
   "version": 1,
   "tools": {
+    "lumen_about": {
+      "capability": "tasks",
+      "private": false,
+      "writes": false,
+      "external": false,
+      "native": true,
+      "description": "Look up Lumen itself instead of answering from memory. One section per call: lumen (what Lumen is), apps (every app with one sentence, the way to open it in the words of the interface and its address), settings (Settings areas, what they hold and the way there), version (installed stage and „Was ist neu“), account (the caller's own model and provider, memory on/off, search mode, devices, service accesses by name, last provider limit; personal conversations only), limits (what Lumen cannot do or only with approval). Read-only; never secrets or other people's data.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "section": {
+            "enum": [
+              "lumen",
+              "apps",
+              "settings",
+              "version",
+              "account",
+              "limits"
+            ],
+            "title": "Section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section"
+        ],
+        "title": "lumen_aboutInput",
+        "type": "object"
+      }
+    },
     "lumen_app_diagnose": {
       "capability": "tasks",
       "private": true,
       "writes": false,
       "external": false,
       "native": true,
-      "description": "Diagnose one authorized server app: current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Missing components include the actual reason and a setup_url on this server; give that link instead of a blanket refusal. Discover schemas before separate repair actions.",
+      "description": "Diagnose one authorized server app (its id from lumen_about section apps, e.g. inbox, files, note, media): current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Missing components include the actual reason and a setup_url on this server; give that link instead of a blanket refusal. Discover schemas before separate repair actions.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "app": {
-            "enum": [
-              "lumen",
-              "drive",
-              "photos",
-              "notes",
-              "projects",
-              "code",
-              "compose",
-              "audio",
-              "vault",
-              "inbox"
-            ],
             "title": "App",
             "type": "string"
           }
@@ -6152,7 +6170,7 @@
       "writes": false,
       "external": false,
       "native": true,
-      "description": "Show recent task titles, states and timestamps across accessible content. Does not execute, approve or cancel them.",
+      "description": "Show recent task titles, states and timestamps across accessible content. For the caller's own failed or cancelled tasks also the reason exactly as the app shows it (error) and whether the model provider refused (provider_refused); never the provider's own words. Does not execute, approve or cancel them.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},

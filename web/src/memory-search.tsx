@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import about from "../../server/lumen_about.json";
 import { tr } from "./i18n";
 
 export function MemorySearchStatus() {
@@ -25,17 +26,7 @@ export function MemorySearchStatus() {
     const timer = setInterval(load, 5000);
     return () => { active = false; clearInterval(timer); };
   }, []);
-  const labels: Record<string, string> = {
-    loading: "Suchstatus wird geprüft …",
-    not_installed: "Textsuche · Bedeutungsmodell noch nicht installiert",
-    ready: "Bedeutungssuche bereit · Modell bleibt geladen",
-    hybrid: "Bedeutungssuche bereit · Text- und Bedeutungstreffer werden kombiniert",
-    indexing: "Suchindex wird aufgebaut · Textsuche bleibt verfügbar",
-    unavailable: "Textsuche · Bedeutungssuche derzeit nicht verfügbar",
-    capacity: "Textsuche · Grenze des lokalen Suchindex erreicht",
-    busy: "Letzte Suche: Textsuche · Suchmodell war beschäftigt",
-    unknown: "Suchstatus derzeit nicht erreichbar",
-  };
+  const labels: Record<string, string> = about.search_modes;
   async function install() {
     setInstalling(true); setError("");
     try {

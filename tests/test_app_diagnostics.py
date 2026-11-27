@@ -37,7 +37,7 @@ def test_audio_missing_worker_and_engine_are_facts_not_inference(isolated_databa
         db.execute("DELETE FROM service_health WHERE name='worker'")
     engine.store_provider(user['id'], dict(provider='fixture', model='fixture/secret-model', api_key='must-not-leak',
                                            base_url='https://private.example'))
-    before = read(task, 'audio')
+    before = read(task, 'media')
     rows = checks(before)
     assert rows['session'] == dict(component='session', state='ready', evidence='authenticated_current_caller')
     assert rows['database']['state'] == 'ready'
@@ -46,18 +46,18 @@ def test_audio_missing_worker_and_engine_are_facts_not_inference(isolated_databa
     assert rows['speech_recognition']['evidence'] == 'binary_or_model_missing'
     assert rows['text_engine']['state'] == 'configured' and rows['text_engine']['inference'] == 'not_tested'
     assert rows['worker']['setup_url'] == 'http://testserver/?app=settings&section=administration'
-    assert rows['speech_recognition']['setup_url'] == 'http://testserver/?app=audio'
+    assert rows['speech_recognition']['setup_url'] == 'http://testserver/?app=media'
     assert rows['speech_recognition']['message'] and 'setup_url' not in rows['text_engine']
     assert [r['category'] for r in before['checks'] if r['component'] == 'storage'] == ['data', 'app_data']
     assert all(r['state'] == 'not_configured' for r in before['checks'] if r['component'] == 'storage')
     assert not any(secret in json.dumps(before) for secret in ('must-not-leak', 'private.example', 'secret-model'))
     with connection() as db:
         db.execute("INSERT INTO service_health VALUES('worker',now()) ON CONFLICT(name) DO UPDATE SET seen=now()")
-    assert checks(read(task, 'audio'))['worker']['state'] == 'ready'
+    assert checks(read(task, 'media'))['worker']['state'] == 'ready'
     with connection() as db:
         db.execute("UPDATE service_health SET seen=now()-interval '2 minutes' WHERE name='worker'")
-    assert checks(read(task, 'audio'))['worker']['state'] == 'unavailable'
-    assert set(checks(read(task, 'drive'))) == {'session', 'database', 'storage'}
+    assert checks(read(task, 'media'))['worker']['state'] == 'unavailable'
+    assert set(checks(read(task, 'files'))) == {'session', 'database', 'storage'}
 
 
 def test_permission_scope_exact_schema_and_revocation(isolated_database):
@@ -65,12 +65,12 @@ def test_permission_scope_exact_schema_and_revocation(isolated_database):
     from fastapi import HTTPException
     client, user = account()
     device = client.post('/api/devices', json=dict(name='Diagnostic test', capabilities=['tasks', 'notes'])).json()
-    assert paired(user, device, 'notes')['app'] == 'notes'
+    assert paired(user, device, 'note')['app'] == 'note'
     with pytest.raises(HTTPException):
-        paired(user, device, 'audio')
+        paired(user, device, 'media')
     for extra in (dict(user_id=str(uuid4())), dict(repair=True)):
         with pytest.raises(HTTPException) as invalid:
-            paired(user, device, 'notes', **extra)
+            paired(user, device, 'note', **extra)
         assert invalid.value.status_code == 422
     with pytest.raises(HTTPException) as invalid:
         paired(user, device, 'arbitrary')
@@ -78,7 +78,7 @@ def test_permission_scope_exact_schema_and_revocation(isolated_database):
     with connection() as db:
         db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
     with pytest.raises(HTTPException):
-        paired(user, device, 'notes')
+        paired(user, device, 'note')
     assert not tools.TOOLS['lumen_app_diagnose']['writes'] and tools.TOOLS['lumen_app_diagnose']['native']
 
 
@@ -88,12 +88,12 @@ def test_storage_assignment_never_claims_connectivity_or_reads_secrets(isolated_
     with connection() as db:
         db.execute("INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at) VALUES('diag','Private target','s3','not-even-decrypted',now())")
         db.execute("INSERT INTO storage_classes VALUES('data','diag') ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id")
-    storage = checks(read(task, 'drive'))['storage']
+    storage = checks(read(task, 'files'))['storage']
     assert storage['state'] == 'not_checked' and storage['last_checked_at']
     assert 'Private target' not in json.dumps(storage)
     with connection() as db:
         db.execute("INSERT INTO storage_objects(target_id,key,size,sha256) VALUES('diag','private-name',107374182400,'x')")
-    storage = checks(read(task, 'drive'))['storage']
+    storage = checks(read(task, 'files'))['storage']
     assert storage['state'] == 'unavailable' and storage['setup_url'] == 'http://testserver/?app=settings&section=storage'
 
 

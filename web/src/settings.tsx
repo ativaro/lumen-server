@@ -30,6 +30,7 @@ import { StorageSettings, StorageUsage } from "./storage";
 import { Services } from "./services";
 import { AccountSecurity, AccountInvitations } from "./settings-existing";
 import "./settings.css";
+import about from "../../server/lumen_about.json";
 import { AccountPhotoSettings } from "./photo-settings";
 import {CodeBuildTargets} from "./code-build-targets";
 import { Devices } from "./devices";
@@ -46,155 +47,32 @@ type Props = {
   onDirty: (dirty: boolean) => void;
   navigate: (page: string) => void;
 };
-const scopes: Record<Scope, string> = {
-  personal: "Persönlich",
-  apps: "Lumen Apps",
-  server: "Server",
+// Titles, texts and words come from the shared description of Lumen (`lumen_about`); only icons are the page's.
+const scopes = about.settings.scopes as Record<Scope, string>;
+const icons: Record<string, typeof Settings> = {
+  "diagnostics": ShieldCheck,
+  "updates": ShieldCheck,
+  "extensions": Sparkles,
+  "code-build": Monitor,
+  "photos": Grid2X2,
+  "general": Settings,
+  "memory": Brain,
+  "persona": Sparkles,
+  "security": ShieldCheck,
+  "notifications": Bell,
+  "connections": Link,
+  "provider": Sparkles,
+  "permissions": ShieldCheck,
+  "devices": Monitor,
+  "automation": CalendarClock,
+  "projects": Users,
+  "apps": Grid2X2,
+  "usage": HardDrive,
+  "storage": HardDrive,
+  "search-model": Search,
+  "administration": Settings,
 };
-const sections = [
-  {id:"diagnostics",scope:"personal",title:"Hilfe & Diagnose",description:"Probleme ohne KI eingrenzen und den unabhängigen Diagnosezugang öffnen.",icon:ShieldCheck,keywords:"Troubleshooting Fehler Offline Server Container Datenbank Verbindung Hilfe Reparatur"},
-  {id:"updates",scope:"server",title:"Updates",description:"Lumen prüfen, sichern und aktualisieren.",icon:ShieldCheck,keywords:"Version Aktualisierung Update Installation Wartungsfenster Rollback"},
-  {id:"extensions",scope:"apps",title:"Fähigkeiten & Erweiterungen",description:"MCP-Verbindungen, Plugins und Skills von Lumen sehen.",icon:Sparkles,keywords:"OpenCode MCP Plugins Skills Fähigkeiten Werkzeuge Erweiterungen"},
-  {id:"code-build",scope:"server",title:"Build- & Browserrechner",description:"SSH-Rechner für Code und Browser geschützt einrichten und freigeben.",icon:Monitor,keywords:"Code Build Test Browser Playwright MCP SSH Hostschlüssel Ausführungsziel"},
-  { id: "photos", scope: "apps", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
-  {
-    id: "general",
-    scope: "personal",
-    title: "Allgemein",
-    description: "Dein Konto und die Sprache der Oberfläche.",
-    icon: Settings,
-    keywords: "Sprache Deutsch English Konto Profil Darstellung Graphit",
-  },
-  {
-    id: "memory",
-    scope: "personal",
-    title: "Gedächtnis & Lernen",
-    description: "Du bestimmst, was Lumen behalten und wiederverwenden darf.",
-    icon: Brain,
-    keywords: "Erinnerungen Lernen Lösungen automatische Übernahme Gedächtnis",
-  },
-  {
-    id: "persona",
-    scope: "personal",
-    title: "Persona",
-    description: "Wie Lumen mit dir spricht und zusammenarbeitet.",
-    icon: Sparkles,
-    keywords: "Persönlichkeit Antwortlänge Anrede Ton Name Begleiter Lotse",
-  },
-  {
-    id: "security",
-    scope: "personal",
-    title: "Sicherheit",
-    description: "Schütze die Anmeldung bei deinem Konto.",
-    icon: ShieldCheck,
-    keywords:
-      "Passwort Anmeldung Authenticator TOTP 2FA Wiederherstellung Codes iPhone Mobile QR",
-  },
-  {
-    id: "notifications",
-    scope: "personal",
-    title: "Benachrichtigungen",
-    description: "Meldungen, Erinnerungen und ruhige Zeiten.",
-    icon: Bell,
-    keywords: "Notification Meldungen Ruhezeiten Kanäle Hinweise Erinnerungen",
-  },
-  {
-    id: "connections",
-    scope: "personal",
-    title: "Dienstzugänge",
-    description: "Geschützte Verbindungen zu deinen Diensten.",
-    icon: Link,
-    keywords: "API Token Zugang Secret MCP Dienste BookStack Verbindung",
-  },
-  {
-    id: "provider",
-    scope: "apps",
-    title: "KI & Modelle",
-    description: "Dein Anbieter und das Modell für Lumen.",
-    icon: Sparkles,
-    keywords: "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine",
-  },
-  {
-    id: "permissions",
-    scope: "apps",
-    title: "Notes & Freigaben",
-    description: "Welche Sammlungen Lumen lesen und bearbeiten darf.",
-    icon: ShieldCheck,
-    keywords:
-      "Notizen Sammlungen automatisch ändern Kontext Berechtigungen Notes KI",
-  },
-  {
-    id: "devices",
-    scope: "personal",
-    title: "Geräte",
-    description: "Verknüpfte Geräte, Fähigkeiten, Wake-on-LAN und Abgleich verwalten.",
-    icon: Monitor,
-    keywords:
-      "Synchronisieren Sync Drive Notizen Tresor Desktop Pairing Wake LAN",
-  },
-  {
-    id: "automation",
-    scope: "apps",
-    title: "Automationen",
-    description:
-      "Zeitpläne, Heartbeats und Freigaben für wiederkehrende Arbeit.",
-    icon: CalendarClock,
-    keywords:
-      "Routinen Zeitplan Heartbeat Ruhezeiten proaktiv automatisch Aufgaben",
-  },
-  {
-    id: "projects",
-    scope: "apps",
-    title: "Projekte",
-    description: "Materialien, Gespräche und Aufgaben zusammenführen.",
-    icon: Users,
-    keywords:
-      "Materialien Gespräche Aufgaben Projekt erstellen",
-  },
-  {
-    id: "apps",
-    scope: "apps",
-    title: "Apps & Sicherungen",
-    description: "Die Einstellungen deiner Lumen-Apps direkt erreichen.",
-    icon: Grid2X2,
-    keywords:
-      "Apps Vault Tresor Backup Sicherung Wiederherstellen Drive Fotos Inbox Projekte",
-  },
-  {
-    id: "usage",
-    scope: "apps",
-    title: "Speicherbelegung",
-    description: "Dateien und App-Daten, auf die du Zugriff hast.",
-    icon: HardDrive,
-    keywords: "Dateien App Daten Cache Belegung Speicher",
-  },
-  {
-    id: "storage",
-    scope: "server",
-    title: "Speicher",
-    description: "Speicherziele, Reserven und Verschlüsselung für den Server.",
-    icon: HardDrive,
-    keywords:
-      "Festplatte NAS Quota Limit Speicherplatz Reserve verschlüsseln Storage Cache",
-  },
-  {
-    id: "search-model",
-    scope: "apps",
-    title: "Lokale Suche",
-    description: "Das gemeinsame Suchmodell und seine Ressourcen.",
-    icon: Search,
-    keywords: "Semantisch Bedeutungssuche Download RAM Modelldaten Suchindex",
-  },
-  {
-    id: "administration",
-    scope: "server",
-    title: "Verwaltung",
-    description: "Serverzustand prüfen und Menschen einladen.",
-    icon: Settings,
-    keywords:
-      "System Zustand CPU RAM Diagnose Nutzer Einladung Serververwaltung",
-  },
-] as const;
+const sections = about.settings.sections.map(item => ({ ...item, scope: item.scope as Scope, icon: icons[item.id] }));
 type Section = (typeof sections)[number];
 
 function Destination({

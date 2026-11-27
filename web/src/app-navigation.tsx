@@ -2,20 +2,13 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Grid2X2, X } from "lucide-react";
 import { AppIcon } from "./app-icon";
 import { tr, useLanguage } from "./i18n";
+import about from "../../server/lumen_about.json";
 
-export const serverApps = [
-  ["conversations", "Gespräche", "search"],
-  ["inbox", "Inbox", "inbox"],
-  ["note", "Notes", "wissen"],
-  ["projects", "Projekte", "workbench"],
-  ["code", "Code & Automation", "code"],
-  ["infrastructure", "Infrastruktur", "server"],
-  ["media", "Audio Studio", "meetings"],
-  ["files", "Drive", "drive"],
-  ["photos", "Photos", "photos"],
-  ["vault", "Vault", "vault"],
-  ["backups", "Sicherungen", "backups"],
-] as const;
+// One list for the web, the app catalog and the assistant's own description (`lumen_about`).
+export const serverApps = about.navigation.map(id => {
+  const app = about.apps.find(row => row.id === id)!;
+  return [app.id, app.name, app.icon!] as const;
+});
 
 export function AppNavigation({ items, active, select, catalog, children }: {
   items: readonly (readonly [string, string, string])[];

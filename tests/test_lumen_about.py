@@ -1,0 +1,123 @@
+"""`lumen_about` (`rust/src/about.rs`) and the failure reason in `lumen_tasks_list`: Lumen looks
+itself up from the sources its apps use, only for the asking person, never a secret."""
+import json
+import re
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from database import connection
+from native_worker import running_task, tool
+from service_keys import service_cipher, store_provider
+from test_account_sync import share
+from test_auth import account
+
+ROOT = Path(__file__).resolve().parents[1]
+ABOUT = json.loads((ROOT / "server/lumen_about.json").read_text())
+WEB = ROOT / "web/src"
+LIMITED = re.search(r'pub\(crate\) const LIMITED: &str = "([^"]+)"', (ROOT / "rust/src/taskexec_engine.rs").read_text())[1]
+
+
+def test_every_app_and_settings_section_of_the_interface_is_described():
+    """A new page or Settings area without an entry in the shared description fails here."""
+    pages = set(re.findall(r'page\s*===\s*"([a-z-]+)"', (WEB / "main.tsx").read_text())) - {"missing"}
+    assert pages == {app["id"] for app in ABOUT["apps"]}
+    settings = (WEB / "settings.tsx").read_text()
+    cases = set(re.findall(r'case "([a-z-]+)":', settings))
+    icons = set(re.findall(r'^  "([a-z-]+)": [A-Z]\w+,$', settings[settings.index("const icons"):], re.M))
+    assert cases == icons == {item["id"] for item in ABOUT["settings"]["sections"]}
+    # The web reads the same file instead of its own lists.
+    for name in ("app-navigation.tsx", "app-routes.ts", "dashboard.tsx", "settings.tsx", "memory-search.tsx"):
+        assert '"../../server/lumen_about.json"' in (WEB / name).read_text(), name
+    assert "const apps = [" not in (WEB / "dashboard.tsx").read_text()
+    assert set(ABOUT["search_modes"]) >= {"not_installed", "ready", "hybrid", "indexing", "unavailable", "unknown"}
+    contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
+    assert "enum" not in contract["lumen_app_diagnose"]["inputSchema"]["properties"]["app"]
+    about = contract["lumen_about"]
+    assert about["native"] and not about["writes"] and not about["private"]
+    for entry in ABOUT["news"]:
+        assert re.fullmatch(r"\d{4}-\d\d-\d\d", entry["date"]) and entry["stage"] and 1 <= entry["text"].count(".") <= 3
+
+
+def section(task, name):
+    return tool(task, "lumen_about", {"section": name})
+
+
+def test_sections_come_from_the_real_sources_for_the_caller_only(isolated_database, monkeypatch):
+    owner, user = account()
+    other, stranger = account()
+    store_provider(user["id"], dict(provider="fixture", model="fixture/model-a", model_name="Modell A",
+                                    api_key="must-not-leak-key", base_url="https://private.example"))
+    store_provider(stranger["id"], dict(provider="foreign", model="foreign/model-z", api_key="foreign-key"))
+    owner.put("/api/memory/preferences", json=dict(enabled=True, learn=False, solutions=True, automatic=False, revision=0)).raise_for_status()
+    mine = owner.post("/api/devices", json=dict(name="Mein Desktop", capabilities=["desktop"])).json()
+    other.post("/api/devices", json=dict(name="Fremder Desktop", capabilities=["desktop"])).raise_for_status()
+    with connection() as db:
+        for person, title in ((user, "Mein Wiki"), (stranger, "Fremdes Wiki")):
+            row = db.execute("INSERT INTO service_access(id,user_id,title,origin,config_cipher,data_owner) VALUES(%s,%s,%s,'https://wiki.example.invalid','-',%s) "
+                             "RETURNING to_jsonb(service_access)||jsonb_build_object('data_owner',lumen_data_key(data_owner)) AS row",
+                             (uuid4(), person["id"], title, person["data_owner"])).fetchone()["row"]
+            cfg = {key: row[key] for key in ("id", "user_id", "data_owner", "revision", "origin")}
+            cfg |= dict(kind="http", token_secret="synthetic-service-secret", operations=[])
+            db.execute("UPDATE service_access SET config_cipher=%s WHERE id=%s",
+                       (service_cipher().encrypt(json.dumps(cfg).encode()).decode(), row["id"]))
+    task = running_task(user)
+    assert section(task, "lumen")["what"] == ABOUT["what"]
+    apps = section(task, "apps")["apps"]
+    assert [row["name"] for row in apps] == [app["name"] for app in ABOUT["apps"]]
+    assert next(row for row in apps if row["name"] == "Inbox")["url"].endswith("/?app=inbox")
+    titles = [row["title"] for row in section(task, "settings")["sections"]]
+    assert "Gedächtnis & Lernen" in titles and "Updates" not in titles  # no administrator
+    version = section(task, "version")
+    assert version["installed"]["stage"] == ABOUT["news"][0]["stage"] and version["news"][0] == ABOUT["news"][0]
+    assert section(task, "limits")["limits"] == ABOUT["limits"]
+
+    state = section(task, "account")
+    assert state["model"] == {"configured": True, "provider": "fixture", "model": "fixture/model-a", "name": "Modell A"}
+    assert state["memory"]["enabled"] is True and state["memory"]["setting"] == "Einstellungen → Gedächtnis & Lernen"
+    assert state["search"]["mode"] in ABOUT["search_modes"] and state["search"]["text"] == ABOUT["search_modes"][state["search"]["mode"]]
+    assert [d["name"] for d in state["devices"]] == ["Mein Desktop"] and mine["id"] not in json.dumps(state)
+    assert state["services"] == [{"name": "Mein Wiki", "kind": "Dienstzugang"}]
+    assert state["provider_limit"] is None
+    text = json.dumps(state)
+    for secret in ("must-not-leak-key", "private.example", "synthetic-service-secret", "wiki.example.invalid",
+                   "foreign", "Fremder Desktop", "Fremdes Wiki", mine.get("token", "-")):
+        assert secret not in text, secret
+
+    owner.put("/api/memory/preferences", json=dict(enabled=False, learn=False, solutions=True, automatic=False, revision=1)).raise_for_status()
+    assert section(task, "account")["memory"]["enabled"] is False
+    with pytest.raises(HTTPException):
+        section(task, "everything")
+
+
+def test_account_needs_a_personal_conversation(isolated_database):
+    _, user = account()
+    _, member = account()
+    shared = running_task(user, data_owner=share(user, member, "editor"))
+    assert section(shared, "apps")["apps"]
+    with pytest.raises(HTTPException) as refused:
+        section(shared, "account")
+    assert "persönlichen Gespräch" in str(refused.value.detail)
+
+
+def test_own_failure_reason_is_readable_and_a_foreign_one_is_not(isolated_database):
+    _, user = account()
+    _, member = account()
+    project = share(user, member, "editor")
+    with connection() as db:
+        mine = running_task(user)
+        db.execute("UPDATE tasks SET state='failed',error=%s,engine_trace=%s WHERE id=%s",
+                   (LIMITED, json.dumps({"provider": {"state": "refused", "quote": "Too Many Requests sk-live-secret"}}), mine["id"]))
+        # A failed run of another member in the shared project the caller can see.
+        theirs = running_task(member, data_owner=project)
+        db.execute("UPDATE tasks SET state='failed',error='Fremder Grund' WHERE id=%s", (theirs["id"],))
+    task = running_task(user, data_owner=project)
+    rows = {row["id"]: row for row in tool(task, "lumen_tasks_list", {})}
+    assert str(theirs["id"]) in rows and "error" not in rows[str(theirs["id"])]
+    personal = {row["id"]: row for row in tool(running_task(user), "lumen_tasks_list", {})}
+    assert personal[str(mine["id"])]["error"] == LIMITED and personal[str(mine["id"])]["provider_refused"] is True
+    assert "sk-live-secret" not in json.dumps(personal) and "Fremder Grund" not in json.dumps(personal)
+    limit = section(running_task(user), "account")["provider_limit"]
+    assert limit["state"] == "refused" and limit["text"] == LIMITED and "sk-live" not in json.dumps(limit)

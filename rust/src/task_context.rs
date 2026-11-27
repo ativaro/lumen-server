@@ -113,11 +113,13 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
         tokio::time::sleep(Duration::from_secs_f64((seconds - elapsed).min(0.25))).await;
     }
 }
+/// Recent tasks of the accessible destinations; the reason of a failed run only for the caller's own
+/// runs, in the fixed words the app shows (`tasks.error`), never the provider's quote.
 pub(crate) async fn recent(
     tx: &mut RequestTransaction,
     destination: &str,
 ) -> Result<Value, ApiError> {
-    let rows: Vec<Json<Value>> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT jsonb_build_object('id',id,'title',title,'state',state,'kind',kind,'created',created,'updated',updated) FROM tasks WHERE NOT dismissed AND data_owner IN (SELECT owner FROM source WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY created DESC LIMIT 50").bind(destination).fetch_all(tx.connection()).await?;
+    let rows: Vec<Json<Value>> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT jsonb_build_object('id',id,'title',title,'state',state,'kind',kind,'created',created,'updated',updated)||CASE WHEN actor_id=lumen_uid() AND state IN ('failed','cancelled','interrupted') THEN jsonb_strip_nulls(jsonb_build_object('error',error,'provider_refused',CASE WHEN engine_trace->'provider'->>'state'='refused' THEN true END)) ELSE '{}' END FROM tasks WHERE NOT dismissed AND data_owner IN (SELECT owner FROM source WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY created DESC LIMIT 50").bind(destination).fetch_all(tx.connection()).await?;
     Ok(json!(rows.into_iter().map(|r| r.0).collect::<Vec<_>>()))
 }
 
