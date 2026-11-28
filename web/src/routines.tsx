@@ -15,6 +15,7 @@ export type Routine = {
   enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean;
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
+  template?: string; notice?: { id: number; title: string; body: string; updated: string } | null;
 };
 
 /** What an event did, in the words of the status lines. */

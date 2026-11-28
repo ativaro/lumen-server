@@ -13,6 +13,8 @@ import {
   Server,
   ShieldCheck,
   Bell,
+  MessageCircle,
+  Sun,
 } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
@@ -20,6 +22,8 @@ import about from "../../server/lumen_about.json";
 import { LumenHalo } from "./lumen-halo";
 import "./today.css";
 import {Observations} from './observations';
+import type { NoticeDraft } from "./notifications";
+import type { Routine } from "./routines";
 
 export function AppCatalog({
   go,
@@ -92,6 +96,7 @@ function Heading({
 export function Dashboard({
   attention,
   plan,
+  discuss,
   onDirty,
   openProject,
   focusObservation,
@@ -103,6 +108,7 @@ export function Dashboard({
 }: {
   attention: ReactNode;
   plan:(text:string)=>void;
+  discuss:(draft:NoticeDraft)=>unknown;
   onDirty:(value:boolean)=>void;
   openProject:(id:string)=>void;
   focusObservation?:string;
@@ -200,6 +206,7 @@ export function Dashboard({
       </header>
       <nav className="today-tabs" aria-label={tr('Heute-Ansichten')}><button aria-current={section==='today'?'page':undefined} onClick={()=>showSection('today')}>{tr('Übersicht')}</button><button aria-current={section==='attention'?'page':undefined} onClick={()=>showSection('attention')}>{tr('Mitdenken')}</button></nav>
       {section==='attention'?<Observations initialId={focusObservation} onDirty={attentionChanged} openProject={openProject} plan={plan}/>:<>
+      <MorningOverview discuss={discuss}/>
       <div className="today-presence"><LumenHalo/><div><strong>{tr("Lumen bleibt für dich dran.")}</strong>
         <p>{tr("Ergebnisse aus deinen freigegebenen Themen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
         <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>
@@ -439,5 +446,68 @@ export function Dashboard({
       </details>
       </>}
     </>
+  );
+}
+
+/** Heute → Übersicht: the latest Morgenüberblick and switching it on at a chosen time. It is the
+ * prepared routine of the Routinen page; Lumen writes it under its skill lumen-morning-overview. */
+function MorningOverview({ discuss }: { discuss: (draft: NoticeDraft) => unknown }) {
+  const [routine, setRoutine] = useState<Routine | null>();
+  const [at, setAt] = useState("07:30"), [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const load = useCallback(() => api<Routine[]>("/routines").then(rows => {
+    const found = rows.find(row => row.template === "morning_overview") ?? null;
+    setRoutine(found);
+    const [minute, hour] = (found?.cron ?? "").split(" ");
+    if (found && /^\d+$/.test(minute) && /^\d+$/.test(hour)) setAt(hour.padStart(2, "0") + ":" + minute.padStart(2, "0"));
+  }, () => setRoutine(null)), []);
+  useEffect(() => { void load(); }, [load]);
+  if (routine === undefined) return null;
+  const cron = (routine?.cron ?? "").split(" ");
+  // A schedule set under Routinen beyond a daily time stays there; here only the time changes.
+  const simple = !routine || (/^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*");
+  const saved = routine && simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "";
+  const run = (work: () => Promise<unknown>) => {
+    setBusy(true); setError("");
+    void work().then(() => { setEditing(false); return load(); })
+      .catch(e => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+  };
+  const save = (enable: boolean) => run(async () => {
+    const [hour, minute] = at.split(":").map(Number);
+    const body = {
+      name: routine?.name ?? tr("Morgenüberblick"), kind: "assistant", prompt: routine?.prompt ?? "", trigger: "schedule",
+      cron: `${minute} ${hour} * * ${routine ? cron[4] : "*"}`, timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      quiet_start: routine?.quiet_start ?? 0, quiet_end: routine?.quiet_end ?? 0, template: "morning_overview",
+    };
+    let current = routine ?? await api<Routine>("/routines", body);
+    if (routine && simple && routine.cron !== body.cron) current = await api<Routine>("/routines/" + routine.id, { ...body, revision: routine.revision }, "PUT");
+    if (current.enabled !== enable) await api("/routines/" + current.id, { enabled: enable, revision: current.revision }, "PATCH");
+  });
+  const on = !!routine?.enabled && !routine.schedule_invalid, notice = routine?.notice;
+  const lines = (notice?.body ?? "").split(/\n+/).map(line => line.trim()).filter(Boolean);
+  const stamp = (time: string) => new Date(time).toLocaleString(locale(), { weekday: "long", hour: "2-digit", minute: "2-digit" });
+  return (
+    <section className="morning-overview" aria-labelledby="morning-overview-title">
+      <header><Sun size={18} aria-hidden="true"/><h2 id="morning-overview-title">{tr("Morgenüberblick")}{on && saved ? " · " + saved : ""}</h2>
+        {on && notice && !editing && <small>{stamp(notice.updated)}</small>}</header>
+      {on && !editing ? <>
+        {notice ? <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+          : <p className="muted">{tr("Eingeschaltet. Der erste Überblick kommt")} {routine?.next_run ? stamp(routine.next_run) : ""}.</p>}
+        <div className="morning-actions">
+          {notice && <button type="button" className="secondary" disabled={busy} onClick={() => run(async () => { await discuss(await api<NoticeDraft>("/notifications/" + notice.id + "/context")); })}>
+            <MessageCircle size={16} aria-hidden="true"/>{tr("Mit Lumen besprechen")}</button>}
+          {simple && <button type="button" className="secondary" disabled={busy} onClick={() => setEditing(true)}>{tr("Uhrzeit ändern")}</button>}
+        </div>
+      </> : <>
+        <p>{tr(routine && !editing ? "Der Morgenüberblick ist ausgeschaltet." : "Jeden Morgen schreibt Lumen dir in wenigen Sätzen, was heute ansteht und was seit dem letzten Überblick neu ist. Lumen liest dafür nur und ändert nichts.")}</p>
+        <div className="morning-actions">
+          {simple ? <label>{tr("Uhrzeit")}<input type="time" required value={at} disabled={busy} onChange={event => setAt(event.target.value)}/></label>
+            : <span className="muted">{tr("Eigener Zeitplan unter Routinen")}</span>}
+          <button type="button" className="primary" disabled={busy || !/^\d\d:\d\d$/.test(at)} onClick={() => save(true)}>{tr(on ? "Speichern" : "Einschalten")}</button>
+          {editing && <button type="button" className="secondary" disabled={busy} onClick={() => setEditing(false)}>{tr("Abbrechen")}</button>}
+          {editing && on && <button type="button" className="secondary" disabled={busy} onClick={() => save(false)}>{tr("Ausschalten")}</button>}
+        </div>
+      </>}
+      {error && <p role="alert">{error}</p>}
+    </section>
   );
 }

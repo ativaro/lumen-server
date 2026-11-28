@@ -1,3 +1,13 @@
+.morning-overview{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--line);border-radius:var(--radius);margin-bottom:32px}
+.morning-overview header{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.morning-overview header svg{color:var(--muted)}
+.morning-overview h2,.panorama .morning-overview h2{font-size:16px;line-height:24px;font-weight:500;margin:0}
+.morning-overview header small{color:var(--muted);font-size:12px;margin-left:auto}
+.morning-overview ul{margin:0;padding:0;list-style:none;display:grid;gap:6px;max-width:78ch}
+.morning-overview p{margin:0;max-width:78ch}
+.morning-actions{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.morning-actions button{display:inline-flex;align-items:center;gap:8px}
+.morning-actions label{display:inline-flex;flex-direction:row;align-items:center;gap:8px}
 .today-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:24px}
 .today-heading h1{font-size:26px;font-weight:500;line-height:1.3;margin:8px 0}
 .today-heading p{color:var(--muted);margin:0}

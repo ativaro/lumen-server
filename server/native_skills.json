@@ -6,7 +6,8 @@
     "lumen-project-tasks",
     "lumen-documents",
     "lumen-inbox",
-    "lumen-browser"
+    "lumen-browser",
+    "lumen-morning-overview"
   ],
   "learning": [
     "lumen-memory-learning"

@@ -78,8 +78,7 @@ pub(crate) async fn household(
     let zone = jiff::tz::TimeZone::get(zone.as_deref().unwrap_or("UTC"))
         .map_err(|_| crate::api::invalid())?;
     let today = Timestamp::now().to_zoned_datetime(zone.clone()).date();
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT h.id,h.title,h.due::text FROM household h WHERE NOT h.archived AND h.due IS NOT NULL AND h.due-h.remind_days<=$2::text::date AND h.data_owner IN (SELECT owner FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY h.due,h.id LIMIT 500")
-        .bind(owner.sql()).bind(today.to_string()).fetch_all(tx.connection()).await?;
+    let rows = household_due(tx, today, &owner.sql()).await?;
     let summary = rows
         .iter()
         .map(|(_, title, due)| format!("{due} · {title}"))
@@ -107,6 +106,17 @@ pub(crate) async fn household(
         });
     }
     Ok(Evaluation { summary, findings })
+}
+
+/// Household entries whose reminder window is open on `today`, of the owners everyone reading
+/// `destination` may see; also `lumen_news_since`.
+pub(crate) async fn household_due(
+    tx: &mut RequestTransaction,
+    today: jiff::civil::Date,
+    destination: &str,
+) -> Result<Vec<(Uuid, String, String)>, ApiError> {
+    Ok(sqlx::query_as("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT h.id,h.title,h.due::text FROM household h WHERE NOT h.archived AND h.due IS NOT NULL AND h.due-h.remind_days<=$2::text::date AND h.data_owner IN (SELECT owner FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY h.due,h.id LIMIT 500")
+        .bind(destination).bind(today.to_string()).fetch_all(tx.connection()).await?)
 }
 
 /// The routine this run was started for, locked while its outcome is published; `None` when
@@ -257,7 +267,9 @@ pub(crate) async fn finish(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let now = Timestamp::now();
-    let changed = routine["last_fingerprint"] != fingerprint.as_str();
+    // Each Morgenüberblick is that morning's notice, even when it says the same as yesterday.
+    let changed = routine["last_fingerprint"] != fingerprint.as_str()
+        || routine["template"] == "morning_overview";
     let mut notify = match evaluation {
         Some(evaluation) => !record(tx, id, owner, evaluation, now).await?.is_empty(),
         None => changed,

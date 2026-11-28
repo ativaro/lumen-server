@@ -28,6 +28,8 @@ struct Routine {
     source_ids: Vec<Uuid>,
     quiet_start: i32,
     quiet_end: i32,
+    /// The prepared routine it came from: '' or `morning_overview` (one per person, at a time).
+    template: String,
 }
 impl Default for Routine {
     fn default() -> Self {
@@ -43,6 +45,7 @@ impl Default for Routine {
             source_ids: vec![],
             quiet_start: 22,
             quiet_end: 7,
+            template: String::new(),
         }
     }
 }
@@ -69,6 +72,7 @@ impl Routine {
             || !(0..=23).contains(&body.quiet_end)
             || body.kind == "household_check" && !body.source_ids.is_empty()
             || body.kind != "assistant" && !body.service_ids.is_empty()
+            || !body.template_fits()
         {
             return Err(invalid());
         }
@@ -90,6 +94,20 @@ impl Routine {
             }
         }
         Ok(body)
+    }
+    /// A prepared routine keeps its shape: the Morgenüberblick is a scheduled assistant routine
+    /// that reads with its own tool, without chosen sources or delegated services.
+    fn template_fits(&self) -> bool {
+        match self.template.as_str() {
+            "" => true,
+            "morning_overview" => {
+                self.kind == "assistant"
+                    && self.trigger == "schedule"
+                    && self.service_ids.is_empty()
+                    && self.source_ids.is_empty()
+            }
+            _ => false,
+        }
     }
     fn value(&self) -> Result<Value, ApiError> {
         serde_json::to_value(self).map_err(|_| invalid())
@@ -263,7 +281,7 @@ pub(crate) async fn writable(
 async fn save_value(
     tx: &mut RequestTransaction,
     id: Option<Uuid>,
-    body: Routine,
+    mut body: Routine,
     revision: Option<i64>,
     creation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
@@ -280,6 +298,11 @@ async fn save_value(
             || old["watch_project"] == true
         {
             return Err(changed());
+        }
+        // The prepared routine an edit started from stays what it is.
+        body.template = old["template"].as_str().unwrap_or_default().to_owned();
+        if !body.template_fits() {
+            return Err(invalid());
         }
         owner
     } else {
@@ -318,14 +341,24 @@ async fn save_value(
             return Ok(row);
         }
     }
+    if id.is_none() && body.template == "morning_overview" {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template='morning_overview')")
+            .fetch_one(tx.connection()).await?;
+        if exists {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Du hast schon einen Morgenüberblick. Du findest ihn unter Heute und unter Routinen.",
+            ));
+        }
+    }
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,quiet_start=$11,quiet_end=$12,source_ids=$13,service_refs=$14,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,quiet_start=$11,quiet_end=$12,source_ids=$13,service_refs=$14,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner AND template=$15 RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs,template) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -344,6 +377,7 @@ async fn save_value(
         .bind(body.quiet_end)
         .bind(SqlJson(json!(body.source_ids)))
         .bind(SqlJson(refs))
+        .bind(&body.template)
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
@@ -669,7 +703,7 @@ fn public(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1),'notice',(SELECT jsonb_build_object('id',n.id,'title',n.title,'body',n.body,'updated',n.updated) FROM notifications n WHERE r.template<>'' AND n.user_id=lumen_uid() AND n.source_key='routine:'||r.id AND NOT n.archived)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()

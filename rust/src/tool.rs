@@ -321,6 +321,7 @@ pub(crate) async fn execute_with(
             crate::notification_tool::execute(database, &mut call, operation).await?
         }
         "lumen_about" => crate::about::execute(&mut call).await?,
+        "lumen_news_since" => crate::news::execute(database, &mut call).await?,
         "lumen_system_status"
         | "lumen_app_diagnose"
         | "lumen_devices_list"

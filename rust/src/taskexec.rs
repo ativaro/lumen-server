@@ -158,6 +158,26 @@ impl Body {
             .map(|task| task.clone())
             .unwrap_or_default()
     }
+    /// Whether this run is a Morgenüberblick: a routine run that reads with `lumen_news_since`.
+    async fn morning(&self) -> Result<bool, Failure> {
+        let Some(routine) = self.row()["routine_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+        else {
+            return Ok(false);
+        };
+        let mut tx = self.actor().await?;
+        let morning: bool = sqlx::query_scalar(
+            "SELECT coalesce((SELECT template='morning_overview' FROM routines WHERE id=$1),false)",
+        )
+        .bind(routine)
+        .fetch_one(tx.connection())
+        .await
+        .map_err(|e| hidden(e.into()))?;
+        tx.commit().await.map_err(|e| hidden(e.into()))?;
+        Ok(morning)
+    }
+
     async fn actor(&self) -> Result<RequestTransaction, Failure> {
         Ok(self.db.mcp_actor(self.actor).await?)
     }
@@ -577,8 +597,11 @@ impl Body {
                     ..Default::default()
                 };
                 let routine = !task["routine_id"].is_null();
+                // The Morgenüberblick answers in sentences under its skill, not as findings.
+                let morning = routine && kind == "assistant" && self.morning().await?;
                 let mut run = run;
-                run.routine = routine && kind == "assistant" && !self.project_run;
+                run.routine = routine && kind == "assistant" && !self.project_run && !morning;
+                run.morning = morning;
                 // An observation evaluates the view its owner captured, nothing else.
                 let watch = self.watch();
                 run.watch = watch.is_some();
@@ -594,7 +617,7 @@ impl Body {
                     }
                     None => text,
                 };
-                let tools = self.connected(&task).await?;
+                let tools = self.connected(&task).await? || morning && !opted_out();
                 let delegated = task["service_refs"]
                     .as_array()
                     .is_some_and(|refs| !refs.is_empty());
@@ -717,7 +740,7 @@ impl Body {
                         answer = engine::respond(&self.db, &again, &context, &Silent(self)).await?;
                     }
                 }
-                if !(routine && kind == "assistant") || self.project_run {
+                if !(routine && kind == "assistant") || self.project_run || morning {
                     return Ok(answer);
                 }
                 if watch.is_some() {
@@ -798,6 +821,7 @@ impl Body {
             device,
             mobile,
             delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
+            morning: self.morning().await?,
             infrastructure: {
                 let mut tx = self.actor().await?;
                 let run = crate::infrastructure::run(&mut tx, self.id)

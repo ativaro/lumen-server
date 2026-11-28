@@ -266,6 +266,7 @@ mod vault_use;
 mod project_item_edit;
 
 mod mounted_sources;
+mod news;
 mod project_runs;
 mod project_schedule;
 

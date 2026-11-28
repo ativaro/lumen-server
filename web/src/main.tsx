@@ -864,6 +864,7 @@ function App() {
               onDirty={setUnsaved}
               focusObservation={jump?.kind==="observation"?jump.id:undefined}
               plan={text=>void discussNotification({prompt:text,parent_id:null,origin:{}},true)}
+              discuss={discussNotification}
               openProject={id=>{if(go("projects")){setJump({id,kind:"project"});const url=new URL(location.href);url.searchParams.set("watch","1");history.replaceState(null,"",url)}}}
 
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}

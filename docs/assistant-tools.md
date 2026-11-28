@@ -101,6 +101,20 @@ limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller'
 own failed runs only, the reason as the app shows it (`error`) and
 `provider_refused`, never the provider's words.
 
+`lumen_news_since` (`rust/src/news.rs`) tells what changed for the caller since a moment and
+what is due today, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,
+`household`, `infrastructure`, `runs`); without `area` it returns the moment, the time zone and a
+count per readable area. It reuses the queries of the apps and reads an area only with the device
+grant of the tool that shows it; it judges nothing. A mail's `needs_reaction` is the stored
+verdict of the Inbox mail check. Personal conversations and routines only. The moment defaults to
+the last completed Morgenüberblick, otherwise 24 hours ago, at most 31 days back.
+
+The Morgenüberblick is the prepared routine `template='morning_overview'` (one per person, a
+schedule, no sources or delegated services; switched on under Heute → Übersicht or as a template
+under Routinen). Its run gets only `lumen_news_since` (and the bounded wait), answers in sentences
+under the skill `lumen-morning-overview` (the one place of its rule), counts as one automatic
+model run in the budget and sends its notice every morning, also when the text equals yesterday's.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas

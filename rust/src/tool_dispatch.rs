@@ -79,6 +79,8 @@ pub(crate) struct Tools {
     pub policy: String,
     /// A routine without its own tools gets only the delegated services and the bounded wait.
     pub delegated_only: bool,
+    /// A Morgenüberblick run: besides the delegated services it reads with `lumen_news_since`.
+    pub morning: bool,
     /// An observation run and the guard of the view it evaluates: only the preparations its
     /// topic permits exist, and each one is bound to that view.
     pub watch: Option<(crate::taskexec_watch::Watch, String)>,
@@ -455,7 +457,10 @@ impl Tools {
                 "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
             ));
         }
-        if self.delegated_only && name != "lumen_wait" {
+        if self.delegated_only
+            && name != "lumen_wait"
+            && !(self.morning && name == "lumen_news_since")
+        {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "Diese Routine erhält nur ausdrücklich delegierte Dienstwerkzeuge.",

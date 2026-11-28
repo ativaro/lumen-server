@@ -63,7 +63,7 @@ fn utc() -> String {
     "UTC".into()
 }
 
-fn interval(event: &Value, zone: &TimeZone) -> Result<(Timestamp, Timestamp), ApiError> {
+pub(crate) fn interval(event: &Value, zone: &TimeZone) -> Result<(Timestamp, Timestamp), ApiError> {
     let at = |key| {
         let value = event[key].as_str().ok_or_else(invalid)?;
         if value.len() == 10 {
