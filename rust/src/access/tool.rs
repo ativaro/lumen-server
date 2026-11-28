@@ -628,19 +628,20 @@ async fn task_authority(
 ) -> Result<(), ApiError> {
     let (capability, private, mobile_areas) = specification(tool)?;
     if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
-        if !row.try_get::<bool, _>("tools_enabled")? {
-            return Err(Error::Scope.into());
-        }
-        let allowed = sqlx::query(
-            "SELECT id FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
+        // A routine without its own tools reads only what a Morgenüberblick reads, and only there.
+        let template: Option<String> = sqlx::query_scalar(
+            "SELECT template FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
         )
         .bind(routine)
         .bind(row.try_get::<bool, _>("manual_run")?)
         .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
         .fetch_optional(&mut **tx)
-        .await?
-        .is_some();
-        if !allowed {
+        .await?;
+        let morning = tool == "lumen_news_since" && template.as_deref() == Some("morning_overview");
+        if !row.try_get::<bool, _>("tools_enabled")? && !morning {
+            return Err(Error::Scope.into());
+        }
+        if template.is_none() {
             return Err(INACTIVE);
         }
     }

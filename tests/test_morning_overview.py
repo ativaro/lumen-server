@@ -195,7 +195,9 @@ def test_one_morning_overview_runs_at_its_time_with_only_its_tool_and_always_tel
             db.execute("UPDATE notifications SET read=true WHERE user_id=%s", (user["id"],))
     first = seen[0]
     assert "lumen_news_since" in first["names"] and "lumen_notes_search" not in first["names"]
-    assert "areas" in json.dumps(first["answer"]) and first["refused"].get("error") or first["refused"]["result"].get("isError")
+    assert not first["answer"].get("isError"), first["answer"]
+    assert "areas" in json.dumps(first["answer"]) and "mail" in json.dumps(first["answer"]), first["answer"]
+    assert first["refused"].get("error") or first["refused"]["result"].get("isError"), first["refused"]
     skill = (native_worker.ROOT / "server/skills/lumen-morning-overview/SKILL.md").read_text().split("---\n", 2)[2].strip()
     assert skill in first["system"] and "scheduled proactive check" not in first["system"]
     assert client.get("/api/automation-budget").json()["remaining"] == before - 2
