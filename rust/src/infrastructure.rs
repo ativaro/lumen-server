@@ -26,8 +26,9 @@ use uuid::Uuid;
 
 /// The Lumen tools of an infrastructure run; nothing else of Lumen is reachable from it. The
 /// Notes tools work only inside the collections of the systems (`guides::note_scope`).
-pub(crate) const TOOLS: [&str; 13] = [
+pub(crate) const TOOLS: [&str; 14] = [
     "lumen_infrastructure_read",
+    "lumen_infrastructure_measure",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
     "lumen_infrastructure_run",
@@ -42,8 +43,9 @@ pub(crate) const TOOLS: [&str; 13] = [
     "lumen_conversation_read",
 ];
 /// The tools that record into the app or reach a system exist only inside an infrastructure run.
-pub(crate) const RECORDING: [&str; 5] = [
+pub(crate) const RECORDING: [&str; 6] = [
     "lumen_infrastructure_inventory",
+    "lumen_infrastructure_measure",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
     "lumen_infrastructure_run",
@@ -53,7 +55,7 @@ pub(crate) const REFUSED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Infrastruktur: Dieses Werkzeug weist der Dienst nicht als lesend aus. Lumen ändert an den Systemen nichts.",
 );
-const OUTSIDE: ApiError = ApiError(
+pub(crate) const OUTSIDE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
 );
@@ -935,6 +937,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         row["allowable"] = json!(changes::allowable(row, notes));
     }
     let stopped = changes::stopped(tx).await?;
+    // The Messwerte with their latest value, the Schwellen and what Lumen proposed for them.
+    let measured = crate::infrastructure_metrics::listed(tx, None).await?;
     // The inventory as numbers: how many parts of which kind each system lists, and how many of
     // them are not in order. The parts themselves are the page's (`page`).
     let inventory = rows(tx, "SELECT jsonb_build_object('system_id',o.system_id,'area',o.area,'role',o.role,'kind',o.kind,'count',count(*),'not_ok',count(*) FILTER (WHERE EXISTS(SELECT 1 FROM infrastructure_states s WHERE s.object_id=o.id AND s.grade IN ('notice','important')))) FROM infrastructure_objects o WHERE o.user_id=lumen_uid() GROUP BY o.system_id,o.area,o.role,o.kind ORDER BY o.area,o.kind,o.system_id").await?;
@@ -947,7 +951,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     deadlines.truncate(40);
     Ok(
         json!({"access":"read_only","systems":systems,"findings":findings,"plans":plans,"last_check":last.into_iter().next(),
-            "proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines}),
+            "proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
+            "metrics":measured["metrics"],"thresholds":measured["thresholds"]}),
     )
 }
 
@@ -1697,7 +1702,7 @@ pub(crate) async fn remove_system(
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
     // Open proposals and the notice of its findings go with the system; they need the owner no more.
-    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND NOT resolved AND (source_key='infrastructure-findings:'||$1::text OR source_key IN (SELECT 'infrastructure-proposal:'||id FROM infrastructure_proposals WHERE system_id=$1 AND user_id=lumen_uid()))")
+    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND NOT resolved AND (source_key='infrastructure-findings:'||$1::text OR source_key IN (SELECT 'infrastructure-proposal:'||id FROM infrastructure_proposals WHERE system_id=$1 AND user_id=lumen_uid()) OR source_key IN (SELECT 'infrastructure-metric:'||id FROM infrastructure_metrics WHERE system_id=$1 AND user_id=lumen_uid()))")
         .bind(id)
         .execute(tx.connection())
         .await?;
@@ -2560,9 +2565,26 @@ pub(crate) async fn tool(
     operation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     call.workflow(db).await?;
+    if call.name == "lumen_infrastructure_measure" {
+        return crate::infrastructure_metrics::tool(call).await;
+    }
     if call.name == "lumen_infrastructure_read" {
-        crate::code_source::fields(&call.arguments, &["search"])?;
+        crate::code_source::fields(&call.arguments, &["search", "metrics"])?;
         let mut value = state(&mut call.request).await?;
+        // The course of the Messwerte of one system, on request: hours of the last week and days
+        // of the last ninety.
+        if let Some(system) = call.arguments.get("metrics") {
+            let system: Uuid = serde_json::from_value(system.clone()).map_err(|_| invalid())?;
+            owned(&mut call.request, Some(system)).await?;
+            let mut listed =
+                crate::infrastructure_metrics::listed(&mut call.request, Some(system)).await?;
+            if let Some(rows) = listed["metrics"].as_array_mut() {
+                rows.retain(|row| row["system_id"] == json!(system));
+            }
+            value["metrics"] = listed["metrics"].take();
+        } else {
+            value["metrics"] = crate::infrastructure_metrics::compact(&value["metrics"]);
+        }
         // The parts themselves only on request: those whose name, kind or state contains the
         // text, each with what it needs and what needs it.
         if let Some(search) = call.arguments.get("search") {

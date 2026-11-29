@@ -12,7 +12,7 @@ async (page, screenshot) => {
   const standard = {stability: "Wichtig, wenn ein Dienst ausfällt.", performance: "Hinweis ab 85 % Belegung.", security: "Wichtig, wenn ein Sicherheitsupdate offen ist."};
   const system = {id: id("1", 1), name: "dns-test", kind: "service", location: "Keller", connection_id: null, tools_seen: null, reading: 1, changing: 0, access: "confirm",
     ssh: null, service_id: id("2", 1), via: "api", locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "", standard,
-    states: {}, access_check: null, notes: [{id: id("8", 100), title: "dns-test", kind: "profile"}], approved: 0, notify: "important", without_asking: [], reader: null};
+    states: {}, access_check: null, notes: [{id: id("8", 100), title: "dns-test", kind: "profile"}], approved: 0, notify: "important", without_asking: [], groups: [], reader: null};
   const doc = {title: "Records API – Herstellerdoku", url: "https://hersteller.example/doku/records", read: earlier};
   const records = n => JSON.stringify({records: Array.from({length: 14}, (_, i) => ({name: `host-${String(i + 1).padStart(2, "0")}`, type: "A", ttl: n, content: `192.0.2.${i + 10}`,
     comment: "Synthetischer Eintrag für den Test des Rumpfs"}))});
@@ -25,7 +25,7 @@ async (page, screenshot) => {
     unasked: false, allowance_id: null, allowable: null, steps: [steps[0], step("changes", line), steps[2]]});
   const open = proposal(1, call, "a".repeat(64)), other = proposal(2, `PUT /api/v1/zones/lab.example/records ${records(60)}`, "b".repeat(64));
   const state = {access: "confirm", systems: [system], findings: [], plans: [], log: [], proposals: [open, other], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

@@ -16,7 +16,7 @@ async (page, screenshot) => {
   const system = (n, name, notes) => ({id: id("1", n), name, kind: "server", location: "Keller", connection_id: null, tools_seen: null, reading: 0, changing: 0, access: "read_only",
     ssh: {access: "infra-" + String(n).padStart(24, "0"), hostname: "10.0.0." + n, port: 22, user: "lumen", fingerprint: "SHA256:Synthetic" + n, public_key: "ssh-ed25519 AAAAC3Synthetic" + n},
     via: "ssh", locked: false, level: "read", collection: "Infrastruktur", old: false, source: false, pin: null, product: "", standard, states: {}, access_check: null,
-    notes: [{id: id("8", n * 100), title: name, kind: "profile"}, ...notes], approved: 1, notify: "important", without_asking: []});
+    notes: [{id: id("8", n * 100), title: name, kind: "profile"}, ...notes], approved: 1, notify: "important", without_asking: [], groups: []});
   // One note „Zustand prüfen“ for two systems: approving it for one leaves the other waiting.
   const learn = guide(1, "Kennenlernen", "approved", "Erkennt Produkt und Version.", [["reads", "uname -a"]]);
   const check = n => guide(2, "Zustand prüfen", "draft", "Liest Auslastung, Dienste und Pakete.", [["reads", "uptime"], ["reads", "apt list --installed"]]);
@@ -24,7 +24,7 @@ async (page, screenshot) => {
   const a = system(1, "infra-test", [learn, check(1), steer]), b = system(2, "infra-zwei", [learn, check(2)]);
   const systems = [a, b];
   const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];
   await page.unroute("**/api/**");

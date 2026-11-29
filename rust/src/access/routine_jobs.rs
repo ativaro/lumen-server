@@ -59,6 +59,14 @@ impl Database {
             .await?)
     }
 
+    /// The Messwerte of the Infrastructure app whose time has come, claimed: their next time is set
+    /// before they are read, so that a slow line is never read twice. At most 50 per tick.
+    pub(crate) async fn infrastructure_metrics_due(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("UPDATE infrastructure_metrics SET next_run=now()+make_interval(mins=>every) WHERE id IN (SELECT m.id FROM infrastructure_metrics m JOIN users u ON u.id=m.user_id WHERE u.active AND m.next_run<=now() ORDER BY m.next_run,m.id LIMIT 50 FOR UPDATE OF m SKIP LOCKED) RETURNING id,user_id")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     /// Proposals taken without asking that wait to be sent, across accounts, oldest first.
     pub(crate) async fn infrastructure_unasked(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
         Ok(sqlx::query_as("SELECT p.id,p.user_id FROM infrastructure_proposals p JOIN users u ON u.id=p.user_id WHERE u.active AND p.unasked AND p.state='executing' AND p.started IS NULL ORDER BY p.created,p.id LIMIT 20")

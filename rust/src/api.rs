@@ -628,6 +628,22 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::infrastructure::remove_schedule),
         )
         .route(
+            "/api/infrastructure/systems/{id}/metrics",
+            get(crate::infrastructure_metrics::history),
+        )
+        .route(
+            "/api/infrastructure/metrics/{id}",
+            axum::routing::delete(crate::infrastructure_metrics::remove_metric),
+        )
+        .route(
+            "/api/infrastructure/thresholds",
+            axum::routing::post(crate::infrastructure_metrics::set),
+        )
+        .route(
+            "/api/infrastructure/thresholds/{id}",
+            axum::routing::delete(crate::infrastructure_metrics::remove_threshold),
+        )
+        .route(
             "/api/day-watch",
             get(crate::day_watch::read)
                 .put(crate::day_watch::change)

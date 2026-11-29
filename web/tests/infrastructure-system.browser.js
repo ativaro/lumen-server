@@ -20,7 +20,7 @@ async (page, screenshot) => {
     commands: commands.map(([kind, command]) => ({kind, command})), sources: [], ...(state === "approved" ? {approval_id: id("9", n), approved: earlier} : {})});
   const base = (n, name, kind, location, extra) => ({id: id("1", n), name, kind, location, connection_id: null, tools_seen: null, reading: 0, changing: 0, access: "read_only",
     ssh: null, locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "", standard, states: {}, access_check: null,
-    notes: [{id: id("8", n * 100), title: name, kind: "profile"}], approved: 0, notify: "important", without_asking: [], ...extra});
+    notes: [{id: id("8", n * 100), title: name, kind: "profile"}], approved: 0, notify: "important", without_asking: [], groups: [], ...extra});
   const steer = guide(13, "Steuern", "approved", "Startet, stoppt und sichert die virtuellen Maschinen.", [["changes", "vmctl start <name> · Aktion: Starten"], ["changes", "vmctl stop <name> · Aktion: Stoppen"]]);
   const pve = base(1, "pve-01", "virtualization", "Keller, Schrank 1", {product: "Hypervisor VE 9.1",
     ssh: {access: "infra-" + "1".padStart(24, "0"), hostname: "192.168.120.11", port: 22, user: "lumen", fingerprint: "SHA256:SyntheticHostKeyOld", public_key: "ssh-ed25519 AAAAC3SyntheticOld lumen-infra-3d3b"},
@@ -79,7 +79,7 @@ async (page, screenshot) => {
     steps: [{kind: "changes", line: "vmctl start mail", hash: "d".repeat(64), guide: "Steuern", state: "completed"}, {kind: "reads", line: "vmctl state mail", hash: "d".repeat(64), guide: "Steuern", state: "failed"}]};
   const state = {access: "read_only", systems, findings, plans: [], log: [], proposals: [plan, unasked, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
     can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: {task_id: id("7", 0), state: "completed", started: earlier, checked: earlier},
-    schedules: [{id: id("d", 1), guide: "Zustand prüfen", systems: [pve.id], every: "daily", next_run: earlier, last: null}]};
+    schedules: [{id: id("d", 1), guide: "Zustand prüfen", systems: [pve.id], every: "daily", next_run: earlier, last: null}], metrics: [], thresholds: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

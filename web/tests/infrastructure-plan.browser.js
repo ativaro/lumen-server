@@ -17,7 +17,7 @@ async (page, screenshot) => {
   const system = (n, name, notes, more = {}) => ({id: id("1", n), name, kind: "server", location: "Keller", connection_id: null, tools_seen: null, reading: 1, changing: 0, access: "confirm",
     ssh: {access: "infra-" + String(n).padStart(24, "0"), hostname: "10.0.0." + n, port: 22, user: "lumen", fingerprint: "SHA256:Synthetic" + n, public_key: "ssh-ed25519 AAAAC3Synthetic" + n},
     via: "ssh", locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "", standard, states: {}, access_check: null,
-    notes: [{id: id("8", n * 100), title: name, kind: "profile"}, ...notes], approved: 1, notify: "important", without_asking: [], reader: null, ...more});
+    notes: [{id: id("8", n * 100), title: name, kind: "profile"}, ...notes], approved: 1, notify: "important", without_asking: [], groups: [], reader: null, ...more});
   const learn = guide(1, "Kennenlernen", "approved", [["reads", "uname -a"]]);
   // A system whose only access is its Lesezugang: its changing draft can never run, so nothing names it as waiting.
   const reader = system(2, "infra-lesen", [learn, guide(3, "Wartung", "draft", [["reads", "uname -s"], ["changes", "touch /srv/marke"]])],
@@ -40,7 +40,7 @@ async (page, screenshot) => {
   const runA = proposal(4, "pending", {series: "t:lauf", line: "touch /tmp/lauf-a", steps: [step("changes", "touch /tmp/lauf-a"), step("reads", "test -f /tmp/lauf-a")]});
   const runB = proposal(5, "pending", {series: "t:lauf", system_id: zwei.id, line: "touch /tmp/lauf-b", steps: [step("reads", "id -un"), step("changes", "touch /tmp/lauf-b"), step("reads", "test -f /tmp/lauf-b")]});
   const state = {access: "confirm", systems: [test, reader, zwei], findings: [], plans: [], log: [], proposals: [runB, runA, open, other, ran], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];
   await page.unroute("**/api/**");

@@ -861,7 +861,7 @@ pub(crate) struct Resolved {
     pub name: String,
     pub way: Way,
     pub level: String,
-    ssh: Option<Value>,
+    pub ssh: Option<Value>,
     service: Option<Uuid>,
     /// The fingerprint of the certificate held fast for a web interface, if there is one.
     pin: Option<String>,
@@ -1029,7 +1029,7 @@ pub(crate) fn free(command: &str, values: &Map<String, Value>, way: Way) -> Opti
 /// reading freely as they hold for changing.
 async fn reader(
     tx: &mut RequestTransaction,
-    task: Uuid,
+    task: Option<Uuid>,
     system: Uuid,
     command: &str,
     values: &Map<String, Value>,
@@ -1049,13 +1049,16 @@ async fn reader(
     if crate::infrastructure_changes::stopped(tx).await? {
         return Err(HALTED);
     }
-    // This call stands in the ledger already: more than the bound is refused.
-    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM assistant_tool_calls WHERE task_id=$1 AND name='lumen_infrastructure_run'")
-        .bind(task)
-        .fetch_one(tx.connection())
-        .await?;
-    if calls > FREE_CALLS {
-        return Err(MANY);
+    // This call stands in the ledger already: more than the bound is refused. A Messwert the
+    // server reads on its own is bounded by its rhythm instead.
+    if let Some(task) = task {
+        let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM assistant_tool_calls WHERE task_id=$1 AND name='lumen_infrastructure_run'")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?;
+        if calls > FREE_CALLS {
+            return Err(MANY);
+        }
     }
     let reach = &found["reader"];
     let (way, ssh, service) = if reach["access"].is_string() {
@@ -1081,10 +1084,26 @@ async fn reader(
     }))
 }
 
+/// A reading line as the server sends it: freely over the system's Lesezugang, otherwise as a
+/// reading line of an approved task. `task` is the run whose free lines are bounded.
+pub(crate) async fn reading(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    command: &str,
+    values: &Map<String, Value>,
+    task: Option<Uuid>,
+) -> Result<Resolved, ApiError> {
+    match reader(tx, task, system, command, values).await? {
+        Some(free) => Ok(free),
+        None => resolve(tx, system, command, values, true).await,
+    }
+}
+
 /// The check of an SSH Lesezugang at the start of a run (`reader.task` notes the run that last
-/// passed it). Not reached says nothing about the account: the call goes on and fails as any
-/// other. A failed check drops the Lesezugang (kept by the caller's commit) and gives the refusal.
-async fn recheck(
+/// passed it, or the hour in which a Messwert last did). Not reached says nothing about the
+/// account: the call goes on and fails as any other. A failed check drops the Lesezugang (kept by
+/// the caller's commit) and gives the refusal.
+pub(crate) async fn recheck(
     tx: &mut RequestTransaction,
     task: Uuid,
     system: Uuid,
@@ -1485,10 +1504,7 @@ pub(crate) async fn run(mut call: ToolCall) -> Result<Value, ApiError> {
     if !crate::infrastructure::run(tx, task).await? {
         return Err(OUTSIDE);
     }
-    let resolved = match reader(tx, task, body.system_id, &body.command, &body.values).await? {
-        Some(free) => free,
-        None => resolve(tx, body.system_id, &body.command, &body.values, true).await?,
-    };
+    let resolved = reading(tx, body.system_id, &body.command, &body.values, Some(task)).await?;
     let free = resolved.guide.is_empty();
     let reach = reach(tx, &resolved, false).await?;
     let owner = tx.session.id;

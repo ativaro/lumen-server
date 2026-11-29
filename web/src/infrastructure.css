@@ -366,3 +366,21 @@ a.infra-row:hover { background: var(--soft); }
 .infra-stand li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 .infra-stand li > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
 .infra-stand li.current strong { color: var(--accent); }
+/* Messwerte: latest value, course with its Schwelle dashed, and what holds for it. */
+.infra-metrics > li { padding: 12px 0; border-top: 1px solid var(--line); }
+.infra-metrics > li:first-child { border-top: 0; }
+.infra-metric { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.infra-metric-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.infra-metric-head strong { font-weight: 500; overflow-wrap: anywhere; }
+.infra-metric-value { margin-right: auto; font-size: 16px; font-variant-numeric: tabular-nums; }
+.infra-metric .infra-bar { gap: 8px 16px; }
+.infra-metric .infra-more { margin: 0; }
+.infra-metric .infra-meta { margin-left: 0; font-size: 12px; }
+.infra-spark { display: block; width: 100%; height: 56px; }
+.infra-spark polyline { fill: none; stroke: var(--accent); stroke-width: 2; }
+.infra-spark .limit { stroke: var(--warning); stroke-dasharray: 4 4; }
+.infra-threshold { display: flex; flex-wrap: wrap; gap: 12px 16px; }
+.infra-threshold label { display: flex; flex-direction: column; gap: 4px; }
+.infra-unit { display: flex; align-items: center; gap: 8px; }
+.infra-unit input { width: 120px; }
+.infra-dialog .infra-ways + .infra-ways { margin-top: 8px; }

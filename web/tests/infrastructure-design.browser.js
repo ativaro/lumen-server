@@ -23,7 +23,7 @@ async (page, screenshot) => {
   const graded = (grade, summary) => ({stability: {grade, summary, readings: []}, performance: unk, security: unk});
   const system = (n, name, kind, location, reading, changing) => ({id: id("1", n), name, kind, location, connection_id: id("2", n), access: "read_only", standard, states: {}, product: "", access_check: null,
     tools_seen: reading === null ? null : earlier, reading: reading ?? 0, changing: changing ?? 0, via: "mcp", ssh: null, locked: false, level: "read", approved: 0,
-    collection: "Infrastruktur", old: false, notes: [{id: id("8", n * 10), title: name, kind: "profile"}], notify: "important", without_asking: [],
+    collection: "Infrastruktur", old: false, notes: [{id: id("8", n * 10), title: name, kind: "profile"}], notify: "important", without_asking: [], groups: [],
     connection: {id: id("2", n), title: name + " MCP", origin: "https://" + name + ".intern.example", usable: true}});
   const guide = (n, name, state, purpose, commands, extra = {}) => ({id: id("8", n), title: name, kind: "guide", name, hash: String(n).padStart(64, "a"), state, purpose,
     commands: commands.map(([kind, command]) => ({kind, command})), sources: ["https://vendor.example/handbuch (gelesen 2026-11-22)"],
@@ -97,7 +97,7 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], stopped: false,
+  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], metrics: [], thresholds: [], stopped: false,
     templates: [{id: "morning", name: "Morgenrunde", goal: "Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes: false, every: "daily"},
       {id: "updates", name: "Offene Updates", goal: "Zeigt anstehende Pakete, Sicherheitsupdates und ob ein Neustart nötig ist.", changes: false, every: "weekly"},
       {id: "patch", name: "Patchen", goal: "Spielt die anstehenden Updates ein.", changes: true, every: "monthly"},
@@ -598,17 +598,17 @@ async (page, screenshot) => {
   await shot("plan-ausgefuehrt");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
-  // A run over several systems: one plan per system with the same series, one yes for all, one after the other.
+  // A run over several systems with the same lines is one plan for both: one yes for all, one after the other.
   for (const [n, sys] of [[60, 1], [61, 2]]) proposals.unshift(proposed(n, "lauf-" + sys, "pending", {system_id: id("1", sys), series: "t:lauf", guide: "Update einspielen", line: "apt-get -y dist-upgrade",
     reason: "Sicherheits-Updates für beide Hosts.", steps: [["changes", "apt-get -y dist-upgrade"], ["reads", "systemctl --failed"]].map(([kind, line]) => ({kind, line, guide: "Update einspielen", state: "waiting"}))}));
   await page.reload();
   await page.locator(".infra-row").filter({hasText: "apt-get -y dist-upgrade"}).first().click();
   const series = await sheet.innerText();
-  for (const part of ["Teil eines Laufs über 2 Systeme", "virt-hauptsitz", "virt-aussen", "2 Schritte", "Die folgenden Systeme werden nicht angefasst"])
+  for (const part of ["Ein Plan für 2 Systeme, eines nach dem anderen", "virt-hauptsitz", "virt-aussen", "genau diese 2 Zeilen an jedem der 2 Systeme", "Die Systeme danach werden nicht angefasst"])
     assert(series.includes(part), "The preview of a run shows: " + part);
-  assert(await box() === guideBox && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Nur dieses System,Ja – alle 2 nacheinander"), "One yes for the run, or only this system");
+  assert(await box() === guideBox && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ja – Plan an 2 Systemen ausführen"), "One yes for the plan at both systems");
   await shot("lauf-vorschau");
-  await sheet.getByRole("button", {name: "Ja – alle 2 nacheinander"}).click();
+  await sheet.getByRole("button", {name: "Ja – Plan an 2 Systemen ausführen"}).click();
   await until(() => calls.at(-1).path === "/infrastructure/proposals/" + id("a", 61) + "/approve-series" || calls.at(-1).path === "/infrastructure/proposals/" + id("a", 60) + "/approve-series", "The yes names the run by one of its plans");
   await sheet.locator(".infra-status.ok").waitFor();
   await until(() => proposals.filter(row => row.series === "t:lauf").every(row => row.state === "completed"), "Both plans of the run end");
@@ -710,13 +710,13 @@ async (page, screenshot) => {
   await sheet.getByLabel("Standort").fill("Außenstelle");
   await sheet.getByRole("button", {name: "Weiter"}).click();
   await sheet.getByLabel("Benutzer auf dem System").fill("lumen-lesen");
-  await sheet.getByRole("radio", {name: /^Schlüssel für die Gruppe „Außenstelle“/}).check();
-  assert((await sheet.innerText()).includes("Die Gruppe hat schon einen Schlüssel") && await box() === addBox, "A group that has a key says so");
+  await sheet.getByRole("radio", {name: /^Schlüssel für den Standort „Außenstelle“/}).check();
+  assert((await sheet.innerText()).includes("Der Standort hat schon einen Schlüssel") && await box() === addBox, "A group that has a key says so");
   await shot("hinzufuegen-gruppe");
   await sheet.getByRole("button", {name: "Schlüssel anzeigen"}).click();
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).waitFor();
   assert(JSON.stringify(calls.at(-1).input) === JSON.stringify({hostname: "verworfen.intern.example", port: 22, user: "lumen-lesen", group: "Außenstelle"}), "The access is asked for with the group's key");
-  assert((await sheet.innerText()).includes("Schlüssel der Gruppe „Außenstelle“ auf dem System eintragen") && (await sheet.innerText()).includes("Steht er dort schon, ist nichts zu tun."), "The key shown is the group's");
+  assert((await sheet.innerText()).includes("Schlüssel des Standorts „Außenstelle“ auf dem System eintragen") && (await sheet.innerText()).includes("Steht er dort schon, ist nichts zu tun."), "The key shown is the group's");
   await sheet.getByRole("button", {name: "Abbrechen"}).click();
   await sheet.waitFor({state: "detached"});
   assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === "/infrastructure/accesses/infra-" + "0".repeat(22) + "30", "An access that was not entered is removed again");

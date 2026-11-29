@@ -1017,7 +1017,19 @@ pub(crate) async fn propose(
                 "note":"The user allowed exactly this line to run without asking. The server runs the plan now, with its checks, and tells the user. lumen_infrastructure_read shows what became of it; never say the change was made unless its state there is completed."}),
         );
     }
-    if made.iter().any(|(_, created)| *created) {
+    // A plan of a run for a Messwert beyond its Schwelle is said in that notice instead.
+    let breach = made.iter().any(|(_, created)| *created)
+        && crate::infrastructure_metrics::proposed(
+            tx,
+            task,
+            if resolved.guide.is_empty() {
+                "Plan von Lumen"
+            } else {
+                &resolved.guide
+            },
+        )
+        .await?;
+    if made.iter().any(|(_, created)| *created) && !breach {
         // Said by the server in fixed words; the model's reason is shown only in the app.
         let prefs = notification_delivery::settings(tx).await?;
         notification_delivery::publish(

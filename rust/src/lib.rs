@@ -97,6 +97,7 @@ mod inbox_accounts;
 mod infrastructure;
 mod infrastructure_changes;
 mod infrastructure_guides;
+mod infrastructure_metrics;
 mod infrastructure_probe;
 mod infrastructure_settings;
 // inbox-calendar

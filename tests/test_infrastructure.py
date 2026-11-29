@@ -228,7 +228,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert unrelated["id"].replace("-", "")[:12] not in seen["context"]
     # Nothing else of Lumen is reachable from this run (a tool outside the catalogue ends a run's tool connection).
     assert seen["names"] == {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan",
-                             "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_infrastructure_inventory", "lumen_notes_read", "lumen_notes_create",
+                             "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_infrastructure_inventory", "lumen_infrastructure_measure", "lumen_notes_read", "lumen_notes_create",
                              "lumen_notes_propose_edit",
                              "lumen_web_search", "lumen_web_read", "lumen_wait", "lumen_conversation_read"}
 
@@ -295,7 +295,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[], templates=empty["templates"],
-                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[])
+                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[])
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
     # and so does a repeated run.

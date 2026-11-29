@@ -1168,6 +1168,62 @@ geprüftem System. Lumen liest die Gruppen in seinen Regeln mit (`groups` je Sys
 „die Webserver“ als genau deren Systeme; anlegen oder ändern kann Lumen keine Gruppe. Ein Plan über
 die Systeme einer Gruppe ist ein Plan über mehrere Systeme (oben).
 
+## Messwerte und Schwellen
+
+Lumen hat viele Systeme im Blick, ohne dass jemand auf Seiten schaut. Ein **Messwert** ist eine
+lesende Zeile eines Systems, die der Server danach selbst sendet, alle 5 bis 1440 Minuten (Standard
+5), und deren Wert er mit Verlauf behält (`infrastructure_metrics.rs`, Migration
+`233_infrastructure_metrics.sql`). Lumen richtet Messwerte in einem Lauf der App ein
+(`lumen_infrastructure_measure`, Regel im Skill `lumen-infrastructure`): für ein System, mehrere
+(`systems`) oder eine Gruppe (`group`), mit Name in den Worten des Besitzers, Einheit und `pick`, wo
+der Wert in der Ausgabe steht (`after`: die Suche beginnt hinter diesem Text; `number`: die n-te
+Zahl; `read`: `number`, `present` für 1/0, `until` für Tage bis zu einem Datum wie dem Ende eines
+Zertifikats, `since` für Stunden seit einem Datum wie der letzten Sicherung). Höchstens 20 je System
+und 1000 je Konto; ein Messwert gleichen Namens wird ersetzt.
+
+Was gesendet wird, ist genau das, was ein Lauf lesen dürfte (`guides::reading`): über einen
+Lesezugang jede lesende Zeile, sonst nur eine Zeile, die wörtlich als lesend in einer freigegebenen
+Aufgabe des Systems steht. Das wird beim Einrichten und vor jeder Messung neu geprüft; Sperre und
+Not-Aus gelten wie beim Lesen in einem Lauf, ein SSH-Lesezugang wird höchstens einmal je Stunde neu
+gefragt (`guides::recheck`). Ändernde Zeilen gehen nie diesen Weg. Der Takt der Routinen holt je
+Durchlauf höchstens 50 fällige Messwerte (die nächste Zeit wird vorher gesetzt) und sendet höchstens
+acht Zeilen zugleich, ohne den Takt aufzuhalten.
+
+Verlauf und Speicher (`infrastructure_samples`): Einzelwerte 48 Stunden, danach ein Eintrag je Stunde
+für 30 Tage, danach einer je Tag für 400 Tage; jeder Eintrag hält Mittel, kleinsten und größten Wert.
+Je Messwert bleiben so höchstens etwa 1700 Zeilen. Ältere Tage entfallen.
+
+Eine **Schwelle** (`infrastructure_thresholds`) gilt für einen Messwert eines Systems oder, über
+den Namen des Messwerts, für jedes System einer Gruppe; die des Systems geht vor. Sie sagt über oder
+unter welchem Wert gemeldet wird und mit welcher **Dringlichkeit**: „Hinweis“ (in der täglichen
+Zusammenfassung), „Wichtig“ (zeitnah, so wie das System seine Befunde meldet) oder „Dringend“
+(sofort, auch wenn das System nur die Zusammenfassung will). Die Ruhezeit des Kontos gilt für alle
+drei. Lumen schlägt Schwellen nur vor (mit Grund aus Verlauf und Herstellerdoku); setzen, ändern
+und entfernen kann sie nur der Besitzer im Browser (`POST /api/infrastructure/thresholds`,
+`DELETE /api/infrastructure/thresholds/{id}`). Ein Messwert endet mit
+`DELETE /api/infrastructure/metrics/{id}`; sein Verlauf geht mit.
+
+**Lumen bemerkt selbst:** Liegt ein Wert jenseits der Schwelle, die gilt (oder ließ er sich dreimal
+nacheinander nicht lesen), beginnt eine Überschreitung. Dann genau eine Mitteilung je Messwert
+(`infrastructure-metric:<id>`, Art „problem“) mit Wert, Schwelle, Verlauf der letzten 24 Stunden
+und 7 Tage und Dringlichkeit, und ein Lauf von Lumen, wenn das Budget für automatische Läufe es
+erlaubt: Lumen liest nur dieses System, hält einen Befund fest und schlägt einen Plan vor, der wie
+jeder Plan ein Ja braucht. Die Mitteilung nennt den Plan statt einer zweiten Mitteilung; verfällt er
+nach 15 Minuten, holt „Beheben“ am Befund einen neuen. Solange die Überschreitung hält, kommt nichts
+nach. Ist der Wert 15 Minuten lang wieder innerhalb, ist die Mitteilung erledigt. Beginnt binnen
+sechs Stunden eine neue Überschreitung desselben Messwerts, steht sie nur in Lumen und startet
+keinen Lauf. Ob ein Wert ohne Schwelle von seinem Verlauf abweicht, beurteilt Lumen in jeder
+Prüfung mit `lumen_infrastructure_read` (`metrics` mit der ID eines Systems gibt die Stunden der
+letzten Woche und die Tage der letzten 90 Tage).
+
+Die Systemseite zeigt unter „Messwerte“ je Messwert den letzten Wert, den Verlauf der letzten sieben
+Tage als Linie mit der Schwelle gestrichelt, die Schwelle mit Dringlichkeit und Gruppe, einen
+Vorschlag von Lumen mit „Übernehmen“ und „Verwerfen“, „Schwelle setzen …“ und unter „Zeile“ die
+gesendete Zeile mit „Nicht mehr messen“ (`GET /api/infrastructure/systems/{id}/metrics`). „Braucht
+dich“ nennt Überschreitungen und vorgeschlagene Schwellen. Restgrenzen: feste Wartezeiten (15
+Minuten zum Erledigen, sechs Stunden Ruhe, drei Fehlversuche) für jede Schwelle; eine Schwelle je
+Messwert; Systeme über MCP haben keine Messwerte.
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
@@ -1302,6 +1358,9 @@ hat; nur die Grenzen wachsen, keine Zeile wird umgeschrieben.
 Migration `230_infrastructure_groups.sql`, additiv: je System `groups` (höchstens acht) und
 `operation` (Betrieb des Systems selbst, `unknown` bei allen bestehenden), je Auftrag `systems` (die
 Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle).
+Migration `233_infrastructure_metrics.sql`, additiv: drei neue Tabellen `infrastructure_metrics`
+(Messwerte), `infrastructure_samples` (ihr Verlauf) und `infrastructure_thresholds` (Schwellen und
+Lumens Vorschläge), jede mit RLS wie die übrigen; keine bestehende Zeile ändert sich.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten

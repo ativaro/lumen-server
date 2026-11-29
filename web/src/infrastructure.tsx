@@ -124,7 +124,23 @@ type Entry = { id: string; at: string; name: string; state: string; refused: boo
   // How a web interface answered the call: its HTTP status.
   http?: number | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
-  last_check: { task_id: string; state: string; started: string; refused?: boolean | null; checked: string | null } | null; schedules: Schedule[]; templates: Template[] };
+  last_check: { task_id: string; state: string; started: string; refused?: boolean | null; checked: string | null } | null; schedules: Schedule[]; templates: Template[];
+  metrics: Metric[]; thresholds: Threshold[] };
+// A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
+// (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
+type Urgency = "notice" | "important" | "urgent";
+type Limit = { id: string; above: boolean; value: number; urgency: Urgency; group: string | null };
+type Point = [number, number, number, number];
+type Metric = { id: string; system_id: string; name: string; unit: string; command: string; every: number;
+  last: { at: string; value?: number | null; error?: string; misses?: number } | null;
+  breach: { since: string; value: number | null; threshold: number; above: boolean; urgency: Urgency; task: string | null } | null;
+  threshold: Limit | null; proposed: (Limit & { reason: string }) | null; hours?: Point[] | null };
+type Threshold = Omit<Limit, "group"> & { system_id: string | null; group: string | null; metric: string; state: "proposed" | "set"; reason: string };
+const urgencies: [Urgency, string, string][] = [["notice", "Hinweis", "In der täglichen Zusammenfassung."], ["important", "Wichtig", "Zeitnah, so wie das System seine Befunde meldet."],
+  ["urgent", "Dringend", "Sofort, auch wenn das System nur die Zusammenfassung will. Deine Ruhezeit gilt weiter."]];
+const urgencyWord = (urgency: Urgency) => urgencies.find(([id]) => id === urgency)![1];
+const number = (value: number) => value.toLocaleString(locale(), { maximumFractionDigits: 2 });
+const limitSaid = (limit: Pick<Limit, "above" | "value" | "urgency">, unit: string) => `${tr(limit.above ? "über" : "unter")} ${number(limit.value)} ${unit} · ${tr(urgencyWord(limit.urgency))}`;
 // A ready-made task a draft can start from: Lumen finds the lines for each chosen system, the owner approves them.
 type Template = { id: string; name: string; goal: string; changes: boolean; every: keyof typeof rhythms | "" };
 // A task that runs on a schedule: the guide by its name, the systems and the latest run the clock started.
@@ -271,6 +287,101 @@ function StateTabs({ id, held, found, chosen, choose, empty, extra, act, foot }:
         {!rows.length && !extra?.[chosen] && <p className="muted">{tr("Kein Befund.")}</p>}</div>
       <div className="infra-state-foot">{foot}</div>
     </div></section>;
+}
+
+/** The course of a Messwert as a line, with its Schwelle dashed. Mean per hour of the last seven days. */
+function Spark({ metric, points, limit }: { metric: Metric; points: Point[]; limit?: number }) {
+  if (points.length < 2) return <p className="muted infra-meta">{tr("Noch zu wenige Werte für einen Verlauf.")}</p>;
+  const values = points.map(point => point[1]), all = limit === undefined ? values : [...values, limit];
+  const low = Math.min(...all), high = Math.max(...all), y = (value: number) => (52 - (value - low) / ((high - low) || 1) * 48).toFixed(1);
+  const first = points[0][0], span = (points[points.length - 1][0] - first) || 1;
+  return <svg className="infra-spark" viewBox="0 0 240 56" preserveAspectRatio="none" role="img"
+    aria-label={`${tr("Verlauf")} ${metric.name}: ${number(Math.min(...values))} – ${number(Math.max(...values))} ${metric.unit}`}>
+    {limit !== undefined && <line x1="0" x2="240" y1={y(limit)} y2={y(limit)} className="limit" vectorEffect="non-scaling-stroke"/>}
+    <polyline points={points.map(point => `${((point[0] - first) / span * 240).toFixed(1)},${y(point[1])}`).join(" ")} vectorEffect="non-scaling-stroke"/></svg>;
+}
+
+/** The Messwerte of one system: latest value, course, the Schwelle that holds and what Lumen proposed. Setting a Schwelle is the owner's. */
+function Metrics({ system, rows, systems, busy, reload, run }: { system: System; rows: Metric[]; systems: System[]; busy: boolean; reload: () => Promise<unknown>;
+  run: (work: () => Promise<unknown>) => Promise<unknown> }) {
+  const [course, setCourse] = useState<Record<string, Point[]>>({}), [editing, setEditing] = useState<Metric | null>(null);
+  const seen = rows.map(row => row.id + (row.last?.at ?? "")).join();
+  useEffect(() => {
+    let live = true;
+    void api<{ metrics: Metric[] }>(`/infrastructure/systems/${system.id}/metrics`).then(next => {
+      if (live) setCourse(Object.fromEntries(next.metrics.map(row => [row.id, row.hours ?? []])));
+    }).catch(() => { /* the latest values stay shown */ });
+    return () => { live = false; };
+  }, [system.id, seen]);
+  const accept = (proposed: Limit, metric: Metric) => void run(async () => {
+    await api("/infrastructure/thresholds", { ...(proposed.group ? { group: proposed.group } : { system_id: system.id }), metric: metric.name, above: proposed.above, value: proposed.value, urgency: proposed.urgency });
+    await reload();
+  });
+  return <section aria-labelledby={"infra-metrics-" + system.id}><div className="infra-bar"><h2 id={"infra-metrics-" + system.id}>{tr("Messwerte")}</h2>
+    {rows.length > 0 && <span className="muted infra-meta">{rows.length === 1 ? tr("1 Messwert") : `${rows.length} ${tr("Messwerte")}`}, {tr("Lumen liest sie alle")} {Math.min(...rows.map(row => row.every))} {tr("Minuten")}</span>}</div>
+    {rows.length === 0 ? <p className="muted">{tr("Noch keine Messwerte. Lumen richtet sie bei der nächsten Prüfung ein und liest sie danach selbst, ohne dass du nachsehen musst.")}</p>
+      : <ul className="infra-rows infra-metrics">{rows.map(row => {
+        const value = row.last?.value, points = course[row.id] ?? [], limit = row.threshold;
+        const values = points.map(point => point[1]);
+        return <li key={row.id}><div className="infra-metric">
+          <div className="infra-metric-head"><strong>{row.name}</strong>
+            <span className="infra-metric-value">{value === null || value === undefined ? "–" : `${number(value)} ${row.unit}`}</span>
+            {row.breach ? <Status kind={row.breach.urgency === "notice" ? "warn" : "bad"}>{tr(row.breach.value === null ? "ohne Wert" : row.breach.above ? "über der Schwelle" : "unter der Schwelle")} {tr("seit")} {when(row.breach.since)}</Status>
+              : row.last?.error ? <Status kind="warn">{tr("nicht gelesen")}</Status> : row.last ? <Status kind="ok">{tr("gelesen")} {when(row.last.at)}</Status> : <Status kind="info">{tr("wird gleich gelesen")}</Status>}</div>
+          <Spark metric={row} points={points} limit={limit?.value}/>
+          <p className="muted infra-meta">{values.length > 1 && `${tr("7 Tage")}: ${number(Math.min(...values))} – ${number(Math.max(...values))} ${row.unit} · `}
+            {limit ? `${tr("Schwelle")}: ${limitSaid(limit, row.unit)}${limit.group ? ` · ${tr("Gruppe")} „${limit.group}“` : ""}` : tr("Keine Schwelle")}</p>
+          {row.last?.error && <p className="infra-text infra-warn">{row.last.error}</p>}
+          {row.proposed && <div className="infra-notice" role="group" aria-label={tr("Vorschlag von Lumen")}>
+            <span><strong>{tr("Lumen schlägt vor")}: {limitSaid(row.proposed, row.unit)}{row.proposed.group ? ` ${tr("für die Gruppe")} „${row.proposed.group}“` : ""}.</strong> {row.proposed.reason}</span>
+            <button className="primary" disabled={busy} onClick={() => accept(row.proposed!, row)}>{tr("Übernehmen")}</button>
+            <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/thresholds/" + row.proposed!.id, undefined, "DELETE"); await reload(); })}>{tr("Verwerfen")}</button></div>}
+          <div className="infra-bar"><button className="secondary" disabled={busy} onClick={() => setEditing(row)}>{tr(limit ? "Schwelle ändern" : "Schwelle setzen")} …</button>
+            <details className="infra-more"><summary>{tr("Zeile")}</summary><code className="infra-cmd">{row.command}</code>
+              <button className="infra-inline" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/metrics/" + row.id, undefined, "DELETE"); await reload(); })}>{tr("Nicht mehr messen")}</button></details></div>
+        </div></li>; })}</ul>}
+    {editing && <ThresholdView metric={editing} system={system} systems={systems} points={course[editing.id] ?? []} busy={busy} close={() => setEditing(null)}
+      save={body => run(async () => { await api("/infrastructure/thresholds", body); setEditing(null); await reload(); })}
+      remove={id => run(async () => { await api("/infrastructure/thresholds/" + id, undefined, "DELETE"); setEditing(null); await reload(); })}/>}
+  </section>;
+}
+
+/** Setting a Schwelle: from which value on, how urgent, and for this system or a group it stands in. */
+function ThresholdView({ metric, system, systems, points, busy, close, save, remove }: { metric: Metric; system: System; systems: System[]; points: Point[]; busy: boolean;
+  close: () => void; save: (body: object) => void; remove: (id: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const start = metric.threshold ?? metric.proposed;
+  const [above, setAbove] = useState(start?.above ?? true), [value, setValue] = useState(start ? String(start.value) : ""),
+    [urgency, setUrgency] = useState<Urgency>(start?.urgency ?? "important"), [scope, setScope] = useState(start?.group ?? "");
+  const parsed = Number(value.replace(",", ".")), valid = value.trim() !== "" && Number.isFinite(parsed);
+  const members = (name: string) => systems.filter(row => row.groups.some(group => same(group, name))).length;
+  const own = metric.threshold && (metric.threshold.group ?? "") === scope ? metric.threshold : null;
+  return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-threshold-title" onClose={close}>
+    <form className="infra-sheet" onSubmit={event => { event.preventDefault(); if (valid) save({ ...(scope ? { group: scope } : { system_id: system.id }), metric: metric.name, above, value: parsed, urgency }); }}>
+      <h2 id="infra-threshold-title">{tr("Schwelle")}: {metric.name} · {system.name}</h2>
+      <div className="infra-sheet-body">
+        <Spark metric={metric} points={points} limit={valid ? parsed : undefined}/>
+        {metric.proposed && <p className="muted">{tr("Lumen schlägt vor")}: {limitSaid(metric.proposed, metric.unit)}. {metric.proposed.reason}</p>}
+        <div className="infra-threshold">
+          <label>{tr("Melden, wenn der Wert")}<select value={above ? "above" : "below"} onChange={event => setAbove(event.target.value === "above")}>
+            <option value="above">{tr("über")}</option><option value="below">{tr("unter")}</option></select></label>
+          <label>{tr("Schwelle")}<span className="infra-unit"><input inputMode="decimal" value={value} onChange={event => setValue(event.target.value)} aria-label={tr("Schwelle")} aria-invalid={!valid} required/>{metric.unit}</span></label>
+        </div>
+        <fieldset className="infra-ways"><legend>{tr("Dringlichkeit")}</legend>
+          {urgencies.map(([id, word, said]) => <label key={id} className="infra-opt"><input type="radio" name="urgency" checked={urgency === id} onChange={() => setUrgency(id)}/>
+            <span><strong>{tr(word)}</strong><small>{tr(said)}</small></span></label>)}</fieldset>
+        {system.groups.length > 0 && <fieldset className="infra-ways"><legend>{tr("Gilt für")}</legend>
+          <label className="infra-opt"><input type="radio" name="scope" checked={scope === ""} onChange={() => setScope("")}/><span><strong>{tr("Nur")} {system.name}</strong></span></label>
+          {system.groups.map(name => <label key={name} className="infra-opt"><input type="radio" name="scope" checked={same(scope, name)} onChange={() => setScope(name)}/>
+            <span><strong>{tr("Gruppe")} „{name}“</strong><small>{members(name) === 1 ? tr("1 System") : `${members(name)} ${tr("Systeme")}`}, {tr("jedes mit seinem Messwert")} „{metric.name}“</small></span></label>)}</fieldset>}
+        <p className="infra-sources">{tr("Überschreitet ein Wert die Schwelle, bekommst du eine Mitteilung, und Lumen sieht nach und schlägt einen Plan vor. Ändern kann Lumen dabei nur mit deinem Ja.")}</p>
+      </div>
+      <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
+        {own && <button type="button" className="secondary" disabled={busy} onClick={() => remove(own.id)}>{tr("Schwelle entfernen")}</button>}
+        <button type="submit" className="primary" disabled={busy || !valid}>{tr("Speichern")}</button></footer>
+    </form>
+  </dialog>;
 }
 
 export function Infrastructure({ canCreate }: { canCreate: boolean }) {
@@ -422,7 +533,9 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     .sort(([a], [b]) => a.localeCompare(b, locale()));
   // Tasks that wait for the owner's approval, by name, each with the systems it waits on.
   const unapproved = jobs.map(([name, rows]) => [name, rows.filter(([on, note]) => awaiting(on).includes(note))] as const).filter(([, rows]) => rows.length > 0);
-  const needing = waitingOnce.length + urgent.length + unapproved.length;
+  // Messwerte beyond their Schwelle, and the Schwellen Lumen proposed (one row per proposal, also for a group).
+  const breached = state.metrics.filter(row => row.breach), suggested = state.metrics.filter((row, index, all) => row.proposed && all.findIndex(other => other.proposed?.id === row.proposed!.id) === index);
+  const needing = waitingOnce.length + urgent.length + unapproved.length + breached.length + suggested.length;
   const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", units.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
 
@@ -450,6 +563,14 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       <h2>{tr("Braucht dich")}</h2>
       {needing ? <ul className="infra-rows">
         {waitingOnce.map(proposalRow)}
+        {breached.map(row => <li key={row.id}><button className="infra-row" onClick={() => openSystem(row.system_id)}>
+          <Status kind={row.breach!.urgency === "notice" ? "warn" : "bad"}>{tr(urgencyWord(row.breach!.urgency))}</Status>
+          <div><strong>{row.name} {tr(row.breach!.value === null ? "ohne Wert" : row.breach!.above ? "über der Schwelle" : "unter der Schwelle")}</strong>
+            <small>{[system(row.system_id)?.name, row.last?.value === null || row.last?.value === undefined ? "" : `${number(row.last.value)} ${row.unit}`, `${tr("seit")} ${when(row.breach!.since)}`].filter(Boolean).join(" · ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
+        {suggested.map(row => <li key={row.proposed!.id}><button className="infra-row" onClick={() => openSystem(row.system_id)}>
+          <Status kind="info">{tr("Schwelle")}</Status>
+          <div><strong>{tr("Lumen schlägt eine Schwelle vor")}: {row.name} {limitSaid(row.proposed!, row.unit)}</strong>
+            <small>{row.proposed!.group ? `${tr("Gruppe")} „${row.proposed!.group}“` : system(row.system_id)?.name}</small><p className="infra-text clamp">{row.proposed!.reason}</p></div><small>{tr("Ansehen")}</small></button></li>)}
         {urgent.map(row => <li key={row.id}><button className="infra-row" onClick={() => { if (row.object_id) openPart(row.object_id, row.aspect ?? ""); else if (row.system_id) openSystem(row.system_id, row.aspect ?? ""); else { setArea(row.area); go("inventory"); } }}>
           <Mark grade={row.severity as Grade}/>
           <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row))].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
@@ -536,6 +657,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
           <p className="muted infra-lead">{tr("Diese Befunde gehören noch zu keinem der drei Zustände. Die nächste Prüfung ordnet jeden einem zu und ersetzt sie.")}</p>
           <ul className="infra-rows">{loose.map(finding)}</ul></details>}
         {awaited(waitingFor.filter(row => row.system_id === shown.id && !own.some(item => item.id === row.finding_id)))}
+        {guided && !shown.old && <Metrics system={shown} rows={state.metrics.filter(row => row.system_id === shown.id)} systems={systems} busy={busy} reload={load} run={run}/>}
         <section><div className="infra-bar"><h2>{tr("Darunter")}</h2>
           <span className="muted infra-meta">{units.length === 1 ? tr("1 Baustein") : `${units.length} ${tr("Bausteine")}`}{units.some(row => row.operation === "running") && `, ${units.filter(row => row.operation === "running").length} ${tr("laufen")}`}</span>
           {guided && !shown.old && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button>}</div>
