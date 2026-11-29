@@ -465,6 +465,19 @@ impl Tools {
                 "Dieses Werkzeug gibt es nur in einem Lauf eines Vorhabens.",
             ));
         }
+        let acting = crate::acts::ACTING.contains(&self.template.as_str());
+        if crate::acts::TOOLS.contains(&name) && !acting {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Schritte nimmt Lumen nur in seinen eigenen Läufen vor: im Wachdienst und in Vorhaben.",
+            ));
+        }
+        if acting && !crate::acts::offered(tx, name).await? {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.",
+            ));
+        }
         if self.delegated_only
             && name != "lumen_wait"
             && !crate::routines::template_tools(&self.template).contains(&name)

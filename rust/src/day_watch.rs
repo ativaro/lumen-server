@@ -23,13 +23,16 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 
 pub(crate) const TEMPLATE: &str = "day_watch";
-/// What a Wachdienst run may use: read, and prepare a calendar change that only the person's
-/// yes applies (the existing calendar proposals).
-pub(crate) const TOOLS: [&str; 4] = [
+/// What a Wachdienst run may use: read, prepare a calendar change that only the person's yes
+/// applies (the existing calendar proposals), read the house and take steps within the levels the
+/// person set (`acts`).
+pub(crate) const TOOLS: [&str; 6] = [
     "lumen_news_since",
     "lumen_inbox_read",
     "lumen_inbox_calendar_propose",
     "lumen_inbox_calendar_edit",
+    "lumen_act",
+    "lumen_house_read",
 ];
 const MINUTES: i32 = 15;
 /// The areas a notice is about: those of `lumen_news_since`, and an instruction Lumen refused.
@@ -259,9 +262,10 @@ pub(crate) async fn system(tx: &mut RequestTransaction) -> Result<String, ApiErr
             .join("\n")
     };
     Ok(format!(
-        "\nCurrent UTC time: {}.\n{}\n\nRules the person confirmed for the Wachdienst (their own words; follow them):\n{rules}",
+        "\nCurrent UTC time: {}.\n{}\n\n{}\n\nRules the person confirmed for the Wachdienst (their own words; follow them):\n{rules}",
         utc(Timestamp::now()),
-        *SKILL
+        *SKILL,
+        crate::acts::instructions(tx).await?
     ))
 }
 
@@ -364,7 +368,7 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         .and_then(|id| id.parse::<Uuid>().ok());
     let SqlJson(counted): SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('looks',count(*),'quiet',count(*) FILTER (WHERE fresh=0),'seen',coalesce(sum(fresh) FILTER (WHERE held=''),0),'runs',count(task_id),'held',count(*) FILTER (WHERE held<>''),'last',max(at)) FROM day_watch_looks WHERE routine_id=$1 AND at>=$2::text::timestamptz")
         .bind(id).bind(start.to_string()).fetch_one(tx.connection()).await?;
-    let notices: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(n)||jsonb_build_object('proposal_state',(SELECT p.state FROM calendar_proposals p WHERE p.id::text=n.origin->>'proposal'),'rule_state',(SELECT r.state FROM proposals r WHERE r.id::text=n.origin->>'rule_proposal')) FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key LIKE 'day-watch:%' AND n.created>=$1::text::timestamptz AND NOT n.archived ORDER BY n.created,n.id LIMIT 100")
+    let notices: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(n)||jsonb_build_object('proposal_state',(SELECT p.state FROM calendar_proposals p WHERE p.id::text=n.origin->>'proposal'),'rule_state',(SELECT r.state FROM proposals r WHERE r.id::text=n.origin->>'rule_proposal')) ||jsonb_build_object('act',(SELECT to_jsonb(a)-'undo'-'user_id' FROM acts a WHERE n.origin->>'kind'='act' AND a.id::text=n.origin->>'id')) FROM notifications n WHERE n.user_id=lumen_uid() AND (n.source_key LIKE 'day-watch:%' OR n.source_key LIKE 'act:%') AND n.created>=$1::text::timestamptz AND NOT n.archived ORDER BY n.created,n.id LIMIT 100")
         .bind(start.to_string()).fetch_all(tx.connection()).await?;
     let notices: Vec<Value> = notices
         .into_iter()
@@ -393,23 +397,12 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         "today": counted,
         "cost": cost,
         "model_budget": {"remaining": budget["remaining"], "limit": budget["limit"]},
-        "levels": levels(),
+        "acts": crate::acts::levels_value(tx).await?,
         "learned": learned(tx).await?,
         "notices": notices,
         "initiatives": initiatives.into_iter().map(crate::notifications::public).collect::<Vec<_>>(),
         "silent": silent.into_iter().map(|row| row.0).collect::<Vec<_>>(),
     }))
-}
-
-/// Per area what Lumen may do there in this step: read everywhere, change the calendar only with
-/// the person's yes (calendar proposals). Acting without asking comes with the next step.
-fn levels() -> Value {
-    json!(
-        AREAS[..8]
-            .iter()
-            .map(|area| json!({"area":area,"level":if *area=="calendar" {"confirm"} else {"read"}}))
-            .collect::<Vec<_>>()
-    )
 }
 
 pub(crate) async fn read(
@@ -616,18 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_calendar_changes_and_only_with_a_yes() {
-        let levels = levels();
-        let levels = levels.as_array().unwrap();
-        assert_eq!(levels.len(), 8);
-        for level in levels {
-            let expected = if level["area"] == "calendar" {
-                "confirm"
-            } else {
-                "read"
-            };
-            assert_eq!(level["level"], expected);
-        }
+    fn every_tool_exists_and_none_sends_or_deletes() {
         for tool in TOOLS {
             assert!(crate::tool_contract::get(tool).is_ok(), "{tool}");
         }
@@ -636,6 +618,7 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("send") || t.contains("delete"))
         );
+        assert!(crate::acts::TOOLS.iter().all(|t| TOOLS.contains(t)));
     }
 
     #[test]

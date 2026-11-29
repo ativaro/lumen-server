@@ -28,7 +28,7 @@ pub(crate) const AREAS: [&str; 6] = ["household", "mail", "calendar", "tasks", "
 /// Lumen's own notes go to this collection, never into one of the person's.
 pub(crate) const COLLECTION: &str = "Von Lumen";
 /// The one place of the rules for the model, part of every acting run's instructions.
-pub(crate) const SKILL: &str = include_str!("../../server/skills/lumen-acts/SKILL.md");
+const SKILL: &str = include_str!("../../server/skills/lumen-acts/SKILL.md");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Level {
@@ -109,6 +109,34 @@ pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Lev
         .and_then(Level::parse)
         .ok_or_else(invalid)?;
     Ok(effective(value, switch(tx).await?))
+}
+
+/// What an acting run reads about taking steps: the skill and the levels that hold now. The
+/// levels are told so the model does not try in vain; the server holds them either way.
+pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, ApiError> {
+    let row = stored(tx).await?;
+    let on = switch(tx).await?;
+    let house = match row["house_service"].as_str().and_then(|v| v.parse::<Uuid>().ok()) {
+        Some(id) => crate::mcp_grants::service(tx, id, false)
+            .await
+            .ok()
+            .and_then(|(row, _)| row["title"].as_str().map(str::to_owned)),
+        None => None,
+    };
+    let levels = AREAS
+        .iter()
+        .map(|area| {
+            let level = row[*area].as_str().and_then(Level::parse).unwrap_or(Level::Confirm);
+            format!("{area}: {}", effective(level, on).name())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "{}\n\nLevels now ({}): {levels}. House: {}.",
+        SKILL.splitn(3, "---\n").nth(2).unwrap_or(SKILL).trim(),
+        "read = nur lesen, confirm = mit Ja ändern, unasked = ohne Rückfrage",
+        house.map_or("none chosen, so no house step".to_owned(), |t| format!("the connection „{t}“"))
+    ))
 }
 
 /// Whether a run of this task is one of Lumen's own runs that may take steps.

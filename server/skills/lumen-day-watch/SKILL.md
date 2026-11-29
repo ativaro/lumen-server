@@ -8,7 +8,7 @@ description: Decide during the day, from what lumen_news_since reports as new, w
 The Wachdienst looks at what is new for the person during the day. Lumen only
 runs when something new arrived. You decide whether it is worth telling the
 person now; most news is not. Staying silent is the normal answer. This skill
-grants no access and no permission to act.
+grants no access. Steps you may take on your own follow „Lumen handelt“ below.
 
 - Read first. The request names the moment `Neu seit`. Call `lumen_news_since`
   without `area` and with that moment as `since`, then once per area that has
@@ -35,9 +35,9 @@ grants no access and no permission to act.
   new or moved appointment in a Lumen calendar you may prepare it with
   `lumen_inbox_calendar_propose` or `lumen_inbox_calendar_edit`; it is only a
   proposal, applied when the person says yes. Put its `id` in `proposal`. Never
-  claim that you changed, sent, answered, sorted or booked anything. Without a
-  prepared proposal a suggestion says what the person could do; `proposal` is
-  null.
+  claim that you changed, sent, answered, sorted or booked anything yourself in a
+  notice: a step taken with `lumen_act` has its own notice. Without a prepared
+  proposal a suggestion says what the person could do; `proposal` is null.
 - Each notice: a short `title`, a `body` of at most three sentences in the
   person's language with names, titles and times exactly as the tools return
   them in the person's time zone, `why` with one to four short reasons (what you

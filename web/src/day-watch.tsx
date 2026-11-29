@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { BellOff, CalendarDays, Clock, FileText, FolderKanban, House, ListChecks, Lock, Mail, MessageCircle, Moon, Server, ShieldAlert, ThumbsUp, TriangleAlert, Undo2, Bell } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { BellOff, CalendarDays, Check, Clock, FileText, Files, FolderKanban, House, ListChecks, Lock, Mail, MessageCircle, Moon, Server, ShieldAlert, ThumbsUp, TriangleAlert, Undo2, Bell } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
 import type { Notice, NoticeDraft } from "./notifications";
@@ -8,9 +8,12 @@ import { InitiativeNotice } from "./initiatives";
 
 /** Heute → Mein Tag and Heute → Lumen bleibt dran: the Wachdienst of `rust/src/day_watch.rs`.
  * What Lumen tells and why is the model's (skill lumen-day-watch); this page shows it and passes
- * the person's reactions to the existing ways: memory proposals, calendar proposals, Später. */
+ * the person's reactions to the existing ways: memory proposals, calendar proposals, Später. The
+ * steps Lumen takes in the person's areas and their levels are `rust/src/acts.rs`. */
+type Level = "read" | "confirm" | "unasked";
+type Step = { id: string; kind: string; area: string; title: string; state: string; asked: boolean; error: string; step: Record<string, unknown>; result: Record<string, unknown> };
 type WatchNotice = Notice & {
-  proposal_state?: string | null; rule_state?: string | null;
+  proposal_state?: string | null; rule_state?: string | null; act?: Step | null;
   origin?: Notice["origin"] & { type?: string; area?: string; why?: string[]; rules?: string[]; proposal?: string | null; push?: boolean; held?: boolean; helpful?: boolean; rule_proposal?: string; rule?: string };
 };
 type Rule = { id: string; revision: number; title: string; body: string; source: string | null; updated: string };
@@ -21,7 +24,7 @@ export type Watch = {
   today: { looks: number; quiet: number; seen: number; runs: number; held: number; last: string | null };
   cost: { input: number; output: number; reasoning: number; cache_read: number };
   model_budget: { remaining: number; limit: number };
-  levels: { area: string; level: "read" | "confirm" }[];
+  acts: { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; revision: number; switch: boolean };
   learned: Rule[]; notices: WatchNotice[]; silent: { what: string; why: string }[];
   /** Vorhaben in the same list: open decisions and today's reports. */
   initiatives?: Notice[];
@@ -32,9 +35,15 @@ const AREAS: Record<string, [string, string, typeof Mail]> = {
   tasks: ["Aufgaben", "eigene Aufgaben und Projektaufgaben", ListChecks], notes: ["Notizen", "für die KI freigegebene Notizen", FileText],
   projects: ["Projekte", "deine Projekte", FolderKanban], household: ["Haus", "Ereignisse deiner Routinen", House],
   infrastructure: ["Infrastruktur", "Befunde der Infrastruktur-App", Server], runs: ["Aufträge", "deine gescheiterten Aufträge", TriangleAlert],
-  safety: ["Sicherheit", "", ShieldAlert],
+  safety: ["Sicherheit", "", ShieldAlert], files: ["Dateien", "deine Dateien in Drive", Files],
 };
-const LEVELS: [string, string][] = [["read", "nur lesen"], ["confirm", "mit Ja ändern"], ["unasked", "ohne Rückfrage"]];
+const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Ja ändern"], ["unasked", "ohne Rückfrage"]];
+/** What a step in an area can be: the only kinds `lumen_act` knows. */
+const STEPS: Record<string, string> = {
+  household: "Schalten, mit Zurücknehmen", mail: "Labels, Favorit und Nachfassen setzen, nie senden oder löschen",
+  calendar: "Termine bleiben Vorschläge, die dein Ja einträgt", tasks: "Erinnerungen anlegen", notes: "Neue Notizen in „Von Lumen“ anlegen",
+  files: "Eine Datei in einen Ordner kopieren",
+};
 const hour = (h: number) => String(h).padStart(2, "0") + ":00";
 const clock = (time: string) => new Date(time).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -154,12 +163,66 @@ function Item({ row, act, busy, discuss }: { row: WatchNotice; act: (w: () => Pr
   </article>;
 }
 
+/** What exactly a step does, in a line: the preview of a proposal and the record of a step. */
+function stepLine(step: Record<string, unknown>) {
+  const text = (value: unknown) => String(value ?? "");
+  switch (step.kind) {
+    case "note": return `${tr("Notiz")} „${text(step.title)}“ ${tr("in „Von Lumen“")}: ${text(step.body).slice(0, 160)}`;
+    case "reminder": return `${tr("Erinnerung")} „${text(step.title)}“, ${new Date(text(step.due)).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })}`;
+    case "mail_sort": { const c = (step.changes ?? {}) as Record<string, unknown>; return [Array.isArray(c.labels) ? tr("Labels") + ": " + c.labels.join(", ") : "", c.favorite === true ? tr("als Favorit") : c.favorite === false ? tr("nicht mehr Favorit") : "", c.followup_at ? tr("nachfassen am") + " " + new Date(text(c.followup_at)).toLocaleDateString(locale()) : "", c.wait_for_reply === true ? tr("wartet auf Antwort") : ""].filter(Boolean).join(" · "); }
+    case "file": return `${tr("Kopie")} „${text(step.name)}“`;
+    case "household": return `${tr("Zurücknehmen")}: ${text(step.undo_title)}`;
+    default: return "";
+  }
+}
+
+/** A step Lumen took or proposes: Ja and Nein, or Zurücknehmen while nothing changed it since. */
+function StepItem({ row, act, busy, levels }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; levels: Watch["acts"] }) {
+  const step = row.act;
+  const area = step?.area ?? String((row.origin as { area?: string } | undefined)?.area ?? "");
+  const [name, , Icon] = AREAS[area] ?? AREAS.mail;
+  if (!step) return null;
+  const chip = step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deinem Ja" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
+  const why = [...((row.origin as { why?: string[] } | undefined)?.why ?? []), `${tr("Stufe für")} ${tr(name)}: ${tr(step.asked ? "mit Ja ändern" : "ohne Rückfrage")}.`];
+  const now = levels.levels.find(level => level.area === area)?.level;
+  const line = stepLine(step.step);
+  return <article className="watch-notice" id={"watch-" + row.id} data-quiet={["undone", "declined"].includes(step.state) || undefined}>
+    <time>{clock(row.created)}</time>
+    <div>
+      <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={step.state === "done" && !step.asked ? "done" : step.state === "proposed" ? "suggestion" : "hint"}>{step.state === "done" && <Check size={13} aria-hidden="true"/>}{tr(chip)}</span></div>
+      <h3>{row.title}</h3><p>{row.body}</p>
+      {line && <p className="small muted watch-stepline">{line}</p>}
+      <div className="watch-row">
+        {step.state === "proposed" && <>
+          <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: true }))}>{tr("Ja, so machen")}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: false }))}>{tr("Nein")}</button></>}
+        {step.state === "done" && <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/undo`, {}))}><Undo2 size={15} aria-hidden="true"/>{tr("Zurücknehmen")}</button>}
+      </div>
+      <Reasons why={now && now !== (step.asked ? "confirm" : "unasked") ? [...why, `${tr("Heute steht dort")}: ${tr(LEVELS.find(([key]) => key === now)?.[1] ?? "")}.`] : why}/>
+    </div>
+  </article>;
+}
+
+/** Asks once before a level lets Lumen act without asking. */
+function Allow({ area, close, allow }: { area: string; close: () => void; allow: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const [name] = AREAS[area] ?? AREAS.mail;
+  return <dialog ref={dialog} className="watch-dialog" aria-labelledby="watch-allow-title" onClose={close}>
+    <h2 id="watch-allow-title">{tr(name)}: {tr("ohne Rückfrage erlauben?")}</h2>
+    <p>{tr("Lumen darf das dann von sich aus tun, auch wenn kein Gespräch offen ist:")} {tr(STEPS[area])}.</p>
+    <ul><li>{tr("Jeder Schritt steht danach unter Mein Tag.")}</li><li>{tr("Dort nimmst du ihn mit „Zurücknehmen“ zurück, solange nichts anderes ihn geändert hat.")}</li><li>{tr("Du kannst die Stufe jederzeit wieder ändern.")}</li></ul>
+    <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
+      <button type="button" className="primary" onClick={() => { allow(); dialog.current?.close(); }}>{tr("Ohne Rückfrage erlauben")}</button></footer>
+  </dialog>;
+}
+
 /** Heute → Mein Tag: the notices of the day, the honest count and the side column. */
 export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDraft) => unknown; open: () => void; morning: ReactNode }) {
   const { watch, error, busy, act } = useWatch();
   if (!watch) return <>{morning}{error && <p role="alert">{error}</p>}</>;
   const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
-  const steps = watch.initiatives ?? [], list = steps.length ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{on && watch.notices.map(row => <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div> : null;
+  const steps = watch.initiatives ?? [], list = steps.length || (!on && watch.notices.some(row => row.origin?.kind === "act")) ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{watch.notices.filter(row => on || row.origin?.kind === "act").map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div> : null;
   const told = watch.notices.length, pushed = watch.notices.filter(n => n.origin?.push).length, held = watch.notices.filter(n => n.origin?.held).length;
   return <section className="watch-day" aria-labelledby="watch-day-title">
     <div className="watch-main">
@@ -167,7 +230,7 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
       <h2 id="watch-day-title">{tr("Meldungen von heute")}</h2>
       {!on ? <><div className="watch-off"><Bell size={20} aria-hidden="true"/><p>{tr("Der Wachdienst ist aus. Tagsüber meldet sich Lumen nur, wenn du fragst.")}</p>
         <button type="button" className="primary" disabled={busy} onClick={() => act(() => api("/day-watch", { enabled: true }, "PUT"))}>{tr("Wachdienst einschalten")}</button></div>{list}</>
-        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div>
+        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div>
           : <p className="muted">{tr("Heute gab es noch nichts, das eine Meldung lohnt.")}</p>)}
       {on && <details className="watch-silent"><summary>{tr("Lumen hat heute")} {watch.today.seen} {tr(watch.today.seen === 1 ? "Neuigkeit gesehen und" : "Neuigkeiten gesehen und")} {told} {tr("gemeldet.")}{watch.today.quiet ? " " + watch.today.quiet + " " + tr(watch.today.quiet === 1 ? "Blick ohne Neues, ohne Modell." : "Blicke ohne Neues, ohne Modell.") : ""}</summary>
         {watch.silent.length ? <ul>{watch.silent.map((s, i) => <li key={i}>{s.what} <span className="small">· {s.why}</span></li>)}</ul> : <p className="small muted">{tr("Still geblieben ist heute nichts, das Lumen genannt hat.")}</p>}
@@ -186,18 +249,20 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
 }
 
 /** Heute → Lumen bleibt dran: the switch, push budget, quiet time, Morgenüberblick, what Lumen may
- * do per area (shown, not changed in this step) and the confirmed rules. */
+ * do per area (the levels and the house) and the confirmed rules. */
 export function WatchSetup() {
   const { watch, error, busy, act } = useWatch();
   const morning = useMorning();
-  const [time, setTime] = useState<string | null>(null);
+  const [time, setTime] = useState<string | null>(null), [asking, setAsking] = useState<string | null>(null);
   if (!watch) return error ? <p role="alert">{error}</p> : null;
+  const levels = watch.acts;
+  const save = (body: Record<string, unknown>) => act(() => api("/acts/levels", { revision: levels.revision, ...body }, "PUT"));
+  const house = levels.houses.find(h => h.id === levels.house_service);
   const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
   const quiet = (from: number, until: number) => act(async () => {
     const current = await api<Record<string, unknown> & { revision: number }>("/notifications/delivery");
     await api("/notifications/delivery", { ...current, quiet_from: from, quiet_until: until }, "PUT");
   });
-  const levels = Object.fromEntries(watch.levels.map(level => [level.area, level.level]));
   return <div className="watch-setup">
     <section className="watch-master">
       <input type="checkbox" role="switch" id="watch-switch" checked={on} disabled={busy} onChange={e => act(() => api("/day-watch", { enabled: e.target.checked }, "PUT"))}/>
@@ -207,14 +272,21 @@ export function WatchSetup() {
     </section>
 
     <section aria-labelledby="watch-levels-title"><h2 id="watch-levels-title">{tr("Was darf Lumen von sich aus tun?")}</h2>
-      <p className="muted">{tr("Nur lesen: Lumen sieht hin und meldet. Mit Ja ändern: Lumen bereitet eine Änderung vor, die erst dein Ja ausführt. Ohne Rückfrage kommt mit dem nächsten Schritt.")}</p>
-      <div className="watch-levels">{Object.keys(AREAS).filter(area => area in levels).map(area => {
-        const [name, sub, Icon] = AREAS[area];
-        return <div key={area} className="watch-level"><Icon size={18} aria-hidden="true"/><div><h3>{tr(name)}</h3><small className="muted">{tr(sub)}</small></div>
-          <div className="watch-seg" role="group" aria-label={tr(name)}>{LEVELS.map(([key, label]) => <button key={key} type="button" aria-pressed={levels[area] === key} disabled
-            title={key === "unasked" ? tr("kommt mit dem nächsten Schritt") : undefined}>{tr(label)}</button>)}</div></div>;
+      <p className="muted">{tr("Nur lesen: Lumen sieht hin und meldet sich, ändert aber nichts. Mit Ja ändern: Lumen schlägt es vor und wartet auf dein Ja. Ohne Rückfrage: Lumen erledigt es und sagt dir danach Bescheid.")}</p>
+      {!levels.switch && <p className="small muted">{tr("Solange der Wachdienst aus ist, erledigt Lumen nichts ohne Rückfrage. Deine Stufen bleiben gespeichert.")}</p>}
+      <div className="watch-levels">{levels.levels.map(({ area, level, highest }) => {
+        const [name, , Icon] = AREAS[area];
+        return <div key={area} className="watch-level"><Icon size={18} aria-hidden="true"/><div><h3>{tr(name)}</h3>
+            <small className="muted">{area === "household" ? (house ? tr("über deine Verbindung") + " „" + house.title + "“" : tr("über die Verbindung, die du hier wählst")) + " · " + tr(STEPS[area]) : tr(STEPS[area])}</small>
+            {area === "household" && <label className="watch-house">{tr("Verbindung")}<select value={levels.house_service ?? ""} disabled={busy} onChange={e => save({ house_service: e.target.value || null })}>
+              <option value="">{tr(levels.houses.length ? "Keine gewählt" : "Keine Verbindung mit Werkzeugen")}</option>
+              {levels.houses.map(h => <option key={h.id} value={h.id}>{h.title}</option>)}</select></label>}</div>
+          <div className="watch-seg" role="group" aria-label={tr(name)}>{LEVELS.map(([key, label]) => <button key={key} type="button" aria-pressed={level === key}
+            disabled={busy || (key === "unasked" && highest !== "unasked")} title={key === "unasked" && highest !== "unasked" ? tr("Termine trägt erst dein Ja ein.") : undefined}
+            onClick={() => key === level ? undefined : key === "unasked" ? setAsking(area) : save({ levels: { [area]: key } })}>{tr(label)}</button>)}</div></div>;
       })}</div>
-      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen brauchen immer dein Ja. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert daran nichts. „Ohne Rückfrage“ kommt mit dem nächsten Schritt.")}</p>
+      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht.")}</p>
+      {asking && <Allow area={asking} close={() => setAsking(null)} allow={() => save({ levels: { [asking]: "unasked" } })}/>}
     </section>
 
     <section aria-labelledby="watch-when-title"><h2 id="watch-when-title">{tr("Wie oft und wann?")}</h2>
