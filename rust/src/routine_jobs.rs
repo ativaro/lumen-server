@@ -797,8 +797,7 @@ async fn project_probe(
         }
     };
     let now = Timestamp::now();
-    if !policy::admitted(&mut tx, &row, now).await?
-    {
+    if !policy::admitted(&mut tx, &row, now).await? {
         tx.commit().await?;
         return Ok(None);
     }
