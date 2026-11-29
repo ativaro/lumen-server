@@ -26,8 +26,6 @@ struct Routine {
     timezone: String,
     service_ids: Vec<Uuid>,
     source_ids: Vec<Uuid>,
-    quiet_start: i32,
-    quiet_end: i32,
     /// The prepared routine it came from: '' or `morning_overview` (one per person, at a time).
     template: String,
 }
@@ -43,8 +41,6 @@ impl Default for Routine {
             timezone: "Europe/Zurich".into(),
             service_ids: vec![],
             source_ids: vec![],
-            quiet_start: 22,
-            quiet_end: 7,
             template: String::new(),
         }
     }
@@ -68,8 +64,6 @@ impl Routine {
             || body.timezone.chars().count() > 80
             || body.source_ids.len() > 20
             || body.service_ids.len() > 5
-            || !(0..=23).contains(&body.quiet_start)
-            || !(0..=23).contains(&body.quiet_end)
             || body.kind == "household_check" && !body.source_ids.is_empty()
             || body.kind != "assistant" && !body.service_ids.is_empty()
             || !body.template_fits()
@@ -370,12 +364,12 @@ async fn save_value(
     }
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,quiet_start=$11,quiet_end=$12,source_ids=$13,service_refs=$14,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner AND template=$15 RETURNING to_jsonb(routines)",
+            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner AND template=$13 RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs,template) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,template) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -390,8 +384,6 @@ async fn save_value(
         .bind(body.interval_minutes)
         .bind(&body.cron)
         .bind(&body.timezone)
-        .bind(body.quiet_start)
-        .bind(body.quiet_end)
         .bind(SqlJson(json!(body.source_ids)))
         .bind(SqlJson(refs))
         .bind(&body.template)
@@ -480,7 +472,7 @@ async fn preview_value(tx: &mut RequestTransaction, body: Routine) -> Result<Val
         let Some(next) = crate::routine_clock::next(&row, now)? else {
             break;
         };
-        now = crate::routine_clock::quiet(&row, next)?.unwrap_or(next);
+        now = crate::notification_delivery::after_quiet(tx, next).await?.unwrap_or(next);
         dates.push(crate::calendar_recurrence::iso(now, jiff::tz::Offset::UTC));
     }
     Ok(

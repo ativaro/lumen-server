@@ -26,7 +26,7 @@ const AREAS: [&str; 8] = [
     "accounts",
     "preferences",
 ];
-const FIELD_HELP: [(&str, &str); 9] = [
+const FIELD_HELP: [(&str, &str); 7] = [
     (
         "notify_mail",
         "Hinweise über neue Mails; steuert weder Empfang noch Abruf.",
@@ -46,14 +46,6 @@ const FIELD_HELP: [(&str, &str); 9] = [
     (
         "auto_analyze",
         "Automatische inhaltliche Prüfung neu eingehender Mails auf nächste Schritte. False bedeutet ausgeschaltet. Voraussetzung ist regelmäßiger Mailabruf.",
-    ),
-    (
-        "quiet_enabled",
-        "Inbox-Hinweise im Ruhefenster zurückhalten; stoppt nicht den Mailabruf.",
-    ),
-    (
-        "timezone",
-        "Zeitzone für Uhrzeiten im Ruhefenster; verändert keinen relativen Minutenabstand.",
     ),
     (
         "poll_minutes",

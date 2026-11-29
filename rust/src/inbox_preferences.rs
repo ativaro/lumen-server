@@ -73,10 +73,6 @@ struct Preferences {
     auto_next: bool,
     auto_analyze: bool,
     load_images: bool,
-    quiet_start: String,
-    quiet_end: String,
-    quiet_enabled: bool,
-    timezone: String,
     poll_minutes: i32,
     week_start: String,
     default_account: Option<Uuid>,
@@ -97,10 +93,6 @@ impl Default for Preferences {
             auto_next: false,
             auto_analyze: false,
             load_images: false,
-            quiet_start: "22:00".into(),
-            quiet_end: "07:00".into(),
-            quiet_enabled: true,
-            timezone: "UTC".into(),
             poll_minutes: 5,
             week_start: "monday".into(),
             default_account: None,
@@ -139,16 +131,8 @@ impl Preferences {
             || !matches!(value.mail_notice_mode.as_str(), "all" | "relevant")
             || !matches!(value.poll_minutes, 0 | 5 | 15)
             || !matches!(value.week_start.as_str(), "monday" | "sunday")
-            || value.timezone.chars().count() > 100
         {
             return Err(invalid());
-        }
-        jiff::tz::TimeZone::get(&value.timezone).map_err(|_| invalid())?;
-        for time in [&value.quiet_start, &value.quiet_end] {
-            if time.len() != 5 {
-                return Err(invalid());
-            }
-            time.parse::<jiff::civil::Time>().map_err(|_| invalid())?;
         }
         let mut searches = HashSet::new();
         for search in &mut value.saved_searches {

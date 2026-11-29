@@ -9,7 +9,7 @@ use crate::{
     notification_delivery::{self, Notice},
 };
 use axum::http::StatusCode;
-use jiff::{SignedDuration, Span, Timestamp, civil::Date, tz::Offset, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::Offset, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -26,10 +26,6 @@ struct Preferences {
     notify_calendar: bool,
     notify_followup: bool,
     auto_analyze: bool,
-    quiet_start: String,
-    quiet_end: String,
-    quiet_enabled: bool,
-    timezone: String,
     poll_minutes: i64,
 }
 impl Default for Preferences {
@@ -41,10 +37,6 @@ impl Default for Preferences {
             notify_calendar: false,
             notify_followup: false,
             auto_analyze: false,
-            quiet_start: "22:00".into(),
-            quiet_end: "07:00".into(),
-            quiet_enabled: true,
-            timezone: "UTC".into(),
             poll_minutes: 5,
         }
     }
@@ -60,52 +52,6 @@ impl Preferences {
     }
 }
 
-fn minutes(value: &str) -> Result<i64, ApiError> {
-    let (hour, minute) = value.split_once(':').ok_or_else(invalid)?;
-    let (hour, minute) = (
-        hour.parse::<i64>().map_err(|_| invalid())?,
-        minute.parse::<i64>().map_err(|_| invalid())?,
-    );
-    Ok(hour * 60 + minute)
-}
-
-/// Notices wait for the end of the Inbox quiet window in the configured zone.
-fn visible_after(pref: &Preferences, now: Timestamp) -> Result<Timestamp, ApiError> {
-    if !pref.quiet_enabled {
-        return Ok(now);
-    }
-    let zone = TimeZone::get(&pref.timezone).map_err(|_| invalid())?;
-    let local = now.to_zoned_datetime(zone.clone()).datetime();
-    let (start, end) = (minutes(&pref.quiet_start)?, minutes(&pref.quiet_end)?);
-    let minute = i64::from(local.hour()) * 60 + i64::from(local.minute());
-    let quiet = if start < end {
-        start <= minute && minute < end
-    } else if start > end {
-        minute >= start || minute < end
-    } else {
-        false
-    };
-    if !quiet {
-        return Ok(now);
-    }
-    let mut ready = local
-        .with()
-        .hour(i8::try_from(end / 60).map_err(|_| invalid())?)
-        .minute(i8::try_from(end % 60).map_err(|_| invalid())?)
-        .second(0)
-        .subsec_nanosecond(0)
-        .build()
-        .map_err(|_| invalid())?;
-    if ready <= local {
-        ready = ready
-            .checked_add(Span::new().days(1))
-            .map_err(|_| invalid())?;
-    }
-    zone.to_ambiguous_timestamp(ready)
-        .compatible()
-        .map_err(|_| invalid())
-}
-
 /// The Inbox task fence of a worker transaction (no device: the stored owner acts).
 async fn owner(db: &Database, actor: Uuid) -> Result<RequestTransaction, ApiError> {
     let mut tx = db.mcp_actor(actor).await?;
@@ -119,7 +65,6 @@ async fn owner(db: &Database, actor: Uuid) -> Result<RequestTransaction, ApiErro
 #[allow(clippy::too_many_arguments)]
 async fn notify(
     tx: &mut RequestTransaction,
-    pref: &Preferences,
     now: Timestamp,
     title: &str,
     body: &str,
@@ -128,6 +73,7 @@ async fn notify(
     kind: &str,
 ) -> Result<i64, ApiError> {
     let delivery = notification_delivery::settings(tx).await?;
+    let visible = notification_delivery::after_quiet(tx, now).await?.unwrap_or(now);
     let body = body.chars().take(2000).collect::<String>();
     notification_delivery::publish(
         tx,
@@ -140,7 +86,7 @@ async fn notify(
             origin,
             attention: false,
             proactive: false,
-            visible: visible_after(pref, now)?,
+            visible,
         },
         &delivery,
     )
@@ -172,7 +118,6 @@ async fn notice_problem(
     }
     notify(
         tx,
-        pref,
         now,
         "Lumen kann neue Mails gerade nicht einordnen",
         "Die Mails bleiben in Inbox verfügbar. Prüfe die KI-Anbindung und die Einstellungen für Mailhinweise.",
@@ -308,7 +253,6 @@ async fn monitor(
         if current.notify_mail && current.mail_notice_mode == "all" {
             notify(
                 &mut tx,
-                &current,
                 now,
                 "Neue Nachricht",
                 item["subject"].as_str().unwrap_or(""),
@@ -330,7 +274,6 @@ async fn monitor(
                 if current.notify_followup && !current.notify_mail {
                     notify(
                         &mut tx,
-                        &current,
                         now,
                         "Eine Antwort ist eingetroffen",
                         "Öffne den Gesprächsverlauf in Inbox.",
@@ -412,7 +355,6 @@ async fn analysis_notices(
                     Some(value) if value.notify => {
                         notify(
                             &mut tx,
-                            pref,
                             now,
                             value.title.trim(),
                             value.summary.trim(),
@@ -427,7 +369,6 @@ async fn analysis_notices(
             } else if completed && !pref.relevant() {
                 notify(
                     &mut tx,
-                    pref,
                     now,
                     "Lumen hat nächste Schritte vorbereitet",
                     row["result"].as_str().unwrap_or(""),
@@ -470,7 +411,6 @@ fn python_iso(value: Timestamp) -> String {
 
 async fn calendar(
     tx: &mut RequestTransaction,
-    pref: &Preferences,
     now: Timestamp,
 ) -> Result<(), ApiError> {
     let delivery = notification_delivery::settings(tx).await?;
@@ -533,7 +473,8 @@ async fn calendar(
                 let zulu = |value: Timestamp| python_iso(value).replace("+00:00", "Z");
                 let origin = json!({"kind":"calendar_event","id":calendar,"item_id":item,"occurrence":occurrence,"due":zulu(due),"event_revision":row["revision"],"starts_at":zulu(start)});
                 let title = appointment["title"].as_str().unwrap_or("");
-                let ready = visible_after(pref, now.max(due))?;
+                let at = now.max(due);
+                let ready = notification_delivery::after_quiet(tx, at).await?.unwrap_or(at);
                 let existing: Option<(i64, bool, bool)> = sqlx::query_as("SELECT id,push_pending,visible_after>$3::text::timestamptz FROM notifications WHERE user_id=$1 AND source_key=$2 FOR UPDATE")
                     .bind(actor).bind(&key).bind(now.to_string()).fetch_optional(tx.connection()).await?;
                 if let Some((id, pending, later)) = existing {
@@ -599,7 +540,6 @@ async fn reminders(db: &Database, actor: Uuid, now: Timestamp) -> Result<(), Api
         for (id, metadata, title, key) in rows {
             notify(
                 &mut tx,
-                &pref,
                 now,
                 &title,
                 metadata.0["subject"].as_str().unwrap_or(""),
@@ -611,7 +551,7 @@ async fn reminders(db: &Database, actor: Uuid, now: Timestamp) -> Result<(), Api
         }
     }
     if pref.notify_calendar {
-        calendar(&mut tx, &pref, now).await?;
+        calendar(&mut tx, now).await?;
     }
     Ok(tx.commit().await?)
 }
@@ -729,26 +669,6 @@ mod tests {
         let long = format!("<{}>", "x".repeat(901));
         assert!(message_ids(&long).is_empty());
         assert_eq!(message_ids(&format!("<{}>", "x".repeat(900))).len(), 1);
-    }
-
-    #[test]
-    fn quiet_window_defers_to_its_end_in_the_configured_zone() {
-        let pref = Preferences {
-            timezone: "Europe/Zurich".into(),
-            ..Default::default()
-        };
-        let night: Timestamp = "2026-10-27T22:15:00Z".parse().unwrap();
-        assert_eq!(
-            visible_after(&pref, night).ok().unwrap(),
-            "2026-10-28T06:00:00Z".parse::<Timestamp>().unwrap()
-        );
-        let noon: Timestamp = "2026-10-27T12:15:00Z".parse().unwrap();
-        assert_eq!(visible_after(&pref, noon).ok().unwrap(), noon);
-        let off = Preferences {
-            quiet_enabled: false,
-            ..Default::default()
-        };
-        assert_eq!(visible_after(&off, night).ok().unwrap(), night);
     }
 
     #[test]

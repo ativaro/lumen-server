@@ -205,41 +205,6 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
     ))
 }
 
-pub(crate) fn quiet(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, ApiError> {
-    let timezone = zone(row)?;
-    let local = now.to_zoned_datetime(timezone.clone()).datetime();
-    let (start, end) = (number(row, "quiet_start")?, number(row, "quiet_end")?);
-    let hour = i64::from(local.hour());
-    if start == end
-        || !(if start < end {
-            start <= hour && hour < end
-        } else {
-            hour >= start || hour < end
-        })
-    {
-        return Ok(None);
-    }
-    let mut wake = local
-        .with()
-        .hour(i8::try_from(end).map_err(|_| invalid())?)
-        .minute(0)
-        .second(0)
-        .subsec_nanosecond(0)
-        .build()
-        .map_err(|_| invalid())?;
-    if wake <= local {
-        wake = wake
-            .checked_add(Span::new().days(1))
-            .map_err(|_| invalid())?;
-    }
-    Ok(Some(
-        timezone
-            .to_ambiguous_timestamp(wake)
-            .compatible()
-            .map_err(|_| invalid())?,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,18 +268,6 @@ mod tests {
         assert_eq!(
             next(&row, point("2026-04-01T00:00:00Z")).ok().flatten(),
             Some(point("2026-05-31T07:00:00Z"))
-        );
-    }
-    #[test]
-    fn quiet_window_crosses_midnight_and_moves_out_of_spring_gap() {
-        let row = json!({"timezone":"Europe/Zurich","quiet_start":22,"quiet_end":2});
-        assert_eq!(
-            quiet(&row, point("2026-03-28T22:00:00Z")).ok().flatten(),
-            Some(point("2026-03-29T01:00:00Z"))
-        );
-        assert_eq!(
-            quiet(&row, point("2026-03-29T12:00:00Z")).ok().flatten(),
-            None
         );
     }
 }

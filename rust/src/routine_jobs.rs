@@ -326,7 +326,7 @@ async fn probe(
         }
     };
     let now = Timestamp::now();
-    if crate::routine_clock::quiet(&row, now)?.is_some() {
+    if crate::notification_delivery::after_quiet(&mut tx, now).await?.is_some() {
         return Ok(None);
     }
     let active: bool = sqlx::query_scalar(
@@ -394,12 +394,9 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
     };
     let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.next_run<=$2::text::timestamptz AND r.user_id=$3 AND r.revision=$4 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE SKIP LOCKED")
         .bind(id).bind(now.to_string()).bind(actor).bind(seed["revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
-    let Some(mut row) = row.map(|v| v.0) else {
+    let Some(row) = row.map(|v| v.0) else {
         return Ok(0);
     };
-    if row["template"] == crate::day_watch::TEMPLATE {
-        crate::day_watch::quiet(&mut tx, &mut row).await?;
-    }
     if entries.iter().any(|archived| *archived) {
         sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1")
             .bind(id)
@@ -446,7 +443,7 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         .bind(next.map(|t| t.to_string()))
         .execute(tx.connection())
         .await?;
-    if let Some(wake) = crate::routine_clock::quiet(&row, now)? {
+    if let Some(wake) = crate::notification_delivery::after_quiet(&mut tx, now).await? {
         sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
             .bind(id)
             .bind(wake.to_string())
@@ -664,7 +661,7 @@ pub(crate) async fn external(
     if known {
         return Ok(External::Duplicate);
     }
-    if crate::routine_clock::quiet(&row, now)?.is_some() {
+    if crate::notification_delivery::after_quiet(tx, now).await?.is_some() {
         return Ok(External::Deferred("quiet", EVENT_QUIET));
     }
     let active: bool = sqlx::query_scalar(
@@ -805,7 +802,7 @@ async fn project_probe(
         }
     };
     let now = Timestamp::now();
-    if crate::routine_clock::quiet(&row, now)?.is_some()
+    if crate::notification_delivery::after_quiet(&mut tx, now).await?.is_some()
         || !policy::admitted(&mut tx, &row, now).await?
     {
         tx.commit().await?;

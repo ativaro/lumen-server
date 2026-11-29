@@ -32,8 +32,6 @@ struct WatchConfig {
     source_ids: Vec<Value>,
     prompt: Option<String>,
     timezone: String,
-    quiet_start: i32,
-    quiet_end: i32,
     interval_minutes: Option<i32>,
     #[serde(default)]
     preparation: Preparation,
@@ -180,8 +178,7 @@ async fn capture_selection(db: &Database, routine: &Value) -> Result<Selection, 
     let config = parse_config(
         json!({"revision":routine["revision"],"project_revision":revision,
         "enabled":true,"source_ids":routine["source_ids"],"prompt":routine["prompt"],
-        "timezone":routine["timezone"],"quiet_start":routine["quiet_start"],"quiet_end":routine["quiet_end"],
-        "interval_minutes":routine["interval_minutes"],"preparation":routine["preparation"]}),
+        "timezone":routine["timezone"],"interval_minutes":routine["interval_minutes"],"preparation":routine["preparation"]}),
     )?;
     tx.commit().await?;
     let remote = ExternalSnapshots::read(
@@ -869,14 +866,6 @@ async fn selected_sources(
 
 fn parse_config(mut value: Value) -> Result<WatchConfig, ApiError> {
     value["enabled"] = json!(crate::drive_edit::boolean(&value, "enabled", None)?);
-    for (key, default) in [("quiet_start", 22), ("quiet_end", 7)] {
-        let number = if value.get(key).is_none() {
-            default
-        } else {
-            project_collections::item_revision(&value[key])?
-        };
-        value[key] = json!(number);
-    }
     if value.get("timezone").is_none() {
         value["timezone"] = json!("Europe/Zurich");
     }
@@ -901,10 +890,8 @@ fn parse_config(mut value: Value) -> Result<WatchConfig, ApiError> {
         .collect::<Result<Vec<_>, _>>()?;
     body.revision = json!(project_collections::item_revision(&body.revision)?);
     body.project_revision = json!(project_collections::item_revision(&body.project_revision)?);
-    if !(0..=23).contains(&body.quiet_start)
-        || !(0..=23).contains(&body.quiet_end)
-        || body
-            .interval_minutes
+    if body
+        .interval_minutes
             .is_some_and(|v| !(15..=525600).contains(&v))
         || body.source_ids.len() > 20
         || body.timezone.chars().count() > 80
@@ -1035,7 +1022,7 @@ pub(crate) async fn validate_snapshot(
     let config = parse_config(json!({
         "revision":0,"project_revision":revision,"enabled":true,
         "source_ids":routine["source_ids"],"prompt":routine["prompt"],
-        "timezone":"UTC","quiet_start":0,"quiet_end":0
+        "timezone":"UTC"
     }))?;
     let remote = ExternalSnapshots {
         db: db.clone(),
@@ -1253,8 +1240,6 @@ async fn control_sources(
                 "source_ids",
                 "prompt",
                 "timezone",
-                "quiet_start",
-                "quiet_end",
                 "interval_minutes",
                 "preparation",
             ]
@@ -1389,13 +1374,9 @@ pub(crate) async fn control(
     let budget = budget(tx).await?;
     let effective = if let Some(review) = review {
         let when = point(&budget["resumes_at"])?.map_or(review, |resume| review.max(resume));
-        let zone = saved.0["timezone"].as_str().ok_or_else(invalid)?;
-        let ready = crate::notification_delivery::quiet(
-            zone,
-            saved.0["quiet_start"].as_i64().ok_or_else(invalid)? as i8,
-            saved.0["quiet_end"].as_i64().ok_or_else(invalid)? as i8,
-            when,
-        )?;
+        let prefs = crate::notification_delivery::settings(tx).await?;
+        let (start, end, zone) = prefs.quiet();
+        let ready = crate::notification_delivery::quiet(zone, start, end, when)?;
         json!(if ready == when {
             utc(when)
         } else {
@@ -1441,9 +1422,10 @@ pub(crate) async fn configure(
             id
         };
         let preparation=json!({"note_collection":body.preparation.note_collection,"mail_drafts":body.preparation.mail_drafts});
-        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$1,source_ids=$2,timezone=$3,quiet_start=$4,quiet_end=$5,interval_minutes=coalesce($6,interval_minutes),prompt=coalesce($7,prompt),preparation=$8,revision=revision+1,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=$9 RETURNING to_jsonb(routines)-'data_owner'-'owner_user_id'-'owner_project_id'")
-            .bind(body.enabled).bind(SqlJson(selected)).bind(body.timezone).bind(body.quiet_start).bind(body.quiet_end).bind(body.interval_minutes).bind(body.prompt.map(|s|s.trim().to_owned())).bind(SqlJson(preparation)).bind(id).fetch_one(tx.connection()).await?;
-        let result=public(row.0,budget(&mut tx).await?)?;tx.commit().await?;Ok(Json(result))
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET enabled=$1,source_ids=$2,timezone=$3,interval_minutes=coalesce($4,interval_minutes),prompt=coalesce($5,prompt),preparation=$6,revision=revision+1,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=$7 RETURNING to_jsonb(routines)-'data_owner'-'owner_user_id'-'owner_project_id'")
+            .bind(body.enabled).bind(SqlJson(selected)).bind(body.timezone).bind(body.interval_minutes).bind(body.prompt.map(|s|s.trim().to_owned())).bind(SqlJson(preparation)).bind(id).fetch_one(tx.connection()).await?;
+        let prefs=crate::notification_delivery::settings(&mut tx).await?;
+        let result=public(row.0,budget(&mut tx).await?,&prefs)?;tx.commit().await?;Ok(Json(result))
     }).await
 }
 
@@ -1515,7 +1497,13 @@ pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiErro
     )
 }
 
-fn public(mut row: Value, mut budget: Value) -> Result<Value, ApiError> {
+/// The stored observation for the page, with its next review after budget and the person's one
+/// quiet time (`prefs`, Lumen Notification).
+fn public(
+    mut row: Value,
+    mut budget: Value,
+    prefs: &crate::notification_delivery::Delivery,
+) -> Result<Value, ApiError> {
     if point(&row["next_review_at"])?.is_some_and(|v| v <= Timestamp::now()) {
         budget["limit"] = budget["daily_limit"].clone();
         budget["remaining"] = budget["priority_remaining"].clone();
@@ -1528,13 +1516,8 @@ fn public(mut row: Value, mut budget: Value) -> Result<Value, ApiError> {
         if let Some(resume) = point(&budget["priority_resumes_at"])? {
             review = review.max(resume);
         }
-        let zone = row["timezone"].as_str().ok_or_else(invalid)?;
-        let ready = crate::notification_delivery::quiet(
-            zone,
-            row["quiet_start"].as_i64().ok_or_else(invalid)? as i8,
-            row["quiet_end"].as_i64().ok_or_else(invalid)? as i8,
-            review,
-        )?;
+        let (start, end, zone) = prefs.quiet();
+        let ready = crate::notification_delivery::quiet(zone, start, end, review)?;
         effective = if ready == review {
             json!(utc(ready))
         } else {
@@ -1576,7 +1559,11 @@ pub(crate) async fn configuration_value(
             .ok_or_else(invalid)?;
         let value:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created) FROM tasks WHERE routine_id=$1 ORDER BY created DESC LIMIT 1").bind(id).fetch_optional(tx.connection()).await?;
         latest = value.map(crate::drive::public_row).unwrap_or(Value::Null);
-        public(row.0, budget(tx).await?)?
+        public(
+            row.0,
+            budget(tx).await?,
+            &crate::notification_delivery::settings(tx).await?,
+        )?
     } else {
         Value::Null
     };
@@ -1722,9 +1709,10 @@ pub(crate) async fn configure_personal(
                 .bind(id).bind(tx.session.id).bind(crate::file_upload::Owner(tx.session.id,None).sql()).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(&config.timezone).fetch_optional(tx.connection()).await?;
             saved.ok_or(ApiError(StatusCode::NOT_FOUND,"Thema nicht verfügbar."))?;
         }
-        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET name=$2,prompt=$3,enabled=$4,source_ids=$5,timezone=$6,interval_minutes=coalesce($7,interval_minutes),quiet_start=$8,quiet_end=$9,revision=revision+1,preparation=$10,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=$1 RETURNING to_jsonb(routines)-'data_owner'-'owner_user_id'-'owner_project_id'")
-            .bind(id).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(config.enabled).bind(SqlJson(sources)).bind(config.timezone).bind(config.interval_minutes).bind(config.quiet_start).bind(config.quiet_end).bind(SqlJson(json!({"note_collection":config.preparation.note_collection,"mail_drafts":config.preparation.mail_drafts}))).fetch_one(tx.connection()).await?;
-        let value=public(row.0,budget(&mut tx).await?)?;tx.commit().await?;Ok(Json(value))
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE routines SET name=$2,prompt=$3,enabled=$4,source_ids=$5,timezone=$6,interval_minutes=coalesce($7,interval_minutes),revision=revision+1,preparation=$8,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=$1 RETURNING to_jsonb(routines)-'data_owner'-'owner_user_id'-'owner_project_id'")
+            .bind(id).bind(title.trim()).bind(config.prompt.as_deref().ok_or_else(invalid)?.trim()).bind(config.enabled).bind(SqlJson(sources)).bind(config.timezone).bind(config.interval_minutes).bind(SqlJson(json!({"note_collection":config.preparation.note_collection,"mail_drafts":config.preparation.mail_drafts}))).fetch_one(tx.connection()).await?;
+        let prefs=crate::notification_delivery::settings(&mut tx).await?;
+        let value=public(row.0,budget(&mut tx).await?,&prefs)?;tx.commit().await?;Ok(Json(value))
     }).await
 }
 
@@ -1762,13 +1750,14 @@ pub(crate) async fn observations_values(
     if !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'prompt',prompt,'enabled',enabled,'revision',revision,'source_ids',source_ids,'timezone',timezone,'interval_minutes',interval_minutes,'quiet_start',quiet_start,'quiet_end',quiet_end,'project_error',project_error,'project_id',project_id,'preparation',preparation,'next_review_at',next_review_at,'next_run',next_run) FROM routines WHERE user_id=lumen_uid() AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET $1").bind(offset).fetch_all(tx.connection()).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'prompt',prompt,'enabled',enabled,'revision',revision,'source_ids',source_ids,'timezone',timezone,'interval_minutes',interval_minutes,'project_error',project_error,'project_id',project_id,'preparation',preparation,'next_review_at',next_review_at,'next_run',next_run) FROM routines WHERE user_id=lumen_uid() AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET $1").bind(offset).fetch_all(tx.connection()).await?;
     let budget = budget(tx).await?;
+    let prefs = crate::notification_delivery::settings(tx).await?;
     let next = (rows.len() > 50).then_some(offset + 50);
     let items = rows
         .into_iter()
         .take(50)
-        .map(|r| public(r.0, budget.clone()))
+        .map(|r| public(r.0, budget.clone(), &prefs))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"items":items,"budget":budget,"next_offset":next}))
 }
@@ -1835,7 +1824,8 @@ pub(crate) async fn observation_value(
         }
     }
     let sources: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'kind','note','revision',revision) FROM documents WHERE id=ANY($1) AND NOT deleted AND ai_allowed UNION ALL SELECT jsonb_build_object('id',a.id,'title',f.name,'kind','file','revision',f.version) FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner WHERE a.id=ANY($1) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user'").bind(&ids).fetch_all(tx.connection()).await?;
-    let mut result = public(row, budget(tx).await?)?;
+    let prefs = crate::notification_delivery::settings(tx).await?;
+    let mut result = public(row, budget(tx).await?, &prefs)?;
     result["sources"] = json!(sources.into_iter().map(|v| v.0).collect::<Vec<_>>());
     Ok(result)
 }

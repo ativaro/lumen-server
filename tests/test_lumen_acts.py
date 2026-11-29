@@ -362,3 +362,90 @@ def test_a_conversation_takes_no_step(isolated_database, rust_server):
         assert "eigenen Läufen" in str(getattr(error, "detail", error))
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM acts WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+
+
+# One quiet time instead of four (migration 228): taken over once, then the old fields are gone.
+@pytest.fixture
+def before_one_quiet_time(monkeypatch, request):
+    import database
+    from pathlib import Path
+
+    def schema():
+        with connection() as db:
+            db.execute("CREATE TABLE schema_migrations(version text PRIMARY KEY)")
+            for path in sorted((Path(__file__).parents[1] / "server/migrations").glob("*.sql")):
+                if path.name >= "228":
+                    break
+                db.execute(path.read_text())
+                db.execute("INSERT INTO schema_migrations VALUES(%s)", (path.name,))
+    with monkeypatch.context() as setup:
+        setup.setattr(database, "migrate", schema)
+        request.getfixturevalue("isolated_database")
+
+
+def migrated():
+    import os
+    import subprocess
+    from database import database_url
+
+    result = subprocess.run([str(native_worker.binary()), "migrate"], capture_output=True, text=True, timeout=600,
+                            env={**os.environ, "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"])})
+    assert result.returncode == 0, result.stderr[-2000:]
+    return result
+
+
+def test_the_quiet_times_are_taken_over_once_and_the_old_fields_are_gone(before_one_quiet_time):
+    from accounts import create_user
+
+    people = {name: create_user(f"{name}-{uuid4().hex}@test.invalid", name, "a sufficiently long test phrase") for name in "ABCDE"}
+
+    def routine(person, start, end, enabled=True, zone="Europe/Zurich"):
+        db.execute("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,enabled) "
+                   "VALUES(%s,%s,%s,'R','assistant','','interval',60,'0 9 * * *',%s,%s,%s,%s)",
+                   (uuid4(), person["id"], person["data_owner"], zone, start, end, enabled))
+
+    def inbox(person, start, end, enabled=True, zone="Europe/Berlin"):
+        db.execute("INSERT INTO inbox_preferences(owner_id,payload) VALUES(%s,%s)",
+                   (person["id"], Jsonb(dict(quiet_start=start, quiet_end=end, quiet_enabled=enabled, timezone=zone, poll_minutes=5))))
+
+    with connection() as db:
+        # A saved its own notification quiet time: it stays, whatever else is stored.
+        db.execute("INSERT INTO notification_preferences(user_id,delivery) VALUES(%s,%s)",
+                   (people["A"]["id"], Jsonb(dict(quiet_from=23, quiet_until=6, timezone="Europe/Vienna"))))
+        inbox(people["A"], "21:30", "06:15")
+        routine(people["A"], 20, 8)
+        # B: an Inbox quiet time of its own, widened to full hours, in the Inbox zone.
+        inbox(people["B"], "21:30", "06:15")
+        routine(people["B"], 1, 4)
+        # C: the Inbox default counts for nothing; the most frequent routine quiet time wins.
+        inbox(people["C"], "22:00", "07:00")
+        for start, end in ((20, 6), (20, 6), (23, 5), (22, 7), (22, 7), (22, 7), (0, 0)):
+            routine(people["C"], start, end)
+        routine(people["C"], 3, 4, enabled=False)
+        # D: the Inbox quiet time is off and the routines are off: nothing is taken over.
+        inbox(people["D"], "20:00", "09:00", enabled=False)
+        routine(people["D"], 1, 2, enabled=False)
+        # E: a tie between two routine quiet times: the longer one.
+        routine(people["E"], 21, 6, zone="UTC")
+        routine(people["E"], 23, 5, zone="UTC")
+    migrated()
+    with connection() as db:
+        delivery = {name: (db.execute("SELECT delivery FROM notification_preferences WHERE user_id=%s", (person["id"],)).fetchone() or {}).get("delivery")
+                    for name, person in people.items()}
+        assert db.execute("SELECT count(*) n FROM information_schema.columns WHERE table_name='routines' AND column_name LIKE 'quiet%%'").fetchone()["n"] == 0
+        assert db.execute("SELECT count(*) n FROM inbox_preferences WHERE payload ?| ARRAY['quiet_start','quiet_end','quiet_enabled','timezone']").fetchone()["n"] == 0
+        assert db.execute("SELECT payload FROM inbox_preferences WHERE owner_id=%s", (people["B"]["id"],)).fetchone()["payload"] == dict(poll_minutes=5)
+    assert delivery["A"] == dict(quiet_from=23, quiet_until=6, timezone="Europe/Vienna")
+    assert delivery["B"] == dict(quiet_from=21, quiet_until=7, timezone="Europe/Berlin")
+    assert delivery["C"] == dict(quiet_from=20, quiet_until=6, timezone="Europe/Zurich")
+    assert delivery["D"] is None
+    assert delivery["E"] == dict(quiet_from=21, quiet_until=6, timezone="UTC")
+
+    # B sets the one quiet time to none; a second migrate takes nothing over again.
+    with connection() as db:
+        db.execute("UPDATE notification_preferences SET delivery=delivery||'{\"quiet_from\":0,\"quiet_until\":0}' WHERE user_id=%s", (people["B"]["id"],))
+        applied = db.execute("SELECT count(*) n FROM schema_migrations").fetchone()["n"]
+    migrated()
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM schema_migrations").fetchone()["n"] == applied
+        assert db.execute("SELECT delivery FROM notification_preferences WHERE user_id=%s", (people["B"]["id"],)).fetchone()["delivery"] == dict(quiet_from=0, quiet_until=0, timezone="Europe/Berlin")

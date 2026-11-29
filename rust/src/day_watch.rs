@@ -137,17 +137,6 @@ fn day(prefs: &delivery::Delivery, now: Timestamp) -> Result<(TimeZone, Timestam
     Ok((zone, start))
 }
 
-/// The Wachdienst keeps the one quiet time of Lumen Notification: the clock reads its hours and
-/// zone instead of the routine's own.
-pub(crate) async fn quiet(tx: &mut RequestTransaction, row: &mut Value) -> Result<(), ApiError> {
-    let prefs = delivery::settings(tx).await?;
-    let (from, until, zone) = prefs.quiet();
-    row["quiet_start"] = json!(from);
-    row["quiet_end"] = json!(until);
-    row["timezone"] = json!(zone);
-    Ok(())
-}
-
 /// What is new since `since`, per area, counted without a model. New is what reaches the person
 /// from outside or becomes due: mail, calendar changes, tasks due today, house events, findings,
 /// failed runs. Notes and projects change mostly by the person's own hand and start no run; a run
@@ -451,7 +440,7 @@ pub(crate) async fn change(
         Some(id) => id,
         None => {
             let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,template) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,'Wachdienst','assistant','','interval',$3,'',$4,0,0,'day_watch')")
+            sqlx::query("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,template) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,'Wachdienst','assistant','','interval',$3,'',$4,'day_watch')")
                 .bind(id).bind(Owner(tx.session.id, None).sql()).bind(MINUTES).bind(zone)
                 .execute(tx.connection()).await?;
             id

@@ -251,6 +251,17 @@ pub(crate) async fn publish_in(
     }
 }
 
+/// When the person's one quiet time ends, if `now` lies in it: automatic runs, Inbox notices and
+/// the notices of routines wait until then. Equal hours mean no quiet time.
+pub(crate) async fn after_quiet(
+    tx: &mut RequestTransaction,
+    now: Timestamp,
+) -> Result<Option<Timestamp>, ApiError> {
+    let prefs = settings(tx).await?;
+    let ready = quiet(&prefs.timezone, prefs.quiet_from, prefs.quiet_until, now)?;
+    Ok((ready != now).then_some(ready))
+}
+
 pub(crate) fn quiet(
     zone: &str,
     start: i8,

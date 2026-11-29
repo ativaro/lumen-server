@@ -141,7 +141,7 @@ pub(crate) async fn configure(
             routine["id"].as_str().and_then(|v| v.parse::<Uuid>().ok()).ok_or_else(invalid)?
         } else {
             let routine = Uuid::new_v4();
-            sqlx::query("INSERT INTO routines(id,data_owner,project_id,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,project_item_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant','','interval',$6,'0 9 * * *','Europe/Zurich',0,0,$7)")
+            sqlx::query("INSERT INTO routines(id,data_owner,project_id,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,project_item_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant','','interval',$6,'0 9 * * *','Europe/Zurich',$7)")
                 .bind(routine).bind(&owner).bind(project).bind(user).bind(&title).bind(interval).bind(id).execute(tx.connection()).await?;
             routine
         };

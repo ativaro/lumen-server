@@ -783,8 +783,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
     let routine = |a: &Args| {
         json!({"name":a.str("name"),"prompt":a.str("prompt"),"kind":a.str("kind"),"trigger":a.str("trigger"),
             "interval_minutes":a.get("interval_minutes"),"cron":a.str("cron"),"timezone":a.str("timezone"),
-            "source_ids":a.list("source_ids"),"service_ids":a.list("service_ids"),
-            "quiet_start":a.get("quiet_start"),"quiet_end":a.get("quiet_end")})
+            "source_ids":a.list("source_ids"),"service_ids":a.list("service_ids")})
     };
     let project = |a: &Args| a.uuid("project_id").map(|id| json!(id.to_string()));
     let item = |a: &Args| a.uuid("item_id").map(|id| json!(id.to_string()));

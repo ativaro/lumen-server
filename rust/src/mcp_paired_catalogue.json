@@ -436,16 +436,6 @@
      ],
      "default": null,
      "title": "Service Ids"
-    },
-    "quiet_start": {
-     "default": 22,
-     "title": "Quiet Start",
-     "type": "integer"
-    },
-    "quiet_end": {
-     "default": 7,
-     "title": "Quiet End",
-     "type": "integer"
     }
    },
    "required": [
@@ -531,16 +521,6 @@
      ],
      "default": null,
      "title": "Service Ids"
-    },
-    "quiet_start": {
-     "default": 22,
-     "title": "Quiet Start",
-     "type": "integer"
-    },
-    "quiet_end": {
-     "default": 7,
-     "title": "Quiet End",
-     "type": "integer"
     }
    },
    "required": [
@@ -646,16 +626,6 @@
      ],
      "default": null,
      "title": "Service Ids"
-    },
-    "quiet_start": {
-     "default": 22,
-     "title": "Quiet Start",
-     "type": "integer"
-    },
-    "quiet_end": {
-     "default": 7,
-     "title": "Quiet End",
-     "type": "integer"
     }
    },
    "required": [

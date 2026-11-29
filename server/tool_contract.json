@@ -4898,7 +4898,7 @@
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Set a requested timed review or pause an existing personal observation. Read its current ID/revision first. schedule requires an active, already authorized observation and a future ISO datetime with timezone; pause takes no datetime. This never creates/enables an observation or changes sources/grants. A timed review does not suppress earlier relevant source changes. Confirm only the saved receipt and effective_review_at (quiet hours apply). Receipts describe that write, not perpetual current state: read again after changes or an uncertain outcome. A completed finding is not a paused observation.",
+      "description": "Set a requested timed review or pause an existing personal observation. Read its current ID/revision first. schedule requires an active, already authorized observation and a future ISO datetime with timezone; pause takes no datetime. This never creates/enables an observation or changes sources/grants. A timed review does not suppress earlier relevant source changes. Confirm only the saved receipt and effective_review_at (the person's one quiet time applies). Receipts describe that write, not perpetual current state: read again after changes or an uncertain outcome. A completed finding is not a paused observation.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5128,20 +5128,6 @@
                 "maxLength": 80,
                 "title": "Timezone",
                 "type": "string"
-              },
-              "quiet_start": {
-                "default": 22,
-                "maximum": 23,
-                "minimum": 0,
-                "title": "Quiet Start",
-                "type": "integer"
-              },
-              "quiet_end": {
-                "default": 7,
-                "maximum": 23,
-                "minimum": 0,
-                "title": "Quiet End",
-                "type": "integer"
               },
               "interval_minutes": {
                 "anyOf": [
@@ -5975,7 +5961,7 @@
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Set a requested timed review or pause the existing project observation. Read lumen_project_watch_read first. schedule requires an active existing grant and a future timezone-explicit datetime; pause takes no datetime. Never activates or changes sources/grants. Earlier source changes remain eligible; quiet hours affect effective_review_at. Confirm only the returned saved receipt, re-read after changes/uncertain writes. To finish an individual finding use its feedback instead of pausing the project.",
+      "description": "Set a requested timed review or pause the existing project observation. Read lumen_project_watch_read first. schedule requires an active existing grant and a future timezone-explicit datetime; pause takes no datetime. Never activates or changes sources/grants. Earlier source changes remain eligible; the person's one quiet time affects effective_review_at. Confirm only the returned saved receipt, re-read after changes/uncertain writes. To finish an individual finding use its feedback instead of pausing the project.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6239,20 +6225,6 @@
                 "title": "Timezone",
                 "type": "string"
               },
-              "quiet_start": {
-                "default": 22,
-                "maximum": 23,
-                "minimum": 0,
-                "title": "Quiet Start",
-                "type": "integer"
-              },
-              "quiet_end": {
-                "default": 7,
-                "maximum": 23,
-                "minimum": 0,
-                "title": "Quiet End",
-                "type": "integer"
-              },
               "interval_minutes": {
                 "anyOf": [
                   {
@@ -6447,7 +6419,7 @@
       "writes": false,
       "external": false,
       "native": true,
-      "description": "Preview a cron schedule in an explicit timezone, including quiet hours. Does not save, enable or execute the routine.",
+      "description": "Preview a cron schedule in an explicit timezone, including the person's one quiet time. Does not save, enable or execute the routine.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
