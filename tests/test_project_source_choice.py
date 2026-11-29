@@ -96,6 +96,13 @@ def test_all_except_leaves_sources_out_of_conversation_and_followups(file_projec
     upload(owner, user, b'v2', paper['id'], name='Paper.txt')
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='Erledigt' WHERE id=%s", (first['id'],))
+    # Left out is not new: neither the source status nor the file offer brings it back, in no version.
+    status = owner.get(root + '/conversations/' + first['id'] + '/source-status')
+    assert status.status_code == 200, status.text
+    assert status.json()['added'] == 0, status.json()
+    offers = owner.get(root + '/conversations/' + first['id'] + '/file-updates')
+    assert offers.status_code == 200, offers.text
+    assert offers.json()['files'] == []
     child = owner.post('/api/tasks', json=dict(prompt='Weiter', parent_id=first['id'], idempotency_key=str(uuid4())))
     assert child.status_code == 200, child.text
     listing = invoke_project_read(task_row(child.json()['id']), dict(project_id=project['id']), uuid4())

@@ -186,7 +186,7 @@ async fn offers(
             ));
         }
     }
-    let root:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('sources',p.sources,'selected',p.selected,'initial_files',p.initial_files,'created',t.created) FROM project_chat_contexts p JOIN tasks t ON t.id=p.task_id WHERE t.id=$1 AND t.actor_id=$2 AND p.project_id=$3").bind(conversation).bind(actor).bind(project).fetch_optional(tx.connection()).await?;
+    let root:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('sources',p.sources,'selected',p.selected,'initial_files',p.initial_files,'excluded',p.metadata->'excluded','created',t.created) FROM project_chat_contexts p JOIN tasks t ON t.id=p.task_id WHERE t.id=$1 AND t.actor_id=$2 AND p.project_id=$3").bind(conversation).bind(actor).bind(project).fetch_optional(tx.connection()).await?;
     let Some(root) = root else {
         return Ok(json!({"files":[]}));
     };
@@ -205,6 +205,10 @@ async fn offers(
             .collect()
     };
     let historical = root.0["selected"] == true && root.0["initial_files"].is_null();
+    // A file the person left out of this conversation is not offered as new, in no version.
+    let left: Vec<crate::project_questions::Excluded> =
+        serde_json::from_value(root.0["excluded"].clone()).unwrap_or_default();
+    let left = crate::project_questions::excluded(tx, &left, true).await?;
     let personal =
         task["data_owner"]["user_id"] == json!(actor) && task["data_owner"]["project_id"].is_null();
     let owner = crate::file_upload::Owner(
@@ -251,6 +255,9 @@ async fn offers(
         let row = row.0;
         let id = row["id"].as_str().ok_or_else(invalid)?;
         let revision = row["revision"].as_i64().ok_or_else(invalid)?;
+        if left.contains(&("file".to_owned(), id.to_owned())) {
+            continue;
+        }
         if baseline.get(id) == Some(&revision)
             || (!settled
                 && (read.contains(&(id.to_owned(), revision.to_string()))

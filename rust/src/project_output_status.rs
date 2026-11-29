@@ -58,11 +58,16 @@ pub(crate) async fn read(
         .into_iter()
         .map(|id| id.to_string())
         .collect::<HashSet<_>>();
+    // What the person left out of this answer is not new: it stays out, in every version.
+    let left: Vec<crate::project_questions::Excluded> =
+        serde_json::from_value(scope["metadata"]["excluded"].clone()).unwrap_or_default();
+    let left = crate::project_questions::excluded(&mut tx, &left, true).await?;
     let current = page["items"]
         .as_array()
         .ok_or_else(invalid)?
         .iter()
         .filter(|s| s["kind"] != "conversation" || !own.contains(s["id"].as_str().unwrap_or("")))
+        .filter(|s| !crate::project_questions::left_out(&left, s))
         .cloned()
         .collect::<Vec<_>>();
     let previous = scope["sources"].as_array().ok_or_else(invalid)?;
