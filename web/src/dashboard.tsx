@@ -127,6 +127,7 @@ export function Dashboard({
   useEffect(()=>{if(focusObservation)setSection('attention')},[focusObservation]);
   const [attentionDirty,setAttentionDirty]=useState(false);
   const attentionChanged=useCallback((value:boolean)=>{setAttentionDirty(value);onDirty(value)},[onDirty]);
+  const views=[['today','Mein Tag'],['watch','Lumen bleibt dran'],['attention','Mitdenken']] as const;
   function showSection(value:string){if(attentionDirty&&!confirm(tr("Ungespeichertes Thema verwerfen?")))return;setAttentionDirty(false);onDirty(false);setSection(value)}
   const [overviewOpen, setOverviewOpen] = useState(false);
   useEffect(() => {
@@ -199,12 +200,18 @@ export function Dashboard({
   const [details, setDetails] = useState(false);
   return (
     <>
+      {/* Panorama: the views of Heute in a left area column (on a phone a row above the content),
+          the page head with its path and the view's name. */}
+      <div className="today-layout">
+      <nav className="today-views" aria-label={tr("Heute")}>
+        <p className="eyebrow">{tr("HEUTE")}</p>
+        {views.map(([key,label])=><button key={key} type="button" aria-current={section===key?'page':undefined} onClick={()=>showSection(key)}>{tr(label)}</button>)}
+      </nav>
+      <div className="today-main">
       <header className="today-heading">
-        <div><span className="eyebrow">{tr("FÜR DICH")}</span><h1>{tr(section==='attention'?"Mitdenken":"Heute")}</h1>
-          <p>{new Date().toLocaleDateString(locale(), {weekday:"long",day:"numeric",month:"long"})}</p></div>
-        {section==='today'&&<button className="secondary" onClick={()=>showSection('attention')}>{tr("Mitdenken einstellen")}<ArrowRight size={16}/></button>}
+        <div><span className="crumb">{tr("Heute")} · {new Date().toLocaleDateString(locale(), {weekday:"long",day:"numeric",month:"long"})}</span>
+          <h1>{tr(views.find(([key])=>key===section)?.[1] ?? "Mein Tag")}</h1></div>
       </header>
-      <nav className="today-tabs" aria-label={tr('Heute-Ansichten')}>{([['today','Mein Tag'],['watch','Lumen bleibt dran'],['attention','Mitdenken']] as const).map(([key,label])=><button key={key} aria-current={section===key?'page':undefined} onClick={()=>showSection(key)}>{tr(label)}</button>)}</nav>
       {section==='attention'?<Observations initialId={focusObservation} onDirty={attentionChanged} openProject={openProject} plan={plan}/>:section==='watch'?<WatchSetup/>:<>
       <WatchDay discuss={discuss} open={()=>showSection('watch')} morning={<MorningOverview discuss={discuss}/>}/>
       <div className="today-presence"><LumenHalo/><div><strong>{tr("Mitdenken")}</strong>
@@ -445,6 +452,8 @@ export function Dashboard({
       </div>
       </details>
       </>}
+      </div>
+      </div>
     </>
   );
 }

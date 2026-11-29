@@ -27,6 +27,7 @@ async page => {
       routines=[{...routines[0],enabled:sent.enabled,revision:sent.revision+1,next_run:new Date(Date.now()+864e5).toISOString()}];return send(routines[0]);
     }
     if(method!=='GET')throw Error('Unexpected write '+method+' '+path);
+    if(path==='/api/day-watch')return send({routine:null,quiet:{from:22,until:7,timezone:'Europe/Zurich'},proactive_push:false,preferences_revision:0,today:{looks:0,quiet:0,seen:0,runs:0,held:0,last:null},cost:{input:0,output:0,reasoning:0,cache_read:0},model_budget:{remaining:94,limit:96},acts:{levels:[],house_service:null,houses:[],revision:0,switch:false},learned:[],notices:[],silent:[],initiatives:[]});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
     if(path==='/api/routines')return send(routines);

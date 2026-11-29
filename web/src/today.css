@@ -34,9 +34,15 @@
 .dashboard-overview{margin-top:32px;border-top:1px solid var(--line)}
 .dashboard-overview>summary{padding:20px 0;cursor:pointer;color:var(--muted)}
 .dashboard-overview>.dashboard-grid{grid-template-columns:1fr 1fr}
-.today-tabs{display:flex;gap:16px;border-bottom:1px solid var(--line);margin-bottom:24px}
-.today-tabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:10px 0 14px;color:var(--muted)}
-.today-tabs button[aria-current]{border-bottom-color:var(--accent);color:var(--text)}
+/* Panorama: the views of Heute in a left area column, as on Routinen; on a phone a row above. */
+.today-layout{display:grid;grid-template-columns:224px minmax(0,1fr);gap:24px;align-items:start}
+.today-views{display:flex;flex-direction:column;gap:4px;padding:0 12px 0 0;border-right:1px solid var(--line);min-height:100%}
+.today-views .eyebrow{padding:0 12px 8px;margin:0}
+.today-views button{justify-content:flex-start;min-height:40px;padding:8px 12px;border:1px solid transparent;border-radius:var(--radius);background:transparent;color:var(--text);text-align:left}
+.today-views button[aria-current]{background:var(--soft);border-color:var(--line)}
+.today-main{min-width:0}
+.today-heading .crumb{color:var(--muted);font-size:13px}
+@media(max-width:900px){.today-layout{grid-template-columns:minmax(0,1fr);gap:16px}.today-views{flex-direction:row;flex-wrap:wrap;padding:0 0 12px;border-right:0;border-bottom:1px solid var(--line);min-height:0}.today-views .eyebrow{display:none}}
 .observations>.section-title{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
 .observation-row{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:1px solid var(--line);padding:24px 0}
 .observation-row h3{font-size:18px;font-weight:500;margin:0 0 8px}

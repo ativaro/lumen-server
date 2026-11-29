@@ -19,6 +19,7 @@ async page => {
       const body=request.postDataJSON();assert(body.revision===row.state_revision,'Current revision required');
       writes.push(body);row={...row,...body,state_revision:row.state_revision+1};return send(row);
     }
+    if(path==='/api/day-watch')return send({routine:null,quiet:{from:22,until:7,timezone:'Europe/Zurich'},proactive_push:false,preferences_revision:0,today:{looks:0,quiet:0,seen:0,runs:0,held:0,last:null},cost:{input:0,output:0,reasoning:0,cache_read:0},model_budget:{remaining:94,limit:96},acts:{levels:[],house_service:null,houses:[],revision:0,switch:false},learned:[],notices:[],silent:[],initiatives:[]});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
     if(path==='/api/notifications/feed'){
