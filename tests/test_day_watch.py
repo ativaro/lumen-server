@@ -118,7 +118,7 @@ def test_no_news_no_model_run_and_news_exactly_one(monkeypatch, isolated_databas
     assert state["today"]["looks"] == 2 and state["today"]["quiet"] == 1 and state["today"]["runs"] == 1, state["today"]
     assert [n["title"] for n in state["notices"]] == ["Zahnarzt überschneidet sich mit der Abstimmung"]
     assert state["silent"] == [dict(what="Einkauf", why="nichts zu tun")]
-    assert {level["area"]: level["level"] for level in state["levels"]}["calendar"] == "confirm"
+    assert {level["area"]: level["level"] for level in state["acts"]["levels"]}["calendar"] == "confirm"
     # A finished look counts from its end: nothing new after it, no run.
     assert look(routine, 40) is None and runs(routine) == 1
 
