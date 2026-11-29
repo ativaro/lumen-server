@@ -62,3 +62,4 @@
 @media(max-width:820px){.lpi-layout{grid-template-columns:minmax(0,1fr);gap:16px}.lpi-nav{padding:0 0 16px;border-right:0;border-bottom:1px solid var(--line)}}
 .lpi-limits p{margin:0 0 8px}
 .lpi-notice{display:grid;gap:8px;min-width:0}.lpi-notice h3{margin:0;font-size:16px;font-weight:500}.lpi-notice>p{margin:0;overflow-wrap:anywhere}.lpi-notice>.lpi-button{justify-self:start}
+.watch-off+.watch-list{margin-top:16px}
