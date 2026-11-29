@@ -6947,5 +6947,6 @@
   "Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese": "Your yes releases every line shown, reading or changing: Lumen runs exactly these",
   "Zeilen aus, in dieser Reihenfolge.": "lines, in this order.",
   "Der Vorschlag verfällt um": "The proposal expires at",
-  "Eine Zeile enthält ein unsichtbares oder die Anzeige umordnendes Zeichen (etwa ein geschütztes Leerzeichen, ein Leerzeichen ohne Breite oder eine Richtungsmarke). Schreibe sie nur mit sichtbaren Zeichen und dem normalen Leerzeichen.": "A line contains a character that is invisible or reorders the display (such as a non-breaking space, a zero-width space or a direction mark). Write it with visible characters and the plain space only."
+  "Eine Zeile enthält ein unsichtbares oder die Anzeige umordnendes Zeichen (etwa ein geschütztes Leerzeichen, ein Leerzeichen ohne Breite oder eine Richtungsmarke). Schreibe sie nur mit sichtbaren Zeichen und dem normalen Leerzeichen.": "A line contains a character that is invisible or reorders the display (such as a non-breaking space, a zero-width space or a direction mark). Write it with visible characters and the plain space only.",
+  "Keine Ruhezeit": "No quiet time"
 }

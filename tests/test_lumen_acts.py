@@ -365,7 +365,7 @@ def test_a_conversation_takes_no_step(isolated_database, rust_server):
         assert db.execute("SELECT count(*) n FROM acts WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
 
 
-# One quiet time instead of four (migration 228): taken over once, then the old fields are gone.
+# One quiet time instead of four (migration 229): taken over once, then the old fields are gone.
 @pytest.fixture
 def before_one_quiet_time(monkeypatch, request):
     import database
@@ -375,7 +375,7 @@ def before_one_quiet_time(monkeypatch, request):
         with connection() as db:
             db.execute("CREATE TABLE schema_migrations(version text PRIMARY KEY)")
             for path in sorted((Path(__file__).parents[1] / "server/migrations").glob("*.sql")):
-                if path.name >= "228":
+                if path.name >= "229":
                     break
                 db.execute(path.read_text())
                 db.execute("INSERT INTO schema_migrations VALUES(%s)", (path.name,))
