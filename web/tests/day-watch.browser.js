@@ -80,6 +80,7 @@ async page => {
   assert(await done.getByText('Zurücknehmen: Heizung im Bad wieder auf 21 °C').isVisible(),'What taking it back does');
   await done.getByText('Warum meldet sich Lumen?').click();
   assert(await done.getByText('Stufe für Haus: ohne Rückfrage.').isVisible(),'The level it ran under');
+  assert(await done.getByText('In deiner Ruhezeit 22:00–07:00 startet Lumen von sich aus nichts, und Meldungen erscheinen erst danach.').isVisible(),'The one quiet time in one sentence');
   await done.getByRole('button',{name:'Zurücknehmen'}).click();
   await done.getByText('Zurückgenommen',{exact:true}).waitFor();
   assert(writes.some(w=>w[1]==='/api/acts/a0000000-0000-4000-8000-000000000001/undo'),'Zurücknehmen');
