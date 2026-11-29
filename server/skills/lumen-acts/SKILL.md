@@ -48,5 +48,7 @@ not by you, and nothing you do can change a level. This skill grants no access.
   not write a notice of your own about the same step. Never claim a step ran when
   the tool answered `proposed`, `failed` or `uncertain`; an `uncertain` step is
   never repeated.
-- In a Vorhaben a step must also fit the Vorhaben's plan. A Vorhaben may allow
-  less than the area, never more.
+- In a Vorhaben a step must also fit the Vorhaben's plan: name its step in
+  `plan_step`. The level that step has on the card the person said Yes to may
+  allow less than the area, never more; without `plan_step` the step waits for a
+  Yes.

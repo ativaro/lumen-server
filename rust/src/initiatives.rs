@@ -120,7 +120,8 @@ struct StepIn {
     title: String,
     #[serde(default)]
     why: String,
-    /// `read` (nur lesen) or `confirm` (mit Ja ändern).
+    /// `read` (nur lesen), `confirm` (mit Ja ändern) or `unasked` (ohne Rückfrage, a small own step
+    /// through `lumen_act`, never more than the person's level for its area).
     level: String,
 }
 
@@ -136,7 +137,7 @@ fn plan(steps: Vec<StepIn>) -> Result<Vec<Value>, ApiError> {
         .into_iter()
         .map(|step| {
             let title = text(&step.title, 200)?;
-            if title.is_empty() || !matches!(step.level.as_str(), "read" | "confirm") {
+            if title.is_empty() || !matches!(step.level.as_str(), "read" | "confirm" | "unasked") {
                 return Err(invalid());
             }
             Ok(json!({"title":title,"why":text(&step.why,500)?,"level":step.level,"status":"open"}))

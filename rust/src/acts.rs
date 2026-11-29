@@ -342,6 +342,34 @@ struct Input {
     #[serde(default)]
     why: Vec<String>,
     step: Value,
+    /// In a Vorhaben run: the plan step (from 1) the step belongs to.
+    #[serde(default)]
+    plan_step: Option<usize>,
+}
+
+/// In a Vorhaben run, the level of the plan step the call names caps the area's level: the card
+/// the person said Yes to shows it. No or an unknown plan step counts as „mit Ja ändern“. `None`
+/// outside a Vorhaben.
+async fn planned(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    step: Option<usize>,
+) -> Result<Option<Level>, ApiError> {
+    let plan: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT w.plan FROM tasks t JOIN initiative_work w ON w.routine_id=t.routine_id WHERE t.id=$1",
+    )
+    .bind(task)
+    .fetch_optional(tx.connection())
+    .await?;
+    Ok(plan.map(|plan| capped(&plan.0, step)))
+}
+
+fn capped(plan: &Value, step: Option<usize>) -> Level {
+    step.and_then(|n| n.checked_sub(1))
+        .and_then(|i| plan.get(i))
+        .and_then(|s| s["level"].as_str())
+        .and_then(Level::parse)
+        .unwrap_or(Level::Confirm)
 }
 
 fn fits(text: &str, max: usize) -> bool {
@@ -419,11 +447,19 @@ pub(crate) async fn execute(
     if let Some(known) = act(&mut call.request, operation, false).await? {
         return Ok(told(&known));
     }
-    let level = level(&mut call.request, area).await?;
+    let held = level(&mut call.request, area).await?;
+    let level = match planned(&mut call.request, task, input.plan_step).await? {
+        Some(cap) => held.min(cap),
+        None => held,
+    };
     if level == Level::Read {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "In diesem Bereich steht „nur lesen“: Lumen meldet, ändert aber nichts.",
+            if held == Level::Read {
+                "In diesem Bereich steht „nur lesen“: Lumen meldet, ändert aber nichts."
+            } else {
+                "Dieser Schritt des Vorhabens steht auf „nur lesen“: Lumen ändert dabei nichts."
+            },
         ));
     }
     let mut stored_step = input.step.clone();
@@ -877,6 +913,18 @@ mod tests {
     }
 
     #[test]
+    fn a_vorhaben_step_is_capped_by_its_plan_step_and_unknown_asks() {
+        let plan = json!([{"level":"read"},{"level":"confirm"},{"level":"unasked"}]);
+        assert_eq!(capped(&plan, Some(1)), Level::Read);
+        assert_eq!(capped(&plan, Some(2)), Level::Confirm);
+        assert_eq!(capped(&plan, Some(3)), Level::Unasked);
+        for unknown in [None, Some(0), Some(4)] {
+            assert_eq!(capped(&plan, unknown), Level::Confirm);
+        }
+        assert_eq!(Level::Unasked.min(capped(&plan, Some(2))), Level::Confirm);
+    }
+
+    #[test]
     fn every_kind_has_one_area_and_nothing_sends_buys_or_deletes() {
         for (kind, expected) in [
             ("note", "notes"),
@@ -913,6 +961,7 @@ mod tests {
             title: "Notiz anlegen".into(),
             why: vec!["Mail von 11:31".into()],
             step,
+            plan_step: None,
         };
         assert!(
             checked(&input(

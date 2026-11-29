@@ -25,6 +25,10 @@ Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie. Die be
 Vorbereitungen eines Laufs (Termin- und Mailentwurf) folgen der Stufe ihres Bereichs: bei „nur
 lesen“ fehlen sie.
 
+Im Vorhaben trägt jeder Planschritt eine der drei Stufen; die Karte, zu der die Person Ja sagt,
+zeigt sie. Ein Schritt im Lauf eines Vorhabens nennt seinen Planschritt (`plan_step`), und es gilt
+die strengere Stufe von Planschritt und Bereich. Ohne Planschritt wartet er auf ein Ja.
+
 ## Beleg und Zurücknehmen
 
 Jeder Schritt ist eine Zeile in `acts`, geschrieben, bevor sich etwas ändert. Ein Schritt ohne

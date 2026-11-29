@@ -144,9 +144,10 @@
                   "type": "string",
                   "enum": [
                     "read",
-                    "confirm"
+                    "confirm",
+                    "unasked"
                   ],
-                  "description": "read: only reads (nur lesen). confirm: changes something and needs the person's Yes (mit Ja ändern)."
+                  "description": "read: only reads (nur lesen). confirm: changes something and needs the person's Yes (mit Ja ändern). unasked: a small own step through lumen_act (a note, a reminder, sorting a mail, a copy of a file, a house call) that runs without asking (ohne Rückfrage) where the person's level for its area allows it; the stricter of both holds."
                 }
               }
             }
@@ -225,9 +226,10 @@
                   "type": "string",
                   "enum": [
                     "read",
-                    "confirm"
+                    "confirm",
+                    "unasked"
                   ],
-                  "description": "read: only reads (nur lesen). confirm: changes something and needs the person's Yes (mit Ja ändern)."
+                  "description": "read: only reads (nur lesen). confirm: changes something and needs the person's Yes (mit Ja ändern). unasked: a small own step through lumen_act (a note, a reminder, sorting a mail, a copy of a file, a house call) that runs without asking (ohne Rückfrage) where the person's level for its area allows it; the stricter of both holds."
                 }
               }
             }
@@ -7300,6 +7302,12 @@
                 ]
               }
             ]
+          },
+          "plan_step": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "description": "Only in a Vorhaben run: the plan step (from 1) this step belongs to. Its level on the card caps the level of the area; without it the step waits for the person's Yes."
           }
         },
         "required": [

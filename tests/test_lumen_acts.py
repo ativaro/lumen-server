@@ -455,15 +455,18 @@ def test_the_quiet_times_are_taken_over_once_and_the_old_fields_are_gone(before_
 def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(monkeypatch, tmp_path, isolated_database, rust_server):
     from accounts import quiet_time
     from test_devices_routines import tick
-    from test_initiatives import card, proposal
+    from test_initiatives import PLAN, card, proposal
     from test_projects import collection
 
     owner, user = account()
     no_quiet(user)
     project = collection(owner, "Haushalt")["id"]
     task = native_worker.running_task(user, kind="assistant")
-    proposed = proposal(task, project)
+    # Step 1 only reads, step 2 needs a Yes, step 3 is a small own step without asking.
+    plan = PLAN + [dict(title="Kündigungsfrist notieren", why="Die Frist nicht verpassen", level="unasked")]
+    proposed = proposal(task, project, plan=plan)
     (shown,) = card(owner, task)
+    assert [s["level"] for s in shown["payload"]["plan"]] == ["read", "confirm", "unasked"]
     initiative = owner.post(f"/api/initiative-proposals/{proposed['proposal_id']}", json=dict(allow=True, hash=shown["hash"])).json()["initiative_id"]
     with connection() as db:
         routine = db.execute("SELECT routine_id FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()["routine_id"]
@@ -474,9 +477,13 @@ def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(mo
         check()
         native = task["_native"]
         names = [row["name"] for row in rpc(native, "tools/list", {}, 1).json()["result"]["tools"]]
-        step = called(native, "lumen_act", dict(title="Notiz zum Vorhaben angelegt", why=["Plan: Alten Vertrag lesen"],
-                                                step=dict(kind="note", title="Kfz-Vertrag " + str(len(seen)), body="Kündigungsfrist 30.11.")), 2)
-        seen.append(dict(names=names, step=step, system=task["_system"]))
+
+        def act(n, plan_step=None):
+            arguments = dict(title="Notiz zum Vorhaben angelegt", why=["Plan: Kündigungsfrist notieren"],
+                             step=dict(kind="note", title=f"Kfz-Vertrag {len(seen)}-{n}", body="Kündigungsfrist 30.11."))
+            return called(native, "lumen_act", arguments | ({"plan_step": plan_step} if plan_step else {}), 10 + n)
+        steps = [act(1, 3)] if not seen else [act(1, 3), act(2, 2), act(3, 1), act(4)]
+        seen.append(dict(names=names, steps=steps, system=task["_system"]))
         return "Notiert."
 
     monkeypatch.setattr(native_worker, "run", run)
@@ -493,7 +500,7 @@ def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(mo
     [queued] = wake(datetime.now(timezone.utc))
     assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
     assert "lumen_act" in seen[0]["names"] and "lumen_house_read" not in seen[0]["names"]
-    assert seen[0]["step"]["state"] == "proposed" and "notes: confirm" in seen[0]["system"]
+    assert seen[0]["steps"][0]["state"] == "proposed" and "notes: confirm" in seen[0]["system"]
     # In the one quiet time the Vorhaben does not start.
     hour = datetime.now(timezone.utc).hour
     quiet_time(user, hour, (hour + 2) % 24, "UTC")
@@ -504,6 +511,13 @@ def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(mo
         db.execute("UPDATE tasks SET state='completed' WHERE routine_id IN (SELECT id FROM routines WHERE user_id=%s AND template='day_watch')", (user["id"],))
     [queued] = wake(datetime.now(timezone.utc))
     assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
-    assert seen[1]["step"]["state"] == "done" and seen[1]["step"]["asked"] is False, seen[1]
+    # The stricter of plan step and area holds: „ohne Rückfrage“ runs, „mit Ja ändern“ waits,
+    # „nur lesen“ is refused, and a step without its plan step waits for a Yes.
+    unasked, confirm, read, unnamed = seen[1]["steps"]
+    assert unasked["state"] == "done" and unasked["asked"] is False, seen[1]
+    assert confirm["state"] == "proposed" and confirm["asked"] is True, confirm
+    assert "nur lesen" in read["error"], read
+    assert unnamed["state"] == "proposed", unnamed
     with connection() as db:
-        assert db.execute("SELECT note_path FROM documents WHERE title='Kfz-Vertrag 1' AND author_id=%s", (user["id"],)).fetchone()["note_path"].count("Von Lumen")
+        assert db.execute("SELECT note_path FROM documents WHERE title='Kfz-Vertrag 1-1' AND author_id=%s", (user["id"],)).fetchone()["note_path"].count("Von Lumen")
+        assert db.execute("SELECT count(*) n FROM documents WHERE title LIKE 'Kfz-Vertrag 1-%%' AND author_id=%s", (user["id"],)).fetchone()["n"] == 1

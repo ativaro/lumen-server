@@ -5,7 +5,7 @@ import { locale, tr } from "./i18n";
 import type { Notice } from "./notifications";
 import "./initiatives.css";
 
-type Step = { title: string; why?: string; level: "read" | "confirm"; status: string; note?: string; receipt?: string; check?: string };
+type Step = { title: string; why?: string; level: "read" | "confirm" | "unasked"; status: string; note?: string; receipt?: string; check?: string };
 type Preview = {
   recipients?: string[]; cc?: string[] | null; bcc?: string[] | null; subject?: string; body?: string; account?: string; revision?: number; state?: string; expires?: string;
   event?: { title?: string; start?: string; end?: string; location?: string; attendees?: { email?: string; name?: string }[] | string[] };
@@ -25,7 +25,7 @@ type StartProposal = {
   payload: { title: string; goal: string; deadline: string | null; deadline_note: string; ends_at: string; plan: Step[]; allowed: string; estimate: string };
 };
 
-const LEVEL: Record<string, string> = { read: "nur lesen", confirm: "mit Ja ändern" };
+const LEVEL: Record<string, string> = { read: "nur lesen", confirm: "mit Ja ändern", unasked: "ohne Rückfrage" };
 const OUTCOME: Record<string, string> = { reached: "Erreicht", abandoned: "Aufgegeben", expired: "Abgelaufen" };
 
 function day(value?: string | null, time = false) {
