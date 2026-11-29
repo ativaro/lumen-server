@@ -11,6 +11,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 import native_worker
+from accounts import no_quiet
 from database import connection
 from test_auth import account
 from test_day_watch import answer, look, quiet, switch_on, watched
@@ -449,3 +450,60 @@ def test_the_quiet_times_are_taken_over_once_and_the_old_fields_are_gone(before_
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM schema_migrations").fetchone()["n"] == applied
         assert db.execute("SELECT delivery FROM notification_preferences WHERE user_id=%s", (people["B"]["id"],)).fetchone()["delivery"] == dict(quiet_from=0, quiet_until=0, timezone="Europe/Berlin")
+
+
+def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(monkeypatch, tmp_path, isolated_database, rust_server):
+    from accounts import quiet_time
+    from test_devices_routines import tick
+    from test_initiatives import card, proposal
+    from test_projects import collection
+
+    owner, user = account()
+    no_quiet(user)
+    project = collection(owner, "Haushalt")["id"]
+    task = native_worker.running_task(user, kind="assistant")
+    proposed = proposal(task, project)
+    (shown,) = card(owner, task)
+    initiative = owner.post(f"/api/initiative-proposals/{proposed['proposal_id']}", json=dict(allow=True, hash=shown["hash"])).json()["initiative_id"]
+    with connection() as db:
+        routine = db.execute("SELECT routine_id FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()["routine_id"]
+    levels(owner, notes="unasked")
+    seen = []
+
+    def run(task, context, check):
+        check()
+        native = task["_native"]
+        names = [row["name"] for row in rpc(native, "tools/list", {}, 1).json()["result"]["tools"]]
+        step = called(native, "lumen_act", dict(title="Notiz zum Vorhaben angelegt", why=["Plan: Alten Vertrag lesen"],
+                                                step=dict(kind="note", title="Kfz-Vertrag " + str(len(seen)), body="Kündigungsfrist 30.11.")), 2)
+        seen.append(dict(names=names, step=step, system=task["_system"]))
+        return "Notiert."
+
+    monkeypatch.setattr(native_worker, "run", run)
+
+    def wake(at):
+        with connection() as db:
+            db.execute("UPDATE initiative_work SET next_wake=now()-interval '1 minute' WHERE item_id=%s", (initiative,))
+            db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (routine,))
+        tick(at)
+        with connection() as db:
+            return db.execute("SELECT id,generation FROM tasks WHERE routine_id=%s AND state='queued'", (routine,)).fetchall()
+
+    # Without the switch of „Lumen bleibt dran“ the step waits for a yes.
+    [queued] = wake(datetime.now(timezone.utc))
+    assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
+    assert "lumen_act" in seen[0]["names"] and "lumen_house_read" not in seen[0]["names"]
+    assert seen[0]["step"]["state"] == "proposed" and "notes: confirm" in seen[0]["system"]
+    # In the one quiet time the Vorhaben does not start.
+    hour = datetime.now(timezone.utc).hour
+    quiet_time(user, hour, (hour + 2) % 24, "UTC")
+    assert wake(datetime.now(timezone.utc)) == []
+    no_quiet(user)
+    switch_on(owner)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE routine_id IN (SELECT id FROM routines WHERE user_id=%s AND template='day_watch')", (user["id"],))
+    [queued] = wake(datetime.now(timezone.utc))
+    assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
+    assert seen[1]["step"]["state"] == "done" and seen[1]["step"]["asked"] is False, seen[1]
+    with connection() as db:
+        assert db.execute("SELECT note_path FROM documents WHERE title='Kfz-Vertrag 1' AND author_id=%s", (user["id"],)).fetchone()["note_path"].count("Von Lumen")
