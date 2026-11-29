@@ -168,6 +168,8 @@ def test_one_morning_overview_runs_at_its_time_with_only_its_tool_and_always_tel
     client.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": routine["revision"]}).raise_for_status()
     before = client.get("/api/automation-budget").json()["remaining"]
     seen = []
+    # A note matching the routine's prompt reaches the run only through its tool, never as silent context.
+    client.post("/api/documents", json=dict(kind="note", title="Morgenüberblick Notiz", body="STILLER-KONTEXT-MORGEN", ai_allowed=True)).raise_for_status()
 
     def run(task, context, check):
         check()
@@ -175,7 +177,7 @@ def test_one_morning_overview_runs_at_its_time_with_only_its_tool_and_always_tel
         names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
         answer = rpc(native, "tools/call", dict(name="lumen_news_since", arguments={}), 2).json()["result"]
         refused = rpc(native, "tools/call", dict(name="lumen_notes_search", arguments={"query": "x"}), 3).json()
-        seen.append(dict(names=names, answer=answer, refused=refused, system=task["_system"]))
+        seen.append(dict(names=names, answer=answer, refused=refused, system=task["_system"], context=context))
         return "Heute steht nichts an, und seit gestern ist nichts Neues gekommen."
 
     monkeypatch.setattr(native_worker, "run", run)
@@ -196,6 +198,7 @@ def test_one_morning_overview_runs_at_its_time_with_only_its_tool_and_always_tel
         with connection() as db:
             db.execute("UPDATE notifications SET read=true WHERE user_id=%s", (user["id"],))
     first = seen[0]
+    assert all("STILLER-KONTEXT-MORGEN" not in row["context"] for row in seen)
     assert "lumen_news_since" in first["names"] and "lumen_notes_search" not in first["names"]
     assert not first["answer"].get("isError"), first["answer"]
     assert "areas" in json.dumps(first["answer"]) and "mail" in json.dumps(first["answer"]), first["answer"]

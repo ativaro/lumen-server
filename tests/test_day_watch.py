@@ -86,12 +86,14 @@ def test_no_news_no_model_run_and_news_exactly_one(monkeypatch, isolated_databas
         since = task["prompt"].split("Neu seit: ")[1].strip()
         news = rpc(native, "tools/call", dict(name="lumen_news_since", arguments=dict(since=since, timezone="UTC")), 2).json()["result"]
         refused = rpc(native, "tools/call", dict(name="lumen_notes_search", arguments={"query": "x"}), 3).json()
-        seen.append(dict(names=names, news=news, refused=refused, system=task["_system"], schema=task.get("_structured_schema")))
+        seen.append(dict(names=names, news=news, refused=refused, system=task["_system"], schema=task.get("_structured_schema"), context=context))
         return answer(notice("Zahnarzt überschneidet sich mit der Abstimmung"), silent=[dict(what="Einkauf", why="nichts zu tun")])
 
     monkeypatch.setattr(native_worker, "run", run)
     before = client.get("/api/automation-budget").json()["remaining"]
     assert look(routine) is None, "Nothing new must not start a model run"
+    # A note matching the run's prompt is no silent context of the run.
+    client.post("/api/documents", json=dict(kind="note", title="Wachdienst Neu seit Notiz", body="STILLER-KONTEXT-WACH", ai_allowed=True)).raise_for_status()
     assert [row["fresh"] for row in looks(routine)] == [0]
     calendar = client.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Privat")).json()["id"]
     event(client, calendar, "Zahnarzt")
@@ -101,6 +103,7 @@ def test_no_news_no_model_run_and_news_exactly_one(monkeypatch, isolated_databas
     assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
     assert runs(routine) == 1 and len(seen) == 1
     first = seen[0]
+    assert all("STILLER-KONTEXT-WACH" not in row["context"] for row in seen)
     assert {"lumen_news_since", "lumen_inbox_read", "lumen_inbox_calendar_propose"} <= first["names"], first["names"]
     assert not first["names"] & {"lumen_notes_search", "lumen_inbox_draft", "lumen_notification_send"}, first["names"]
     assert not first["news"].get("isError") and "areas" in json.dumps(first["news"]), first["news"]

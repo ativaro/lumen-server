@@ -7174,5 +7174,22 @@
   "Unbekanntes Modell": "Unknown model",
   "Tokenverbrauch ansehen": "View token usage",
   "Dein Anbieter, das Modell für Lumen und dein Tokenverbrauch.": "Your provider, the model for Lumen and your token usage.",
-  "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine Tokenverbrauch Token Kontingent": "OpenCode Ollama Zen API key inference provider models engine token usage tokens quota"
+  "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine Tokenverbrauch Token Kontingent": "OpenCode Ollama Zen API key inference provider models engine token usage tokens quota",
+  "Deine Antwort": "Your answer",
+  "Stand gelesen.": "Read the status.",
+  "Mails durchsucht.": "Searched mails.",
+  "Mail gelesen.": "Read a mail.",
+  "Mailverlauf gelesen.": "Read a mail thread.",
+  "Anhang gelesen.": "Read an attachment.",
+  "Datei gelesen.": "Read a file.",
+  "Dateien durchsucht.": "Searched files.",
+  "Drive durchsucht.": "Searched Drive.",
+  "Notiz gelesen.": "Read a note.",
+  "Notizen durchsucht.": "Searched notes.",
+  "Im Web gesucht.": "Searched the web.",
+  "Webseite gelesen.": "Read a web page.",
+  "Projekt gelesen.": "Read the project.",
+  "Kalender gelesen.": "Read the calendar.",
+  "Gefragt.": "Asked.",
+  "Push pro Tag": "Push per day"
 }

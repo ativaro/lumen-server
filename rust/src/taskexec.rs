@@ -327,6 +327,9 @@ impl Body {
         let mut task = self.row();
         let assistant = task["kind"] == "assistant";
         let connected = self.connected(&task).await?;
+        // A prepared routine (Vorhaben, Morgenüberblick, Wachdienst) reads with its own tools: what
+        // it sees from memory is a receipt in its history, never silent context.
+        let prepared = assistant && !self.template().await?.is_empty();
         let mut tx = self.actor().await?;
         let mut previous = vec![];
         let mut selection = None;
@@ -374,7 +377,7 @@ impl Body {
         } else {
             None
         };
-        let tooled = connected || project.is_some();
+        let tooled = connected || prepared || project.is_some();
         if assistant && !tooled && self.watch().is_none() {
             let recalled = crate::memory_sources::recall(&mut tx, &task)
                 .await

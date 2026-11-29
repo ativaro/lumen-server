@@ -113,7 +113,7 @@ only `initiatives::TOOLS`: its own tools, reading tools and the preparations `lu
 the exact preview; the existing Inbox approval carries out exactly the stored draft or event, without
 a model run, and wakes the Vorhaben. A plan change (`lumen_initiative_plan_propose`) applies only on
 Yes; a step is done (`lumen_initiative_step_done`) only with the receipt of its call and a later
-reading receipt from the same Vorhaben. Each run counts in the KI-Budget. The history is the tool
+reading receipt from the same Vorhaben. Each run counts in the KI-Budget. Like every prepared routine (Morgenüberblick, Wachdienst) it gets no memory recall into its context: whatever it reads, it reads with a tool, so it is a receipt in the history. The history is the tool
 receipts of its runs and its decided proposals; project members see plan and state, only the person
 Lumen works for sees the history.
 

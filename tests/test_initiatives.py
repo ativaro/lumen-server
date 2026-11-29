@@ -119,12 +119,15 @@ def test_wakes_decisions_budget_and_last_day(monkeypatch, tmp_path, isolated_dat
     routine = work["routine_id"]
     seen = []
     script = []
+    # A note that matches the run's prompt: before, the memory recall put it silently into the context.
+    note = owner.post("/api/documents", json=dict(kind="note", title="Vorhaben Kfz-Versicherung wechseln: Stand", body="STILLER-KONTEXT-4711 im Vorhaben", ai_allowed=True))
+    assert note.status_code == 200, note.text
 
     def run(task, context, check):
         check()
         native = task["_native"]
         names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
-        seen.append(dict(names=names, system=task["_system"]))
+        seen.append(dict(names=names, system=task["_system"], context=context))
         return script.pop(0)(native)
 
     def first(native):
@@ -154,6 +157,8 @@ def test_wakes_decisions_budget_and_last_day(monkeypatch, tmp_path, isolated_dat
         return "Ich warte auf die Antwort."
 
     def third(native):
+        found = result(rpc(native, "tools/call", dict(name="lumen_notes_search", arguments=dict(query="Kfz-Versicherung wechseln Stand")), 2))
+        seen[-1]["notes"] = json.dumps(found, ensure_ascii=False)
         return "Noch keine Antwort."
 
     script.extend([first, second, third])
@@ -231,6 +236,10 @@ def test_wakes_decisions_budget_and_last_day(monkeypatch, tmp_path, isolated_dat
     execute(datetime.now(timezone.utc) + timedelta(hours=2, minutes=2))
     assert runs() == 3
     assert owner.get("/api/automation-budget").json()["remaining"] == before - 3
+    # No silent context in any run; what the model read through a tool is a receipt in the history.
+    assert all("STILLER-KONTEXT-4711" not in row["context"] and "STILLER-KONTEXT-4711" not in row["system"] for row in seen)
+    assert "STILLER-KONTEXT-4711" in seen[-1]["notes"] or "Kfz-Versicherung wechseln: Stand" in seen[-1]["notes"], seen[-1]["notes"]
+    assert any(entry["kind"] == "call" and entry["name"] == "lumen_notes_search" for entry in owner.get(f"/api/initiatives/{initiative}").json()["history"])
     # The last day ends it as expired, with a notice and without a run; afterwards nothing runs.
     with connection() as db:
         db.execute("UPDATE initiative_work SET deadline=NULL,ends_at=now()+interval '1 minute' WHERE item_id=%s", (initiative,))
