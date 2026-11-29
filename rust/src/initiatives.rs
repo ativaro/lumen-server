@@ -598,17 +598,37 @@ async fn finish(call: &mut ToolCall) -> Result<Value, ApiError> {
         return Err(invalid());
     }
     let row = running(call).await?;
-    end(
-        &mut call.request,
-        &row,
-        &input.outcome,
-        &text(&input.note, 1000)?,
-    )
-    .await?;
+    let note = text(&input.note, 1000)?;
+    // The run that ends its Vorhaben finishes as completed: the routine keeps its revision until
+    // the run is done (`closed`), it only gets no further wake.
+    record(&mut call.request, &row, &input.outcome, &note).await?;
+    sqlx::query("UPDATE routines SET next_run=NULL WHERE id=$1")
+        .bind(routine_of(&row)?)
+        .execute(call.request.connection())
+        .await?;
     Ok(json!({"outcome":input.outcome}))
 }
 
-async fn end(
+/// After a completed run of an ended Vorhaben (`taskexec`): its routine stops.
+pub(crate) async fn closed(tx: &mut RequestTransaction, routine: &Value) -> Result<(), ApiError> {
+    if routine["template"] != TEMPLATE {
+        return Ok(());
+    }
+    sqlx::query("UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1::text::uuid AND EXISTS(SELECT 1 FROM initiative_work WHERE routine_id=$1::text::uuid AND outcome<>'')")
+        .bind(routine["id"].as_str().ok_or_else(invalid)?)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+fn routine_of(row: &Value) -> Result<Uuid, ApiError> {
+    row["routine_id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)
+}
+
+async fn record(
     tx: &mut RequestTransaction,
     row: &Value,
     outcome: &str,
@@ -616,13 +636,20 @@ async fn end(
 ) -> Result<(), ApiError> {
     sqlx::query("UPDATE initiative_work SET outcome=$2,outcome_note=$3,ended_at=now(),next_wake=NULL,waiting_for='',waiting_until=NULL,updated=now() WHERE item_id=$1 AND outcome=''")
         .bind(item(row)?).bind(outcome).bind(note).execute(tx.connection()).await?;
+    Ok(())
+}
+
+/// The last day or the person ends the Vorhaben: the routine stops at once, a run still going
+/// is stopped with it.
+async fn end(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    outcome: &str,
+    note: &str,
+) -> Result<(), ApiError> {
+    record(tx, row, outcome, note).await?;
     sqlx::query("UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1")
-        .bind(
-            row["routine_id"]
-                .as_str()
-                .and_then(|v| v.parse::<Uuid>().ok())
-                .ok_or_else(invalid)?,
-        )
+        .bind(routine_of(row)?)
         .execute(tx.connection())
         .await?;
     Ok(())

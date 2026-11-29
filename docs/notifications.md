@@ -70,6 +70,8 @@ Spielruhe und Lumen-Popups sind in den Notification-Einstellungen abschaltbar.
 
 Native und Server-MCP: `lumen_notifications_list`, `lumen_notification_state`,
 `lumen_notification_remind` (Servernamen siehe jeweiligen Werkzeugkatalog).
+`lumen_notifications_list` liefert die neuesten Meldungen zuerst, 100 je Seite;
+`next` als `after` blättert zu älteren.
 Server-MCP und Server-Assistent unterstützen in `lumen_notification_state` auch
 `snoozed_until`: ISO-8601-Zeitpunkt mit Zeitzone für „Später“, `"now"` für „Jetzt“;
 weglassen erhält den bisherigen Zustand. Bei Wiederholungen denselben Zeitpunkt

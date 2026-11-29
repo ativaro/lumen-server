@@ -82,7 +82,7 @@
       "name": "lumen_server_status"
      },
      {
-      "description": "Read your Lumen notifications only. External desktop app notifications are never uploaded.",
+      "description": "Read your Lumen notifications only. External desktop app notifications are never uploaded. Newest first, 100 per page; pass the returned next as after for older ones.",
       "inputSchema": {
        "properties": {
         "after": {

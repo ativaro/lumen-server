@@ -4879,7 +4879,7 @@
       "writes": false,
       "external": false,
       "native": true,
-      "description": "Read your Lumen notifications and their read/archive/snooze state. No other applications' desktop notifications.",
+      "description": "Read your Lumen notifications and their read/archive/snooze state. No other applications' desktop notifications. Newest first, 100 per page; pass the returned next as after for older ones.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

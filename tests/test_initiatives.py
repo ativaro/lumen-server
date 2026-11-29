@@ -293,7 +293,10 @@ def test_a_step_is_done_only_with_a_receipt_and_a_later_reading_check(monkeypatc
     with connection() as db:
         work = db.execute("SELECT plan,outcome FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()
         enabled = db.execute("SELECT enabled FROM routines WHERE id=%s", (routine,)).fetchone()["enabled"]
+        ended = db.execute("SELECT state,error FROM tasks WHERE id=%s", (row["id"],)).fetchone()
     assert work["plan"][0]["status"] == "done" and work["plan"][0]["note"] == "Entwurf liegt vor"
+    # The run that ends its own Vorhaben finishes as completed, then its routine stops.
+    assert ended["state"] == "completed", ended
     assert work["outcome"] == "reached" and not enabled
     history = owner.get(f"/api/initiatives/{initiative}").json()["history"]
     assert {entry["kind"] for entry in history} >= {"call", "run", "proposal"}

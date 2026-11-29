@@ -146,10 +146,11 @@ def test_native_tool_page_is_ascending_bounded_and_private():
         notifications.publish(db, other["id"], other["data_owner"], "Foreign")
     task = running(owner, user)
     first = invoke(task, {}, "lumen_notifications_list")
-    assert [v["id"] for v in first["items"]] == ids[:100]
-    assert first["next"] == ids[99] and first["unread"] == 105
+    # Newest first: a fresh notice is on the first page; next continues with older ones.
+    assert [v["id"] for v in first["items"]] == ids[::-1][:100]
+    assert first["next"] == ids[5] and first["unread"] == 105
     second = invoke(task, {"after": first["next"]}, "lumen_notifications_list")
-    assert [v["id"] for v in second["items"]] == ids[100:] and second["next"] is None
+    assert [v["id"] for v in second["items"]] == ids[4::-1] and second["next"] is None
     import native_tool as rust_tools
     bad_call = receipt(task, "lumen_notifications_list", {"after": -1})
     with pytest.raises(HTTPException) as invalid:

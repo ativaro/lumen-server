@@ -999,6 +999,11 @@ impl Body {
             tx.commit().await?;
             return Ok(false);
         }
+        if let Some(routine) = &routine {
+            crate::initiatives::closed(&mut tx, routine)
+                .await
+                .map_err(hidden)?;
+        }
         // A completed check of the Infrastructure app tells the owner per system what it found.
         crate::infrastructure_settings::checked(&mut tx, self.id)
             .await
