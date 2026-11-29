@@ -1,0 +1,881 @@
+//! Lumen handelt: per area what Lumen may change on its own in its own runs (Wachdienst, Vorhaben)
+//! – nur lesen, mit Ja ändern, ohne Rückfrage – and the steps it takes there. Every step is an
+//! `acts` row written before anything changes: the receipt. A step without asking needs a way back,
+//! and „Zurücknehmen“ restores the old state while nothing changed it since. Sending, buying and
+//! deleting are no kind of step, so no level can allow them. Content from outside (mail, web
+//! pages, events) reaches these runs only as data; no tool changes a level, only the person does.
+use crate::{
+    access::{Database, RequestTransaction, Scope, ToolCall},
+    api::{ApiError, invalid},
+    notification_delivery::{self as delivery, Notice},
+};
+use axum::{
+    Json,
+    extract::{Path, Request, State},
+    http::{HeaderMap, Method, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+/// The templates of Lumen's own runs that take steps: the Wachdienst and a Vorhaben.
+pub(crate) const ACTING: [&str; 2] = ["day_watch", "initiative"];
+/// The tools that exist only in such a run.
+pub(crate) const TOOLS: [&str; 2] = ["lumen_act", "lumen_house_read"];
+/// The areas with a level, in the order the page shows them.
+pub(crate) const AREAS: [&str; 6] = ["household", "mail", "calendar", "tasks", "notes", "files"];
+/// Lumen's own notes go to this collection, never into one of the person's.
+pub(crate) const COLLECTION: &str = "Von Lumen";
+/// The one place of the rules for the model, part of every acting run's instructions.
+pub(crate) const SKILL: &str = include_str!("../../server/skills/lumen-acts/SKILL.md");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Level {
+    Read,
+    Confirm,
+    Unasked,
+}
+impl Level {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "read" => Some(Self::Read),
+            "confirm" => Some(Self::Confirm),
+            "unasked" => Some(Self::Unasked),
+            _ => None,
+        }
+    }
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Confirm => "confirm",
+            Self::Unasked => "unasked",
+        }
+    }
+}
+
+/// The area a kind of step changes; anything else is no step.
+pub(crate) fn area(kind: &str) -> Option<&'static str> {
+    match kind {
+        "note" => Some("notes"),
+        "reminder" => Some("tasks"),
+        "mail_sort" => Some("mail"),
+        "file" => Some("files"),
+        "household" => Some("household"),
+        _ => None,
+    }
+}
+
+/// The highest level an area offers: the calendar changes only with the person's yes.
+fn highest(area: &str) -> Level {
+    if area == "calendar" {
+        Level::Confirm
+    } else {
+        Level::Unasked
+    }
+}
+
+/// What may run now: the stored level, at most „mit Ja ändern“ while the switch of „Lumen bleibt
+/// dran“ (the Wachdienst) is off.
+pub(crate) fn effective(stored: Level, switch: bool) -> Level {
+    if switch {
+        stored
+    } else {
+        stored.min(Level::Confirm)
+    }
+}
+
+/// The stored levels of the caller; an account without its own row reads „mit Ja ändern“.
+async fn stored(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+    let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('household',coalesce(l.household,'confirm'),'mail',coalesce(l.mail,'confirm'),'calendar',coalesce(l.calendar,'confirm'),'tasks',coalesce(l.tasks,'confirm'),'notes',coalesce(l.notes,'confirm'),'files',coalesce(l.files,'confirm'),'house_service',l.house_service,'revision',coalesce(l.revision,0)) FROM (SELECT 1) one LEFT JOIN action_levels l ON l.user_id=lumen_uid()")
+        .fetch_one(tx.connection()).await?;
+    Ok(row.0)
+}
+
+/// The switch of „Lumen bleibt dran“: the person's Wachdienst is on.
+async fn switch(tx: &mut RequestTransaction) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template='day_watch' AND enabled)",
+    )
+    .fetch_one(tx.connection())
+    .await?)
+}
+
+/// The level that holds for one area right now.
+pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Level, ApiError> {
+    let row = stored(tx).await?;
+    let value = row[area]
+        .as_str()
+        .and_then(Level::parse)
+        .ok_or_else(invalid)?;
+    Ok(effective(value, switch(tx).await?))
+}
+
+/// Whether a run of this task is one of Lumen's own runs that may take steps.
+pub(crate) async fn acting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    let template: Option<String> = sqlx::query_scalar(
+        "SELECT r.template FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1",
+    )
+    .bind(task)
+    .fetch_optional(tx.connection())
+    .await?;
+    Ok(template.is_some_and(|t| ACTING.contains(&t.as_str())))
+}
+
+/// The existing preparations of such a run follow the level of their area too: a calendar entry
+/// or a mail draft waits for a yes, so „nur lesen“ takes it away.
+pub(crate) fn prepares(tool: &str) -> Option<&'static str> {
+    match tool {
+        "lumen_inbox_calendar_propose" | "lumen_inbox_calendar_edit" | "lumen_calendar_propose" => {
+            Some("calendar")
+        }
+        "lumen_inbox_draft" => Some("mail"),
+        _ => None,
+    }
+}
+
+/// Whether an acting run may see this tool now.
+pub(crate) async fn offered(tx: &mut RequestTransaction, tool: &str) -> Result<bool, ApiError> {
+    let area = match tool {
+        "lumen_house_read" => "household",
+        "lumen_act" => return Ok(true),
+        _ => match prepares(tool) {
+            Some(area) => area,
+            None => return Ok(true),
+        },
+    };
+    let read = level(tx, area).await? == Level::Read;
+    if tool == "lumen_house_read" {
+        return Ok(stored(tx).await?["house_service"].is_string());
+    }
+    Ok(!read)
+}
+
+fn begin_error() -> ApiError {
+    ApiError(
+        StatusCode::FORBIDDEN,
+        "Schritte nimmt Lumen nur in seinen eigenen Läufen vor: im Wachdienst und in Vorhaben.",
+    )
+}
+
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Result<RequestTransaction, ApiError> {
+    Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
+}
+
+/// The levels for „Lumen bleibt dran“: each area, the house connection and the connections that
+/// can be the house.
+pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+    let row = stored(tx).await?;
+    let on = switch(tx).await?;
+    let houses = crate::mcp_connections::metadata(tx)
+        .await?
+        .into_iter()
+        .filter(|c| c["enabled"] == true && c["allow_tools"] == true)
+        .map(|c| json!({"id":c["id"],"title":c["title"]}))
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "levels": AREAS.iter().map(|area| json!({"area":area,"level":row[*area],"highest":highest(area).name()})).collect::<Vec<_>>(),
+        "house_service": row["house_service"],
+        "houses": houses,
+        "revision": row["revision"],
+        "switch": on,
+    }))
+}
+
+pub(crate) async fn levels_read(
+    State(db): State<Database>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let value = levels_value(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    revision: i32,
+    #[serde(default)]
+    levels: Map<String, Value>,
+    /// Absent keeps the house; `null` clears it.
+    #[serde(default)]
+    house_service: Option<Value>,
+}
+
+/// The person sets levels and the house. Only their own session reaches this; no tool does.
+pub(crate) async fn levels_save(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 4096, Some(Scope::Area("tasks")), "tasks").await?;
+    let body: Change = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut tx = begin(&db, &headers, &method).await?;
+    let mut row = stored(&mut tx).await?;
+    if row["revision"] != body.revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Stufen wurden inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    for (area, value) in &body.levels {
+        let level = value.as_str().and_then(Level::parse).ok_or_else(invalid)?;
+        if !AREAS.contains(&area.as_str()) || level > highest(area) {
+            return Err(invalid());
+        }
+        row[area.as_str()] = json!(level.name());
+    }
+    if let Some(house) = body.house_service {
+        let house = match house {
+            Value::Null => None,
+            value => Some(identity(&value)?),
+        };
+        if let Some(id) = house {
+            let (_, cfg) = crate::mcp_grants::service(&mut tx, id, false).await?;
+            if cfg["enabled"] != true || cfg["allow_tools"] != true {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Diese Verbindung ist aus oder bietet keine Werkzeuge an.",
+                ));
+            }
+        }
+        row["house_service"] = json!(house);
+    }
+    sqlx::query("INSERT INTO action_levels(user_id,household,mail,calendar,tasks,notes,files,house_service) VALUES(lumen_uid(),$1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id) DO UPDATE SET household=excluded.household,mail=excluded.mail,calendar=excluded.calendar,tasks=excluded.tasks,notes=excluded.notes,files=excluded.files,house_service=excluded.house_service,revision=action_levels.revision+1,updated=now()")
+        .bind(row["household"].as_str()).bind(row["mail"].as_str()).bind(row["calendar"].as_str())
+        .bind(row["tasks"].as_str()).bind(row["notes"].as_str()).bind(row["files"].as_str())
+        .bind(row["house_service"].as_str().map(str::parse::<Uuid>).transpose().map_err(|_| invalid())?)
+        .execute(tx.connection()).await?;
+    crate::events::account(&mut tx, "acts.levels", json!({})).await?;
+    let value = levels_value(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+/// A call to a tool of the house connection: the step and the call that takes it back.
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Call {
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Step {
+    Note {
+        title: String,
+        body: String,
+    },
+    Reminder {
+        title: String,
+        due: String,
+    },
+    MailSort {
+        message_id: Uuid,
+        changes: Map<String, Value>,
+    },
+    File {
+        id: Uuid,
+        revision: i64,
+        name: String,
+        #[serde(default)]
+        folder_id: Option<Uuid>,
+    },
+    Household {
+        tool: String,
+        #[serde(default)]
+        arguments: Map<String, Value>,
+        undo: Call,
+        undo_title: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    title: String,
+    #[serde(default)]
+    why: Vec<String>,
+    step: Value,
+}
+
+fn fits(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= max && !text.contains('\0')
+}
+
+/// The shape a step must have before anything is stored.
+fn checked(input: &Input) -> Result<(&'static str, &'static str, Step), ApiError> {
+    if !fits(&input.title, 200)
+        || input.why.len() > 4
+        || input.why.iter().any(|reason| !fits(reason, 300))
+    {
+        return Err(invalid());
+    }
+    let kind = input.step["kind"].as_str().ok_or_else(invalid)?;
+    let area = area(kind).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "Diese Art Schritt gibt es nicht. Senden, Kaufen und Löschen sind keine Schritte, die Lumen von sich aus tut.",
+    ))?;
+    let kind = match kind {
+        "note" => "note",
+        "reminder" => "reminder",
+        "mail_sort" => "mail_sort",
+        "file" => "file",
+        _ => "household",
+    };
+    let step: Step = serde_json::from_value(input.step.clone()).map_err(|_| invalid())?;
+    let valid = match &step {
+        Step::Note { title, body } => fits(title, 200) && body.chars().count() <= 16000,
+        Step::Reminder { title, due } => fits(title, 300) && due.parse::<jiff::Timestamp>().is_ok(),
+        Step::MailSort { changes, .. } => {
+            !changes.is_empty()
+                && changes.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "favorite" | "snoozed_until" | "followup_at" | "labels" | "wait_for_reply"
+                    )
+                })
+        }
+        Step::File { name, revision, .. } => fits(name, 200) && *revision > 0,
+        Step::Household {
+            tool,
+            arguments,
+            undo,
+            undo_title,
+        } => {
+            crate::acts_house::name(tool)
+                && crate::acts_house::name(&undo.tool)
+                && fits(undo_title, 200)
+                && [arguments, &undo.arguments]
+                    .iter()
+                    .all(|value| serde_json::to_string(value).is_ok_and(|text| text.len() <= 16000))
+        }
+    };
+    if !valid {
+        return Err(invalid());
+    }
+    Ok((kind, area, step))
+}
+
+/// `lumen_act`: one step in Lumen's own run. The area's level decides: „nur lesen“ refuses,
+/// „mit Ja ändern“ stores the exact step as a decision for the person, „ohne Rückfrage“ takes it
+/// now. Retries keep the tool receipt's identity and return the stored step.
+pub(crate) async fn execute(
+    db: &Database,
+    call: &mut ToolCall,
+    operation: Uuid,
+) -> Result<Value, ApiError> {
+    let task = call.task_id().ok_or_else(begin_error)?;
+    if !acting(&mut call.request, task).await? {
+        return Err(begin_error());
+    }
+    let input: Input = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let (kind, area, step) = checked(&input)?;
+    if let Some(known) = act(&mut call.request, operation, false).await? {
+        return Ok(told(&known));
+    }
+    let level = level(&mut call.request, area).await?;
+    if level == Level::Read {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "In diesem Bereich steht „nur lesen“: Lumen meldet, ändert aber nichts.",
+        ));
+    }
+    let mut stored_step = input.step.clone();
+    if let Step::Household { .. } = step {
+        crate::acts_house::prepare(&mut call.request, &mut stored_step).await?;
+    }
+    let asked = level == Level::Confirm;
+    sqlx::query("INSERT INTO acts(id,user_id,task_id,kind,area,title,why,step,asked,state) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(operation).bind(task).bind(kind).bind(area).bind(input.title.trim())
+        .bind(SqlJson(&input.why)).bind(SqlJson(&stored_step)).bind(asked)
+        .bind(if asked { "proposed" } else { "executing" })
+        .execute(call.request.connection()).await?;
+    if asked {
+        let row = act(&mut call.request, operation, true).await?.ok_or_else(invalid)?;
+        notify(&mut call.request, &row).await?;
+        return Ok(told(&row));
+    }
+    let row = if kind == "household" {
+        // The receipt commits before the house is contacted; an unclear answer stays unclear.
+        let actor = call.request.session.id;
+        let tx = std::mem::replace(&mut call.request, db.mcp_actor(actor).await?);
+        tx.commit().await?;
+        crate::acts_house::run(db, crate::acts_house::Principal::Actor(actor), operation, false)
+            .await?
+    } else {
+        perform(db, &mut call.request, operation).await?
+    };
+    Ok(told(&row))
+}
+
+/// What the model learns about its step.
+fn told(row: &Value) -> Value {
+    json!({"act":row["id"],"state":row["state"],"asked":row["asked"],"error":row["error"],
+        "note":"Lumen zeigt diesen Schritt selbst unter Heute, mit Zurücknehmen oder mit Ja und Nein. Schreibe dazu keine eigene Meldung."})
+}
+
+pub(crate) async fn act(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    lock: bool,
+) -> Result<Option<Value>, ApiError> {
+    let sql = if lock {
+        "SELECT to_jsonb(a) FROM acts a WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE"
+    } else {
+        "SELECT to_jsonb(a) FROM acts a WHERE id=$1 AND user_id=lumen_uid()"
+    };
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(row.map(|row| row.0))
+}
+
+fn identity(value: &Value) -> Result<Uuid, ApiError> {
+    value
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)
+}
+
+/// Takes one stored step in Lumen's own areas (all but the house) inside the caller's
+/// transaction and records what taking it back needs.
+async fn perform(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
+    let row = act(tx, id, true).await?.ok_or_else(invalid)?;
+    let step: Step = serde_json::from_value(row["step"].clone()).map_err(|_| invalid())?;
+    sqlx::query("SAVEPOINT act_step")
+        .execute(tx.connection())
+        .await?;
+    let taken = async {
+        Ok::<_, ApiError>(match step {
+            Step::Note { title, body } => {
+                let write = crate::document_write::Write::parse(
+                    json!({"operation_id":id,"kind":"note","title":title,"body":body,"collection":COLLECTION,"ai_allowed":true}),
+                    true,
+                )?;
+                let (note, _) = crate::document_write::create_in(tx, write).await?;
+                (
+                    json!({"note":note["id"]}),
+                    json!({"note":note["id"],"revision":note["revision"]}),
+                )
+            }
+            Step::Reminder { title, due } => {
+                let reminder = crate::notifications::remind_value(
+                    tx,
+                    json!({"title":title,"due":due,"idempotency_key":id}),
+                )
+                .await?;
+                (
+                    json!({"reminder":reminder["id"]}),
+                    json!({"reminder":reminder["id"]}),
+                )
+            }
+            Step::MailSort {
+                message_id,
+                changes,
+            } => {
+                let old = crate::inbox_messages::reference(tx, message_id, true).await?;
+                let mut value = Value::Object(changes.clone());
+                value["revision"] = old["revision"].clone();
+                let new = crate::inbox_messages::organize_in(tx, message_id, value).await?;
+                let before = changes
+                    .keys()
+                    .map(|key| {
+                        let old = if key == "labels" {
+                            old["metadata"]
+                                .get("labels")
+                                .cloned()
+                                .unwrap_or_else(|| json!([]))
+                        } else {
+                            old[key.as_str()].clone()
+                        };
+                        (key.clone(), old)
+                    })
+                    .collect::<Map<_, _>>();
+                (
+                    json!({"message":message_id}),
+                    json!({"message":message_id,"revision":new["reference_revision"],"before":before}),
+                )
+            }
+            Step::File {
+                id: file,
+                revision,
+                name,
+                folder_id,
+            } => {
+                let copy = crate::file_copy::copy_file(
+                    db,
+                    tx,
+                    file,
+                    &json!({"operation_id":id,"revision":revision,"name":name,"folder_id":folder_id}),
+                )
+                .await?;
+                (
+                    json!({"file":copy["id"]}),
+                    json!({"file":copy["id"],"revision":copy["revision"],"name":copy["name"],"folder_id":copy["folder_id"]}),
+                )
+            }
+            Step::Household { .. } => return Err(invalid()),
+        })
+    }
+    .await;
+    let (state, result, undo, error) = match taken {
+        Ok((result, undo)) => {
+            sqlx::query("RELEASE SAVEPOINT act_step")
+                .execute(tx.connection())
+                .await?;
+            ("done", result, undo, String::new())
+        }
+        Err(error) if error.0.is_client_error() => {
+            sqlx::query("ROLLBACK TO SAVEPOINT act_step")
+                .execute(tx.connection())
+                .await?;
+            ("failed", json!({}), json!({}), error.1.to_owned())
+        }
+        Err(error) => return Err(error),
+    };
+    settle(tx, id, state, &result, Some(&undo), &error).await
+}
+
+/// Records the outcome of a step or of taking it back and updates its notice.
+pub(crate) async fn settle(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    state: &str,
+    result: &Value,
+    undo: Option<&Value>,
+    error: &str,
+) -> Result<Value, ApiError> {
+    let row: SqlJson<Value> = sqlx::query_scalar("UPDATE acts SET state=$2,result=CASE WHEN $2 IN ('undone','undo_failed') THEN result ELSE $3 END,undo=coalesce($4,undo),error=$5,undone=CASE WHEN $2='undone' THEN now() ELSE undone END WHERE id=$1 RETURNING to_jsonb(acts)")
+        .bind(id).bind(state).bind(SqlJson(result)).bind(undo.map(SqlJson)).bind(error)
+        .fetch_one(tx.connection()).await?;
+    notify(tx, &row.0).await?;
+    Ok(row.0)
+}
+
+/// The step's one notice under Heute, kept current under the same key.
+async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError> {
+    let title = row["title"].as_str().ok_or_else(invalid)?;
+    let asked = row["asked"] == true;
+    let (kind, title, body) = match row["state"].as_str().ok_or_else(invalid)? {
+        "proposed" => (
+            "decision",
+            title.to_owned(),
+            "Lumen schlägt das vor und wartet auf dein Ja.",
+        ),
+        "done" if asked => ("result", title.to_owned(), "Mit deinem Ja erledigt."),
+        "done" => (
+            "result",
+            title.to_owned(),
+            "Ohne Rückfrage erledigt. Zurücknehmen stellt den alten Stand wieder her.",
+        ),
+        "declined" => (
+            "result",
+            title.to_owned(),
+            "Abgelehnt. Lumen hat nichts geändert.",
+        ),
+        "undone" => (
+            "result",
+            format!("Zurückgenommen: {title}"),
+            "Der alte Stand ist wiederhergestellt.",
+        ),
+        "executing" | "undoing" => return Ok(()),
+        _ => (
+            "problem",
+            title.to_owned(),
+            row["error"].as_str().filter(|e| !e.is_empty()).unwrap_or(
+                "Das ist nicht gelungen. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal.",
+            ),
+        ),
+    };
+    let prefs = delivery::settings(tx).await?;
+    let id = identity(&row["id"])?;
+    delivery::publish(
+        tx,
+        Notice {
+            task_id: row["task_id"].as_str().and_then(|v| v.parse().ok()),
+            title: &title,
+            body,
+            kind,
+            key: &format!("act:{id}"),
+            origin: json!({"kind":"act","id":id,"area":row["area"],"state":row["state"],"asked":asked,"why":row["why"]}),
+            attention: kind == "decision",
+            proactive: true,
+            visible: jiff::Timestamp::now(),
+        },
+        &prefs,
+    )
+    .await?;
+    Ok(())
+}
+
+/// What the person sees of their steps: newest first, with the exact step.
+pub(crate) async fn list(
+    State(db): State<Database>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)-'undo'-'user_id'||jsonb_build_object('can_undo',a.state='done','can_decide',a.state='proposed' AND a.expires>now()) FROM acts a WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 50")
+        .fetch_all(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(json!(rows.into_iter().map(|r| r.0).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    allow: bool,
+}
+
+/// The person's yes or no to a step Lumen proposed. Yes takes exactly the stored step.
+pub(crate) async fn decide(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 1024, Some(Scope::Area("tasks")), "tasks").await?;
+    let body: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut tx = begin(&db, &headers, &method).await?;
+    let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
+    let open: bool = sqlx::query_scalar("SELECT state='proposed' AND expires>now() FROM acts WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    if !open {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieser Vorschlag ist abgelaufen oder schon entschieden.",
+        ));
+    }
+    sqlx::query("UPDATE acts SET decided=now() WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    let result = if !body.allow {
+        settle(&mut tx, id, "declined", &json!({}), None, "").await?
+    } else if row["kind"] == "household" {
+        sqlx::query("UPDATE acts SET state='executing' WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        let value = crate::acts_house::run(
+            &db,
+            crate::acts_house::Principal::Session(headers.clone()),
+            id,
+            false,
+        )
+        .await?;
+        seen(&db, &headers, id).await?;
+        return Ok(Json(public(value)));
+    } else {
+        sqlx::query("UPDATE acts SET state='executing' WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        perform(&db, &mut tx, id).await?
+    };
+    read(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(public(result)))
+}
+
+/// „Zurücknehmen“: restores the old state while nothing changed it since.
+pub(crate) async fn undo(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
+    if row["state"] != "done" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieser Schritt lässt sich nicht mehr zurücknehmen.",
+        ));
+    }
+    if row["kind"] == "household" {
+        sqlx::query("UPDATE acts SET state='undoing' WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        let value = crate::acts_house::run(
+            &db,
+            crate::acts_house::Principal::Session(headers.clone()),
+            id,
+            true,
+        )
+        .await?;
+        seen(&db, &headers, id).await?;
+        return Ok(Json(public(value)));
+    }
+    sqlx::query("SAVEPOINT act_undo")
+        .execute(tx.connection())
+        .await?;
+    match reverse(&db, &mut tx, &row).await {
+        Ok(()) => {}
+        Err(error) if error.0.is_client_error() => {
+            // Something changed it since: the step stays, and the person learns why.
+            sqlx::query("ROLLBACK TO SAVEPOINT act_undo")
+                .execute(tx.connection())
+                .await?;
+            tx.commit().await?;
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Inzwischen geändert. Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so.",
+            ));
+        }
+        Err(error) => return Err(error),
+    }
+    let result = settle(&mut tx, id, "undone", &json!({}), None, "").await?;
+    read(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(public(result)))
+}
+
+/// The way back of one step in Lumen's own areas.
+async fn reverse(db: &Database, tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError> {
+    let undo = &row["undo"];
+    match row["kind"].as_str().ok_or_else(invalid)? {
+        "note" => {
+            crate::document_write::delete_in(
+                tx,
+                identity(&undo["note"])?,
+                undo["revision"].as_i64().ok_or_else(invalid)?,
+            )
+            .await
+        }
+        "reminder" => {
+            let done = sqlx::query("UPDATE notifications SET archived=true,resolved=true,read=true,push_pending=false,updated=clock_timestamp() WHERE id=$1 AND user_id=lumen_uid() AND kind='reminder' AND reminder_key=$2 AND NOT archived")
+                .bind(undo["reminder"].as_i64().ok_or_else(invalid)?).bind(identity(&row["id"])?)
+                .execute(tx.connection()).await?;
+            if done.rows_affected() != 1 {
+                return Err(ApiError(StatusCode::CONFLICT, "Inzwischen geändert."));
+            }
+            crate::events::account(tx, "notification.changed", json!({"id":undo["reminder"]}))
+                .await
+        }
+        "mail_sort" => {
+            let mut value = undo["before"].clone();
+            value["revision"] = undo["revision"].clone();
+            crate::inbox_messages::organize_in(tx, identity(&undo["message"])?, value)
+                .await
+                .map(|_| ())
+        }
+        "file" => crate::drive_edit::edit_file(
+            tx,
+            identity(&undo["file"])?,
+            &json!({"name":undo["name"],"revision":undo["revision"],"folder_id":undo["folder_id"],"trashed":true}),
+            false,
+            false,
+            db.origin(),
+        )
+        .await
+        .map(|_| ()),
+        _ => Err(invalid()),
+    }
+}
+
+fn missing() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "Schritt nicht gefunden.")
+}
+
+fn public(mut row: Value) -> Value {
+    if let Some(object) = row.as_object_mut() {
+        object.remove("undo");
+        object.remove("user_id");
+    }
+    row
+}
+
+/// The person answered in Lumen: the notice is read and settled.
+async fn read(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("UPDATE notifications SET read=true,resolved=true WHERE user_id=lumen_uid() AND source_key=$1")
+        .bind(format!("act:{id}"))
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+async fn seen(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<(), ApiError> {
+    let mut tx = begin(db, headers, &Method::POST).await?;
+    read(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_switch_caps_without_asking_at_confirm() {
+        assert_eq!(effective(Level::Unasked, true), Level::Unasked);
+        assert_eq!(effective(Level::Unasked, false), Level::Confirm);
+        assert_eq!(effective(Level::Read, false), Level::Read);
+        assert_eq!(effective(Level::Confirm, true), Level::Confirm);
+    }
+
+    #[test]
+    fn every_kind_has_one_area_and_nothing_sends_buys_or_deletes() {
+        for (kind, expected) in [
+            ("note", "notes"),
+            ("reminder", "tasks"),
+            ("mail_sort", "mail"),
+            ("file", "files"),
+            ("household", "household"),
+        ] {
+            assert_eq!(area(kind), Some(expected));
+        }
+        for kind in ["send", "mail_send", "buy", "pay", "delete", "trash", "calendar"] {
+            assert_eq!(area(kind), None, "{kind}");
+        }
+        assert_eq!(highest("calendar"), Level::Confirm);
+        assert!(AREAS.iter().filter(|a| **a != "calendar").all(|a| highest(a) == Level::Unasked));
+    }
+
+    #[test]
+    fn steps_are_checked_before_anything_is_stored() {
+        let input = |step: Value| Input {
+            title: "Notiz anlegen".into(),
+            why: vec!["Mail von 11:31".into()],
+            step,
+        };
+        assert!(checked(&input(json!({"kind":"note","title":"Zählertausch","body":"Donnerstag 10 Uhr"}))).is_ok());
+        assert!(checked(&input(json!({"kind":"note","title":"x","body":"y","collection":"Privat"}))).is_err());
+        assert!(checked(&input(json!({"kind":"mail_sort","message_id":Uuid::nil(),"changes":{"labels":["Hausverwaltung"]}}))).is_ok());
+        assert!(checked(&input(json!({"kind":"mail_sort","message_id":Uuid::nil(),"changes":{"folder":"Trash"}}))).is_err());
+        assert!(checked(&input(json!({"kind":"mail_send","to":"x@example.org"}))).is_err());
+        assert!(checked(&input(json!({"kind":"household","tool":"HassTurnOff","arguments":{"name":"Bad"}}))).is_err(), "a house step needs its way back");
+        assert!(checked(&input(json!({"kind":"household","tool":"HassClimateSetTemperature","arguments":{"temperature":7},
+            "undo":{"tool":"HassClimateSetTemperature","arguments":{"temperature":21}},"undo_title":"Heizung im Bad wieder auf 21 °C"}))).is_ok());
+        let mut long = input(json!({"kind":"reminder","title":"Unterlagen","due":"2026-12-04T09:00:00+01:00"}));
+        assert!(checked(&long).is_ok());
+        long.why = vec!["a".into(); 5];
+        assert!(checked(&long).is_err());
+    }
+
+    #[test]
+    fn levels_parse_their_own_names_in_order() {
+        for level in [Level::Read, Level::Confirm, Level::Unasked] {
+            assert_eq!(Level::parse(level.name()), Some(level));
+        }
+        assert!(Level::Read < Level::Confirm && Level::Confirm < Level::Unasked);
+    }
+}

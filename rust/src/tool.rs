@@ -188,7 +188,10 @@ pub(crate) async fn execute_with(
     if proposals_only
         && !matches!(
             call.name.as_str(),
-            "lumen_project_watch_propose" | "lumen_observation_propose"
+            "lumen_project_watch_propose"
+                | "lumen_observation_propose"
+                | "lumen_act"
+                | "lumen_house_read"
         )
     {
         return Err(ApiError(
@@ -331,6 +334,10 @@ pub(crate) async fn execute_with(
         | "lumen_initiative_decision" => {
             crate::initiatives::execute(database, &mut call, operation).await?
         }
+        "lumen_act" => {
+            crate::acts::execute(database, &mut call, operation.ok_or_else(invalid)?).await?
+        }
+        "lumen_house_read" => crate::acts_house::read(database, &mut call).await?,
         "lumen_system_status"
         | "lumen_app_diagnose"
         | "lumen_devices_list"

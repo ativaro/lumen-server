@@ -1,4 +1,5 @@
-//! Read-only observation client. Negotiation cannot retry or replay a tool call.
+//! MCP client for observed read-only tools and the house of „Lumen handelt“. Negotiation cannot
+//! retry or replay a tool call.
 use crate::{
     api::ApiError,
     mcp_frames as frames, mcp_sessions,
@@ -221,6 +222,14 @@ impl Client {
         Ok(())
     }
     pub async fn tools(&mut self) -> Result<Vec<Value>, ApiError> {
+        self.listed(false).await
+    }
+    /// Every tool the service offers, with its annotations: the house of „Lumen handelt“ needs
+    /// the changing ones too, and their hints.
+    pub async fn catalogue(&mut self) -> Result<Vec<Value>, ApiError> {
+        self.listed(true).await
+    }
+    async fn listed(&mut self, all: bool) -> Result<Vec<Value>, ApiError> {
         let mut tools = Vec::new();
         let mut names = HashSet::new();
         let mut cursors = HashSet::new();
@@ -238,7 +247,9 @@ impl Client {
                 if !names.insert(name.to_owned()) || !tool["inputSchema"].is_object() {
                     return Err(unavailable());
                 }
-                if read_only(tool) {
+                if all {
+                    tools.push(json!({"name":name,"description":tool.get("description"),"inputSchema":tool["inputSchema"],"annotations":tool.get("annotations")}));
+                } else if read_only(tool) {
                     tools.push(json!({"name":name,"description":tool.get("description"),"inputSchema":tool["inputSchema"]}));
                 }
                 if names.len() > 200 {

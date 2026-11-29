@@ -678,11 +678,15 @@ impl Tools {
         let (mode, seconds) = mode(name);
         let mut proof = json!({"task":self.task,"call":call,"generation":self.generation});
         let result = match mode {
-            // Vault session grants live in the API process; it runs these two proposals itself.
+            // Vault session grants live in the API process; it runs these proposals and the steps
+            // of „Lumen handelt“ (the house is a remote connection) itself.
             "tool"
                 if matches!(
                     name,
-                    "lumen_project_watch_propose" | "lumen_observation_propose"
+                    "lumen_project_watch_propose"
+                        | "lumen_observation_propose"
+                        | "lumen_act"
+                        | "lumen_house_read"
                 ) =>
             {
                 crate::worker::clock::internal("source-proposal", proof.clone(), None, 40).await?

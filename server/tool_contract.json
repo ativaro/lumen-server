@@ -7098,6 +7098,268 @@
         "title": "lumen_web_searchInput",
         "type": "object"
       }
+    },
+    "lumen_act": {
+      "capability": "tasks",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "One step in an area of the person, only in Lumen's own runs (Wachdienst, Vorhaben). Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now. Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "What Lumen does, as the person reads it: „Heizung im Bad auf Frostschutz gestellt“."
+          },
+          "why": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "description": "1–4 reasons, each naming its source."
+          },
+          "step": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "note"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 16000
+                  }
+                },
+                "required": [
+                  "kind",
+                  "title",
+                  "body"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "reminder"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "due": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "ISO 8601 with time zone, in the future."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "title",
+                  "due"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "mail_sort"
+                  },
+                  "message_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The reference id of the mail (lumen_inbox_read)."
+                  },
+                  "changes": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "minProperties": 1,
+                    "properties": {
+                      "labels": {
+                        "type": "array",
+                        "maxItems": 20,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "description": "The mail's complete new label list: keep the labels it has."
+                      },
+                      "favorite": {
+                        "type": "boolean"
+                      },
+                      "wait_for_reply": {
+                        "type": "boolean"
+                      },
+                      "followup_at": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "snoozed_until": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "kind",
+                  "message_id",
+                  "changes"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "file"
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "A current Drive file (lumen_drive_info)."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "folder_id": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "revision",
+                  "name"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "household"
+                  },
+                  "tool": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "arguments": {
+                    "type": "object"
+                  },
+                  "undo": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "tool": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "A tool name from lumen_house_read."
+                      },
+                      "arguments": {
+                        "type": "object",
+                        "description": "Its arguments, exactly as its inputSchema asks."
+                      }
+                    },
+                    "required": [
+                      "tool"
+                    ]
+                  },
+                  "undo_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "What taking it back does, in one short sentence for the person."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "tool",
+                  "undo",
+                  "undo_title"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "step"
+        ],
+        "title": "lumen_actInput",
+        "type": "object"
+      }
+    },
+    "lumen_house_read": {
+      "capability": "services",
+      "private": true,
+      "writes": false,
+      "external": true,
+      "native": true,
+      "description": "Read the person's house, only in Lumen's own runs (Wachdienst, Vorhaben): without tool, the house's tools with their inputSchema, whether each only reads and whether its service marks it destructive; with a reading tool and its arguments, that tool's answer (for example the current state before a step). Changes are steps with lumen_act, never this.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "arguments": {
+            "type": "object"
+          }
+        },
+        "title": "lumen_house_readInput",
+        "type": "object"
+      }
     }
   },
   "project_tools": [
