@@ -470,16 +470,6 @@
          "title": "Prompt",
          "type": "string"
         },
-        "quiet_end": {
-         "default": 7,
-         "title": "Quiet End",
-         "type": "integer"
-        },
-        "quiet_start": {
-         "default": 22,
-         "title": "Quiet Start",
-         "type": "integer"
-        },
         "service_ids": {
          "anyOf": [
           {
@@ -556,16 +546,6 @@
          "default": "",
          "title": "Prompt",
          "type": "string"
-        },
-        "quiet_end": {
-         "default": 7,
-         "title": "Quiet End",
-         "type": "integer"
-        },
-        "quiet_start": {
-         "default": 22,
-         "title": "Quiet Start",
-         "type": "integer"
         },
         "revision": {
          "title": "Revision",
@@ -679,16 +659,6 @@
          "default": "",
          "title": "Prompt",
          "type": "string"
-        },
-        "quiet_end": {
-         "default": 7,
-         "title": "Quiet End",
-         "type": "integer"
-        },
-        "quiet_start": {
-         "default": 22,
-         "title": "Quiet Start",
-         "type": "integer"
         },
         "service_ids": {
          "anyOf": [
