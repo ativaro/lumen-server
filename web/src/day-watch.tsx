@@ -101,11 +101,11 @@ function Learned({ watch, act, busy }: { watch: Watch; act: (w: () => Promise<un
   </li>)}</ul>;
 }
 
-function Reasons({ why }: { why: string[] }) {
-  return <details className="watch-why"><summary>{tr("Warum meldet sich Lumen?")}</summary><ul>{why.map((line, i) => <li key={i}>{line}</li>)}</ul></details>;
+function Reasons({ why, quiet }: { why: string[]; quiet: string }) {
+  return <details className="watch-why"><summary>{tr("Warum meldet sich Lumen?")}</summary><ul>{why.map((line, i) => <li key={i}>{line}</li>)}{quiet && <li className="muted">{quiet}</li>}</ul></details>;
 }
 
-function Item({ row, act, busy, discuss }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; discuss: (draft: NoticeDraft) => unknown }) {
+function Item({ row, act, busy, discuss, quiet }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; discuss: (draft: NoticeDraft) => unknown; quiet: string }) {
   const [pick, setPick] = useState<string | null>(null), [own, setOwn] = useState("");
   const origin = row.origin ?? {} as NonNullable<WatchNotice["origin"]>;
   const [, , Icon] = AREAS[origin.area ?? ""] ?? AREAS.mail;
@@ -146,7 +146,7 @@ function Item({ row, act, busy, discuss }: { row: WatchNotice; act: (w: () => Pr
         <button type="button" className="secondary" disabled={busy} onClick={() => act(async () => { await discuss(await api<NoticeDraft>("/notifications/" + row.id + "/context")); })}>
           <MessageCircle size={16} aria-hidden="true"/>{tr("Mit Lumen besprechen")}</button>
       </div>
-      {!!origin.why?.length && <Reasons why={origin.why}/>}
+      {!!origin.why?.length && <Reasons why={origin.why} quiet={quiet}/>}
       {pick !== null ? <fieldset className="watch-pick" disabled={busy}><legend>{tr("Was soll Lumen sich merken?")}</legend>
         {rules.map((rule, i) => <label key={i}><input type="radio" name={"pick-" + row.id} checked={pick === rule} onChange={() => setPick(rule)}/>{rule}</label>)}
         <label><input type="radio" name={"pick-" + row.id} checked={pick === ""} onChange={() => setPick("")}/>
@@ -177,7 +177,7 @@ function stepLine(step: Record<string, unknown>) {
 }
 
 /** A step Lumen took or proposes: Ja and Nein, or Zurücknehmen while nothing changed it since. */
-function StepItem({ row, act, busy, levels }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; levels: Watch["acts"] }) {
+function StepItem({ row, act, busy, levels, quiet }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; levels: Watch["acts"]; quiet: string }) {
   const step = row.act;
   const area = step?.area ?? String((row.origin as { area?: string } | undefined)?.area ?? "");
   const [name, , Icon] = AREAS[area] ?? AREAS.mail;
@@ -198,7 +198,7 @@ function StepItem({ row, act, busy, levels }: { row: WatchNotice; act: (w: () =>
           <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: false }))}>{tr("Nein")}</button></>}
         {step.state === "done" && <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/undo`, {}))}><Undo2 size={15} aria-hidden="true"/>{tr("Zurücknehmen")}</button>}
       </div>
-      <Reasons why={now && now !== (step.asked ? "confirm" : "unasked") ? [...why, `${tr("Heute steht dort")}: ${tr(LEVELS.find(([key]) => key === now)?.[1] ?? "")}.`] : why}/>
+      <Reasons why={now && now !== (step.asked ? "confirm" : "unasked") ? [...why, `${tr("Heute steht dort")}: ${tr(LEVELS.find(([key]) => key === now)?.[1] ?? "")}.`] : why} quiet={quiet}/>
     </div>
   </article>;
 }
@@ -222,7 +222,9 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
   const { watch, error, busy, act } = useWatch();
   if (!watch) return <>{morning}{error && <p role="alert">{error}</p>}</>;
   const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
-  const steps = watch.initiatives ?? [], list = steps.length || (!on && watch.notices.some(row => row.origin?.kind === "act")) ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{watch.notices.filter(row => on || row.origin?.kind === "act").map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div> : null;
+  // „Warum meldet sich Lumen?“ names the one quiet time in a sentence.
+  const quiet = watch.quiet.from === watch.quiet.until ? "" : tr("In deiner Ruhezeit") + " " + hour(watch.quiet.from) + "–" + hour(watch.quiet.until) + " " + tr("startet Lumen von sich aus nichts, und Meldungen erscheinen erst danach.");
+  const steps = watch.initiatives ?? [], list = steps.length || (!on && watch.notices.some(row => row.origin?.kind === "act")) ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{watch.notices.filter(row => on || row.origin?.kind === "act").map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts} quiet={quiet}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss} quiet={quiet}/>)}</div> : null;
   const told = watch.notices.length, pushed = watch.notices.filter(n => n.origin?.push).length, held = watch.notices.filter(n => n.origin?.held).length;
   return <section className="watch-day" aria-labelledby="watch-day-title">
     <div className="watch-main">
@@ -230,7 +232,7 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
       <h2 id="watch-day-title">{tr("Meldungen von heute")}</h2>
       {!on ? <><div className="watch-off"><Bell size={20} aria-hidden="true"/><p>{tr("Der Wachdienst ist aus. Tagsüber meldet sich Lumen nur, wenn du fragst.")}</p>
         <button type="button" className="primary" disabled={busy} onClick={() => act(() => api("/day-watch", { enabled: true }, "PUT"))}>{tr("Wachdienst einschalten")}</button></div>{list}</>
-        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div>
+        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts} quiet={quiet}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss} quiet={quiet}/>)}</div>
           : <p className="muted">{tr("Heute gab es noch nichts, das eine Meldung lohnt.")}</p>)}
       {on && <details className="watch-silent"><summary>{tr("Lumen hat heute")} {watch.today.seen} {tr(watch.today.seen === 1 ? "Neuigkeit gesehen und" : "Neuigkeiten gesehen und")} {told} {tr("gemeldet.")}{watch.today.quiet ? " " + watch.today.quiet + " " + tr(watch.today.quiet === 1 ? "Blick ohne Neues, ohne Modell." : "Blicke ohne Neues, ohne Modell.") : ""}</summary>
         {watch.silent.length ? <ul>{watch.silent.map((s, i) => <li key={i}>{s.what} <span className="small">· {s.why}</span></li>)}</ul> : <p className="small muted">{tr("Still geblieben ist heute nichts, das Lumen genannt hat.")}</p>}

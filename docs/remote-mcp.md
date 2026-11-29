@@ -79,7 +79,7 @@ die der Routine.
 Antworten: `202 {"accepted":true,"duplicate":false}` für einen neuen Lauf. Ein falscher
 oder entzogener Schlüssel, eine unbekannte, pausierte oder auf einen anderen Auslöser
 umgestellte Routine und ein inaktives Konto erhalten dieselbe Antwort `401`; es startet
-nichts. `429` mit Grund, wenn die Routine noch läuft, in der Ruhezeit, nach sechs
+nichts. `429` mit Grund, wenn die Routine noch läuft, nach sechs
 automatischen Starts in fünf Minuten (dieselbe Burst-Pause wie bei Änderungsauslösern)
 oder bei ausgeschöpftem KI-Budget. Abgelehnte Ereignisse werden nicht gespeichert und
 nicht nachgeholt. Der Lauf selbst ist ein gewöhnlicher Routinenauftrag in der
@@ -116,7 +116,7 @@ Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückko
 den Dienst (Lumen schaltet, der Dienst meldet das als neues Ereignis) wird deshalb nicht
 als Schleife erkannt, sondern nur durch Burst-Pause und KI-Budget begrenzt; der Dienst
 sollte eigene Aktionen von Lumen nicht zurückmelden. Häufige Ereignisse filtert der
-Dienst vor dem Senden. Die Ruhezeit von Lumen Notification gilt auch hier.
+Dienst vor dem Senden. In der Ruhezeit von Lumen Notification wird ein Ereignis angenommen; nur die Meldung des Laufs wartet bis zu ihrem Ende.
 
 Beispiel Home Assistant (`configuration.yaml`, Schlüssel am besten über `secrets.yaml`):
 

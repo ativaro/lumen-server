@@ -35,8 +35,11 @@ const reports = [
 // The Morgenüberblick is a prepared routine of its own: its rule is Lumen's skill, not an instruction here.
 const morning = { trigger: "schedule", at: "07:30", days: "*", custom: false, other: false, template: "morning_overview", kind: "assistant", prompt: "" };
 const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas auffällt.", "Antworte in zwei Sätzen.", "Nenne zuerst das Wichtigste."];
-/** The one quiet time of Lumen Notification, which holds for every routine. */
-const quietText = (quiet: [number, number] | null) => !quiet ? tr("Es gilt deine Ruhezeit.") : quiet[0] === quiet[1] ? tr("Du hast keine Ruhezeit.") : tr("Deine Ruhezeit ist") + " " + quiet[0] + "–" + quiet[1] + " " + tr("Uhr") + ".";
+/** What the one quiet time of Lumen Notification means for a routine the person planned, in one
+ * sentence: it runs (or takes events) at its time; only its notice waits. */
+const quietText = (quiet: [number, number] | null, external: boolean) => quiet && quiet[0] === quiet[1] ? tr("Du hast keine Ruhezeit.")
+  : (quiet ? tr("In deiner Ruhezeit") + " (" + quiet[0] + "–" + quiet[1] + " " + tr("Uhr") + ") " : tr("In deiner Ruhezeit") + " ")
+    + tr(external ? "nimmt die Routine Ereignisse trotzdem an; nur ihre Meldung erscheint erst danach." : "läuft die Routine trotzdem; nur ihre Meldung erscheint erst danach.");
 const kicker = (start: string) => start === "external" ? "Meldung aus dem Haus" : start.includes(".") ? "Änderung" : "Zeitplan";
 const startPatch = (start: string) => clocks[start]
   ? { trigger: "schedule", at: clocks[start][0], days: clocks[start][1], custom: false, other: false }
@@ -357,7 +360,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
             )}
 
             <h2>{tr("Ruhezeit")}</h2>
-            <p className="muted">{quietText(quiet)} {tr(external ? "Ereignisse in dieser Zeit werden abgelehnt und nicht nachgeholt." : "Läufe in dieser Zeit warten auf ihr Ende.")} {tr("Du stellst sie unter Heute → Lumen bleibt dran ein.")}</p>
+            <p className="muted">{quietText(quiet, external)} {tr("Du stellst sie unter Heute → Lumen bleibt dran ein.")}</p>
             {external && <p className="muted">{tr("Läuft die Routine noch, wenn das nächste Ereignis kommt, wird es abgelehnt. Nach sechs Starts in fünf Minuten pausiert Lumen kurz.")}</p>}
             {missing.length > 0 && <p role="status">{tr("Zum Speichern fehlt noch:")} {missing.map(tr).join(", ")}</p>}
           </div>
@@ -430,7 +433,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
           <dt>{tr("Start")}</dt><dd>{startText}</dd>
           <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{fixed ? tr(label(kinds, form.kind)) : brief ? tr("Morgenüberblick") : form.prompt}</span></dd>
           <dt>{tr("Darf benutzen")}</dt><dd>{fixed ? tr("Nichts, fertiger Bericht ohne KI") : brief ? tr("Nur lesen, was neu ist") : used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
-          <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet)}</dd>
+          <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet, external)}</dd>
           <dt>{tr("Stand")}</dt><dd>{tr(!saved ? "Noch nicht gespeichert" : !saved.enabled ? "Gespeichert, pausiert" : saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : external ? (arrived ? "Aktiv, Ereignis angekommen" : "Aktiv, wartet auf ein Ereignis") : "Aktiv")}</dd>
         </dl>
       </aside>

@@ -1,11 +1,13 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from test_auth import account
 from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 from accounts import no_quiet, quiet_time
+
+
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
@@ -133,7 +135,7 @@ def test_external_event_starts_one_run_with_data_and_refusals_reveal_nothing(iso
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 2
 
 
-def test_external_events_share_the_burst_pause_quiet_hours_and_the_saved_start(isolated_database, monkeypatch, tmp_path):
+def test_external_events_share_the_burst_pause_and_the_saved_start_and_are_taken_in_the_quiet_time(isolated_database, monkeypatch, tmp_path):
     from zoneinfo import ZoneInfo
     from fastapi.testclient import TestClient
     from gateway_app import app
@@ -159,7 +161,8 @@ def test_external_events_share_the_burst_pause_quiet_hours_and_the_saved_start(i
     tick(datetime.now(timezone.utc))
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 6
-    # Quiet hours refuse the event; another saved start closes the address without touching the key.
+    # In the one quiet time a house event is taken all the same; only the run's notice waits for its
+    # end. Another saved start then closes the address without touching the key.
     hour = datetime.now(ZoneInfo("Europe/Zurich")).hour
     current = a.get("/api/routines").json()[0]
     body = dict(name="Haus", trigger="external", timezone="Europe/Zurich")
@@ -167,8 +170,17 @@ def test_external_events_share_the_burst_pause_quiet_hours_and_the_saved_start(i
     current = a.get("/api/routines").json()[0]
     assert a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": current["revision"]}).status_code == 200
     quiet_time(a, hour, (hour + 2) % 24, "Europe/Zurich")
-    quiet = remote.post(path, json={"id": "8"}, headers=headers)
-    assert quiet.status_code == 429 and "Ruhezeit" in quiet.json()["detail"]
+    taken = remote.post(path, json={"id": "8"}, headers=headers)
+    assert taken.status_code == 202 and taken.json() == {"accepted": True, "duplicate": False}, taken.text
+    with connection() as db:
+        night = db.execute("SELECT id FROM tasks WHERE routine_id=%s AND state='queued'", (routine["id"],)).fetchone()
+    execute(str(night["id"]))
+    local = datetime.now(ZoneInfo("Europe/Zurich"))
+    end = local.replace(hour=(hour + 2) % 24, minute=0, second=0, microsecond=0)
+    end = end if end > local else end + timedelta(days=1)
+    with connection() as db:
+        told = db.execute("SELECT visible_after FROM notifications WHERE task_id=%s", (night["id"],)).fetchone()
+    assert told and told["visible_after"] == end, (told, end)
     current = a.get("/api/routines").json()[0]
     no_quiet(a)
     body = dict(name="Haus", trigger="interval")
@@ -178,7 +190,7 @@ def test_external_events_share_the_burst_pause_quiet_hours_and_the_saved_start(i
     assert remote.post(path, json={"id": "9"}, headers=headers).status_code == 401
     assert a.post("/api/routines/" + routine["id"] + "/event-key", json={"revision": current["revision"] + 1}).status_code == 409
     with connection() as db:
-        assert db.execute("SELECT count(*) AS n FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 6
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 7
 
 
 def test_last_event_is_shown_to_the_owner_and_a_test_run_uses_the_same_start(isolated_database, monkeypatch, tmp_path):

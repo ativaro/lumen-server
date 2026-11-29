@@ -259,7 +259,7 @@ export function SettingsPage(props: Props) {
             <NotificationPreferences />
             <p>
               {tr(
-                "Servermeldungen findest du über die Glocke. Deine eine Ruhezeit gilt für Meldungen, Inbox-Hinweise und alle automatischen Läufe; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
+                "Servermeldungen findest du über die Glocke. In deiner einen Ruhezeit warten Meldungen und Inbox-Hinweise, und Lumen startet von sich aus nichts; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
               )}
             </p>
             {destination(
@@ -295,7 +295,7 @@ export function SettingsPage(props: Props) {
             <h2>{tr("Regelmäßig für dich da")}</h2>
             <p>
               {tr(
-                "Jede Routine hat eigene Quellen, Dienstfreigaben und Zeitpläne. In deiner Ruhezeit warten ihre Läufe.",
+                "Jede Routine hat eigene Quellen, Dienstfreigaben und Zeitpläne. In deiner Ruhezeit läuft sie trotzdem; nur ihre Meldung wartet.",
               )}
             </p>
             {destination(

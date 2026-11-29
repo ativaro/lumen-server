@@ -472,9 +472,7 @@ async fn preview_value(tx: &mut RequestTransaction, body: Routine) -> Result<Val
         let Some(next) = crate::routine_clock::next(&row, now)? else {
             break;
         };
-        now = crate::notification_delivery::after_quiet(tx, next)
-            .await?
-            .unwrap_or(next);
+        now = next;
         dates.push(crate::calendar_recurrence::iso(now, jiff::tz::Offset::UTC));
     }
     Ok(

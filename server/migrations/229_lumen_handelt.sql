@@ -50,8 +50,9 @@ CREATE POLICY own_acts ON acts USING(user_id=lumen_uid()) WITH CHECK(user_id=lum
 GRANT SELECT,INSERT,UPDATE ON acts TO lumen_app;
 
 -- One quiet time instead of four: the quiet time of Lumen Notification (notification_preferences
--- .delivery: quiet_from, quiet_until, timezone) holds for notices and pushes, Inbox notices and every
--- automatic run. The quiet times of the Inbox and of each routine (routines and Mitdenken) are taken
+-- .delivery: quiet_from, quiet_until, timezone) holds for notices and pushes and for Inbox notices;
+-- Lumen's own initiative (Mitdenken, Wachdienst, Vorhaben) starts no run in it, while routines the
+-- person planned and events run at their time and only their notice waits. The quiet times of the Inbox and of each routine (routines and Mitdenken) are taken
 -- over once, here, and then removed. Rule (decided 29.11.2026), per account: a saved notification
 -- quiet time stays and the others are dropped; otherwise an Inbox quiet time that is switched on and
 -- differs from its default 22:00–07:00 (start rounded down, end up to the full hour, with the Inbox

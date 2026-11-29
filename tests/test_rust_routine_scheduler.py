@@ -77,7 +77,7 @@ def test_native_tick_coalesces_due_runs_and_uses_current_actor(clock):
 
 
 @pytest.mark.parametrize("change", ["inactive", "locked", "quiet"])
-def test_native_scheduler_skips_inactive_locked_and_quiet_routines(clock, change):
+def test_native_scheduler_skips_inactive_and_locked_routines_and_runs_in_the_quiet_time(clock, change):
     client, user = account()
     row = ready(client)
     if change == "inactive":
@@ -86,8 +86,10 @@ def test_native_scheduler_skips_inactive_locked_and_quiet_routines(clock, change
         assert clock() == 0
     elif change == "quiet":
         hour = datetime.now(timezone.utc).hour
+        # A routine the person planned (formerly without own quiet time) runs at night as before;
+        # only its notice waits for the end of the one quiet time.
         quiet_time(user, hour, (hour + 1) % 24, "UTC")
-        assert clock() == 0
+        assert clock() == 1
     else:
         with connection() as db:
             db.execute("SELECT id FROM routines WHERE id=%s FOR UPDATE", (row["id"],))

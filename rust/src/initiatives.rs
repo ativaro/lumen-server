@@ -756,7 +756,7 @@ pub(crate) async fn due(
             Ok(0)
         }
         Due::Run => {
-            // In the person's one quiet time a Vorhaben waits like every automatic run.
+            // A Vorhaben is Lumen's own initiative: it starts no run in the person's quiet time.
             if let Some(wake) = notification_delivery::after_quiet(tx, now).await? {
                 sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
                     .bind(id)

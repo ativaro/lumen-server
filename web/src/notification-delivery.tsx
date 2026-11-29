@@ -15,7 +15,7 @@ export function NotificationDelivery(){
       <p>{tr('Bereits erlaubte proaktive Hinweise bleiben erhalten, bis du hier eine Zustellung für Vorschläge festlegst.')}</p>
       <label>{tr('Zeitzone')}<input value={value.timezone} onChange={e=>setValue({...value,timezone:e.target.value})}/></label>
       {([['quiet_from','Ruhe ab'],['quiet_until','Ruhe bis'],['digest_hour','Zusammenfassung um']] as const).map(([key,label])=><label key={key}>{tr(label)}<select value={value[key]} onChange={e=>setValue({...value,[key]:Number(e.target.value)})}>{Array.from({length:24},(_,i)=><option key={i} value={i}>{String(i).padStart(2,'0')}:00</option>)}</select></label>)}
-      <p className="muted">{tr('Diese eine Ruhezeit gilt für Meldungen, Inbox-Hinweise und alle automatischen Läufe. Gleiche Uhrzeiten schalten sie aus. Eine Zusammenfassung während der Ruhezeit wartet bis zu deren Ende.')}</p>
+      <p className="muted">{tr('In dieser einen Ruhezeit warten Meldungen und Inbox-Hinweise, und Lumen startet von sich aus nichts; geplante Routinen laufen trotzdem. Gleiche Uhrzeiten schalten sie aus. Eine Zusammenfassung während der Ruhezeit wartet bis zu deren Ende.')}</p>
       <button className="primary" onClick={()=>void save()}>{tr('Zustellung speichern')}</button>
     </fieldset>}
     {error&&<p className="error" role="alert">{error}</p>}{saved&&<p role="status">{tr('Zustellung gespeichert.')}</p>}

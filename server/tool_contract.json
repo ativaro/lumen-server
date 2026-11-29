@@ -6419,7 +6419,7 @@
       "writes": false,
       "external": false,
       "native": true,
-      "description": "Preview a cron schedule in an explicit timezone, including the person's one quiet time. Does not save, enable or execute the routine.",
+      "description": "Preview a cron schedule in an explicit timezone. The person's quiet time does not move the runs; only their notices wait for its end. Does not save, enable or execute the routine.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

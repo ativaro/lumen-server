@@ -326,10 +326,7 @@ async fn probe(
         }
     };
     let now = Timestamp::now();
-    if crate::notification_delivery::after_quiet(&mut tx, now)
-        .await?
-        .is_some()
-    {
+    if policy::quiet(&mut tx, &row, now).await?.is_some() {
         return Ok(None);
     }
     let active: bool = sqlx::query_scalar(
@@ -446,7 +443,7 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         .bind(next.map(|t| t.to_string()))
         .execute(tx.connection())
         .await?;
-    if let Some(wake) = crate::notification_delivery::after_quiet(&mut tx, now).await? {
+    if let Some(wake) = policy::quiet(&mut tx, &row, now).await? {
         sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
             .bind(id)
             .bind(wake.to_string())
@@ -618,15 +615,13 @@ pub(crate) enum External {
 
 pub(crate) const EVENT_BUSY: &str =
     "Diese Routine läuft noch. Das Ereignis wurde nicht übernommen.";
-pub(crate) const EVENT_QUIET: &str =
-    "Ruhezeit dieser Routine. Das Ereignis wurde nicht übernommen.";
 pub(crate) const EVENT_BUDGET: &str =
     "Das KI-Budget für automatische Läufe ist ausgeschöpft. Das Ereignis wurde nicht übernommen.";
 
 /// The external event start: the same locks, pauses and budget as a clock or change start, without
 /// a queue of its own. `input` is the event as data below the routine's stored prompt.
-// an event that meets a running routine, its quiet hours or a pause is refused, not queued;
-// add a pending table if events must survive that.
+// an event that meets a running routine or a pause is refused, not queued; add a pending
+// table if events must survive that. The quiet time refuses none: only the run's notice waits.
 pub(crate) async fn external(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -663,12 +658,6 @@ pub(crate) async fn external(
     .await?;
     if known {
         return Ok(External::Duplicate);
-    }
-    if crate::notification_delivery::after_quiet(tx, now)
-        .await?
-        .is_some()
-    {
-        return Ok(External::Deferred("quiet", EVENT_QUIET));
     }
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
@@ -808,10 +797,7 @@ async fn project_probe(
         }
     };
     let now = Timestamp::now();
-    if crate::notification_delivery::after_quiet(&mut tx, now)
-        .await?
-        .is_some()
-        || !policy::admitted(&mut tx, &row, now).await?
+    if !policy::admitted(&mut tx, &row, now).await?
     {
         tx.commit().await?;
         return Ok(None);

@@ -251,8 +251,9 @@ pub(crate) async fn publish_in(
     }
 }
 
-/// When the person's one quiet time ends, if `now` lies in it: automatic runs, Inbox notices and
-/// the notices of routines wait until then. Equal hours mean no quiet time.
+/// When the person's one quiet time ends, if `now` lies in it: notices of routines and the Inbox
+/// and Lumen's own initiative (`automation_policy::quiet`) wait until then. Equal hours mean no
+/// quiet time.
 pub(crate) async fn after_quiet(
     tx: &mut RequestTransaction,
     now: Timestamp,

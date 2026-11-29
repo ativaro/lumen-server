@@ -14,6 +14,28 @@ pub(crate) const CHAIN: &str =
 pub(crate) const REVIEW_LOOP: &str = "Mehrere kurzfristige Wiedervorlagen ohne Fortschritt. Dieses Thema wurde pausiert. Prüfe den Auftrag und aktiviere es bei Bedarf erneut.";
 pub(crate) const BURST: &str = "Mehrere automatische Starts in kurzer Zeit. Weitere Änderungen werden nach einer kurzen Pause geprüft.";
 
+/// Lumen's own initiative – Mitdenken, the Wachdienst and the wake of a Vorhaben – starts no new
+/// run in the person's one quiet time and catches up at its end. What the person planned
+/// (schedules, intervals, changes, events, project schedules) runs at its time; only its notice
+/// waits. `Some(end)` while such a routine has to wait.
+pub(crate) async fn quiet(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    now: Timestamp,
+) -> Result<Option<Timestamp>, ApiError> {
+    if !own(row) {
+        return Ok(None);
+    }
+    crate::notification_delivery::after_quiet(tx, now).await
+}
+
+/// Whether a routine is Lumen's own initiative rather than something the person planned.
+pub(crate) fn own(row: &Value) -> bool {
+    row["watch_project"] == true
+        || row["template"] == crate::day_watch::TEMPLATE
+        || row["template"] == crate::initiatives::TEMPLATE
+}
+
 pub(crate) fn id(row: &Value, field: &str) -> Result<Uuid, ApiError> {
     row[field]
         .as_str()
@@ -81,9 +103,7 @@ pub(crate) async fn burst(
     };
     let until =
         created.parse::<Timestamp>().map_err(|_| invalid())? + SignedDuration::from_secs(300);
-    let until = crate::notification_delivery::after_quiet(tx, until)
-        .await?
-        .unwrap_or(until);
+    let until = quiet(tx, row, until).await?.unwrap_or(until);
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz,project_error=$3 WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(until.to_string())
@@ -115,9 +135,7 @@ pub(crate) async fn admitted(
     if let Some(review) = review.filter(|v| *v > now) {
         resume = resume.min(review);
     }
-    let resume = crate::notification_delivery::after_quiet(tx, resume)
-        .await?
-        .unwrap_or(resume);
+    let resume = quiet(tx, row, resume).await?.unwrap_or(resume);
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(resume.to_string())

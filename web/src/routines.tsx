@@ -24,6 +24,7 @@ export const eventOutcomes: Record<string, string> = {
   duplicate: "Bereits bekannt, kein zweiter Lauf",
   closed: "Abgelehnt: Routine ist pausiert",
   busy: "Abgelehnt: Routine lief noch",
+  // Only events recorded earlier: the quiet time refuses no event any more.
   quiet: "Abgelehnt: Ruhezeit",
   burst: "Abgelehnt: zu viele Starts in kurzer Zeit",
   budget: "Abgelehnt: KI-Budget ausgeschöpft",
