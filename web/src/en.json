@@ -2418,7 +2418,6 @@
   "Sicherheit": "Security",
   "KI & Modelle": "AI & models",
   "Lumen Apps": "Lumen Apps",
-  "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine": "OpenCode Ollama Zen API key inference provider models engine",
   "Dateien und App-Daten in diesem Projekt.": "Files and app data in this project.",
   "Dateien App Daten Cache Belegung Speicher": "Files app data cache usage storage",
   "Gespeichert.": "Saved.",
@@ -3142,7 +3141,6 @@
   "Noch keine Notizen in Lumen Notes vorhanden.": "No notes in Lumen Notes yet.",
   "Lumen Projekte · Notiz zuordnen": "Lumen Projects · Link note",
   "Jede Person erhält ein eigenes Konto. Einladungen gelten 48 Stunden und können einmal verwendet werden.": "Each person receives their own account. Invitations are valid for 48 hours and can be used once.",
-  "Dein Anbieter und das Modell für Lumen.": "Your provider and model for Lumen.",
   "Dateien und App-Daten, auf die du Zugriff hast.": "Files and app data you can access.",
   "Materialien, Gespräche und Aufgaben zusammenführen.": "Bring materials, conversations and tasks together.",
   "Dateien und Ordner verwalten.": "Manage files and folders.",
@@ -7165,5 +7163,16 @@
   "Ohne Rückfrage erledigt. Zurücknehmen stellt den alten Stand wieder her.": "Done without asking. Take back restores the previous state.",
   "Abgelehnt. Lumen hat nichts geändert.": "Declined. Lumen changed nothing.",
   "Der alte Stand ist wiederhergestellt.": "The previous state is restored.",
-  "Das ist nicht gelungen. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal.": "That did not work. Whether anything changed is unclear; Lumen will not try again."
+  "Das ist nicht gelungen. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal.": "That did not work. Whether anything changed is unclear; Lumen will not try again.",
+  "Token, die Lumen über die Engine für dein Konto verbraucht hat, je Modellanbieter, Modell und Monat (UTC). Das ist kein Kontostand und kein Preis: Wie viel dein Kontingent noch erlaubt, weiß nur dein Modellanbieter.": "Tokens Lumen used for your account through the engine, per model provider, model and month (UTC). This is not an account balance and not a price: only your model provider knows how much your quota still allows.",
+  "Genaue Zahlen": "Exact numbers",
+  "Tokenverbrauch wird geladen …": "Loading token usage …",
+  "Noch kein Tokenverbrauch erfasst. Sobald Lumen für dich ein Modell nutzt, erscheint er hier.": "No token usage recorded yet. As soon as Lumen uses a model for you, it appears here.",
+  "In diesem Monat noch kein Tokenverbrauch.": "No token usage this month yet.",
+  "Vormonate": "Previous months",
+  "Token insgesamt": "tokens in total",
+  "Unbekanntes Modell": "Unknown model",
+  "Tokenverbrauch ansehen": "View token usage",
+  "Dein Anbieter, das Modell für Lumen und dein Tokenverbrauch.": "Your provider, the model for Lumen and your token usage.",
+  "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine Tokenverbrauch Token Kontingent": "OpenCode Ollama Zen API key inference provider models engine token usage tokens quota"
 }

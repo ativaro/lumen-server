@@ -868,7 +868,9 @@ impl<G: Guard> Observer for Session<'_, G> {
         saved.map_err(|failure| self.stop(failure))
     }
     async fn usage(&self, session: &str, usage: Option<Value>) -> Result<(), ApiError> {
-        // Keep only validated aggregate counters for this observation round.
+        crate::token_usage::record(self.db, self.run.actor, session, self.model, usage.as_ref())
+            .await;
+        // The observation round also keeps its validated aggregate counters on the task.
         let Some(generation) = self
             .run
             .generation
@@ -1073,6 +1075,19 @@ async fn scripted(
                 )
                 .await,
             ),
+            // The end of one engine session as `engine_session::finish` reports it.
+            Some("usage") => {
+                let usage = request["usage"].is_object().then_some(&request["usage"]);
+                crate::token_usage::record(
+                    db,
+                    run.actor,
+                    request["session"].as_str().unwrap_or(""),
+                    request["model"].as_str().unwrap_or(""),
+                    usage,
+                )
+                .await;
+                json!({"ok": true})
+            }
             Some("result") => return Ok(text),
             Some("raise") => {
                 return Err(match request["kind"].as_str() {
@@ -1118,7 +1133,6 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
             .filter(|native| !native.learning)
             .map(|native| native.remote_mcp.keys().cloned().collect())
             .unwrap_or_default(),
-        usage: structured && (run.watch || run.day_watch.is_some()),
     };
     let deadline = session
         .deadline
@@ -1167,14 +1181,24 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     Ok(text)
 }
 
-/// The observer of one image analysis: only the caller's live guard matters.
-struct Vision<'a, G: Guard>(&'a G);
+/// The observer of one image analysis: only the caller's live guard matters; its token usage
+/// counts for the caller and the image model.
+struct Vision<'a, G: Guard> {
+    guard: &'a G,
+    db: &'a Database,
+    actor: Uuid,
+    model: &'a str,
+}
 impl<G: Guard> Observer for Vision<'_, G> {
     type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
-        self.0.check().await.map_err(|_| IMAGE_CHANGED)
+        self.guard.check().await.map_err(|_| IMAGE_CHANGED)
     }
     async fn text(&self, _text: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
+    async fn usage(&self, session: &str, usage: Option<Value>) -> Result<(), ApiError> {
+        crate::token_usage::record(self.db, self.actor, session, self.model, usage.as_ref()).await;
         Ok(())
     }
 }
@@ -1264,7 +1288,6 @@ pub(crate) async fn describe(
         learning: false,
         ephemeral: true,
         remote: vec![],
-        usage: false,
     };
     let body = json!({"agent":"lumen-image","model":{"providerID":provider,"modelID":name},
         "parts":[{"type":"text","text":question},
@@ -1274,7 +1297,12 @@ pub(crate) async fn describe(
         &setup,
         body,
         Instant::now() + Duration::from_secs(90),
-        &Vision(guard),
+        &Vision {
+            guard,
+            db,
+            actor,
+            model,
+        },
         std::future::pending(),
     )
     .await

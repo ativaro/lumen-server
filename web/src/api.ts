@@ -83,9 +83,9 @@ export type Profile = {
   };
   can_create: boolean;
 };
-export type WatchUsage = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
+export type TokenCounts = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
 export type Task = {
-  engine_trace?: { watch_usage?: Record<string, WatchUsage | null>;
+  engine_trace?: { watch_usage?: Record<string, TokenCounts | null>;
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
     provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;
   inbox_context?: {title:string;url:string};

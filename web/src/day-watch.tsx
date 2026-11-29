@@ -22,7 +22,6 @@ export type Watch = {
   quiet: { from: number; until: number; timezone: string };
   proactive_push: boolean; preferences_revision: number;
   today: { looks: number; quiet: number; seen: number; runs: number; held: number; last: string | null };
-  cost: { input: number; output: number; reasoning: number; cache_read: number };
   model_budget: { remaining: number; limit: number };
   acts: { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; revision: number; switch: boolean };
   learned: Rule[]; notices: WatchNotice[]; silent: { what: string; why: string }[];

@@ -299,7 +299,6 @@ mod tests {
             learning: false,
             ephemeral: false,
             remote: vec![],
-            usage: false,
         }
     }
 
@@ -476,7 +475,6 @@ mod tests {
             let setup = Setup {
                 ephemeral: true,
                 remote: vec!["m_123456789012".into()],
-                usage: true,
                 ..setup(true)
             };
             let payload = json!({"system":"Lumen","format":{"type":"json_schema"}});

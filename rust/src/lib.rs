@@ -314,6 +314,7 @@ mod proposal_sources;
 mod provider;
 mod provider_models;
 mod service_decision;
+mod token_usage;
 
 pub mod tool_host;
 mod tool_proxy;

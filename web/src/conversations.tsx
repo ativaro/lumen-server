@@ -53,6 +53,7 @@ export function ProviderNote({ task }: { task: Task }) {
     {note.state === "waiting" ? <p>{tr("Der Modellanbieter lehnt gerade ab. Lumen wartet und versucht es noch einmal um")} {time}.</p>
       : day && <p>{tr("Laut Modellanbieter frühestens wieder ab")} {day}.</p>}
     {note.quote && <p className="muted">{tr("Der Modellanbieter schreibt:")} „{note.quote}“</p>}
+    <a href="/?app=settings&section=provider#tokenverbrauch">{tr("Tokenverbrauch ansehen")}</a>
   </div>;
 }
 

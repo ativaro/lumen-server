@@ -326,6 +326,11 @@ impl crate::engine_response::Observer for Guard {
     async fn text(&self, _text: &str) -> Result<(), ApiError> {
         Ok(())
     }
+    async fn usage(&self, session: &str, usage: Option<Value>) -> Result<(), ApiError> {
+        let model = provider::text(&self.cfg, "model");
+        crate::token_usage::record(&self.db, self.user, session, model, usage.as_ref()).await;
+        Ok(())
+    }
 }
 
 /// One structured model decision in its own private engine session, deleted afterwards.
@@ -336,7 +341,6 @@ async fn decide(engine: &Engine, guard: &Guard, mut payload: Value) -> Result<De
         learning: false,
         ephemeral: true,
         remote: vec![],
-        usage: false,
     };
     let session =
         crate::engine_session::create(engine, &setup, &mut payload, guard.deadline, guard).await?;

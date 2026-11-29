@@ -91,5 +91,15 @@ def test_the_engine_waits_and_a_lasting_limit_is_said_in_fixed_words(provider, r
     assert datetime.fromisoformat(later["until"]) - datetime.now(timezone.utc) > timedelta(hours=1, minutes=50)
     assert len([row for row in requests() if row[0] == "lang"]) == 1
     shown["later"] = task
+
+    # Each run's engine session counts once in the token usage, with what the engine reported: the
+    # stand-in's counters for the answer after the short limit, nothing for the refused runs.
+    with connection() as db:
+        counted = db.execute("SELECT t.prompt,u.measured,u.input,u.output,u.provider,u.model FROM tasks t JOIN token_usage u "
+                             "ON u.user_id=t.actor_id AND u.session=t.engine_session WHERE t.actor_id=%s ORDER BY t.created",
+                             (user["id"],)).fetchall()
+    assert [tuple(row.values()) for row in counted] == [
+        ("Wie geht es?", True, 9, 5, "grenze", "grenze"), ("Und jetzt?", True, 0, 0, "grenze", "grenze"),
+        ("Noch einmal?", True, 0, 0, "grenze", "grenze")], counted
     if os.getenv("LUMEN_PROVIDER_LIMIT_OUT"):
         Path(os.environ["LUMEN_PROVIDER_LIMIT_OUT"]).write_text(json.dumps(shown, indent=1, default=str))

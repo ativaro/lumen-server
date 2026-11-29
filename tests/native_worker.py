@@ -84,6 +84,8 @@ def _answer(stream, failures):
         if asked["ephemeral"]:
             task["_ephemeral"] = True
         task["_system"] = asked.get("system")
+        # The end of an engine session: its counters (or None) as the engine reported them.
+        task["_usage"] = lambda session, usage, model: ask({"op": "usage", "session": session, "usage": usage, "model": model})
         task["_trace"] = lambda messages, model: ask({"op": "messages", "messages": messages, "model": model})
         arguments = [task, asked["context"], check, lambda text: ask({"op": "progress", "text": text})]
         script = run if asked["native"] and not asked["native"]["learning"] and run is not None else respond

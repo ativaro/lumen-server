@@ -15,7 +15,6 @@ pub(crate) struct Setup {
     pub learning: bool,
     pub ephemeral: bool,
     pub remote: Vec<String>,
-    pub usage: bool,
 }
 
 pub(crate) fn id(value: &Value) -> Result<String, ApiError> {
@@ -172,9 +171,11 @@ pub(crate) async fn finish(
         "/session/{}",
         percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC)
     );
-    if setup.usage && submitted {
+    // Every submitted session reports its counters once: the token usage per account, and the
+    // observation round's own view.
+    if submitted {
         let value = tokio::time::timeout(
-            Duration::from_millis(250),
+            Duration::from_secs(1),
             engine.request(Method::GET, &format!("/api{path}"), None),
         )
         .await

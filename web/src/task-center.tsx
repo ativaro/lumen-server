@@ -12,7 +12,8 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { tr, locale } from "./i18n";
-import { api, states, type Task, type WatchUsage } from "./api";
+import { api, states, type Task, type TokenCounts } from "./api";
+import { addCounts, measuredSessions, TokenFacts } from "./token-usage";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote } from "./conversations";
 import { TaskHandoff } from "./handoffs";
@@ -75,15 +76,12 @@ function time(value?: string) {
 
 function ObservationUsage({ task }: { task: Task }) {
   const sessions = Object.values(task.engine_trace?.watch_usage ?? {});
-  const known = sessions.filter((v): v is WatchUsage => v !== null);
-  const labels = { input: "Eingabe", output: "Ausgabe", reasoning: "Reasoning", cache_read: "Cache gelesen", cache_write: "Cache geschrieben" };
+  const known = sessions.filter((v): v is TokenCounts => v !== null);
   return <details className="task-usage">
     <summary>{tr("Tokenverbrauch")}</summary>
-    {known.length > 0 && <dl className="task-facts">{(Object.keys(labels) as (keyof WatchUsage)[]).map(key =>
-      <div key={key}><dt>{tr(labels[key])}</dt><dd>{known.reduce((n, v) => n + v[key], 0).toLocaleString(locale())}</dd></div>
-    )}</dl>}
+    {known.length > 0 && <TokenFacts counts={addCounts(known)} />}
     <p className="muted">{sessions.length
-      ? `${tr("Modellsitzungen mit Messwerten")}: ${known.length} / ${sessions.length}`
+      ? measuredSessions(known.length, sessions.length)
       : tr("Für diesen Auftrag liegen keine Tokenwerte vor.")}</p>
   </details>;
 }

@@ -369,8 +369,6 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         .bind(start.to_string()).fetch_all(tx.connection()).await?;
     let silent: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT s FROM day_watch_looks l JOIN tasks t ON t.id=l.task_id, jsonb_array_elements(coalesce(t.engine_trace->'day_watch'->'silent','[]'::jsonb)) s WHERE l.routine_id=$1 AND l.at>=$2::text::timestamptz ORDER BY l.at LIMIT 60")
         .bind(id).bind(start.to_string()).fetch_all(tx.connection()).await?;
-    let SqlJson(cost): SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('input',coalesce(sum((u.value->>'input')::bigint),0),'output',coalesce(sum((u.value->>'output')::bigint),0),'reasoning',coalesce(sum((u.value->>'reasoning')::bigint),0),'cache_read',coalesce(sum((u.value->>'cache_read')::bigint),0)) FROM day_watch_looks l JOIN tasks t ON t.id=l.task_id, jsonb_each(coalesce(t.engine_trace->'watch_usage','{}'::jsonb)) u WHERE l.routine_id=$1 AND l.at>=$2::text::timestamptz AND jsonb_typeof(u.value)='object'")
-        .bind(id).bind(start.to_string()).fetch_one(tx.connection()).await?;
     let preference: Option<(i32, bool)> = sqlx::query_as(
         "SELECT revision,proactive_push FROM notification_preferences WHERE user_id=lumen_uid()",
     )
@@ -384,7 +382,6 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         "proactive_push": push,
         "preferences_revision": revision,
         "today": counted,
-        "cost": cost,
         "model_budget": {"remaining": budget["remaining"], "limit": budget["limit"]},
         "acts": crate::acts::levels_value(tx).await?,
         "learned": learned(tx).await?,

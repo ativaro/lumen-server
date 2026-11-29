@@ -466,3 +466,26 @@
 .settings-layout .sync-preferences-fields select { width: min(220px, 100%); }
 .settings-layout .sync-preferences-fields > button { margin-top: 18px; }
 .settings-layout .sync-preferences-fields .settings-row { flex-direction: row; flex-wrap: wrap; text-align: left; gap: 12px; }
+.token-usage-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.token-usage-model h4 {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.token-usage-month summary {
+  cursor: pointer;
+  padding-block: 8px;
+}
+.token-usage .task-facts {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  padding: 12px 0;
+}
+.token-usage h3 {
+  margin: 24px 0 0;
+}

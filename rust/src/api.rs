@@ -978,6 +978,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/token-usage",
+            get(crate::token_usage::get).head(not_allowed),
+        )
+        .route(
             "/api/provider",
             get(crate::provider::get)
                 .post(crate::provider::save)

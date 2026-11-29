@@ -38,6 +38,7 @@ import { NotificationPreferences } from "./notifications";
 import { EngineExtensions } from "./engine-extensions";
 import { ServerUpdates } from "./server-updates";
 import { DiagnosticsSettings } from "./diagnostics";
+import { TokenUsage } from "./token-usage";
 
 type Scope = "personal" | "apps" | "server";
 type Props = {
@@ -283,7 +284,10 @@ export function SettingsPage(props: Props) {
         );
       case "provider":
         return (
-          <ProviderSetup admin={profile.user.admin} />
+          <>
+            <ProviderSetup admin={profile.user.admin} />
+            <TokenUsage />
+          </>
         );
       case "permissions":
         return <ConnectedPermissions navigate={navigate} />;
