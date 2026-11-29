@@ -615,8 +615,14 @@ impl Body {
                     run.day_watch = Some(system);
                     run.structured_schema = Some(&*crate::day_watch::SCHEMA);
                 }
-                // A Vorhaben works with its tools under its skill and reports in sentences.
-                run.initiative = template == crate::initiatives::TEMPLATE;
+                // A Vorhaben works with its tools under its skill and reports in sentences; its own
+                // small steps follow the levels the person set.
+                if template == crate::initiatives::TEMPLATE {
+                    let mut tx = self.actor().await?;
+                    let acts = crate::acts::instructions(&mut tx).await.map_err(hidden)?;
+                    tx.commit().await?;
+                    run.initiative = Some(acts);
+                }
                 // An observation evaluates the view its owner captured, nothing else.
                 let watch = self.watch();
                 run.watch = watch.is_some();

@@ -26,15 +26,18 @@ use uuid::Uuid;
 /// The prepared routine (`routines.template`) of a Vorhaben.
 pub(crate) const TEMPLATE: &str = "initiative";
 
-/// The tools an initiative run has (`routines::template_tools`): its own tools, reading tools, and the two preparations that
-/// become decisions. Nothing else exists in such a run; there is no tool that sends or pays.
-pub(crate) const TOOLS: [&str; 32] = [
+/// The tools an initiative run has (`routines::template_tools`): its own tools, reading tools, the two preparations that
+/// become decisions and its small own steps (`lumen_act`, within the person's levels). Nothing else exists in such a run;
+/// there is no tool that sends or pays.
+pub(crate) const TOOLS: [&str; 33] = [
     "lumen_initiative_read",
     "lumen_initiative_plan_propose",
     "lumen_initiative_step_done",
     "lumen_initiative_wait",
     "lumen_initiative_finish",
     "lumen_initiative_decision",
+    // Small own steps within the levels the person set (`acts`), the same way as the Wachdienst.
+    "lumen_act",
     "lumen_wait",
     "lumen_about",
     "lumen_inbox_accounts",
@@ -753,6 +756,15 @@ pub(crate) async fn due(
             Ok(0)
         }
         Due::Run => {
+            // In the person's one quiet time a Vorhaben waits like every automatic run.
+            if let Some(wake) = notification_delivery::after_quiet(tx, now).await? {
+                sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
+                    .bind(id)
+                    .bind(wake.to_string())
+                    .execute(tx.connection())
+                    .await?;
+                return Ok(0);
+            }
             let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))")
                 .bind(id).fetch_one(tx.connection()).await?;
             if active {
@@ -1022,7 +1034,7 @@ async fn start(
     let prompt = format!(
         "Arbeite am Vorhaben „{title}“ im Projekt. Lies zuerst mit lumen_initiative_read den Stand."
     );
-    sqlx::query("INSERT INTO routines(id,data_owner,project_id,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,project_item_id,template,enabled,next_run) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant',$6,'interval',1440,'0 9 * * *','UTC',0,0,$7,'initiative',true,now())")
+    sqlx::query("INSERT INTO routines(id,data_owner,project_id,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,project_item_id,template,enabled,next_run) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant',$6,'interval',1440,'0 9 * * *','UTC',$7,'initiative',true,now())")
         .bind(routine).bind(&owner).bind(project).bind(user).bind(&name).bind(&prompt).bind(item).execute(tx.connection()).await?;
     let steps = payload["plan"].as_array().cloned().unwrap_or_default();
     sqlx::query("INSERT INTO initiative_work(item_id,project_id,user_id,routine_id,deadline,deadline_note,ends_at,allowed,estimate,plan,plan_hash,next_wake) VALUES($1,$2,$3,$4,$5::text::timestamptz,$6,$7::text::timestamptz,$8,$9,$10,$11,now())")

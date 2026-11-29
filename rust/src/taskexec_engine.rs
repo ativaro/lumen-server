@@ -96,8 +96,9 @@ pub(crate) struct Run<'a> {
     pub morning: bool,
     /// A Wachdienst run: its system text (skill `lumen-day-watch`, time, confirmed rules).
     pub day_watch: Option<String>,
-    /// A run of a Vorhaben: its rule is the skill `lumen-initiative`.
-    pub initiative: bool,
+    /// A run of a Vorhaben: its rule is the skill `lumen-initiative`, followed by the rules and
+    /// levels of its own steps (`acts::instructions`).
+    pub initiative: Option<String>,
 }
 impl Run<'_> {
     fn learning(&self) -> bool {
@@ -212,9 +213,9 @@ pub(crate) fn payload(
     if let Some(rule) = &run.day_watch {
         system += rule;
     }
-    if run.initiative {
+    if let Some(acts) = &run.initiative {
         system += &format!(
-            "\nCurrent UTC time: {}.\n{}",
+            "\nCurrent UTC time: {}.\n{}\n\n{acts}",
             crate::calendar_recurrence::iso(now, Offset::UTC),
             *INITIATIVE
         );
