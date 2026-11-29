@@ -162,21 +162,16 @@ pub(crate) fn prepares(tool: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether an acting run may see this tool now.
+/// Whether an acting run may see this tool now: the house only once one is chosen, a preparation
+/// only while its area is more than „nur lesen“.
 pub(crate) async fn offered(tx: &mut RequestTransaction, tool: &str) -> Result<bool, ApiError> {
-    let area = match tool {
-        "lumen_house_read" => "household",
-        "lumen_act" => return Ok(true),
+    match tool {
+        "lumen_house_read" => Ok(stored(tx).await?["house_service"].is_string()),
         _ => match prepares(tool) {
-            Some(area) => area,
-            None => return Ok(true),
+            Some(area) => Ok(level(tx, area).await? != Level::Read),
+            None => Ok(true),
         },
-    };
-    let read = level(tx, area).await? == Level::Read;
-    if tool == "lumen_house_read" {
-        return Ok(stored(tx).await?["house_service"].is_string());
     }
-    Ok(!read)
 }
 
 fn begin_error() -> ApiError {
@@ -205,9 +200,15 @@ pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, A
         .filter(|c| c["enabled"] == true && c["allow_tools"] == true)
         .map(|c| json!({"id":c["id"],"title":c["title"]}))
         .collect::<Vec<_>>();
+    // A house whose connection was removed or switched off is no house any more.
+    let house = if houses.iter().any(|h| h["id"] == row["house_service"]) {
+        row["house_service"].clone()
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "levels": AREAS.iter().map(|area| json!({"area":area,"level":row[*area],"highest":highest(area).name()})).collect::<Vec<_>>(),
-        "house_service": row["house_service"],
+        "house_service": house,
         "houses": houses,
         "revision": row["revision"],
         "switch": on,
@@ -544,6 +545,7 @@ async fn perform(
                 name,
                 folder_id,
             } => {
+                let _slot = db.upload_slot()?;
                 let copy = crate::file_copy::copy_file(
                     db,
                     tx,
