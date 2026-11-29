@@ -73,7 +73,9 @@ async fn notify(
     kind: &str,
 ) -> Result<i64, ApiError> {
     let delivery = notification_delivery::settings(tx).await?;
-    let visible = notification_delivery::after_quiet(tx, now).await?.unwrap_or(now);
+    let visible = notification_delivery::after_quiet(tx, now)
+        .await?
+        .unwrap_or(now);
     let body = body.chars().take(2000).collect::<String>();
     notification_delivery::publish(
         tx,
@@ -409,10 +411,7 @@ fn python_iso(value: Timestamp) -> String {
     )
 }
 
-async fn calendar(
-    tx: &mut RequestTransaction,
-    now: Timestamp,
-) -> Result<(), ApiError> {
+async fn calendar(tx: &mut RequestTransaction, now: Timestamp) -> Result<(), ApiError> {
     let delivery = notification_delivery::settings(tx).await?;
     let actor = tx.session.id;
     let mut cursor: Option<Uuid> = None;
@@ -474,7 +473,9 @@ async fn calendar(
                 let origin = json!({"kind":"calendar_event","id":calendar,"item_id":item,"occurrence":occurrence,"due":zulu(due),"event_revision":row["revision"],"starts_at":zulu(start)});
                 let title = appointment["title"].as_str().unwrap_or("");
                 let at = now.max(due);
-                let ready = notification_delivery::after_quiet(tx, at).await?.unwrap_or(at);
+                let ready = notification_delivery::after_quiet(tx, at)
+                    .await?
+                    .unwrap_or(at);
                 let existing: Option<(i64, bool, bool)> = sqlx::query_as("SELECT id,push_pending,visible_after>$3::text::timestamptz FROM notifications WHERE user_id=$1 AND source_key=$2 FOR UPDATE")
                     .bind(actor).bind(&key).bind(now.to_string()).fetch_optional(tx.connection()).await?;
                 if let Some((id, pending, later)) = existing {

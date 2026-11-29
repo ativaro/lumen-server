@@ -269,9 +269,11 @@ pub(crate) async fn read(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let operation = async {
         let (mut client, authority, tools, row) = connect(db, &principal, None).await?;
         let Some(name) = input.tool else {
-            return Ok(json!({"house":row["title"],"tools":tools.iter().map(|tool| json!({
+            return Ok(
+                json!({"house":row["title"],"tools":tools.iter().map(|tool| json!({
                 "name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],
-                "reads":mcp_client::read_only(tool),"destructive":destructive(tool)})).collect::<Vec<_>>()}));
+                "reads":mcp_client::read_only(tool),"destructive":destructive(tool)})).collect::<Vec<_>>()}),
+            );
         };
         let tool = tools
             .iter()
@@ -367,11 +369,21 @@ pub(crate) async fn run(
         ),
     };
     let undo = json!({"call":step["undo"],"title":step["undo_title"]});
-    let value = crate::acts::settle(&mut tx, id, state, &result, (!back).then_some(&undo), &error)
-        .await?;
+    let value = crate::acts::settle(
+        &mut tx,
+        id,
+        state,
+        &result,
+        (!back).then_some(&undo),
+        &error,
+    )
+    .await?;
     tx.commit().await?;
     if back && state == "done" {
-        return Err(ApiError(StatusCode::CONFLICT, "Zurücknehmen ist nicht gelungen; nichts wurde geändert."));
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Zurücknehmen ist nicht gelungen; nichts wurde geändert.",
+        ));
     }
     Ok(value)
 }
@@ -384,7 +396,9 @@ mod tests {
     fn names_and_destructive_tools() {
         assert!(name("HassTurnOff") && name("climate.set_temperature") && name("a-b_c"));
         assert!(!name("") && !name("rm -rf") && !name(&"x".repeat(129)));
-        assert!(destructive(&json!({"annotations":{"destructiveHint":true}})));
+        assert!(destructive(
+            &json!({"annotations":{"destructiveHint":true}})
+        ));
         assert!(!destructive(&json!({"annotations":{"readOnlyHint":false}})));
     }
 }

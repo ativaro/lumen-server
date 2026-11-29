@@ -81,7 +81,9 @@ pub(crate) async fn burst(
     };
     let until =
         created.parse::<Timestamp>().map_err(|_| invalid())? + SignedDuration::from_secs(300);
-    let until = crate::notification_delivery::after_quiet(tx, until).await?.unwrap_or(until);
+    let until = crate::notification_delivery::after_quiet(tx, until)
+        .await?
+        .unwrap_or(until);
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz,project_error=$3 WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(until.to_string())
@@ -113,7 +115,9 @@ pub(crate) async fn admitted(
     if let Some(review) = review.filter(|v| *v > now) {
         resume = resume.min(review);
     }
-    let resume = crate::notification_delivery::after_quiet(tx, resume).await?.unwrap_or(resume);
+    let resume = crate::notification_delivery::after_quiet(tx, resume)
+        .await?
+        .unwrap_or(resume);
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(resume.to_string())

@@ -641,10 +641,7 @@ pub fn router(database: Database) -> Router {
             "/api/day-watch/notices/{id}/helpful",
             axum::routing::put(crate::day_watch::helpful),
         )
-        .route(
-            "/api/acts",
-            get(crate::acts::list),
-        )
+        .route("/api/acts", get(crate::acts::list))
         .route(
             "/api/acts/levels",
             get(crate::acts::levels_read).put(crate::acts::levels_save),

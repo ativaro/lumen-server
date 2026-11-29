@@ -322,7 +322,9 @@ pub(crate) async fn finish(
         .chars()
         .take(2000)
         .collect();
-    let visible = crate::notification_delivery::after_quiet(tx, now).await?.unwrap_or(now);
+    let visible = crate::notification_delivery::after_quiet(tx, now)
+        .await?
+        .unwrap_or(now);
     let initiative = routine["template"] == "initiative";
     let mut prefs = notification_delivery::settings(tx).await?;
     let notice = notification_delivery::publish_in(

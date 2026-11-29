@@ -116,7 +116,10 @@ pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Lev
 pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, ApiError> {
     let row = stored(tx).await?;
     let on = switch(tx).await?;
-    let house = match row["house_service"].as_str().and_then(|v| v.parse::<Uuid>().ok()) {
+    let house = match row["house_service"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+    {
         Some(id) => crate::mcp_grants::service(tx, id, false)
             .await
             .ok()
@@ -126,7 +129,10 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
     let levels = AREAS
         .iter()
         .map(|area| {
-            let level = row[*area].as_str().and_then(Level::parse).unwrap_or(Level::Confirm);
+            let level = row[*area]
+                .as_str()
+                .and_then(Level::parse)
+                .unwrap_or(Level::Confirm);
             format!("{area}: {}", effective(level, on).name())
         })
         .collect::<Vec<_>>()
@@ -135,7 +141,9 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
         "{}\n\nLevels now ({}): {levels}. House: {}.",
         SKILL.splitn(3, "---\n").nth(2).unwrap_or(SKILL).trim(),
         "read = nur lesen, confirm = mit Ja ändern, unasked = ohne Rückfrage",
-        house.map_or("none chosen, so no house step".to_owned(), |t| format!("the connection „{t}“"))
+        house.map_or("none chosen, so no house step".to_owned(), |t| format!(
+            "the connection „{t}“"
+        ))
     ))
 }
 
@@ -429,7 +437,9 @@ pub(crate) async fn execute(
         .bind(if asked { "proposed" } else { "executing" })
         .execute(call.request.connection()).await?;
     if asked {
-        let row = act(&mut call.request, operation, true).await?.ok_or_else(invalid)?;
+        let row = act(&mut call.request, operation, true)
+            .await?
+            .ok_or_else(invalid)?;
         notify(&mut call.request, &row).await?;
         return Ok(told(&row));
     }
@@ -438,8 +448,13 @@ pub(crate) async fn execute(
         let actor = call.request.session.id;
         let tx = std::mem::replace(&mut call.request, db.mcp_actor(actor).await?);
         tx.commit().await?;
-        crate::acts_house::run(db, crate::acts_house::Principal::Actor(actor), operation, false)
-            .await?
+        crate::acts_house::run(
+            db,
+            crate::acts_house::Principal::Actor(actor),
+            operation,
+            false,
+        )
+        .await?
     } else {
         perform(db, &mut call.request, operation).await?
     };
@@ -478,11 +493,7 @@ fn identity(value: &Value) -> Result<Uuid, ApiError> {
 
 /// Takes one stored step in Lumen's own areas (all but the house) inside the caller's
 /// transaction and records what taking it back needs.
-async fn perform(
-    db: &Database,
-    tx: &mut RequestTransaction,
-    id: Uuid,
-) -> Result<Value, ApiError> {
+async fn perform(db: &Database, tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row = act(tx, id, true).await?.ok_or_else(invalid)?;
     let step: Step = serde_json::from_value(row["step"].clone()).map_err(|_| invalid())?;
     sqlx::query("SAVEPOINT act_step")
@@ -661,7 +672,9 @@ pub(crate) async fn list(
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)-'undo'-'user_id'||jsonb_build_object('can_undo',a.state='done','can_decide',a.state='proposed' AND a.expires>now()) FROM acts a WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 50")
         .fetch_all(tx.connection()).await?;
     tx.commit().await?;
-    Ok(Json(json!(rows.into_iter().map(|r| r.0).collect::<Vec<_>>())))
+    Ok(Json(json!(
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    )))
 }
 
 #[derive(Deserialize)]
@@ -682,10 +695,11 @@ pub(crate) async fn decide(
     let body: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
     let mut tx = begin(&db, &headers, &method).await?;
     let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
-    let open: bool = sqlx::query_scalar("SELECT state='proposed' AND expires>now() FROM acts WHERE id=$1")
-        .bind(id)
-        .fetch_one(tx.connection())
-        .await?;
+    let open: bool =
+        sqlx::query_scalar("SELECT state='proposed' AND expires>now() FROM acts WHERE id=$1")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
     if !open {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -873,11 +887,24 @@ mod tests {
         ] {
             assert_eq!(area(kind), Some(expected));
         }
-        for kind in ["send", "mail_send", "buy", "pay", "delete", "trash", "calendar"] {
+        for kind in [
+            "send",
+            "mail_send",
+            "buy",
+            "pay",
+            "delete",
+            "trash",
+            "calendar",
+        ] {
             assert_eq!(area(kind), None, "{kind}");
         }
         assert_eq!(highest("calendar"), Level::Confirm);
-        assert!(AREAS.iter().filter(|a| **a != "calendar").all(|a| highest(a) == Level::Unasked));
+        assert!(
+            AREAS
+                .iter()
+                .filter(|a| **a != "calendar")
+                .all(|a| highest(a) == Level::Unasked)
+        );
     }
 
     #[test]
@@ -887,15 +914,38 @@ mod tests {
             why: vec!["Mail von 11:31".into()],
             step,
         };
-        assert!(checked(&input(json!({"kind":"note","title":"Zählertausch","body":"Donnerstag 10 Uhr"}))).is_ok());
-        assert!(checked(&input(json!({"kind":"note","title":"x","body":"y","collection":"Privat"}))).is_err());
+        assert!(
+            checked(&input(
+                json!({"kind":"note","title":"Zählertausch","body":"Donnerstag 10 Uhr"})
+            ))
+            .is_ok()
+        );
+        assert!(
+            checked(&input(
+                json!({"kind":"note","title":"x","body":"y","collection":"Privat"})
+            ))
+            .is_err()
+        );
         assert!(checked(&input(json!({"kind":"mail_sort","message_id":Uuid::nil(),"changes":{"labels":["Hausverwaltung"]}}))).is_ok());
-        assert!(checked(&input(json!({"kind":"mail_sort","message_id":Uuid::nil(),"changes":{"folder":"Trash"}}))).is_err());
+        assert!(
+            checked(&input(
+                json!({"kind":"mail_sort","message_id":Uuid::nil(),"changes":{"folder":"Trash"}})
+            ))
+            .is_err()
+        );
         assert!(checked(&input(json!({"kind":"mail_send","to":"x@example.org"}))).is_err());
-        assert!(checked(&input(json!({"kind":"household","tool":"HassTurnOff","arguments":{"name":"Bad"}}))).is_err(), "a house step needs its way back");
+        assert!(
+            checked(&input(
+                json!({"kind":"household","tool":"HassTurnOff","arguments":{"name":"Bad"}})
+            ))
+            .is_err(),
+            "a house step needs its way back"
+        );
         assert!(checked(&input(json!({"kind":"household","tool":"HassClimateSetTemperature","arguments":{"temperature":7},
             "undo":{"tool":"HassClimateSetTemperature","arguments":{"temperature":21}},"undo_title":"Heizung im Bad wieder auf 21 °C"}))).is_ok());
-        let mut long = input(json!({"kind":"reminder","title":"Unterlagen","due":"2026-12-04T09:00:00+01:00"}));
+        let mut long = input(
+            json!({"kind":"reminder","title":"Unterlagen","due":"2026-12-04T09:00:00+01:00"}),
+        );
         assert!(checked(&long).is_ok());
         long.why = vec!["a".into(); 5];
         assert!(checked(&long).is_err());

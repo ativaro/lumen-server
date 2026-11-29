@@ -99,7 +99,9 @@ pub(crate) async fn complete(
     }
     let now = Timestamp::now();
     let next_run = crate::routine_clock::next(&next, now)?.ok_or_else(invalid)?;
-    let next_run = crate::notification_delivery::after_quiet(&mut tx, next_run).await?.unwrap_or(next_run);
+    let next_run = crate::notification_delivery::after_quiet(&mut tx, next_run)
+        .await?
+        .unwrap_or(next_run);
     sqlx::query("UPDATE routines SET next_review_at=$2::text::timestamptz,next_run=$3::text::timestamptz WHERE id=$1")
         .bind(policy::id(&current,"id")?).bind(next["next_review_at"].as_str()).bind(next_run.to_string()).execute(tx.connection()).await?;
     let artifact = crate::photo_publish::text_result(db, &mut tx, &task, RESULT).await?;
@@ -260,7 +262,9 @@ async fn notification(
         }
         return Ok(());
     }
-    let visible = crate::notification_delivery::after_quiet(tx, now).await?.unwrap_or(now);
+    let visible = crate::notification_delivery::after_quiet(tx, now)
+        .await?
+        .unwrap_or(now);
     let mut prefs = notification_delivery::settings(tx).await?;
     let notice = notification_delivery::publish(
         tx,

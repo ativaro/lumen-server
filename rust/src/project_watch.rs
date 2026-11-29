@@ -892,7 +892,7 @@ fn parse_config(mut value: Value) -> Result<WatchConfig, ApiError> {
     body.project_revision = json!(project_collections::item_revision(&body.project_revision)?);
     if body
         .interval_minutes
-            .is_some_and(|v| !(15..=525600).contains(&v))
+        .is_some_and(|v| !(15..=525600).contains(&v))
         || body.source_ids.len() > 20
         || body.timezone.chars().count() > 80
         || jiff::tz::TimeZone::get(&body.timezone).is_err()

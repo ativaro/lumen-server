@@ -265,11 +265,11 @@ mod vault_use;
 
 mod project_item_edit;
 
+mod acts;
+mod acts_house;
 mod day_watch;
 mod initiatives;
 mod mounted_sources;
-mod acts;
-mod acts_house;
 mod news;
 mod project_runs;
 mod project_schedule;

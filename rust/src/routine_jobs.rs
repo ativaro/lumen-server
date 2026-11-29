@@ -326,7 +326,10 @@ async fn probe(
         }
     };
     let now = Timestamp::now();
-    if crate::notification_delivery::after_quiet(&mut tx, now).await?.is_some() {
+    if crate::notification_delivery::after_quiet(&mut tx, now)
+        .await?
+        .is_some()
+    {
         return Ok(None);
     }
     let active: bool = sqlx::query_scalar(
@@ -661,7 +664,10 @@ pub(crate) async fn external(
     if known {
         return Ok(External::Duplicate);
     }
-    if crate::notification_delivery::after_quiet(tx, now).await?.is_some() {
+    if crate::notification_delivery::after_quiet(tx, now)
+        .await?
+        .is_some()
+    {
         return Ok(External::Deferred("quiet", EVENT_QUIET));
     }
     let active: bool = sqlx::query_scalar(
@@ -802,7 +808,9 @@ async fn project_probe(
         }
     };
     let now = Timestamp::now();
-    if crate::notification_delivery::after_quiet(&mut tx, now).await?.is_some()
+    if crate::notification_delivery::after_quiet(&mut tx, now)
+        .await?
+        .is_some()
         || !policy::admitted(&mut tx, &row, now).await?
     {
         tx.commit().await?;
