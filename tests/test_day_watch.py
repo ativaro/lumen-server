@@ -253,3 +253,10 @@ def test_the_push_budget_lets_the_rest_wait_for_the_morning(monkeypatch, isolate
     assert [item["title"] for item in held["watch"]["items"]] == ["Zweitens"], held
     helpful = client.put(f"/api/day-watch/notices/{told[0]['id']}/helpful", json=dict(helpful=True))
     assert helpful.status_code == 200 and helpful.json()["origin"]["helpful"] is True, helpful.text
+
+
+def test_without_a_morgenueberblick_the_news_read_in_the_zone_of_lumen_notification(isolated_database, rust_server):
+    client, user = account()
+    current = client.get("/api/notifications/delivery").json()
+    client.put("/api/notifications/delivery", json=dict(current, timezone="Europe/Zurich")).raise_for_status()
+    assert native_worker.tool(running_task(user), "lumen_news_since", {})["timezone"] == "Europe/Zurich"

@@ -100,10 +100,19 @@ async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> 
     )
     .fetch_optional(call.request.connection())
     .await?;
+    // Without a Morgenüberblick the person's zone is the one of Lumen Notification.
+    let delivery = match stored {
+        Some(_) => None,
+        None => crate::notification_delivery::settings(&mut call.request)
+            .await
+            .ok()
+            .map(|prefs| prefs.quiet().2.to_owned()),
+    };
     let timezone = input
         .timezone
         .clone()
         .or(stored)
+        .or(delivery)
         .unwrap_or_else(|| "UTC".into());
     if timezone.chars().count() > 80 {
         return Err(invalid());

@@ -1102,7 +1102,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
             .filter(|native| !native.learning)
             .map(|native| native.remote_mcp.keys().cloned().collect())
             .unwrap_or_default(),
-        usage: structured && run.watch,
+        usage: structured && (run.watch || run.day_watch.is_some()),
     };
     let deadline = session
         .deadline
