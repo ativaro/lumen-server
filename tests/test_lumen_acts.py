@@ -219,6 +219,12 @@ def connected_house(house):
     assert [row["title"] for row in levels["houses"]] == ["Home Assistant"]
     chosen = client.put("/api/acts/levels", json=dict(revision=levels["revision"], house_service=service.json()["id"]))
     assert chosen.status_code == 200, chosen.text
+    # „keine“ in the selection sends null and clears the house; leaving it out keeps it.
+    cleared = client.put("/api/acts/levels", json=dict(revision=chosen.json()["revision"], house_service=None))
+    assert cleared.status_code == 200 and cleared.json()["house_service"] is None, cleared.text
+    kept = client.put("/api/acts/levels", json=dict(revision=cleared.json()["revision"], house_service=service.json()["id"]))
+    kept = client.put("/api/acts/levels", json=dict(revision=kept.json()["revision"], levels=dict(notes="confirm")))
+    assert kept.status_code == 200 and kept.json()["house_service"] == service.json()["id"], kept.text
     return client, user, service.json()
 
 

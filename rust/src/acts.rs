@@ -240,8 +240,13 @@ struct Change {
     #[serde(default)]
     levels: Map<String, Value>,
     /// Absent keeps the house; `null` clears it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     house_service: Option<Value>,
+}
+
+/// A field that is there, `null` included: serde reads a plain `Option` of `null` as absent.
+fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
 }
 
 /// The person sets levels and the house. Only their own session reaches this; no tool does.
@@ -910,6 +915,20 @@ mod tests {
         assert_eq!(effective(Level::Unasked, false), Level::Confirm);
         assert_eq!(effective(Level::Read, false), Level::Read);
         assert_eq!(effective(Level::Confirm, true), Level::Confirm);
+    }
+
+    #[test]
+    fn a_null_house_clears_it_and_an_absent_one_keeps_it() {
+        let change = |body: Value| {
+            serde_json::from_value::<Change>(body)
+                .unwrap()
+                .house_service
+        };
+        assert_eq!(
+            change(json!({"revision":1,"house_service":null})),
+            Some(Value::Null)
+        );
+        assert_eq!(change(json!({"revision":1})), None);
     }
 
     #[test]
