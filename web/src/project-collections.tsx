@@ -146,14 +146,16 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     setTrash(null); setRefresh(x => x + 1);
   }
   // Unlinking only drops the membership row; the original stays where it is, so linking it again restores the source.
-  async function changeSource(path: "links" | "web-links", body: object, remove = false) {
+  // Several changes in a row (an upload of many files) each continue from the revision the last one returned.
+  const sourceRevision = useRef<{ id: string; revision: number } | null>(null);
+  async function changeSource(path: "links" | "web-links" | "folder-exclusions", body: object, remove = false) {
     if (!data) return;
-    const project = data.project;
+    const project = data.project, last = sourceRevision.current;
     setBusy(true); setError("");
     try {
-      const saved = await api<Partial<Project>>(`/project-collections/${project.id}/${path}`, { ...body, revision: project.revision }, remove ? "DELETE" : "POST");
+      const saved = await api<Partial<Project>>(`/project-collections/${project.id}/${path}`, { ...body, revision: last?.id === project.id ? Math.max(last.revision, project.revision) : project.revision }, remove ? "DELETE" : "POST");
       const revision = saved?.revision;
-      if (typeof revision === "number") setData(current => current?.project.id === project.id ? { ...current, project: { ...current.project, revision } } : current);
+      if (typeof revision === "number") { sourceRevision.current = { id: project.id, revision }; setData(current => current?.project.id === project.id ? { ...current, project: { ...current.project, revision } } : current); }
       setRefresh(x => x + 1);
     } finally { setBusy(false); }
   }

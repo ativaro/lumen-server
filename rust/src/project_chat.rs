@@ -212,6 +212,10 @@ pub(crate) async fn inherit(
                 .cloned()
                 .collect::<Vec<_>>();
     let mut initial = Value::Null;
+    // A follow-up of "all except …" keeps the same sources out, a left-out file in every version.
+    let left: Vec<crate::project_questions::Excluded> =
+        serde_json::from_value(parent["metadata"]["excluded"].clone()).unwrap_or_default();
+    let excluded = crate::project_questions::excluded(tx, &left, true).await?;
     let mut sources = if !selected || changed {
         let page = crate::project_questions::page(tx, project, 0, 5000).await?;
         if !page["next_offset"].is_null() {
@@ -240,14 +244,17 @@ pub(crate) async fn inherit(
                                 && r["revision"] == s["revision"]
                                 && r["eligible"] == true
                         })
-                        .cloned()
+                        .map(crate::project_questions::kept)
                         .ok_or(CHANGED)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             rows.iter()
-                .filter(|s| s["id"] != json!(conversation))
-                .cloned()
+                .filter(|s| {
+                    s["id"] != json!(conversation)
+                        && !crate::project_questions::left_out(&excluded, s)
+                })
+                .map(crate::project_questions::kept)
                 .collect()
         }
     } else {
@@ -357,7 +364,16 @@ pub(crate) async fn inherit(
             .filter_map(|link| link["id"].as_str()?.parse::<Uuid>().ok())
             .collect::<Vec<_>>()
     });
-    let links = crate::project_links::readable(tx, project, kept.as_deref()).await?;
+    let mut links = crate::project_links::readable(tx, project, kept.as_deref()).await?;
+    links.retain(|link| {
+        !excluded.contains(&(
+            "url".to_owned(),
+            link["id"].as_str().unwrap_or_default().to_owned(),
+        ))
+    });
+    if !left.is_empty() {
+        metadata["excluded"] = json!(left);
+    }
     if !links.is_empty() {
         metadata["web_links"] = json!(links);
     }

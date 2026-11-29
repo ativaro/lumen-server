@@ -4,14 +4,16 @@ async page => {
  await page.unrouteAll({behavior:'wait'});page.removeAllListeners('pageerror');page.removeAllListeners('dialog');page.setDefaultTimeout(8000);
  const projectId='10000000-0000-4000-8000-000000000001',noteId='20000000-0000-4000-8000-000000000001',lockedId='20000000-0000-4000-8000-000000000002';
  let project={id:projectId,title:'Projektwissen gemeinsam verstehen',notes:'Entscheidungsgrundlagen, Gespräche und nächste Schritte.',revision:1,archived:false,role:'manager',updated:'2026-11-17T10:00:00Z'};
- const sources=[{id:noteId,kind:'note',title:'Anforderungen und offene Fragen',revision:1,eligible:true,reason:''},{id:lockedId,kind:'note',title:'Private gesperrte Notiz',revision:1,eligible:false,reason:'Diese Notiz ist für Lumen gesperrt.'}];
- const linkId='20000000-0000-4000-8000-000000000009';
- const writes=[],errors=[],reads=[];let tasks=[],links=[{kind:'url',resource_id:linkId,available:true,resource:{id:linkId,title:'example.test/zinsen',url:'https://example.test/zinsen',revision:1,readable:true}}],items=[],status={changed:0,unavailable:0,added:0,outdated:false,sources:[]};let failNote=true,revoked=false;
+ const source=(id,kind,title,link={kind,resource_id:id},extra={})=>({id,kind,title,revision:1,eligible:true,reason:'',link,...extra});
+ const sources=[source(noteId,'note','Anforderungen und offene Fragen'),source(lockedId,'note','Private gesperrte Notiz',undefined,{eligible:false,reason:'Diese Notiz ist für Lumen gesperrt.'})];
+ const linkId='20000000-0000-4000-8000-000000000009',folderId='40000000-0000-4000-8000-000000000001',folderFile='40000000-0000-4000-8000-000000000002',existingFile='40000000-0000-4000-8000-000000000003';
+ const folderSource=source(folderFile,'file','Messreihe 2025.csv',{kind:'folder',resource_id:folderId});
+ const writes=[],errors=[],reads=[];let tasks=[],links=[{kind:'url',resource_id:linkId,available:true,resource:{id:linkId,title:'example.test/zinsen',url:'https://example.test/zinsen',revision:1,readable:true}},{kind:'folder',resource_id:folderId,available:true,resource:{id:folderId,title:'Messreihen',revision:1}}],items=[],status={changed:0,unavailable:0,added:0,outdated:false,sources:[]};let failNote=true,revoked=false,uploads={};
  page.on('pageerror',error=>errors.push(error.message));
  await page.addInitScript(()=>{localStorage.setItem('lumen-language','de');localStorage.setItem('lumen-theme','graphite');window.confirm=()=>true;});
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method();let data=[];
-  if(method!=='GET')writes.push({path,method,body:req.postDataJSON()});else reads.push(path);
+  if(method!=='GET')writes.push({path,method,body:method==='PUT'?null:req.postDataJSON()});else reads.push(path);
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'notebook@example.test',csrf:'fixture',admin:true},can_create:true};
   if(path==='/api/health')data={worker:true};
@@ -24,8 +26,17 @@ async page => {
   if(path.endsWith('/question-sources'))data={project,items:sources,next_offset:null};
   if(path.endsWith('/source-preview')){assert(req.postDataJSON().id===noteId,'Preview read a locked source');data={title:sources[0].title,text:'Eine geprüfte Quelle mit konkretem Inhalt.',provenance:{id:noteId,kind:'note',revision:1}};}
   if(path==='/api/project-collections/resources/search')data={items:url.searchParams.get('kind')==='note'?[{id:'20000000-0000-4000-8000-000000000003',kind:'note',title:'Zusätzliche Projektquelle',revision:1}]:[],next_offset:null};
-  if(path===`/api/project-collections/${projectId}/links`&&method==='DELETE'){const body=req.postDataJSON();sources.splice(sources.findIndex(s=>s.id===body.resource_id),1);links=links.filter(r=>r.resource_id!==body.resource_id);project={...project,revision:project.revision+1};data=project;}
-  else if(path===`/api/project-collections/${projectId}/links`){const body=req.postDataJSON();sources.push({id:body.resource_id,kind:body.kind,title:'Zusätzliche Projektquelle',revision:1,eligible:true,reason:''});links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:{id:body.resource_id,title:'Zusätzliche Projektquelle',revision:1}});project={...project,revision:project.revision+1};data=project;}
+  const bump=()=>{assert(req.postDataJSON().revision===project.revision,'Stale project revision '+req.postDataJSON().revision);project={...project,revision:project.revision+1};data=project;};
+  if(path===`/api/project-collections/${projectId}/links`&&method==='DELETE'){const body=req.postDataJSON();sources.splice(sources.findIndex(s=>s.link.kind===body.kind&&s.link.resource_id===body.resource_id),1);links=links.filter(r=>r.resource_id!==body.resource_id);bump();}
+  else if(path===`/api/project-collections/${projectId}/links`){const body=req.postDataJSON(),title=uploads[body.resource_id]||'Zusätzliche Projektquelle';sources.push(source(body.resource_id,body.kind,title));links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:{id:body.resource_id,title,revision:1}});bump();}
+  if(path===`/api/project-collections/${projectId}/folder-exclusions`){const body=req.postDataJSON();assert(body.folder_id===folderId&&body.file_id===folderFile,'Folder file left out by the wrong assignment');if(method==='POST')sources.splice(sources.indexOf(folderSource),1);else sources.push(folderSource);bump();}
+  if(path==='/api/files')data=url.searchParams.get('name')==='Bestand.txt'?[{id:existingFile,revision:4,folder_id:null}]:[];
+  if(path.startsWith('/api/drive/uploads/')){
+   const id=path.split('/')[4];
+   if(method==='POST'&&!path.endsWith('/finish')){const body=req.postDataJSON();uploads[id]={name:body.name,size:body.size};data={id,offset:0,size:body.size};}
+   else if(method==='PUT')data={id,offset:uploads[id].size,size:uploads[id].size};
+   else{const fileId=crypto.randomUUID();uploads[fileId]=uploads[id].name;data={id:fileId,name:uploads[id].name,version:1};}
+  }
   if(path.endsWith('/questions')){
    const body=req.postDataJSON();const id=crypto.randomUUID();const task={id,conversation_id:id,kind:'assistant',state:'completed',title:body.format?'Ausarbeitung: '+body.format:body.question,prompt:body.question,result:'## Belegtes Ergebnis\n\nDie Anforderungen sind festgehalten. [1](/?app=note&document='+noteId+')',revision:1,context_revision:1,generation:1,can_write:true,attachments:[],created:new Date().toISOString(),project_context:{id:projectId,title:project.title,revision:project.revision,purpose:body.purpose||'conversation',format:body.format||null,length:body.length||'standard'}};
    status={...status,sources:body.sources};tasks.push(task);links.push({kind:'conversation',resource_id:id,available:true,resource:{id,conversation_id:id,title:task.title,kind:body.purpose||'assistant',format:body.format,state:'completed',revision:1}});project={...project,revision:project.revision+1};data={task,linked:true};
@@ -49,19 +60,33 @@ async page => {
  await page.goto(origin+'/?app=projects&project='+projectId);
  const article=page.getByRole('article',{name:'Projektinhalt'});await article.getByRole('heading',{name:project.title,exact:true}).waitFor();
  const sidebar=article.getByRole('complementary',{name:/^Quellen/});
+ sources.push(folderSource);await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));
+ const fromFolder=sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Messreihe 2025.csv',exact:true});await fromFolder.waitFor();await sidebar.getByText('Datei · Version 1 · aus Ordner „Messreihen“',{exact:true}).waitFor();
+ await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: Messreihe 2025.csv',exact:true}).click();await sidebar.getByRole('alertdialog').getByRole('button',{name:'Entfernen',exact:true}).click();await fromFolder.waitFor({state:'detached'});
+ await sidebar.getByRole('button',{name:'Rückgängig',exact:true}).click();await fromFolder.waitFor();
+ const excluded=writes.filter(w=>w.path.endsWith('/folder-exclusions'));assert(excluded.map(w=>w.method).join()==='POST,DELETE'&&!writes.some(w=>w.path.endsWith('/links')),'Folder file was not left out and taken back by its folder');
+ sources.splice(sources.indexOf(folderSource),1);await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));await fromFolder.waitFor({state:'detached'});writes.length=0;
  await sidebar.getByRole('button',{name:'Quelle hinzufügen',exact:true}).click();assert(await sidebar.locator('.lpn-add-kinds button').count()===5,'Not all five source kinds are offered');
  await sidebar.locator('.lpn-add-kinds').getByRole('button',{name:/^Notiz/}).click();await sidebar.locator('.lpn-add-found').getByRole('button',{name:/Zusätzliche Projektquelle/}).click();
- const added=sidebar.getByRole('checkbox',{name:/Zusätzliche Projektquelle/});await added.waitFor();await sidebar.getByText('Lumen liest 3 von 4 Quellen',{exact:true}).waitFor();
+ const added=sidebar.getByRole('checkbox',{name:/Zusätzliche Projektquelle/});await added.waitFor();await sidebar.getByText('Lumen liest 3 von 5 Quellen',{exact:true}).waitFor();
  await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: Zusätzliche Projektquelle',exact:true}).click();
  const question=sidebar.getByRole('alertdialog');await question.getByText('Die Notiz bleibt in Notes.').waitFor();assert(!writes.some(w=>w.method==='DELETE'),'Source was removed without confirmation');
  await question.getByRole('button',{name:'Entfernen',exact:true}).click();await added.waitFor({state:'detached'});
  await sidebar.getByRole('button',{name:'Rückgängig',exact:true}).click();await added.waitFor();
- const changes=writes.filter(w=>w.path.endsWith('/links'));assert(changes.map(w=>w.method).join()==='POST,DELETE,POST'&&changes.every(w=>w.body.kind==='note'&&w.body.resource_id===changes[0].body.resource_id)&&changes.map(w=>w.body.revision).join()==='1,2,3','Remove and undo did not unlink and relink the same source');
+ const changes=writes.filter(w=>w.path.endsWith('/links'));assert(changes.map(w=>w.method).join()==='POST,DELETE,POST'&&changes.every(w=>w.body.kind==='note'&&w.body.resource_id===changes[0].body.resource_id)&&changes.map(w=>w.body.revision).join()==='3,4,5','Remove and undo did not unlink and relink the same source');
+ await sidebar.getByRole('button',{name:'Quelle hinzufügen',exact:true}).click();await sidebar.locator('.lpn-add-kinds').getByRole('button',{name:/^Datei Vom Gerät oder aus Lumen Drive/}).click();
+ await sidebar.locator('.lpn-upload input[type=file]').setInputFiles([{name:'Messprotokoll.txt',mimeType:'text/plain',buffer:Buffer.from('Messwert 37')},{name:'Bestand.txt',mimeType:'text/plain',buffer:Buffer.from('Neue Fassung')}]);
+ await sidebar.getByRole('alertdialog').getByText('„Bestand.txt“ gibt es in Drive schon. Als neue Version speichern? Die bisherige Fassung bleibt erhalten.',{exact:true}).waitFor();
+ await sidebar.getByRole('alertdialog').getByRole('button',{name:'Neue Version speichern',exact:true}).click();
+ await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Bestand.txt',exact:true}).waitFor();await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Messprotokoll.txt',exact:true}).waitFor();
+ const started=writes.filter(w=>/\/api\/drive\/uploads\/[^/]+$/.test(w.path)&&w.method==='POST').map(w=>w.body);
+ assert(started.length===2&&started[0].name==='Messprotokoll.txt'&&started[0].folder===null&&started[0].replaces===null&&started[1].name==='Bestand.txt'&&started[1].replaces===existingFile&&started[1].revision===4,'Device upload did not use the Drive upload with a confirmed new version');
+ const fileLinks=writes.filter(w=>w.path.endsWith('/links')&&w.body.kind==='file');assert(fileLinks.length===2&&fileLinks.map(w=>w.body.revision).join()==='6,7','Uploaded files were not linked one after another');
  assert(!writes.some(w=>w.path.startsWith('/api/documents')),'Removing a source touched the note itself');
  await sidebar.locator('.lpn-source-open',{hasText:'Anforderungen und offene Fragen'}).click();
  const preview=page.getByRole('dialog',{name:'Quelle ansehen'});await preview.getByText('Eine geprüfte Quelle mit konkretem Inhalt.').waitFor();await preview.getByRole('button',{name:'Fertig',exact:true}).click();
  assert(await sidebar.getByRole('checkbox',{name:/Private gesperrte Notiz/}).isDisabled(),'Locked source became selectable');
- await sidebar.getByRole('button',{name:'Keine',exact:true}).click();await sidebar.getByText('Lumen liest 0 von 4 Quellen',{exact:true}).waitFor();
+ await sidebar.getByRole('button',{name:'Keine',exact:true}).click();await sidebar.getByText('Lumen liest 0 von 7 Quellen',{exact:true}).waitFor();
  await article.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).fill('Was wissen wir ohne Quellen?');
  await article.getByRole('button',{name:'Senden',exact:true}).click();
  await article.getByRole('heading',{name:'Belegtes Ergebnis',exact:true}).waitFor();
@@ -93,6 +118,19 @@ async page => {
  const report=writes.filter(w=>w.path.endsWith('/questions')).at(-1).body;
  assert(report.format==='report'&&report.question!==output.question&&report.question.includes('zusammenhängenden Bericht'),'Report and comparison submit the same work');
  await article.getByRole('button',{name:'Alle Ausarbeitungen',exact:true}).click();
+ // More than 20 sources: "Alle" and leaving one out needs no explicit selection.
+ for(let i=0;i<21;i++)sources.push(source('50000000-0000-4000-8000-0000000000'+String(i).padStart(2,'0'),'note','Messnotiz '+String(i).padStart(2,'0')));
+ await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Messnotiz 20',exact:true}).waitFor();
+ await sidebar.getByRole('button',{name:'Alle',exact:true}).click();const total=sources.filter(s=>s.eligible).length+1,all=sources.length+2;
+ await sidebar.getByText(`Lumen liest ${total} von ${all} Quellen`,{exact:true}).waitFor();
+ await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Messnotiz 07',exact:true}).uncheck();await sidebar.getByText(`Lumen liest ${total-1} von ${all} Quellen`,{exact:true}).waitFor();
+ assert(await sidebar.getByRole('alert').count()===0,'Leaving one of more than 20 sources out was refused');
+ await article.getByRole('navigation',{name:'Projektansichten',exact:true}).getByRole('button',{name:'Gespräch',exact:true}).click();
+ await article.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).fill('Was zeigen die Messnotizen?');await article.getByRole('button',{name:'Senden',exact:true}).click();
+ await article.getByRole('heading',{name:'Belegtes Ergebnis',exact:true}).waitFor();
+ const except=writes.filter(w=>w.path.endsWith('/questions')).at(-1).body;
+ assert(except.selected_sources===false&&except.sources.length===0&&except.excluded.length===1&&except.excluded[0].kind==='note'&&except.excluded[0].id==='50000000-0000-4000-8000-000000000007','All except one did not send the one left out');
+ await article.getByRole('button',{name:/^(Gesprächsübersicht|Alle Ausarbeitungen)$/,exact:true}).click();
  const sizes=[];for(const width of [1056,736,390,320]){
   await page.setViewportSize({width,height:900});
   await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();
@@ -110,5 +148,5 @@ async page => {
  assert(!reads.some(p=>p.includes('workspace')),'Unexpected product scope');
  revoked=true;await page.evaluate(()=>dispatchEvent(new Event('focus')));await article.getByText('Projekt konnte nicht geladen werden.',{exact:true}).waitFor();assert(await article.getByRole('heading',{name:project.title,exact:true}).count()===0,'Revoked project remained visible');
  assert(errors.length===0,'Page errors: '+errors.join('; '));
- return {passed:true,synthetic:true,backend:'mocked; real RLS and persistence checked by pytest',checks:['source assignment','source preview','locked source','explicit empty selection','in-project answer','note retry','source change notice','output format and exact source revision','result task provenance','responsive overflow'],sizes,questions:writes.filter(w=>w.path.endsWith('/questions')).length,errors};
+ return {passed:true,synthetic:true,backend:'mocked; real RLS and persistence checked by pytest',checks:['source assignment','device upload into Drive','new version only when confirmed','folder file left out and taken back','all except one of more than 20','source preview','locked source','explicit empty selection','in-project answer','note retry','source change notice','output format and exact source revision','result task provenance','responsive overflow'],sizes,questions:writes.filter(w=>w.path.endsWith('/questions')).length,errors};
 }

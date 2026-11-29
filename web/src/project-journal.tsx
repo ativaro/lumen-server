@@ -7,13 +7,13 @@ import {ProjectTasks} from './project-tasks';
 import {ProjectAttention} from './project-watch';
 import {ProjectInitiatives} from './initiatives';
 import {ProjectConversation} from './project-conversation';
-import {ProjectSources,linkKey,sourceKey,type ChangeSource,type ProjectSource} from './project-sources';
+import {ProjectSources,excludeKey,linkKey,sourceKey,type ChangeSource,type ProjectSource} from './project-sources';
 import {isDesktopPresentation} from './app-routes';
 import './project-notebook.css';
 
 export type JournalView='journal'|'results'|'tasks'|'initiatives'|'watch';
 export const resultKinds=['analysis','research','summary','photo_analyze'];
-export type QuestionOptions={sources:Pick<ProjectSource,'id'|'kind'|'revision'>[];selected_sources:boolean;web_links?:string[];previous_output?:string;format?:string;length?:'short'|'standard'|'detailed';purpose?:'analysis'|'research'};
+export type QuestionOptions={sources:Pick<ProjectSource,'id'|'kind'|'revision'>[];selected_sources:boolean;web_links?:string[];excluded?:{kind:string;id:string}[];previous_output?:string;format?:string;length?:'short'|'standard'|'detailed';purpose?:'analysis'|'research'};
 const formats=[
  ['living','Lebende Ausarbeitung','Erkenntnisse und Änderungen verfolgen','Erarbeite den belegten Projektstand und zeige Widersprüche und Entscheidungen, die erneut geprüft werden sollten.'],
  ['decision','Entscheidungshilfe','Optionen nach deinen Prioritäten abwägen','Welche Optionen kommen infrage und welche Anforderungen entscheiden darüber? Vergleiche Vor- und Nachteile mit Belegen.'],
@@ -50,11 +50,12 @@ type Props={
 export function ProjectJournal(p:Props){
  const {project,links,busy,editable,question,setQuestion,focus,setFocus,view,setView,chat}=p;
  const [sources,setSources]=useState<ProjectSource[]>([]),[next,setNext]=useState<number|null>(null),[revision,setRevision]=useState(project.revision);
- const [selection,setSelection]=useState<string[]|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[retry,setRetry]=useState(0);
+ // `selection` null reads all sources except `excluded`; a list names at most 20 chosen sources.
+ const [selection,setSelection]=useState<string[]|null>(null),[excluded,setExcluded]=useState<string[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[retry,setRetry]=useState(0);
  const [format,setFormat]=useState('summary'),[length,setLength]=useState<'short'|'standard'|'detailed'>('standard'),[extra,setExtra]=useState(false);
  const [audioStyle,setAudioStyle]=useState('podcast');
  const [debateAudio,setDebateAudio]=useState(false);
- const [preview,setPreview]=useState<(ProjectSource&{quote?:string})|null>(null),[content,setContent]=useState<{text:string;truncated?:boolean;content_status?:string}|null>(null),[previewError,setPreviewError]=useState('');
+ const [preview,setPreview]=useState<(Omit<ProjectSource,'link'>&{quote?:string})|null>(null),[content,setContent]=useState<{text:string;truncated?:boolean;content_status?:string}|null>(null),[previewError,setPreviewError]=useState('');
  const dialog=useRef<HTMLDialogElement>(null),sourceRequest=useRef<AbortController|null>(null),prune=useRef(false);
  useEffect(()=>{const params=new URLSearchParams(location.search);if(params.has('watch_proposal')||params.has('watch'))setView('watch');else if(params.has('initiative'))setView('initiatives');},[project.id]);
  useEffect(()=>{
@@ -74,18 +75,20 @@ export function ProjectJournal(p:Props){
  },[preview,project.id,project.revision,retry]);
  const excerpt=preview?.quote??'',at=excerpt&&content?.text?content.text.indexOf(excerpt):-1;
  useEffect(()=>{if(at>=0)dialog.current?.querySelector('mark')?.scrollIntoView({block:'center'});},[content,at]);
- const chosen=sources.filter(s=>s.eligible&&(selection===null||selection.includes(sourceKey(s))));
+ const reads=(key:string)=>selection===null?!excluded.includes(excludeKey(key)):selection.includes(key);
+ const chosen=sources.filter(s=>s.eligible&&reads(sourceKey(s)));
  // Web links are read from the page when Lumen needs them; the server keeps no copy.
- const webLinks=links.filter(r=>r.kind==='url'&&r.resource?.readable).map(r=>linkKey(r)),chosenLinks=webLinks.filter(k=>selection===null||selection.includes(k)),reads=chosen.length+chosenLinks.length;
+ const webLinks=links.filter(r=>r.kind==='url'&&r.resource?.readable).map(r=>linkKey(r)),chosenLinks=webLinks.filter(reads),count=chosen.length+chosenLinks.length;
  const invalidSelection=selection!==null&&selection.some(k=>!webLinks.includes(k)&&!sources.some(s=>s.eligible&&sourceKey(s)===k));
- const options:QuestionOptions={sources:selection===null?[]:chosen.map(({id,kind,revision})=>({id,kind,revision})),selected_sources:selection!==null,...(selection!==null&&chosenLinks.length?{web_links:chosenLinks.map(k=>k.slice(4))}:{})};
- const more=next!==null?'+':'',reading=tr('Lumen liest {x} von {y} Quellen').replace('{x}',reads+more).replace('{y}',sources.length+links.filter(r=>r.kind==='folder'||r.kind==='url').length+more);
+ const options:QuestionOptions={sources:selection===null?[]:chosen.map(({id,kind,revision})=>({id,kind,revision})),selected_sources:selection!==null,...(selection!==null&&chosenLinks.length?{web_links:chosenLinks.map(k=>k.slice(4))}:{}),
+  ...(selection===null&&excluded.length?{excluded:excluded.map(k=>({kind:k.slice(0,k.indexOf(':')),id:k.slice(k.indexOf(':')+1)}))}:{})};
+ const more=next!==null?'+':'',reading=tr('Lumen liest {x} von {y} Quellen').replace('{x}',count+more).replace('{y}',sources.length+links.filter(r=>r.kind==='folder'||r.kind==='url').length+more);
  const conversations=links.filter(r=>r.available&&r.kind==='conversation');
  const results=links.map(r=>r.resource?.output?{...r,resource:{...r.resource,...r.resource.output}}:r).filter(r=>r.available&&['conversation','task','project_task'].includes(r.kind)&&resultKinds.includes(r.resource?.kind||''));
  const selectedFormat=formats.find(f=>f[0]===format)!;
  const showingOutput=view==='journal'&&!!chat?.project_context?.format;
  const ready=!busy&&!loading&&!invalidSelection;
- const outputReady=ready&&(format==='research'||reads>0||next!==null);
+ const outputReady=ready&&(format==='research'||count>0||next!==null);
  async function moreSources(){
   const c=sourceRequest.current;if(!c||c.signal.aborted||next===null||loading)return;setLoading(true);setError('');
   try{const r=await api<{project:Project;items:ProjectSource[];next_offset:number|null}>(`/project-collections/${project.id}/question-sources?offset=${next}`,undefined,undefined,c.signal);
@@ -93,14 +96,15 @@ export function ProjectJournal(p:Props){
    setSources(old=>[...old,...r.items]);setNext(r.next_offset);
   }catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted)setLoading(false);}
  }
+ // Unticking under "Alle" leaves a source out of all of them; there is no limit, Lumen reads only what it needs.
  function toggle(k:string){
-  if(selection===null&&reads>20){setError(tr('Bitte zuerst die Gesamtauswahl aufheben und dann bis zu 20 Quellen markieren.'));return;}
-  const current=selection??[...chosen.map(sourceKey),...chosenLinks];
-  if(!current.includes(k)&&current.length>=20){setError(tr('Bitte höchstens 20 Quellen gezielt auswählen.'));return;}
-  setSelection(current.includes(k)?current.filter(v=>v!==k):[...current,k]);
+  setError('');
+  if(selection===null){const x=excludeKey(k);setExcluded(old=>old.includes(x)?old.filter(v=>v!==x):[...old,x]);return;}
+  if(!selection.includes(k)&&selection.length>=20){setError(tr('Höchstens 20 Quellen gezielt auswählen. Für mehr „Alle“ wählen und einzelne abwählen.'));return;}
+  setSelection(selection.includes(k)?selection.filter(v=>v!==k):[...selection,k]);
  }
  function submit(output=false){
-  if(!ready||output&&!outputReady||selection!==null&&reads>20)return;
+  if(!ready||output&&!outputReady||selection!==null&&count>20)return;
   if(output)p.ask(focus.trim()||tr(selectedFormat[3]),{...options,format:format==='audio'?audioStyle:format==='debate'&&debateAudio?'debate_audio':format,length,purpose:format==='research'?'research':'analysis'});
   else p.ask(undefined,options);
  }
@@ -109,9 +113,9 @@ export function ProjectJournal(p:Props){
   <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr('LUMEN PROJEKTE')}</small><h1>{project.title}</h1></div><details className="lpn-project-menu"><summary>{tr('Projekt verwalten')}</summary><div>{project.role==='manager'&&<button disabled={busy} onClick={p.members}>{tr('Projektmitglieder')}</button>}{project.role!=='reader'&&<><button disabled={busy||project.archived} onClick={p.edit}>{tr('Bearbeiten')}</button><button disabled={busy||!!question.trim()} onClick={p.archive}>{tr(project.archived?'Wiederherstellen':'In den Papierkorb')}</button></>}<button onClick={()=>setView('watch')}>{tr('Mitdenken')}</button></div></details></header>
   {project.archived&&<p className="muted">{tr('Im Papierkorb – Originalinhalte bleiben erhalten.')}</p>}
   <div className={view==='initiatives'?'lpn-layout lpi-wide':'lpn-layout'}>
-   {view!=='initiatives'&&<ProjectSources sources={sources} links={links} moreLinks={p.hasMore} more={next!==null} loading={loading} busy={busy} editable={editable}
-    selection={selection} setSelection={setSelection} toggle={toggle} reading={reading} error={error} invalid={invalidSelection} onDirty={p.onSourcesDirty}
-    change={async(path,body,remove)=>{await p.changeSource(path,body,remove);if(remove)prune.current=true;}} preview={setPreview} open={p.open}
+   {view!=='initiatives'&&<ProjectSources sources={sources} links={links} more={next!==null} loading={loading} busy={busy} editable={editable}
+    selection={selection} excluded={excluded} all={()=>{setSelection(null);setExcluded([]);}} none={()=>{setSelection([]);setExcluded([]);}} toggle={toggle} reading={reading} error={error} invalid={invalidSelection} onDirty={p.onSourcesDirty}
+    change={async(path,body,remove)=>{await p.changeSource(path,body,remove);prune.current=true;}} preview={setPreview} open={p.open}
     loadMore={()=>void moreSources()} retry={()=>setRetry(n=>n+1)} repair={()=>setSelection([...chosen.map(sourceKey),...chosenLinks])}/>}
    <div className="lpn-main"><nav className="lpj-tabs" aria-label={tr('Projektansichten')}>{([['journal','Gespräch'],['results','Ausarbeitungen'],['tasks','Aufgaben'],['initiatives','Vorhaben']] as const).map(([id,title])=><button key={id} aria-current={(showingOutput?'results':view)===id?'page':undefined} onClick={()=>{if(showingOutput&&id!=='tasks')p.closeChat();setView(id);}}>{tr(title)}</button>)}{view==='watch'&&<button aria-current="page">{tr('Mitdenken')}</button>}</nav>
     {view==='initiatives'?<ProjectInitiatives projectId={project.id} projectTitle={project.title} initial={new URLSearchParams(location.search).get('initiative')||undefined}/>:view==='tasks'?<ProjectTasks project={project} initialTask={p.initialTask} onDirty={p.onTasksDirty} changed={p.tasksChanged}/>:view==='watch'?<ProjectAttention plan={text=>p.ask(text,options)} projectId={project.id} disabled={!editable} onDirty={p.onTasksDirty} createdTask={p.createdTask} openExternal={p.openExternal} openFile={id=>p.open({kind:'file',resource_id:id,available:true,resource:{id,title:''}})} openNote={id=>p.open({kind:'note',resource_id:id,available:true,resource:{id,title:''}})} openProjectTask={id=>p.open({kind:'project_task',resource_id:id,available:true,resource:{id,title:'',kind:'manual'}})}/>:view==='results'?<section aria-label={tr('Ausarbeitungen')} className="lpn-studio"><div className="lpn-intro"><small className="lpj-eyebrow">{tr('AUS DEINEN QUELLEN')}</small><h2>{tr('Was möchtest du daraus machen?')}</h2><p>{tr('Zusammenfassen, vergleichen oder neue Zusammenhänge entdecken. Jede Ausarbeitung bleibt mit ihren Quellen im Projekt.')}</p></div>

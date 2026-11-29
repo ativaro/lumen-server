@@ -31,6 +31,9 @@ struct Question {
     /// Chosen web links of the project; without a selection the conversation gets all of them.
     #[serde(default)]
     web_links: Vec<Uuid>,
+    /// Without a selection: sources (and web links) left out of "all". Unknown ones are ignored.
+    #[serde(default)]
+    excluded: Vec<crate::project_questions::Excluded>,
     #[serde(default)]
     format: Option<crate::project_output::Format>,
     #[serde(default)]
@@ -77,6 +80,11 @@ pub(crate) async fn ask(
         || body.web_links.len() > 20
         || body.web_links.iter().collect::<HashSet<_>>().len() != body.web_links.len()
         || (!body.web_links.is_empty() && !(body.selected_sources && body.project_chat))
+        || body.excluded.len() > 1000
+        || body.excluded.iter().any(|e| !e.valid())
+        || body.excluded.iter().collect::<HashSet<_>>().len() != body.excluded.len()
+        || (!body.excluded.is_empty()
+            && (body.selected_sources || !body.sources.is_empty() || !body.project_chat))
         || !matches!(
             body.purpose.as_str(),
             "conversation" | "analysis" | "research"
@@ -213,7 +221,7 @@ pub(crate) async fn ask(
         if body.project_chat {
             let existing:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('project_id',project_id,'project_revision',project_revision,'metadata',metadata,'selected',selected) FROM project_chat_contexts WHERE task_id=$1").bind(task).fetch_optional(tx.connection()).await?;
             let scope=if let Some(scope)=existing {
-                if scope.0["metadata"]["previous_output"]!=json!(body.previous_output) || scope.0["selected"]!=json!(body.selected_sources || !body.sources.is_empty()) || scope.0["metadata"]["purpose"].as_str().unwrap_or("conversation")!=body.purpose || scope.0["metadata"]["format"]!=json!(body.format) || (body.format.is_some() && scope.0["metadata"]["length"]!=json!(body.length)){return Err(ApiError(StatusCode::CONFLICT,"Der Projektauftrag wurde bereits mit einem anderen Zweck angelegt."));}
+                if scope.0["metadata"]["previous_output"]!=json!(body.previous_output) || scope.0["selected"]!=json!(body.selected_sources || !body.sources.is_empty()) || scope.0["metadata"]["purpose"].as_str().unwrap_or("conversation")!=body.purpose || scope.0["metadata"]["format"]!=json!(body.format) || (body.format.is_some() && scope.0["metadata"]["length"]!=json!(body.length)) || scope.0["metadata"]["excluded"]!=if body.excluded.is_empty(){Value::Null}else{json!(body.excluded)}{return Err(ApiError(StatusCode::CONFLICT,"Der Projektauftrag wurde bereits mit einem anderen Zweck angelegt."));}
                 scope.0
             }else{
                 let page=crate::project_questions::page(&mut tx,project,0,5000).await?;
@@ -221,6 +229,8 @@ pub(crate) async fn ask(
                 let selected=body.selected_sources || !body.sources.is_empty();let mut sources=vec![];let mut initial=HashMap::new();
                 let mut metadata=json!({"title":page["project"]["title"],"notes":page["project"]["notes"],"purpose":body.purpose});
                 let mut editions=HashSet::new();
+                let excluded=crate::project_questions::excluded(&mut tx,&body.excluded,false).await?;
+                if !body.excluded.is_empty(){metadata["excluded"]=json!(body.excluded);}
                 if let Some(prev)=body.previous_output {
                     crate::project_file_updates::authorize(&mut tx,db.origin(),project,prev,false).await?;
                     let prior=crate::project_outputs::document(&mut tx,prev).await?;
@@ -232,12 +242,14 @@ pub(crate) async fn ask(
                 }
                 for source in page["items"].as_array().ok_or_else(invalid)? {
                     if source["kind"]=="conversation" && source["id"].as_str().is_some_and(|id|editions.contains(id)){continue;}
+                    if crate::project_questions::left_out(&excluded,source){continue;}
                     if source["kind"]=="file" && source["eligible"]==true && selected {initial.insert(source["id"].as_str().ok_or_else(invalid)?.to_owned(),source["revision"].clone());}
-                    if !selected || body.sources.iter().any(|r|source["id"]==json!(r.id) && source["kind"]==r.kind) {sources.push(source.clone());}
+                    if !selected || body.sources.iter().any(|r|source["id"]==json!(r.id) && source["kind"]==r.kind) {sources.push(crate::project_questions::kept(source));}
                 }
                 if selected && (sources.len()!=body.sources.len() || sources.iter().any(|s|s["eligible"]!=true || !body.sources.iter().any(|r|s["id"]==json!(r.id) && s["kind"]==r.kind && s["revision"]==r.revision))){return Err(ApiError(StatusCode::CONFLICT,"Die gewählte Projektquelle wurde geändert oder entzogen."));}
                 if body.format.is_some(){metadata["format"]=json!(body.format);metadata["length"]=json!(body.length);}
-                let links=crate::project_links::readable(&mut tx,project,selected.then_some(body.web_links.as_slice())).await?;
+                let mut links=crate::project_links::readable(&mut tx,project,selected.then_some(body.web_links.as_slice())).await?;
+                links.retain(|link|!excluded.contains(&("url".to_owned(),link["id"].as_str().unwrap_or_default().to_owned())));
                 if selected && links.len()!=body.web_links.len(){return Err(ApiError(StatusCode::CONFLICT,"Ein gewählter Weblink fehlt oder ist für Lumen nicht lesbar."));}
                 if !links.is_empty(){metadata["web_links"]=json!(links);}
                 sqlx::query("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources,selected,initial_files) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(task).bind(project).bind(page["project"]["revision"].as_i64().ok_or_else(invalid)? as i32).bind(SqlJson(&metadata)).bind(SqlJson(sources)).bind(selected).bind(selected.then_some(SqlJson(initial))).execute(tx.connection()).await?;

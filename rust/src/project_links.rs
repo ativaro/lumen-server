@@ -367,3 +367,55 @@ pub(crate) async fn apply(
     row["updated"] = updated.0;
     Ok(crate::file_read::public(row))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderFile {
+    revision: Value,
+    folder_id: Uuid,
+    file_id: Uuid,
+}
+
+/// POST leaves one file (all its versions) of a linked folder out of the project, DELETE takes it back.
+/// The folder link and the file stay as they are.
+pub(crate) async fn folder_exclusion(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let method = request.method().clone();
+    let (headers, value, slot) =
+        crate::notes::input(&db, request, 16 * 1024, Some(Scope::Profile), "projects").await?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let body: FolderFile = serde_json::from_value(value).map_err(|_| invalid())?;
+    let revision = project_collections::revision(&body.revision)?;
+    crate::telemetry::owned_request(async move {
+        let _slot = slot;
+        let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+        let mut row = project_collections::editing(&mut tx, id, revision).await?;
+        if row["archived"] == true {
+            return Err(ApiError(StatusCode::CONFLICT, "Projekt ist archiviert."));
+        }
+        if method == Method::DELETE {
+            sqlx::query("DELETE FROM project_folder_exclusions WHERE project_id=$1 AND folder_id=$2 AND family=(SELECT family FROM files WHERE id=$3)")
+                .bind(id).bind(body.folder_id).bind(body.file_id).execute(tx.connection()).await?;
+        } else {
+            let inside:bool=sqlx::query_scalar("WITH RECURSIVE up AS(SELECT d.id,d.parent_id,1 AS depth FROM files f JOIN file_folders d ON d.id=f.folder_id AND d.data_owner=f.data_owner WHERE f.id=$2 AND f.purpose='user' UNION SELECT p.id,p.parent_id,u.depth+1 FROM file_folders p JOIN up u ON p.id=u.parent_id WHERE u.depth<32) SELECT EXISTS(SELECT 1 FROM up WHERE id=$1) AND EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$3 AND kind='folder' AND resource_id=$1)")
+                .bind(body.folder_id).bind(body.file_id).bind(id).fetch_one(tx.connection()).await?;
+            if !inside {
+                return Err(ApiError(StatusCode::NOT_FOUND, "Die Datei liegt nicht in einem Ordner dieses Projekts."));
+            }
+            sqlx::query("INSERT INTO project_folder_exclusions(project_id,folder_id,family) SELECT $1,$2,family FROM files WHERE id=$3 ON CONFLICT DO NOTHING")
+                .bind(id).bind(body.folder_id).bind(body.file_id).execute(tx.connection()).await?;
+        }
+        let (version,updated): (i32,sqlx::types::Json<Value>)=sqlx::query_as("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=$1 RETURNING revision,to_jsonb(updated)")
+            .bind(id).fetch_one(tx.connection()).await?;
+        row["revision"] = version.into();
+        row["updated"] = updated.0;
+        tx.commit().await?;
+        Ok(crate::file_read::public(row))
+    })
+    .await
+    .map(Json)
+}

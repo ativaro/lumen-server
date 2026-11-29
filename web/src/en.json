@@ -5832,7 +5832,6 @@
   "Präsentationsentwurf erstellen": "Create presentation draft",
   "Infografik-Entwurf erstellen": "Create infographic brief",
   "Video-Entwurf erstellen": "Create video storyboard",
-  "Bitte zuerst die Gesamtauswahl aufheben und dann bis zu 20 Quellen markieren.": "Clear the overall selection first, then select up to 20 sources.",
   "Arbeite die wichtigsten Erkenntnisse und offenen Fragen des Projekts heraus.": "Identify the key findings and open questions in this project.",
   "Erstelle diese Ausarbeitung mit dem aktuellen ausgewählten Quellenstand neu.": "Recreate this output using the current selected source snapshot.",
   "Prüfe und aktualisiere die bisherige Antwort anhand des aktuellen ausgewählten Quellenstands.": "Check and update the previous answer using the current selected source snapshot.",
@@ -6090,7 +6089,6 @@
   "Lumen bereitet die Routine in einem Gespräch vor. Sie bleibt pausiert, bis du sie hier geprüft und aktiviert hast.": "Lumen prepares the routine in a conversation. It stays paused until you have reviewed and activated it here.",
   "Lumen liest {x} von {y} Quellen": "Lumen reads {x} of {y} sources",
   "Was möchtest du hinzufügen?": "What would you like to add?",
-  "Aus Lumen Drive": "From Lumen Drive",
   "Aus deinen Notizen": "From your notes",
   "Ein Gespräch mit Lumen": "A conversation with Lumen",
   "Alle Dateien eines Ordners": "All files of a folder",
@@ -7191,5 +7189,14 @@
   "Projekt gelesen.": "Read the project.",
   "Kalender gelesen.": "Read the calendar.",
   "Gefragt.": "Asked.",
-  "Push pro Tag": "Push per day"
+  "Push pro Tag": "Push per day",
+  "Vom Gerät oder aus Lumen Drive": "From your device or Lumen Drive",
+  "aus Ordner „{title}“": "from folder “{title}”",
+  "Vom Gerät hochladen": "Upload from device",
+  "Lumen speichert die Datei in Drive unter „Meine Dateien“ und fügt sie hier als Quelle hinzu.": "Lumen saves the file in Drive under “My files” and adds it here as a source.",
+  "„{name}“ wird hochgeladen": "Uploading “{name}”",
+  "Übertragungsfortschritt": "Transfer progress",
+  "„{name}“ gibt es in Drive schon. Als neue Version speichern? Die bisherige Fassung bleibt erhalten.": "“{name}” already exists in Drive. Save as a new version? The previous version is kept.",
+  "{count} Dateien gibt es in Drive schon. Als neue Versionen speichern? Die bisherigen Fassungen bleiben erhalten.": "{count} files already exist in Drive. Save as new versions? The previous versions are kept.",
+  "Höchstens 20 Quellen gezielt auswählen. Für mehr „Alle“ wählen und einzelne abwählen.": "Choose at most 20 sources individually. For more, choose “All” and untick single ones."
 }
