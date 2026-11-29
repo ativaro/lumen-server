@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
 /// The areas in the order the overview lists them.
-pub(crate) const AREAS: [&str; 8] = [
+pub(crate) const AREAS: [&str; 9] = [
     "mail",
     "calendar",
     "tasks",
@@ -22,6 +22,7 @@ pub(crate) const AREAS: [&str; 8] = [
     "household",
     "infrastructure",
     "runs",
+    "watch",
 ];
 /// Items per area in one answer; `total` always says how many there are.
 const ITEMS: usize = 20;
@@ -73,6 +74,7 @@ fn readers(area: &str) -> &'static [&'static str] {
         "household" => &["lumen_household_list"],
         "infrastructure" => &["lumen_infrastructure_read"],
         "runs" => &["lumen_tasks_list"],
+        "watch" => &["lumen_notifications_list"],
         _ => &[],
     }
 }
@@ -158,7 +160,7 @@ async fn mail(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let since = w.since.to_string();
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked)")
         .bind(&since).fetch_one(call.request.connection()).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('sender',m.metadata->'sender','subject',m.metadata->'subject','sent',m.metadata->'sent','received',m.created,'folder',m.folder,'check',(SELECT t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id AND t.state='completed' WHERE a.message_id=m.id AND a.automatic AND a.purpose='summary' ORDER BY a.created DESC LIMIT 1)) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked) ORDER BY m.created DESC,m.id LIMIT $2")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'sender',m.metadata->'sender','subject',m.metadata->'subject','sent',m.metadata->'sent','received',m.created,'folder',m.folder,'check',(SELECT t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id AND t.state='completed' WHERE a.message_id=m.id AND a.automatic AND a.purpose='summary' ORDER BY a.created DESC LIMIT 1)) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked) ORDER BY m.created DESC,m.id LIMIT $2")
         .bind(&since).bind(MAILS).fetch_all(call.request.connection()).await?;
     let mut flagged = Vec::new();
     let mut other = Vec::new();
@@ -246,7 +248,7 @@ async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Valu
                 .then(|| crate::calendar_search::interval(event, &w.zone))
                 .transpose()?,
         );
-        items.push(json!({"title":event["title"],"start":event["start"],"end":event["end"],"all_day":whole,
+        items.push(json!({"id":event["id"],"calendar_id":event["calendar_id"],"title":event["title"],"start":event["start"],"end":event["end"],"all_day":whole,
             "location":event["location"],"calendar":titles.get(event["calendar_id"].as_str().unwrap_or_default())}));
     }
     let mut overlaps = Vec::new();
@@ -326,6 +328,14 @@ async fn runs(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     Ok(page(rows, json!({})))
 }
 
+/// Notices of the Wachdienst that waited without push because the day's push budget was used up;
+/// they belong in the next Morgenüberblick.
+async fn watch(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'at',created) FROM notifications WHERE user_id=lumen_uid() AND source_key LIKE 'day-watch:%' AND origin->>'held'='true' AND NOT resolved AND NOT archived AND created>$1::text::timestamptz ORDER BY created DESC,id LIMIT 200")
+        .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
+    Ok(page(rows, json!({})))
+}
+
 async fn area(
     db: &Database,
     call: &mut ToolCall,
@@ -341,6 +351,7 @@ async fn area(
         "household" => household(call, w).await,
         "infrastructure" => infrastructure(call, w).await,
         "runs" => runs(call, w).await,
+        "watch" => watch(call, w).await,
         _ => Err(invalid()),
     }
 }

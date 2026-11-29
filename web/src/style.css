@@ -1040,10 +1040,10 @@ option {
   background: #244a55;
 }
 .text-button {
-  color: #abe8eb;
+  color: var(--accent);
 }
 .text-button:hover {
-  color: #fff;
+  color: var(--text);
 }
 .eyebrow {
   color: #9ebcc7;

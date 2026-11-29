@@ -394,9 +394,12 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
     };
     let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.next_run<=$2::text::timestamptz AND r.user_id=$3 AND r.revision=$4 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE SKIP LOCKED")
         .bind(id).bind(now.to_string()).bind(actor).bind(seed["revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
-    let Some(row) = row.map(|v| v.0) else {
+    let Some(mut row) = row.map(|v| v.0) else {
         return Ok(0);
     };
+    if row["template"] == crate::day_watch::TEMPLATE {
+        crate::day_watch::quiet(&mut tx, &mut row).await?;
+    }
     if entries.iter().any(|archived| *archived) {
         sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1")
             .bind(id)
@@ -539,7 +542,16 @@ async fn ordinary(
             return Ok(false);
         }
     };
-    if row["kind"] == "assistant" && !policy::admitted(tx, row, now).await? {
+    // The Wachdienst first counts what is new without a model; only news starts a run.
+    let watch = if row["template"] == crate::day_watch::TEMPLATE {
+        match crate::day_watch::look(tx, row, now).await? {
+            Some(found) => Some(found),
+            None => return Ok(false),
+        }
+    } else {
+        None
+    };
+    if watch.is_none() && row["kind"] == "assistant" && !policy::admitted(tx, row, now).await? {
         return Ok(false);
     }
     sqlx::query("UPDATE routines SET last_event=$2,project_error=CASE WHEN project_error=$3 THEN '' ELSE project_error END WHERE id=$1")
@@ -553,7 +565,14 @@ async fn ordinary(
         latest.to_string()
     };
     let key = format!("{id}:{occurrence}");
-    Ok(publish(tx, row, &key, &origin, "").await?.is_some())
+    let input = watch
+        .map(|(_, since)| crate::day_watch::request(since))
+        .unwrap_or_default();
+    let task = publish(tx, row, &key, &origin, &input).await?;
+    if let Some((look, _)) = watch {
+        crate::day_watch::started(tx, look, task).await?;
+    }
+    Ok(task.is_some())
 }
 
 /// One automatic run of a stored routine in the account's ordinary queue; `None` for a known key.

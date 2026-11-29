@@ -628,7 +628,7 @@ async fn task_authority(
 ) -> Result<(), ApiError> {
     let (capability, private, mobile_areas) = specification(tool)?;
     if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
-        // A routine without its own tools reads only what a Morgenüberblick reads, and only there.
+        // A routine without its own tools uses only what its prepared routine uses, and only there.
         let template: Option<String> = sqlx::query_scalar(
             "SELECT template FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
         )
@@ -637,8 +637,10 @@ async fn task_authority(
         .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
         .fetch_optional(&mut **tx)
         .await?;
-        let morning = tool == "lumen_news_since" && template.as_deref() == Some("morning_overview");
-        if !row.try_get::<bool, _>("tools_enabled")? && !morning {
+        let prepared = template
+            .as_deref()
+            .is_some_and(|t| crate::routines::template_tools(t).contains(&tool));
+        if !row.try_get::<bool, _>("tools_enabled")? && !prepared {
             return Err(Error::Scope.into());
         }
         if template.is_none() {

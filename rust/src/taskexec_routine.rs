@@ -253,6 +253,9 @@ pub(crate) async fn finish(
     result: &str,
     owner: &Owner,
 ) -> Result<(), ApiError> {
+    if routine["template"] == crate::day_watch::TEMPLATE {
+        return crate::day_watch::finish(tx, task, routine, result, owner).await;
+    }
     let invalid = crate::api::invalid;
     let id: Uuid = routine["id"]
         .as_str()

@@ -628,6 +628,20 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::infrastructure::remove_schedule),
         )
         .route(
+            "/api/day-watch",
+            get(crate::day_watch::read)
+                .put(crate::day_watch::change)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/day-watch/notices/{id}/rule",
+            axum::routing::post(crate::day_watch::rule),
+        )
+        .route(
+            "/api/day-watch/notices/{id}/helpful",
+            axum::routing::put(crate::day_watch::helpful),
+        )
+        .route(
             "/api/routines",
             get(crate::routines::list)
                 .post(crate::routines::create)

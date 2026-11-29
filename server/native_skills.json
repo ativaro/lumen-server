@@ -7,7 +7,8 @@
     "lumen-documents",
     "lumen-inbox",
     "lumen-browser",
-    "lumen-morning-overview"
+    "lumen-morning-overview",
+    "lumen-day-watch"
   ],
   "learning": [
     "lumen-memory-learning"

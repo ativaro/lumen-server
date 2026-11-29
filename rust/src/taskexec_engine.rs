@@ -94,6 +94,8 @@ pub(crate) struct Run<'a> {
     pub watch: bool,
     /// A Morgenüberblick run: its rule is the skill `lumen-morning-overview`.
     pub morning: bool,
+    /// A Wachdienst run: its system text (skill `lumen-day-watch`, time, confirmed rules).
+    pub day_watch: Option<String>,
 }
 impl Run<'_> {
     fn learning(&self) -> bool {
@@ -198,6 +200,9 @@ pub(crate) fn payload(
             crate::calendar_recurrence::iso(now, Offset::UTC),
             *MORNING
         );
+    }
+    if let Some(rule) = &run.day_watch {
+        system += rule;
     }
     if !run.learning() {
         system += &crate::persona::instruction(persona);
@@ -851,7 +856,7 @@ impl<G: Guard> Observer for Session<'_, G> {
         let Some(generation) = self
             .run
             .generation
-            .filter(|_| self.run.watch && !self.run.ephemeral)
+            .filter(|_| (self.run.watch || self.run.day_watch.is_some()) && !self.run.ephemeral)
         else {
             return Ok(());
         };

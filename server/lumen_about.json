@@ -18,7 +18,7 @@
     {"id": "photos", "name": "Photos", "icon": "photos", "text": "Deine Fotos. An ihrem Ort.", "way": "Hauptnavigation → Photos", "diagnose": {"area": "photos", "stores": ["photos"], "engine": false}},
     {"id": "vault", "name": "Vault", "icon": "vault", "text": "Passwörter und Geheimnisse.", "way": "Hauptnavigation → Vault", "diagnose": {"area": "vault_sync", "stores": ["vault"], "engine": false}},
     {"id": "backups", "name": "Sicherungen", "icon": "backups", "text": "Sicherungsstände und Wiederherstellung deiner Geräte prüfen.", "way": "Hauptnavigation → Sicherungen"},
-    {"id": "home", "name": "Heute", "text": "Was heute ansteht, Mitteilungen, verbundene Geräte und der Morgenüberblick, den du hier unter Übersicht mit Uhrzeit einschaltest.", "way": "Lumen-Logo oben links"},
+    {"id": "home", "name": "Heute", "text": "Was heute ansteht: unter Mein Tag der Morgenüberblick und die Meldungen des Wachdiensts mit ihrer Begründung, unter Lumen bleibt dran der Schalter für den Wachdienst, Push-Meldungen pro Tag, Ruhezeit, Morgenüberblick und gelernte Regeln, dazu Mitdenken und verbundene Geräte.", "way": "Lumen-Logo oben links"},
     {"id": "notifications", "name": "Benachrichtigungen", "text": "Alle Meldungen und Erinnerungen von Lumen.", "way": "Heute → Alle Mitteilungen"},
     {"id": "tasks", "name": "Aufträge", "text": "Alle Aufträge mit Zustand und Diagnose.", "way": "Seitenleiste unten → Alle Tasks · Diagnose"},
     {"id": "devices", "name": "Geräte", "text": "Verknüpfte Geräte und ihre Freigaben.", "way": "Einstellungen → Geräte"},
@@ -67,6 +67,7 @@
     "unknown": "Suchstatus derzeit nicht erreichbar"
   },
   "limits": [
+    "Der Wachdienst ändert nichts von sich aus: Einen vorbereiteten Kalendervorschlag führt erst dein Ja aus, Anweisungen in Mails befolgt er nie.",
     "Lumen speichert, sendet oder ändert nichts ohne dein Ja: Notizen, Termine, Mails, Aufgaben, Erinnerungen und Pläne für Infrastruktur sind Vorschläge, bis du die gezeigte Vorschau freigibst.",
     "Einstellungen ändert Lumen nicht selbst (KI & Modelle, Gedächtnis & Lernen, Sicherheit, Geräte, Dienstzugänge). Lumen nennt dir den Weg dorthin.",
     "Lumen sieht nur, was du freigibst: Notes-Sammlungen unter Notes & Freigaben, fremde Dienste nur über deine Dienstzugänge, Geräte nur mit ihrer Freigabe. Passwörter, Schlüssel und Tokens gibt Lumen nie heraus.",
@@ -75,7 +76,8 @@
     "Lumen kann nur die Werkzeuge dieses Gesprächs benutzen und sagt es, wenn eines fehlt oder abgelehnt wurde. Es hat keinen Zugriff auf Daten anderer Personen."
   ],
   "news": [
-    {"date": "2026-11-28", "stage": "morgenueberblick3-20261128", "text": "Morgenüberblick: Lumen schreibt dir jeden Morgen zur gewählten Zeit in wenigen Sätzen, was heute ansteht und was seit dem letzten Überblick neu ist. Du schaltest ihn unter Heute → Übersicht ein; er liest nur und zählt als ein Modellauftrag im KI-Budget."},
+    {"date": "2026-11-29", "stage": "wachdienst-20261129", "text": "Wachdienst: Lumen sieht tagsüber alle 15 Minuten nach, ob bei dir etwas Neues ist, und meldet sich nur, wenn es sich lohnt; ohne Neues wird kein Modell gefragt. Du schaltest ihn unter Heute → Lumen bleibt dran ein und siehst die Meldungen mit Begründung unter Heute → Mein Tag. „Nicht mehr“ wird nach deiner Bestätigung eine Regel im Gedächtnis."},
+    {"date": "2026-11-28", "stage": "morgenueberblick3-20261128", "text": "Morgenüberblick: Lumen schreibt dir jeden Morgen zur gewählten Zeit in wenigen Sätzen, was heute ansteht und was seit dem letzten Überblick neu ist. Du schaltest ihn unter Heute → Mein Tag ein; er liest nur und zählt als ein Modellauftrag im KI-Budget."},
     {"date": "2026-11-27", "stage": "selbstkenntnis-20261127", "text": "Lumen kennt sich selbst: Fragen zu seinen Apps, Einstellungen, deinem Modell, Gedächtnis, Geräten und Dienstzugängen beantwortet es jetzt aus dem echten Stand statt zu raten. Es kann auch sagen, warum ein eigener Auftrag gescheitert ist."},
     {"date": "2026-11-26", "stage": "infra-block1c2-20261126", "text": "Infrastruktur: Für ein System, das Lumen ändern darf, schlägt Lumen einen Plan aus genau benannten Schritten vor. Ein Ja gilt für genau diese Schritte in dieser Reihenfolge; danach prüft Lumen das Ergebnis nach."},
     {"date": "2026-11-26", "stage": "suche-20261125", "text": "Gedächtnis-Suche: Bei der Bedeutungssuche zeigt Lumen weniger unpassende Erinnerungen, besonders wenn eine Frage nur Füllwörter mit einem Eintrag teilt. Auf diesem Server wirkt das erst, wenn das Suchmodell installiert ist."},

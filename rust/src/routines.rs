@@ -115,6 +115,16 @@ impl Routine {
 }
 
 /// A validated routine schedule, without any stored routine or source access.
+/// The Lumen tools a prepared routine reads (or, for the Wachdienst, prepares a change awaiting the
+/// person's yes) with, although it has no tools of its own.
+pub(crate) fn template_tools(template: &str) -> &'static [&'static str] {
+    match template {
+        "morning_overview" => &["lumen_news_since"],
+        crate::day_watch::TEMPLATE => &crate::day_watch::TOOLS,
+        _ => &[],
+    }
+}
+
 pub(crate) fn schedule(value: Value, now: Timestamp) -> Result<Value, ApiError> {
     Routine::parse(value, now)?.value()
 }
@@ -269,6 +279,12 @@ pub(crate) async fn writable(
     let row:Option<(SqlJson<Value>,String,String)>=sqlx::query_as("SELECT to_jsonb(r),data_owner::text,lumen_data_role(data_owner) FROM routines r WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let (row, owner, role) = row.ok_or_else(missing)?;
+    if row.0["template"] == crate::day_watch::TEMPLATE {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Den Wachdienst schaltest du unter Heute → Lumen bleibt dran.",
+        ));
+    }
     if !matches!(role.as_str(), "manager" | "editor") {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -703,7 +719,7 @@ fn public(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1),'notice',(SELECT jsonb_build_object('id',n.id,'title',n.title,'body',n.body,'updated',n.updated) FROM notifications n WHERE r.template<>'' AND n.user_id=lumen_uid() AND n.source_key='routine:'||r.id AND NOT n.archived)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1),'notice',(SELECT jsonb_build_object('id',n.id,'title',n.title,'body',n.body,'updated',n.updated) FROM notifications n WHERE r.template<>'' AND n.user_id=lumen_uid() AND n.source_key='routine:'||r.id AND NOT n.archived)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project AND template<>'day_watch' ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()

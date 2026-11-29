@@ -1,0 +1,243 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { BellOff, CalendarDays, Clock, FileText, FolderKanban, House, ListChecks, Lock, Mail, MessageCircle, Moon, Server, ShieldAlert, ThumbsUp, TriangleAlert, Undo2, Bell } from "lucide-react";
+import { api } from "./api";
+import { tr, locale } from "./i18n";
+import type { Notice, NoticeDraft } from "./notifications";
+import type { Routine } from "./routines";
+
+/** Heute → Mein Tag and Heute → Lumen bleibt dran: the Wachdienst of `rust/src/day_watch.rs`.
+ * What Lumen tells and why is the model's (skill lumen-day-watch); this page shows it and passes
+ * the person's reactions to the existing ways: memory proposals, calendar proposals, Später. */
+type WatchNotice = Notice & {
+  proposal_state?: string | null; rule_state?: string | null;
+  origin?: Notice["origin"] & { type?: string; area?: string; why?: string[]; rules?: string[]; proposal?: string | null; push?: boolean; held?: boolean; helpful?: boolean; rule_proposal?: string; rule?: string };
+};
+type Rule = { id: string; revision: number; title: string; body: string; source: string | null; updated: string };
+export type Watch = {
+  routine: { id: string; revision: number; enabled: boolean; next_run: string | null; push_budget: number } | null;
+  quiet: { from: number; until: number; timezone: string };
+  proactive_push: boolean; preferences_revision: number;
+  today: { looks: number; quiet: number; seen: number; runs: number; held: number; last: string | null };
+  cost: { input: number; output: number; reasoning: number; cache_read: number };
+  model_budget: { remaining: number; limit: number };
+  levels: { area: string; level: "read" | "confirm" }[];
+  learned: Rule[]; notices: WatchNotice[]; silent: { what: string; why: string }[];
+};
+
+const AREAS: Record<string, [string, string, typeof Mail]> = {
+  mail: ["Mail", "deine Konten in Lumen Inbox", Mail], calendar: ["Kalender", "deine Lumen-Kalender", CalendarDays],
+  tasks: ["Aufgaben", "eigene Aufgaben und Projektaufgaben", ListChecks], notes: ["Notizen", "für die KI freigegebene Notizen", FileText],
+  projects: ["Projekte", "deine Projekte", FolderKanban], household: ["Haus", "Ereignisse deiner Routinen", House],
+  infrastructure: ["Infrastruktur", "Befunde der Infrastruktur-App", Server], runs: ["Aufträge", "deine gescheiterten Aufträge", TriangleAlert],
+  safety: ["Sicherheit", "", ShieldAlert],
+};
+const LEVELS: [string, string][] = [["read", "nur lesen"], ["confirm", "mit Ja ändern"], ["unasked", "ohne Rückfrage"]];
+const hour = (h: number) => String(h).padStart(2, "0") + ":00";
+const clock = (time: string) => new Date(time).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+/** The state of the Wachdienst, reloaded after every change. */
+export function useWatch() {
+  const [watch, setWatch] = useState<Watch | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const load = useCallback(() => api<Watch>("/day-watch").then(value => { setWatch(value); setError(""); }, e => setError(message(e))), []);
+  useEffect(() => { void load(); }, [load]);
+  const act = (work: () => Promise<unknown>) => {
+    setBusy(true); setError("");
+    return work().then(() => load()).catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return { watch, error, busy, act, load };
+}
+
+/** The prepared Morgenüberblick routine: shared by its block under Mein Tag and its line under
+ * Lumen bleibt dran. */
+export function useMorning() {
+  const [routine, setRoutine] = useState<Routine | null>();
+  const [at, setAt] = useState("07:30");
+  const load = useCallback(() => api<Routine[]>("/routines").then(rows => {
+    const found = rows.find(row => row.template === "morning_overview") ?? null;
+    setRoutine(found);
+    const [minute, hour] = (found?.cron ?? "").split(" ");
+    if (found && /^\d+$/.test(minute) && /^\d+$/.test(hour)) setAt(hour.padStart(2, "0") + ":" + minute.padStart(2, "0"));
+  }, () => setRoutine(null)), []);
+  useEffect(() => { void load(); }, [load]);
+  const cron = (routine?.cron ?? "").split(" ");
+  // A schedule set under Routinen beyond a daily time stays there; here only the time changes.
+  const simple = !routine || (/^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*");
+  const saved = routine && simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "";
+  const on = !!routine?.enabled && !routine.schedule_invalid;
+  const save = async (enable: boolean, time = at) => {
+    const [hour, minute] = time.split(":").map(Number);
+    const body = {
+      name: routine?.name ?? tr("Morgenüberblick"), kind: "assistant", prompt: routine?.prompt ?? "", trigger: "schedule",
+      cron: `${minute} ${hour} * * ${routine ? cron[4] : "*"}`, timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      quiet_start: routine?.quiet_start ?? 0, quiet_end: routine?.quiet_end ?? 0, template: "morning_overview",
+    };
+    let current = routine ?? await api<Routine>("/routines", body);
+    if (routine && simple && routine.cron !== body.cron) current = await api<Routine>("/routines/" + routine.id, { ...body, revision: routine.revision }, "PUT");
+    if (current.enabled !== enable) await api("/routines/" + current.id, { enabled: enable, revision: current.revision }, "PATCH");
+    await load();
+  };
+  return { routine, at, setAt, simple, saved, on, save, load };
+}
+
+function Learned({ watch, act, busy }: { watch: Watch; act: (w: () => Promise<unknown>) => unknown; busy: boolean }) {
+  if (!watch.learned.length) return <p className="small muted">{tr("Noch keine Regeln. Sie entstehen aus „Nicht mehr“ an einer Meldung, wenn du sie bestätigst.")}</p>;
+  return <ul className="watch-learned">{watch.learned.map(rule => <li key={rule.id}>
+    <span>{rule.body}{rule.source && <small>{rule.source.replace(/^Wachdienst: /, "")}</small>}</span>
+    <button type="button" className="text-button" disabled={busy} aria-label={tr("Regel entfernen:") + " " + rule.body}
+      onClick={() => act(() => api(`/documents/${rule.id}?revision=${rule.revision}`, undefined, "DELETE"))}>{tr("Entfernen")}</button>
+  </li>)}</ul>;
+}
+
+function Reasons({ why }: { why: string[] }) {
+  return <details className="watch-why"><summary>{tr("Warum meldet sich Lumen?")}</summary><ul>{why.map((line, i) => <li key={i}>{line}</li>)}</ul></details>;
+}
+
+function Item({ row, act, busy, discuss }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; discuss: (draft: NoticeDraft) => unknown }) {
+  const [pick, setPick] = useState<string | null>(null), [own, setOwn] = useState("");
+  const origin = row.origin ?? {} as NonNullable<WatchNotice["origin"]>;
+  const [, , Icon] = AREAS[origin.area ?? ""] ?? AREAS.mail;
+  const state = (values: Record<string, unknown>) => act(() => api("/notifications/" + row.id, { revision: row.state_revision, ...values }));
+  const later = !!row.snoozed_until && Date.parse(row.snoozed_until) > Date.now();
+  const suggestion = origin.type === "suggestion";
+  if (origin.rule_proposal) {
+    const pending = row.rule_state === "pending";
+    return <article className="watch-notice" data-quiet>
+      <time>{clock(row.created)}</time>
+      <div><div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="muted">{row.title}</span></div>
+        <p className="small muted">{tr(pending ? "Ausgeblendet. Vorschlag fürs Gedächtnis:" : row.rule_state === "applied" ? "Ausgeblendet. Gemerkt:" : "Ausgeblendet. Nicht gemerkt:")} „{origin.rule}“</p>
+        {pending && <div className="watch-row">
+          <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/proposals/${origin.rule_proposal}/approve`, {}))}>{tr("Regel bestätigen")}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/proposals/${origin.rule_proposal}`, undefined, "DELETE"))}>{tr("Verwerfen")}</button>
+        </div>}</div>
+    </article>;
+  }
+  if (later) return <article className="watch-notice" data-quiet>
+    <time>{clock(row.created)}</time>
+    <div><div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="muted">{row.title}</span></div>
+      <p className="small muted"><Clock size={13} aria-hidden="true"/> {tr("Kommt wieder:")} {clock(row.snoozed_until!)}</p>
+      <div className="watch-row"><button type="button" className="text-button" disabled={busy} onClick={() => state({ snoozed_until: null })}><Undo2 size={14} aria-hidden="true"/>{tr("Jetzt zeigen")}</button></div></div>
+  </article>;
+  const rules = origin.rules ?? [];
+  return <article className="watch-notice" id={"watch-" + row.id}>
+    <time>{clock(row.created)}</time>
+    <div>
+      <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={suggestion ? "suggestion" : "hint"}>{tr(suggestion ? "Vorschlag" : "Hinweis")}</span>
+        {origin.held && <span className="chip">{tr("ohne Push · im nächsten Morgenüberblick")}</span>}</div>
+      <h3>{row.title}</h3><p>{row.body}</p>
+      <div className="watch-row">
+        {origin.proposal && row.proposal_state === "pending" && <>
+          <button type="button" className="primary" disabled={busy} onClick={() => act(async () => { await api(`/calendar/proposals/${origin.proposal}/approve`, {}); await api("/notifications/" + row.id, { revision: row.state_revision, resolved: true }); })}>{tr("Ja, so machen")}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => act(async () => { await api(`/calendar/proposals/${origin.proposal}/decline`, {}); await api("/notifications/" + row.id, { revision: row.state_revision, resolved: true }); })}>{tr("Nein")}</button></>}
+        {origin.proposal && row.proposal_state === "accepted" && <span className="small muted">{tr("Eingetragen, mit deinem Ja.")}</span>}
+        {origin.proposal && row.proposal_state && !["pending", "accepted"].includes(row.proposal_state) && <span className="small muted">{tr("Nicht übernommen. Es wurde nichts geändert.")}</span>}
+        <button type="button" className="secondary" disabled={busy} onClick={() => act(async () => { await discuss(await api<NoticeDraft>("/notifications/" + row.id + "/context")); })}>
+          <MessageCircle size={16} aria-hidden="true"/>{tr("Mit Lumen besprechen")}</button>
+      </div>
+      {!!origin.why?.length && <Reasons why={origin.why}/>}
+      {pick !== null ? <fieldset className="watch-pick" disabled={busy}><legend>{tr("Was soll Lumen sich merken?")}</legend>
+        {rules.map((rule, i) => <label key={i}><input type="radio" name={"pick-" + row.id} checked={pick === rule} onChange={() => setPick(rule)}/>{rule}</label>)}
+        <label><input type="radio" name={"pick-" + row.id} checked={pick === ""} onChange={() => setPick("")}/>
+          <input type="text" maxLength={200} value={own} placeholder={tr("In eigenen Worten …")} aria-label={tr("Eigene Regel")} onFocus={() => setPick("")} onChange={e => setOwn(e.target.value)}/></label>
+        <div className="watch-row"><button type="button" className="primary" disabled={busy || !(pick || own.trim())} onClick={() => act(() => api(`/day-watch/notices/${row.id}/rule`, { text: pick || own.trim() }))}>{tr("Als Regel vorschlagen")}</button>
+          <button type="button" className="secondary" onClick={() => setPick(null)}>{tr("Abbrechen")}</button>
+          <span className="small muted">{tr("Du bestätigst die Regel danach wie jeden Lernvorschlag. Erst dann hält sich Lumen daran.")}</span></div>
+      </fieldset> : <div className="watch-row watch-react" role="group" aria-label={tr("Rückmeldung zu dieser Meldung")}>
+        <button type="button" aria-pressed={!!origin.helpful} disabled={busy} onClick={() => act(() => api(`/day-watch/notices/${row.id}/helpful`, { helpful: !origin.helpful }, "PUT"))}><ThumbsUp size={14} aria-hidden="true"/>{tr("Hilfreich")}</button>
+        <button type="button" disabled={busy} onClick={() => setPick(rules[0] ?? "")}><BellOff size={14} aria-hidden="true"/>{tr("Nicht mehr")}</button>
+        <button type="button" disabled={busy} onClick={() => state({ snoozed_until: new Date(Date.now() + 3600000).toISOString() })}><Clock size={14} aria-hidden="true"/>{tr("Später")}</button>
+      </div>}
+    </div>
+  </article>;
+}
+
+/** Heute → Mein Tag: the notices of the day, the honest count and the side column. */
+export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDraft) => unknown; open: () => void; morning: ReactNode }) {
+  const { watch, error, busy, act } = useWatch();
+  if (!watch) return <>{morning}{error && <p role="alert">{error}</p>}</>;
+  const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
+  const told = watch.notices.length, pushed = watch.notices.filter(n => n.origin?.push).length, held = watch.notices.filter(n => n.origin?.held).length;
+  return <section className="watch-day" aria-labelledby="watch-day-title">
+    <div className="watch-main">
+      {morning}
+      <h2 id="watch-day-title">{tr("Meldungen von heute")}</h2>
+      {!on ? <div className="watch-off"><Bell size={20} aria-hidden="true"/><p>{tr("Der Wachdienst ist aus. Tagsüber meldet sich Lumen nur, wenn du fragst.")}</p>
+        <button type="button" className="primary" disabled={busy} onClick={() => act(() => api("/day-watch", { enabled: true }, "PUT"))}>{tr("Wachdienst einschalten")}</button></div>
+        : told ? <div className="watch-list">{watch.notices.map(row => <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div>
+          : <p className="muted">{tr("Heute gab es noch nichts, das eine Meldung lohnt.")}</p>}
+      {on && <details className="watch-silent"><summary>{tr("Lumen hat heute")} {watch.today.seen} {tr(watch.today.seen === 1 ? "Neuigkeit gesehen und" : "Neuigkeiten gesehen und")} {told} {tr("gemeldet.")}{watch.today.quiet ? " " + watch.today.quiet + " " + tr(watch.today.quiet === 1 ? "Blick ohne Neues, ohne Modell." : "Blicke ohne Neues, ohne Modell.") : ""}</summary>
+        {watch.silent.length ? <ul>{watch.silent.map((s, i) => <li key={i}>{s.what} <span className="small">· {s.why}</span></li>)}</ul> : <p className="small muted">{tr("Still geblieben ist heute nichts, das Lumen genannt hat.")}</p>}
+      </details>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+    <aside className="watch-side" aria-label={tr("Stand von heute")}>
+      <section><h3>{tr("Meldungen mit Push")}</h3>
+        <div className="watch-meter" role="img" aria-label={`${pushed} ${tr("von")} ${budget}`}><i style={{ width: `${Math.min(100, budget ? pushed / budget * 100 : 100)}%` }}/></div>
+        <p className="small muted">{pushed} {tr("von")} {budget}. {held ? held + " " + tr("warten still auf den nächsten Morgenüberblick.") : tr("Was darüber liegt, wartet still auf den nächsten Morgenüberblick.")}</p>
+        <p className="small muted"><Moon size={13} aria-hidden="true"/> {tr("Ruhezeit")} {hour(watch.quiet.from)}–{hour(watch.quiet.until)}</p></section>
+      <section><h3>{tr("Gelernt")}</h3><Learned watch={watch} act={act} busy={busy}/></section>
+      <button type="button" className="secondary" onClick={open}>{tr("Lumen bleibt dran einstellen")}</button>
+    </aside>
+  </section>;
+}
+
+/** Heute → Lumen bleibt dran: the switch, push budget, quiet time, Morgenüberblick, what Lumen may
+ * do per area (shown, not changed in this step) and the confirmed rules. */
+export function WatchSetup() {
+  const { watch, error, busy, act } = useWatch();
+  const morning = useMorning();
+  const [time, setTime] = useState<string | null>(null);
+  if (!watch) return error ? <p role="alert">{error}</p> : null;
+  const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
+  const quiet = (from: number, until: number) => act(async () => {
+    const current = await api<Record<string, unknown> & { revision: number }>("/notifications/delivery");
+    await api("/notifications/delivery", { ...current, quiet_from: from, quiet_until: until }, "PUT");
+  });
+  const levels = Object.fromEntries(watch.levels.map(level => [level.area, level.level]));
+  return <div className="watch-setup">
+    <section className="watch-master">
+      <input type="checkbox" role="switch" id="watch-switch" checked={on} disabled={busy} onChange={e => act(() => api("/day-watch", { enabled: e.target.checked }, "PUT"))}/>
+      <div><label htmlFor="watch-switch"><h2>{tr("Wachdienst")}</h2></label>
+        <p className="muted">{tr("Lumen sieht tagsüber alle 15 Minuten nach, ob bei dir etwas Neues ist, und meldet sich nur, wenn es sich lohnt. Ist nichts neu, wird kein Modell gefragt.")}</p>
+        <p className="small muted">{on ? (watch.today.last ? tr("Letzter Blick:") + " " + clock(watch.today.last) : tr("Der erste Blick folgt in Kürze.")) : tr("Ausgeschaltet.")}</p></div>
+    </section>
+
+    <section aria-labelledby="watch-levels-title"><h2 id="watch-levels-title">{tr("Was darf Lumen von sich aus tun?")}</h2>
+      <p className="muted">{tr("Nur lesen: Lumen sieht hin und meldet. Mit Ja ändern: Lumen bereitet eine Änderung vor, die erst dein Ja ausführt. Ohne Rückfrage kommt mit dem nächsten Schritt.")}</p>
+      <div className="watch-levels">{Object.keys(AREAS).filter(area => area in levels).map(area => {
+        const [name, sub, Icon] = AREAS[area];
+        return <div key={area} className="watch-level"><Icon size={18} aria-hidden="true"/><div><h3>{tr(name)}</h3><small className="muted">{tr(sub)}</small></div>
+          <div className="watch-seg" role="group" aria-label={tr(name)}>{LEVELS.map(([key, label]) => <button key={key} type="button" aria-pressed={levels[area] === key} disabled
+            title={key === "unasked" ? tr("kommt mit dem nächsten Schritt") : undefined}>{tr(label)}</button>)}</div></div>;
+      })}</div>
+      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen brauchen immer dein Ja. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert daran nichts. „Ohne Rückfrage“ kommt mit dem nächsten Schritt.")}</p>
+    </section>
+
+    <section aria-labelledby="watch-when-title"><h2 id="watch-when-title">{tr("Wie oft und wann?")}</h2>
+      <div className="watch-line"><div><h3>{tr("Meldungen mit Push pro Tag")}</h3><small className="muted">{tr("Was darüber liegt, wartet still in Lumen auf den nächsten Morgenüberblick.")}</small></div>
+        <span className="watch-step"><button type="button" aria-label={tr("Weniger")} disabled={busy || budget <= 0} onClick={() => act(() => api("/day-watch", { push_budget: budget - 1 }, "PUT"))}>−</button>
+          <b aria-live="polite">{budget}</b><button type="button" aria-label={tr("Mehr")} disabled={busy || budget >= 50} onClick={() => act(() => api("/day-watch", { push_budget: budget + 1 }, "PUT"))}>+</button></span></div>
+      <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit von Lumen Notification. In dieser Zeit sieht der Wachdienst nicht nach und es kommt kein Push.")}</small></div>
+        <span className="watch-row">{(["from", "until"] as const).map(key => <select key={key} aria-label={tr(key === "from" ? "Ruhezeit ab" : "Ruhezeit bis")} value={watch.quiet[key]} disabled={busy}
+          onChange={e => quiet(key === "from" ? Number(e.target.value) : watch.quiet.from, key === "until" ? Number(e.target.value) : watch.quiet.until)}>
+          {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{hour(i)}</option>)}</select>)}</span></div>
+      <div className="watch-line"><div><h3>{tr("Kosten")}</h3><small className="muted">{tr("Heute")} {watch.today.runs} {tr(watch.today.runs === 1 ? "Modellauftrag" : "Modellaufträge")}, {watch.today.quiet} {tr(watch.today.quiet === 1 ? "Blick ohne Neues ohne Modell" : "Blicke ohne Neues ohne Modell")}. {tr("Vom KI-Budget sind noch")} {watch.model_budget.remaining} {tr("von")} {watch.model_budget.limit} {tr("übrig.")}</small></div></div>
+    </section>
+
+    <section aria-labelledby="watch-how-title"><h2 id="watch-how-title">{tr("Wie meldet sich Lumen?")}</h2>
+      {morning.routine !== undefined && <div className="watch-line"><div><h3>{tr("Morgenüberblick")}{morning.on && morning.saved ? " " + tr("um") + " " + morning.saved : ""}</h3><small className="muted">{tr("Termine, Mails, Aufgaben und was über Nacht kam, in wenigen Sätzen.")}</small></div>
+        <span className="watch-row">{morning.simple && (time !== null || !morning.on) && <input type="time" aria-label={tr("Uhrzeit")} value={time ?? morning.at} disabled={busy} onChange={e => setTime(e.target.value)}/>}
+          {time !== null && <button type="button" className="secondary" disabled={busy || !/^\d\d:\d\d$/.test(time)} onClick={() => act(() => morning.save(true, time).then(() => setTime(null)))}>{tr("Speichern")}</button>}
+          {time === null && morning.on && morning.simple && <button type="button" className="text-button" onClick={() => setTime(morning.at)}>{tr("Uhrzeit ändern")}</button>}
+          <input type="checkbox" role="switch" aria-label={tr("Morgenüberblick")} checked={morning.on} disabled={busy || !morning.simple} onChange={e => act(() => morning.save(e.target.checked, time ?? morning.at))}/></span></div>}
+      <div className="watch-line"><div><h3>{tr("Im Moment")}</h3><small className="muted">{tr("Immer in der Glocke und unter Mein Tag. Auf Wunsch zusätzlich aufs Handy.")}</small></div>
+        <div className="watch-seg" role="group" aria-label={tr("Zustellung im Moment")}>{[false, true].map(value => <button key={String(value)} type="button" aria-pressed={watch.proactive_push === value} disabled={busy}
+          onClick={() => act(() => api("/notifications/preferences", { revision: watch.preferences_revision, proactive_push: value }, "PUT"))}>{tr(value ? "Zusätzlich aufs Handy" : "Nur in Lumen")}</button>)}</div></div>
+    </section>
+
+    <section aria-labelledby="watch-learned-title"><h2 id="watch-learned-title">{tr("Gelernt")}</h2>
+      <p className="muted">{tr("Regeln aus „Nicht mehr“, die du bestätigt hast. Der Wachdienst hält sich daran.")}</p>
+      <Learned watch={watch} act={act} busy={busy}/></section>
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}

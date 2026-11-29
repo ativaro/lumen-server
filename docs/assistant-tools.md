@@ -103,17 +103,30 @@ own failed runs only, the reason as the app shows it (`error`) and
 
 `lumen_news_since` (`rust/src/news.rs`) tells what changed for the caller since a moment and
 what is due today, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,
-`household`, `infrastructure`, `runs`); without `area` it returns the moment, the time zone and a
+`household`, `infrastructure`, `runs`, `watch` = Wachdienst notices held back without push); without `area` it returns the moment, the time zone and a
 count per readable area. It reuses the queries of the apps and reads an area only with the device
 grant of the tool that shows it; it judges nothing. A mail's `needs_reaction` is the stored
 verdict of the Inbox mail check. Personal conversations and routines only. The moment defaults to
 the last completed Morgenüberblick, otherwise 24 hours ago, at most 31 days back.
 
 The Morgenüberblick is the prepared routine `template='morning_overview'` (one per person, a
-schedule, no sources or delegated services; switched on under Heute → Übersicht or as a template
+schedule, no sources or delegated services; switched on under Heute → Mein Tag or as a template
 under Routinen). Its run gets only `lumen_news_since` (and the bounded wait), answers in sentences
 under the skill `lumen-morning-overview` (the one place of its rule), counts as one automatic
 model run in the budget and sends its notice every morning, also when the text equals yesterday's.
+
+The Wachdienst (`rust/src/day_watch.rs`) is the prepared routine `template='day_watch'` (one per
+person, every 15 minutes, switched on only under Heute → Lumen bleibt dran; the Routinen page leaves
+it out). It keeps the quiet hours of Lumen Notification. A look counts, without a model, what is new
+since the last look read to its end (mail, calendar changes, tasks due today, house events, findings,
+own failed runs; `day_watch_looks`); only news starts one model run, which counts in the model
+budget. The run gets `lumen_news_since`, `lumen_inbox_read`, `lumen_inbox_calendar_propose` and
+`lumen_inbox_calendar_edit`, decides under the skill `lumen-day-watch` (the one place of the rule)
+and returns notices (`hint` → kind `message`, `suggestion`) with reasons. A notice names a calendar
+proposal only when this run prepared it; „Ja, so machen“ is the existing proposal approval.
+`push_budget` notices a day push (when proactive push is on); the rest wait silently for the next
+Morgenüberblick (area `watch`). „Nicht mehr“ (`/api/day-watch/notices/{id}/rule`) creates a memory
+proposal on the notice's run; confirmed rules reach the next run's system text.
 
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete

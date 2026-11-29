@@ -18,7 +18,8 @@ tool only reports what is there. This skill grants no access.
 - Mention only what the person must know or do today: mails flagged as needing a
   reaction (say who wants what and by when), today's appointments with the first
   start time and every overlap, tasks due today or overdue, open infrastructure
-  findings, failed runs of their own and house events that need attention.
+  findings, failed runs of their own, house events that need attention and the
+  notices the Wachdienst held back without push (area `watch`).
   Leave out newsletters, notifications, mails not flagged, routine house events,
   and changes the person obviously made themselves.
 - Write in the person's language, in whole sentences, one topic per line, without

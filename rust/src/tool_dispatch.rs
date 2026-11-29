@@ -79,8 +79,9 @@ pub(crate) struct Tools {
     pub policy: String,
     /// A routine without its own tools gets only the delegated services and the bounded wait.
     pub delegated_only: bool,
-    /// A Morgenüberblick run: besides the delegated services it reads with `lumen_news_since`.
-    pub morning: bool,
+    /// The prepared routine of this run ('' for none): besides the delegated services it uses
+    /// exactly that routine's tools (`routines::template_tools`).
+    pub template: String,
     /// An observation run and the guard of the view it evaluates: only the preparations its
     /// topic permits exist, and each one is bound to that view.
     pub watch: Option<(crate::taskexec_watch::Watch, String)>,
@@ -459,7 +460,7 @@ impl Tools {
         }
         if self.delegated_only
             && name != "lumen_wait"
-            && !(self.morning && name == "lumen_news_since")
+            && !crate::routines::template_tools(&self.template).contains(&name)
         {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,

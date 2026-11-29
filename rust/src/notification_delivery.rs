@@ -40,6 +40,10 @@ impl Default for Delivery {
     }
 }
 impl Delivery {
+    /// The quiet hours and zone: the one quiet time, which the Wachdienst keeps too.
+    pub(crate) fn quiet(&self) -> (i8, i8, &str) {
+        (self.quiet_from, self.quiet_until, &self.timezone)
+    }
     pub(crate) fn check(&self) -> Result<(), ApiError> {
         if self.timezone.chars().count() > 100
             || ![self.quiet_from, self.quiet_until, self.digest_hour]

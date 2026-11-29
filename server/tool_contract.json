@@ -37,7 +37,7 @@
       "writes": false,
       "external": false,
       "native": true,
-      "description": "What changed for the caller since a moment and what is due today, for the Morgenüberblick or a question like „Was ist neu?“. Without area: since (the last Morgenüberblick, otherwise 24 hours ago, or the given moment), the caller's time zone and how many items each area they may read has. With area, up to 20 items of that area and their total: mail (new mails; needs_reaction is the stored verdict of the Inbox mail check, null where it did not check), calendar (today's appointments and overlaps), tasks (Inbox tasks and project to-dos due today or overdue), notes (changed notes Lumen may read), projects (changed projects), household (events the house reported to routines, household entries whose reminder is open), infrastructure (open findings of the Infrastruktur app), runs (the caller's own failed runs and their reason). Read-only; only the caller's own data, in personal conversations and routines. Judges nothing: deciding what matters is yours.",
+      "description": "What changed for the caller since a moment and what is due today, for the Morgenüberblick or a question like „Was ist neu?“. Without area: since (the last Morgenüberblick, otherwise 24 hours ago, or the given moment), the caller's time zone and how many items each area they may read has. With area, up to 20 items of that area and their total: mail (new mails; needs_reaction is the stored verdict of the Inbox mail check, null where it did not check), calendar (today's appointments and overlaps), tasks (Inbox tasks and project to-dos due today or overdue), notes (changed notes Lumen may read), projects (changed projects), household (events the house reported to routines, household entries whose reminder is open), infrastructure (open findings of the Infrastruktur app), runs (the caller's own failed runs and their reason), watch (notices of the Wachdienst that waited without push because the day's push budget was used up). Read-only; only the caller's own data, in personal conversations and routines. Judges nothing: deciding what matters is yours.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -50,7 +50,8 @@
               "projects",
               "household",
               "infrastructure",
-              "runs"
+              "runs",
+              "watch"
             ],
             "title": "Area",
             "type": "string"
