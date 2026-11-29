@@ -338,6 +338,19 @@ pub(crate) fn actions(notes: &[Value], kind: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The kind („Art“) of the lines of „Steuern“ that act on the system itself, the one that has the
+/// task: a device that restarts itself, a host that stops. Its `<name>` is the system's name.
+pub(crate) const ITSELF: &str = "System";
+
+/// What the system itself can do: „Starten“, „Stoppen“, „Neu starten“ where its approved task
+/// „Steuern“ has a line of kind „System“ for it and one that reads its operation afterwards.
+pub(crate) fn own_actions(notes: &[Value]) -> Vec<&'static str> {
+    actions(notes, ITSELF)
+        .into_iter()
+        .filter(|action| matches!(*action, "start" | "stop" | "restart"))
+        .collect()
+}
+
 /// What a system can make new: each kind of part with a line „Bereitstellen“ in its approved task
 /// „Bereitstellen“ and a line „Betrieb lesen“ for that kind in „Steuern“, and the placeholders
 /// besides `<name>` that the owner fills in.
@@ -498,7 +511,7 @@ const UNSEEN: &str = "Eine Zeile enthält ein unsichtbares oder die Anzeige umor
 /// soft hyphen, Arabic letter mark, zero-width and direction marks, line and paragraph separators,
 /// embeddings and isolates, word joiner and invisible operators, the byte order mark, interlinear
 /// annotation, tag characters, and every white space besides the plain space.
-fn unseen(c: char) -> bool {
+pub(crate) fn unseen(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202F}' | '\u{2060}'..='\u{206F}'
         | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
@@ -1292,6 +1305,21 @@ pub(crate) async fn reach(
 
 /// What an execution brought back. `sent` is false if it is known that nothing reached the
 /// system; `ended` is the exit code or HTTP status if the system answered.
+const UNREACHABLE: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Das System ist über SSH nicht erreichbar oder die Verbindung ist abgebrochen.",
+);
+
+/// Whether a line did not reach its system because the system did not answer (not connected, or
+/// the connection broke off): for a system restarting itself a passing state, unlike a refused key
+/// or another host key or certificate.
+pub(crate) fn out_of_reach(outcome: &Outcome) -> bool {
+    outcome
+        .failure
+        .as_ref()
+        .is_some_and(|failure| failure.1 == UNREACHABLE.1 || failure.1 == UNSENT.1)
+}
+
 pub(crate) struct Outcome {
     pub sent: bool,
     pub ended: Option<i64>,
@@ -1426,10 +1454,7 @@ pub(crate) async fn send(
                 // SSH ended on its own: not connected, or the connection was lost on the way.
                 Some(_) => Outcome {
                     sent: whole,
-                    ..unsent(ApiError(
-                        StatusCode::BAD_GATEWAY,
-                        "Das System ist über SSH nicht erreichbar oder die Verbindung ist abgebrochen.",
-                    ))
+                    ..unsent(UNREACHABLE)
                 },
             }
         }

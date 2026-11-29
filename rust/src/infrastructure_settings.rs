@@ -95,10 +95,37 @@ async fn input(
 struct General {
     location: String,
     kind: String,
+    /// The groups the system stands in; left out, they stay as they are.
+    #[serde(default)]
+    groups: Option<Vec<String>>,
 }
 
-/// `POST /api/infrastructure/systems/{id}/general`: where the system stands and what kind it is.
-/// The name is not changed here: the system's note and the sections of its tasks carry it.
+/// The groups of a system as the owner names them: each once (whatever its case), trimmed, 1 to
+/// 40 visible characters, at most eight. `None` refuses.
+pub(crate) fn groups(given: &[String]) -> Option<Vec<String>> {
+    let mut kept: Vec<String> = Vec::new();
+    for name in given {
+        let name = name.trim();
+        if !(1..=40).contains(&name.chars().count())
+            || name
+                .chars()
+                .any(|c| c.is_control() || crate::infrastructure_guides::unseen(c))
+        {
+            return None;
+        }
+        if !kept
+            .iter()
+            .any(|seen| seen.to_lowercase() == name.to_lowercase())
+        {
+            kept.push(name.to_owned());
+        }
+    }
+    (kept.len() <= 8).then_some(kept)
+}
+
+/// `POST /api/infrastructure/systems/{id}/general`: where the system stands, what kind it is and
+/// the groups it stands in. The name is not changed here: the system's note and the sections of
+/// its tasks carry it.
 pub(crate) async fn general(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -116,20 +143,24 @@ pub(crate) async fn general(
     {
         return Err(invalid());
     }
-    let changed = sqlx::query(
-        "UPDATE infrastructure_systems SET location=$2,kind=$3 WHERE id=$1 AND user_id=lumen_uid()",
+    let named = match &body.groups {
+        Some(given) => Some(groups(given).ok_or_else(invalid)?),
+        None => None,
+    };
+    let kept: Option<Vec<String>> = sqlx::query_scalar(
+        "UPDATE infrastructure_systems SET location=$2,kind=$3,groups=coalesce($4,groups) WHERE id=$1 AND user_id=lumen_uid() RETURNING groups",
     )
     .bind(id)
     .bind(location)
     .bind(&body.kind)
-    .execute(tx.connection())
-    .await?
-    .rows_affected();
-    if changed != 1 {
-        return Err(NO_SYSTEM);
-    }
+    .bind(&named)
+    .fetch_optional(tx.connection())
+    .await?;
+    let kept = kept.ok_or(NO_SYSTEM)?;
     tx.commit().await?;
-    Ok(Json(json!({"location":location,"kind":body.kind})))
+    Ok(Json(
+        json!({"location":location,"kind":body.kind,"groups":kept}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -308,7 +339,7 @@ fn judged(answers: &[(Option<i64>, String)]) -> Result<Account, String> {
                 .collect()
         })
         .filter(|groups: &Vec<String>| !groups.is_empty())
-        .ok_or("Lumen konnte die Gruppen des Kontos nicht lesen („id -Gn“). Ohne sie gilt es nicht als Lesezugang.")?;
+        .ok_or("Lumen konnte die Unix-Gruppen des Kontos nicht lesen („id -Gn“). Ohne sie gilt es nicht als Lesezugang.")?;
     match answers.get(2).map(|answer| answer.0) {
         Some(Some(0)) => {
             return Err("sudo lässt das Konto Befehle ohne Passwort ausführen („sudo -n -l“). Damit kann es ändern; es ist kein Lesezugang.".into());
@@ -516,7 +547,7 @@ pub(crate) async fn access(
                 match read_only(owner, access, host, port).await {
                     Ok(Ok(account)) => {
                         seen["reader"] = json!(format!(
-                            "Lesezugang {user}: Benutzer-ID {}, Gruppen {}; über sudo und doas nichts ohne Passwort.",
+                            "Lesezugang {user}: Benutzer-ID {}, Unix-Gruppen {}; über sudo und doas nichts ohne Passwort.",
                             account.uid,
                             account.groups.join(", ")
                         ));
@@ -1117,7 +1148,7 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
         "'counts',(SELECT jsonb_build_object('important',count(*) FILTER (WHERE f.severity='important'),'notice',count(*) FILTER (WHERE f.severity='notice')) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.system_id=s.id AND f.kind='finding' AND f.created>=",
         crate::infrastructure::baseline!(),
         " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks j JOIN tasks t ON t.id=j.task_id WHERE j.task_id=f.task_id AND j.kind='check' AND t.state<>'completed')))",
-        " FROM infrastructure_tasks i JOIN infrastructure_systems s ON s.user_id=i.user_id AND (i.system_id IS NULL OR s.id=i.system_id) WHERE i.task_id=$1 AND i.kind='check' ORDER BY s.created,s.id"
+        " FROM infrastructure_tasks i JOIN infrastructure_systems s ON s.user_id=i.user_id AND (i.system_id IS NULL AND cardinality(i.systems)=0 OR s.id=i.system_id OR s.id=ANY(i.systems)) WHERE i.task_id=$1 AND i.kind='check' ORDER BY s.created,s.id"
     ))
     .bind(task)
     .fetch_all(tx.connection())
@@ -1198,6 +1229,30 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_system_stands_in_up_to_eight_named_groups_each_once() {
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            super::groups(&names(&[" Webserver ", "webserver", "Patch Dienstag"])),
+            Some(names(&["Webserver", "Patch Dienstag"]))
+        );
+        assert_eq!(super::groups(&[]), Some(vec![]));
+        for refused in [
+            names(&[""]),
+            names(&[&"x".repeat(41)]),
+            names(&["a\tb"]),
+            names(&["a\u{00A0}b"]),
+            names(&["a\u{200B}b"]),
+            names(&["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
+        ] {
+            assert_eq!(super::groups(&refused), None, "{refused:?}");
+        }
+    }
+
     use super::*;
 
     fn answer(code: i64, output: &str) -> (Option<i64>, String) {

@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 
 /// The shared `normal` skills of `server/native_skills.json`, compiled in with their exact bytes.
-const SHARED: [(&str, &[u8]); 10] = [
+const SHARED: [(&str, &[u8]); 11] = [
     (
         "lumen-memory",
         include_bytes!("../../server/skills/lumen-memory/SKILL.md"),
@@ -49,6 +49,10 @@ const SHARED: [(&str, &[u8]); 10] = [
     (
         "lumen-initiative",
         include_bytes!("../../server/skills/lumen-initiative/SKILL.md"),
+    ),
+    (
+        "lumen-infrastructure",
+        include_bytes!("../../server/skills/lumen-infrastructure/SKILL.md"),
     ),
 ];
 

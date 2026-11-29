@@ -1067,7 +1067,7 @@ def test_one_key_serves_the_group_of_ssh_systems_at_a_location(target):
     # What the entry says about the key is what the registry holds.
     for wrong in (dict(), dict(group=False)):
         refused = enter(second, "zwei", "Hauptsitz", **wrong)
-        assert refused.status_code == 409 and "Gruppe" in refused.json()["detail"], refused.text
+        assert refused.status_code == 409 and "Standort" in refused.json()["detail"], refused.text
     assert enter(second, "zwei", "Lager", group=True).status_code == 409, "the key of one group is not the key of another"
     assert enter(second, "zwei", "Hauptsitz", group=True).status_code == 200
     one, two = owner.get("/api/infrastructure").json()["systems"]
@@ -1944,7 +1944,7 @@ def test_a_run_over_several_systems_goes_one_after_the_other_after_one_yes(monke
     bad, after = (value(result)["id"] for result in propose([("eins", "zweiter-lauf", [(touch, {"name": "e"}), ("false", None)]), ("zwei", "zweiter-lauf", good("f"))]))
     assert whole(bad).status_code == 200
     failed, skipped = settled(owner, bad), settled(owner, after)
-    assert failed["state"] == "failed" and (skipped["state"], skipped["detail"]) == ("expired", "Nicht ausgeführt: Ein früherer Plan dieses Laufs endete nicht gut.")
+    assert failed["state"] == "failed" and (skipped["state"], skipped["detail"]) == ("expired", "Nicht ausgeführt: Ein System davor endete nicht gut.")
     assert (place / "e").exists() and not (place / "f").exists() and {step["state"] for step in skipped["steps"]} == {"waiting"}
 
 
@@ -2158,6 +2158,108 @@ def test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes(mo
     assert device.bodies == [{"version": "1.10.0", "reboot": False}] and approve(owner, one).status_code == 409
     # The other body was never said yes to and never sent.
     assert proposal(owner, two)["state"] == "pending" and len(device.requests) == 3
+
+
+def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    place = tmp_path / "gruppe"
+    place.mkdir()
+    names = ("eins", "zwei", "drei", "vier")
+    for name in names:
+        _, saved = enter_ssh(owner, target, name=name)
+        assert saved.status_code == 200, saved.text
+    systems = {row["name"]: row for row in owner.get("/api/infrastructure").json()["systems"]}
+    ids = {name: row["id"] for name, row in systems.items()}
+    general = lambda name, groups: owner.post(f"/api/infrastructure/systems/{ids[name]}/general",  # noqa: E731
+                                              json=dict(location="Außenstelle", kind="virtualization", groups=groups))
+    # Groups: each once whatever its case, trimmed, at most eight, nothing invisible; the page shows them.
+    for name in names[:3]:
+        assert general(name, [" Webserver ", "webserver", "Patch Dienstag"]).json()["groups"] == ["Webserver", "Patch Dienstag"]
+    assert general("vier", [str(n) for n in range(9)]).status_code == 422 and general("vier", ["a​b"]).status_code == 422
+    assert general("vier", ["Datenbank"]).json()["groups"] == ["Datenbank"]
+    assert {row["name"]: row["groups"] for row in owner.get("/api/infrastructure").json()["systems"]} == {
+        "eins": ["Webserver", "Patch Dienstag"], "zwei": ["Webserver", "Patch Dienstag"], "drei": ["Webserver", "Patch Dienstag"], "vier": ["Datenbank"]}
+    change = f"test -e {place}/erster && touch {place}/zweiter || touch {place}/erster"
+    text = (f"Zweck: Wartung.\n\n- liest: `test -d {place}`\n- ändert: `touch {place}/punkt`\n- ändert: `{change}`\n"
+            f"- liest: `test ! -e {place}/zweiter`\n- ändert: `rm -f {place}/zweiter`\n")
+    steer = (f"Zweck: Steuern.\n\n- ändert: `echo Betrieb: läuft > {place}/<name>.betrieb` · Aktion: Neu starten · Art: System\n"
+             f"- ändert: `echo Betrieb: gestoppt > {place}/<name>.betrieb` · Aktion: Stoppen · Art: System\n"
+             f"- liest: `cat {place}/<name>.betrieb` · Aktion: Betrieb lesen · Art: System · läuft: `Betrieb: läuft` · gestoppt: `Betrieb: gestoppt`\n")
+    notes = [owner.post("/api/documents", json=dict(kind="note", title=title, body=sectioned(body, *names), collection=systems["eins"]["collection"], ai_allowed=True)).json()
+             for title, body in (("Wartung", text), ("Steuern", steer))]
+    for name in names:
+        row = next(item for item in owner.get("/api/infrastructure").json()["systems"] if item["name"] == name)
+        for note in notes:
+            current = next(item for item in row["notes"] if item["id"] == note["id"])
+            owner.post("/api/infrastructure/guides", json=dict(system_id=row["id"], note_id=note["id"], hash=current["hash"])).raise_for_status()
+        if name != "vier":
+            owner.post(f"/api/infrastructure/systems/{row['id']}/level", json={"level": "confirm"}).raise_for_status()
+    steps = [dict(command=f"test -d {place}"), dict(command=f"touch {place}/punkt", role="before"), dict(command=change),
+             dict(command=f"test ! -e {place}/zweiter"), dict(command=f"rm -f {place}/zweiter", role="back")]
+    plan = lambda on, lines=steps, **more: dict(reason="Synthetic reason.", systems=[ids[name] for name in on], steps=lines, **more)  # noqa: E731
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        number = iter(range(20, 200))
+        propose = lambda body: call(native, "lumen_infrastructure_propose", body, next(number))  # noqa: E731
+        # The way back after the check, a restore point before the change, both changing; one plan whole or not at all.
+        seen["order"] = refusal(propose(plan(["eins", "zwei"], [steps[4], *steps[:4]])))
+        seen["reading"] = refusal(propose(plan(["eins", "zwei"], [dict(steps[0], role="before"), *steps[1:]])))
+        seen["readonly"] = refusal(propose(plan(["eins", "vier"])))
+        seen["alone"] = propose(plan(["eins"]))
+        seen["both"] = propose(dict(plan(["eins", "zwei"]), system_id=ids["drei"]))
+        seen["plan"] = value(propose(plan(["eins", "zwei", "drei"])))
+        check()
+        return "Vorgeschlagen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    step, task = run(start(owner, "ask", prompt="Warte die Webserver.").json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert "Sicherungspunkt (role before)" in seen["order"] and "Sicherungspunkt (role before)" in seen["reading"]
+    assert "systems[1]" in seen["readonly"] and "für keines der Systeme" in seen["readonly"]
+    assert seen["alone"]["isError"] and seen["both"]["isError"]
+    made = seen["plan"]
+    assert [row["system"] for row in made["plans"]] == ["eins", "zwei", "drei"] and made["executed"] is False
+    rows = [proposal(owner, row["id"]) for row in made["plans"]]
+    # Nothing ran yet; one series, the same lines at each system, each with its roles.
+    assert not list(place.iterdir()) and len({row["series"] for row in rows}) == 1 and rows[0]["series"]
+    assert all([(s["kind"], s["line"], s.get("role")) for s in row["steps"]] == [(s["kind"], s["line"], s.get("role")) for s in rows[0]["steps"]] for row in rows)
+    assert [s.get("role") for s in rows[0]["steps"]] == [None, "before", None, None, "back"]
+    # One yes for exactly the plan shown: another hash for any of its systems runs nothing.
+    plans = {row["id"]: row["plan"] for row in rows}
+    wrong = owner.post(f"/api/infrastructure/proposals/{rows[0]['id']}/approve-series", json={"plans": {**plans, rows[1]["id"]: "0" * 64}})
+    assert wrong.status_code == 409 and not list(place.iterdir())
+    assert approve_series(owner, rows[0]["id"]).status_code == 200
+    eins, zwei, drei = (settled(owner, row["id"], 40) for row in rows)
+    # eins passes, its way back is not needed; zwei fails its check and is taken back; drei is not touched.
+    assert (eins["state"], [s["state"] for s in eins["steps"]]) == ("completed", ["completed"] * 4 + ["skipped"]), eins
+    assert zwei["state"] == "failed" and zwei["detail"].endswith("Rückweg: zurückgenommen."), zwei
+    assert [s["state"] for s in zwei["steps"]] == ["completed", "completed", "completed", "failed", "completed"], zwei
+    assert (drei["state"], drei["detail"]) == ("expired", "Nicht ausgeführt: Ein System davor endete nicht gut.")
+    assert sorted(path.name for path in place.iterdir()) == ["erster", "punkt"]
+    # The system itself: „Neu starten“ and „Stoppen“ by its lines of kind „System“, checked afterwards.
+    page = {row["name"]: row for row in owner.get("/api/infrastructure").json()["systems"]}
+    assert page["eins"]["actions"] == ["stop", "restart"] and page["eins"]["operation"] == "unknown"
+    for action, expected in (("restart", "running"), ("stop", "stopped")):
+        preview = owner.post(ACTIONS, json=dict(system_id=ids["eins"], action=action)).json()
+        assert preview["itself"] is True and preview["name"] == "eins" and [s["role"] for s in preview["steps"]] == ["action", "check"], preview
+        made = owner.post(ACTIONS, json=dict(system_id=ids["eins"], action=action, line=preview["line"], hash=preview["hash"]))
+        assert made.status_code == 200, made.text
+        assert settled(owner, made.json()["id"], 60)["state"] == "completed"
+        assert next(row for row in owner.get("/api/infrastructure").json()["systems"] if row["name"] == "eins")["operation"] == expected
+    assert owner.post(ACTIONS, json=dict(system_id=ids["eins"], action="delete")).status_code == 422
+    assert owner.post(ACTIONS, json=dict(system_id=ids["vier"], action="restart")).status_code == 403   # „nur lesen“
+    # A check of a group: exactly its systems, as the group stands now.
+    assert start(owner, "check", group="Niemand").status_code == 404
+    assert start(owner, "check", group="Webserver", system_id=ids["eins"]).status_code == 422
+    checked = start(owner, "check", group="webserver")
+    assert checked.status_code == 200, checked.text
+    assert "der Gruppe „webserver“: nur der Systeme „drei“, „eins“, „zwei“, an keinem anderen System" in checked.json()["prompt"]
+    with connection() as db:
+        within = db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (checked.json()["id"],)).fetchone()["systems"]
+    assert sorted(map(str, within)) == sorted(ids[name] for name in names[:3])
 
 
 ACTIONS = "/api/infrastructure/actions"

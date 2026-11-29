@@ -352,6 +352,32 @@ weiter: Eine Zeile, die nur in einem Plan stand, lässt sich nicht erlauben (der
 „Übernimm den Plan als Aufgabe und gib sie frei“), und ein Plan mit irgendeiner solchen Zeile wartet
 immer auf das Ja.
 
+**Ein Plan über mehrere Systeme.** Dieselbe Änderung an vielen Systemen ist ein Plan: Lumen gibt
+in `lumen_infrastructure_propose` statt `system_id` die Liste `systems` (2 bis 50, in der Reihenfolge
+der Ausführung) und dieselben Zeilen für alle. Der Server prüft jede Zeile an jedem System wie bei
+einem einzelnen (Aufgabe oder Form einer freien Zeile, Stufe „mit Ja ändern“, Sperre, Not-Aus,
+gelesener Stand je System, Ziel, höchstens fünf offene Vorschläge je System); scheitert eine Prüfung
+an einem System, wird nichts vorgeschlagen, und die Ablehnung nennt dessen Stelle in `systems`.
+Gespeichert wird je System ein Vorschlag mit derselben `series` (`<Auftrag>:plan-<8 Zeichen>`), der
+erste mit der Kennung des Aufrufs, die übrigen mit davon abgeleiteten Kennungen (eine Wiederholung
+legt nichts doppelt an). Lumen kann so 50 Systeme in einem Aufruf ansprechen; die Grenze von zwölf
+schreibenden Aufrufen je Verbindung gilt für den Aufruf, nicht für die Systeme. Die Vorschau zeigt
+„Ein Plan für n Systeme, eines nach dem anderen“, die Systeme in ihrer Reihenfolge und die Zeilen
+einmal; „Ja – Plan an n Systemen ausführen“ ist das eine Ja (`approve-series` mit dem Hash jedes
+Systems, genau für die gezeigten offenen Vorschläge, sonst 409), „Nur dieses System“ gibt es dafür
+nicht, „Ablehnen“ lehnt den Plan an allen Systemen ab. „Braucht dich“ nennt ihn einmal mit seinen
+Systemen. Je Schritt kann Lumen eine Rolle geben: `before` für die Zeile, die vor der Änderung einen
+Sicherungspunkt anlegt (sie steht vor der ersten Änderung), `back` für die Zeilen des Rückwegs am
+Ende, nach der Nachprüfung. Beide müssen ändernde Zeilen sein (sonst „Leitplanke Infrastruktur: In
+einem Plan steht ein Sicherungspunkt …“). Der Rückweg läuft nur, wenn ab der ersten Änderung ein
+Schritt nicht gut ausgeht; dann laufen alle seine Zeilen, und der Plan endet „fehlgeschlagen …
+Rückweg: zurückgenommen.“ Geht alles gut, stehen sie als „Nicht nötig“ übersprungen. Die Rolle geht
+in den Hash ein: Dieselbe Zeile als Rückweg ist ein anderer Plan. Die Systeme laufen nacheinander;
+endet eins nicht gut, hält der Plan dort an, die folgenden stehen als „nicht begonnen“ („Nicht
+ausgeführt: Ein System davor endete nicht gut.“). Danach zeigt jeder Vorschlag des Plans „Stand je
+System“: ausgeführt, fehlgeschlagen mit Schritt und Rückweg, nicht begonnen. Für Pläne mit je System
+verschiedenen Zeilen bleibt der Lauf unten.
+
 **Lauf über mehrere Systeme.** Pläne für mehrere Systeme, die nacheinander laufen sollen, tragen
 dieselbe `series` (ein kurzer Schlüssel des Auftrags, der sie vorschlägt; je Lauf ein Plan je
 System). Die Vorschau eines solchen Plans zeigt die Systeme des Laufs in ihrer Reihenfolge;
@@ -360,8 +386,8 @@ Browser) gilt einmal für alle offenen Pläne des Laufs, „Nur dieses System“
 Beim Ja wird jeder Plan wie ein einzelner geprüft; lehnt die Schranke einen ab, läuft keiner.
 Dann laufen die Pläne in der Reihenfolge ihres Vorschlags, immer nur einer; vor dem ersten Schritt
 jedes späteren fragt der Server die Schranke erneut. Endet ein Plan nicht mit Erfolg, endet der
-Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein früherer Plan dieses Laufs
-endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Pläne davor fertig sind“;
+Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein System davor
+endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Systeme davor fertig sind“;
 bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
 „Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Ja
 ändern“) startet den Auftrag `patch` ohne System: Lumen schlägt je System einen Plan mit derselben
@@ -475,7 +501,7 @@ lesende Zeile und nennt die Texte, an denen die Ausgabe „läuft“ und „gest
 setzt der Server auch dort den Namen des Bausteins ein. Alles andere ist „nicht lesbar“ und lässt
 sich nicht freigeben (`infrastructure_guides::labels`). Die Angaben gehören zum Teil der Notiz, für
 den die Freigabe gilt: Wer sie ändert, muss neu freigeben. Lumen entwirft die Aufgaben aus der Doku
-des Herstellers (Vorlagen „Steuern“ und „Bereitstellen“, Regel in `RULES`). **Im Code steht kein
+des Herstellers (Vorlagen „Steuern“ und „Bereitstellen“, Regel im Skill `lumen-infrastructure`). **Im Code steht kein
 Hersteller**: Welche Aktionen ein System kennt und woran Betrieb und Fehlen zu erkennen sind, steht
 nur in seinen freigegebenen Aufgaben. Ohne die Zeile „Betrieb lesen“ hat eine Art keine Aktion und
 lässt sich nicht bereitstellen; ohne „fehlt“ lässt sie sich nicht löschen.
@@ -532,6 +558,25 @@ Bereitstellen) oder nicht mehr vorhanden (Löschen). Der Server liest bis zu zw�
 fünf Sekunden, bis das Erwartete da ist. Danach steht der gelesene Betrieb am Baustein; lief eine
 Aktion, aber nicht die Nachprüfung, ist er unbekannt. Der Eintrag im Änderungsprotokoll nennt den
 Klick („Ausführen“, „Endgültig löschen“, „Anlegen“), die Aktion, die Bausteine und jede Zeile.
+
+**Am System selbst, Dienste und Geräte.** Ein Dienst auf einem System und ein Gerät hinter einem
+Controller sind Bausteine wie eine VM: Ihre Zeilen stehen im Abschnitt des Systems, das sie trägt,
+unter ihrer Art. Ein Gerät oder Host, der etwas an sich selbst tut (ein Switch startet neu, ein Host
+fährt herunter), hat in seiner eigenen Aufgabe „Steuern“ Zeilen der Art `System`
+(``- ändert: `…<name>…` · Aktion: Neu starten · Art: System``, ebenso Starten, Stoppen, und die
+lesende Zeile „Betrieb lesen“ mit `läuft`/`gestoppt`); `<name>` ist der Name des Systems
+(`infrastructure_guides::ITSELF`, `own_actions`). Die Seite liefert sie je System als `actions`, den
+gelesenen Betrieb als `operation` (Migration 230). `POST /api/infrastructure/actions` mit
+`system_id` und `action` (`start`, `stop`, `restart`; nicht mit `object_id`, `kind`, `name` oder
+`before`) zeigt bzw. führt aus wie an einem Baustein; `/actions/series` nimmt je Teil `object_id`
+oder `system_id`. Weil das System sich dabei selbst vom Netz nimmt, darf die Verbindung der
+ändernden Zeile abbrechen (Ausgang unklar zählt hier nicht als Ende), und die Nachprüfung wartet:
+Sie beginnt erst zehn Sekunden nach der ändernden Zeile (sonst sähe sie das System noch, wie es
+war). Nach „Neu starten“ und „Starten“ liest sie bis zu 60-mal im Abstand von fünf Sekunden, auch über
+Zeiten ohne Antwort hinweg (nicht bei abgelehntem Schlüssel, anderem Host-Schlüssel oder Zertifikat);
+nach „Stoppen“ zählt ein System, das nicht mehr antwortet, als gestoppt („nicht mehr erreichbar,
+gilt als gestoppt“). Der Betrieb steht danach am System; im Bestand und im Kopf der Systemseite
+stehen seine Aktionen wie an einem Baustein.
 
 **Oberfläche.** Der Bestand zeigt je Baustein den Betrieb (Zeichen und Wort) neben den drei Zuständen; Art
 und Standort stehen unter dem Namen. Bausteine mit Starten, Stoppen oder Neu starten haben ein
@@ -709,20 +754,21 @@ im Browser geöffnet und liefert dem Server heute nur Bearer-Token für HTTPS-Zi
    (`POST /api/infrastructure/guides`); „Später ansehen“ schließt ohne Freigabe. Das System ist
    seit Schritt 3 eingetragen; der Steckbrief bleibt ein Vorschlag in Notes.
 
-**Ein Schlüssel für eine Gruppe.** Standard ist ein eigener Schlüssel je System. Hat das System
-einen Standort, bietet der Dialog daneben „Schlüssel für die Gruppe „<Standort>““ an: Die Gruppe
-sind die SSH-Systeme des Kontos an diesem Standort, die mit dieser Wahl eingetragen wurden
-(`infrastructure_systems.ssh.group`). Das erste System der Gruppe bekommt einen neuen Schlüssel;
+**Ein Schlüssel für einen Standort.** Standard ist ein eigener Schlüssel je System. Hat das System
+einen Standort, bietet der Dialog daneben „Schlüssel für den Standort „<Standort>““ an: Es gilt für
+die SSH-Systeme des Kontos an diesem Standort, die mit dieser Wahl eingetragen wurden (technisch
+`infrastructure_systems.ssh.group`; mit den Gruppen unten hat das nichts zu tun). Das erste System
+des Standorts bekommt einen neuen Schlüssel;
 jedes weitere bekommt einen eigenen Zugang mit eigenem festgehaltenem Host-Schlüssel, aber
 demselben Schlüsselpaar (`POST /api/infrastructure/accesses` mit `group`; die Laufzeit kopiert
 den verschlüsselten Schlüssel des vorhandenen Zugangs desselben Kontos, er verlässt sie dabei
 nicht). Ist der öffentliche Schlüssel auf einem weiteren System schon eingetragen, ist dort
 nichts zu tun. Beim Eintragen prüft der Server, dass die Angabe zum Schlüssel stimmt: Ein
-Gruppenschlüssel ist der Schlüssel genau dieser Gruppe, ein eigener Schlüssel gehört zu keinem
-anderen System (sonst 409). Ein anderes Konto bekommt den Schlüssel nie. Entfernen eines Systems
-löscht nur dessen Zugang; der Schlüssel bleibt bei den übrigen Systemen der Gruppe. Folge der
-Wahl: Wer den Schlüssel benutzen kann, erreicht alle Systeme der Gruppe; die Sperre gilt weiter
-je System.
+Schlüssel des Standorts ist der Schlüssel genau dieses Standorts, ein eigener Schlüssel gehört zu
+keinem anderen System (sonst 409). Ein anderes Konto bekommt den Schlüssel nie. Entfernen eines
+Systems löscht nur dessen Zugang; der Schlüssel bleibt bei den übrigen Systemen des Standorts. Folge
+der Wahl: Wer den Schlüssel benutzen kann, erreicht alle Systeme des Standorts; die Sperre gilt
+weiter je System.
 
 Der festgehaltene Host-Schlüssel ist der einzige, den spätere Verbindungen annehmen
 (`StrictHostKeyChecking=yes`, eigene `known_hosts`-Zeile je Zugang). Zeigt das System einen
@@ -1059,7 +1105,12 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    Sammlung.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
    Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
-   keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz.
+   keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz. Die Regeln
+   für das Modell stehen an einer Stelle, im Skill `server/skills/lumen-infrastructure/SKILL.md`:
+   Der Lauf nimmt seinen Text ohne Kopf (`infrastructure::RULES`), und das Modell findet ihn als Skill
+   (`assistant_skills::SHARED`, `server/native_skills.json`). Keine Wortlisten: Wann eine Gruppe, ein
+   Plan über mehrere Systeme oder eine Aktion am System selbst passt, entscheidet das Modell nach
+   diesen Regeln und dem gelesenen Stand.
 
 Die Kopfzeile `Mcp-Name` eines weitergeleiteten `tools/call` muss dem Namen im Rumpf entsprechen;
 das gilt für alle Remote-MCP-Verbindungen. Sonst bleibt die Bedeutung einer Verbindung
@@ -1098,10 +1149,28 @@ listet, bleibt bis zur nächsten Angabe mit seinem letzten Stand vermerkt. Ander
 als `tools/call` (etwa `resources/read`) werden wie bisher durchgereicht. Die Web-Werkzeuge rufen
 in Infrastruktur-Läufen nur Adressen ab, die Lumen gesehen hat (Abschnitt „Lesezugang“, „Web-Werkzeuge“).
 
+## Gruppen
+
+Ein System steht in bis zu acht Gruppen, die der Besitzer benennt (Einstellungen → Allgemein, Feld
+„Gruppen“, durch Komma getrennt; `POST /api/infrastructure/systems/{id}/general` mit `groups`, ohne
+`groups` bleiben sie, wie sie sind). Jede Gruppe einmal, gleich welche Schreibung, 1 bis 40 sichtbare
+Zeichen, kein Steuerzeichen, kein unsichtbares Zeichen (`infrastructure_settings::groups`, sonst 422).
+Der Bestand zeigt unter der Suche je Gruppe einen Knopf mit der Zahl ihrer Systeme; gewählt zeigt er
+nur ihre Systeme und was darunter liegt, dazu „Gruppe prüfen“. Die Systemseite nennt die Gruppen im
+Kopf; ein Klick zeigt die Gruppe im Bestand. „Gruppe prüfen“ ist eine Zustandsprüfung mit `group`
+(`POST /api/infrastructure/tasks` mit `kind:"check"` und `group`, nicht zusammen mit `system_id`):
+Der Server nimmt die Systeme, die beim Start in der Gruppe stehen (keins: 404), nennt sie im
+Auftragstext („Zustandsprüfung der Gruppe „…“: nur der Systeme „…“, an keinem anderen System“) und
+vermerkt sie am Auftrag (`infrastructure_tasks.systems`). Was die Prüfung festhält, gilt für diese
+Systeme ab ihrem Abschluss; Befunde anderer Systeme bleiben (`baseline!`), Mitteilungen gehen je
+geprüftem System. Lumen liest die Gruppen in seinen Regeln mit (`groups` je System) und versteht
+„die Webserver“ als genau deren Systeme; anlegen oder ändern kann Lumen keine Gruppe. Ein Plan über
+die Systeme einer Gruppe ist ein Plan über mehrere Systeme (oben).
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key", prompt?, parent_id?, system_id?, systems?, template?, about?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
@@ -1229,6 +1298,9 @@ Aufgaben und Erlaubnisse bleiben unverändert gültig.
 Migration `228_infrastructure_call_bodies.sql`: `command` und `line` eines Vorschlags (die erste
 ändernde Zeile) dürfen bis 8000 Zeichen lang sein, damit ein Aufruf mit einem Rumpf bis 4 KiB Platz
 hat; nur die Grenzen wachsen, keine Zeile wird umgeschrieben.
+Migration `230_infrastructure_groups.sql`, additiv: je System `groups` (höchstens acht) und
+`operation` (Betrieb des Systems selbst, `unknown` bei allen bestehenden), je Auftrag `systems` (die
+Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle).
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -1282,6 +1354,24 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 
 ## Prüfung
 
+- Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
+  Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite
+  zeigt sie; ein Plan über drei Systeme (Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung,
+  Rückweg `back`): Rückweg vor der Änderung, Rolle an einer lesenden Zeile, ein System auf „nur lesen“
+  (nichts vorgeschlagen, `systems[1]` genannt), ein einzelnes System in `systems` und `systems` mit
+  `system_id` abgelehnt; drei Vorschläge mit einer `series` und denselben Zeilen; das Ja mit einem
+  falschen Hash für eins der Systeme 409, nichts lief; nach dem einen Ja: erstes System ausgeführt
+  (Rückweg übersprungen), zweites fehlgeschlagen und zurückgenommen, drittes nicht begonnen; „Neu
+  starten“ und „Stoppen“ am System selbst mit Nachprüfung, Betrieb am System; „Löschen“ am System 422,
+  ein System auf „nur lesen“ 403; Prüfung einer Gruppe: unbekannte Gruppe 404, mit `system_id` 422,
+  Auftragstext nennt genau ihre Systeme, `infrastructure_tasks.systems`. Rust:
+  `infrastructure_settings::tests` (Gruppennamen), `infrastructure_changes::tests` (Rolle im Hash,
+  gespeichertes `back` und gelistete Rolle `back` ergeben denselben Hash). Browser:
+  `web/tests/infrastructure-groups.browser.js` (Gruppen im Bestand, „Gruppe prüfen“, Gruppen auf der
+  Systemseite und in den Einstellungen, „Neu starten“ am System selbst, ein Plan für zwei Systeme mit
+  einem Ja, „Stand je System“; vier Themes, 1440 und 390 px).
+- Rumpf, `tests/test_infrastructure.py::test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes`
+  und `web/tests/infrastructure-body.browser.js` (siehe Block 1c unten).
 - Block 1c, `tests/test_infrastructure.py`: Plan aus keiner Aufgabe ohne gelesene Quelle, vor dem Lesen
   des Systems, ohne `kind`, ohne `source`, ohne Nachprüfung, mit Pipe in einer lesenden Zeile und mit
   Backtick abgelehnt; vorgeschlagen läuft nichts; die Seite zeigt jede Zeile mit Art, Herkunft,

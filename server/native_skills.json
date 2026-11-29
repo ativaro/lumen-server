@@ -9,7 +9,8 @@
     "lumen-browser",
     "lumen-morning-overview",
     "lumen-day-watch",
-    "lumen-initiative"
+    "lumen-initiative",
+    "lumen-infrastructure"
   ],
   "learning": [
     "lumen-memory-learning"

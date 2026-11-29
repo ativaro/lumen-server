@@ -156,8 +156,6 @@ a.infra-row:hover { background: var(--soft); }
   .infra-head h1 { flex-basis: 100%; }
   .infra-table.wide { min-width: 760px; }
   .infra-fields { grid-template-columns: minmax(0, 1fr); }
-  .infra-shelf { grid-template-columns: minmax(0, 1fr); }
-  .infra-areas { flex-direction: row; flex-wrap: wrap; }
 }
 .infra-door:disabled { opacity: .55; }
 .infra-dialog footer .infra-queue { margin-right: auto; }
@@ -175,6 +173,11 @@ a.infra-row:hover { background: var(--soft); }
 .infra-areas button { justify-content: space-between; min-height: 32px; padding: 4px 10px; border-radius: var(--infra-part); }
 .infra-areas button:hover, .infra-areas button[aria-pressed=true] { background: var(--soft); }
 .infra-areas small, .infra-strip small, .infra-more summary small { color: var(--muted); font-size: 12px; }
+/* Narrow: the areas above the list, not a second column beside it (after the rules above, so it wins). */
+@media (max-width: 760px) {
+  .infra-shelf { grid-template-columns: minmax(0, 1fr); }
+  .infra-areas { flex-direction: row; flex-wrap: wrap; }
+}
 .infra-strip { display: flex; flex-wrap: wrap; gap: 6px; }
 .infra-strip button { gap: 8px; min-height: 32px; padding: 3px 10px; border: 1px solid var(--line); border-radius: var(--infra-part); }
 .infra-strip button:hover { background: var(--soft); }
@@ -198,6 +201,12 @@ a.infra-row:hover { background: var(--soft); }
 .infra-roles button { gap: 6px; min-height: 30px; padding: 2px 10px; border-radius: calc(var(--infra-part) - 2px); }
 .infra-roles button:hover, .infra-roles button[aria-pressed=true] { background: var(--soft); }
 .infra-roles small { color: var(--muted); font-size: 12px; }
+/* The groups the owner named: chips like the areas, one pressed at a time; „Gruppe prüfen“ at their end. */
+.infra-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.infra-groups > button:not(.infra-group-check) { gap: 6px; min-height: 30px; padding: 2px 12px; border: 1px solid var(--line); border-radius: var(--infra-part); }
+.infra-groups > button:not(.infra-group-check):hover, .infra-groups > button[aria-pressed=true] { background: var(--soft); border-color: var(--muted); }
+.infra-groups small { color: var(--muted); font-size: 12px; }
+.infra-group-check { margin-left: auto; }
 /* A line to copy: the text and its button side by side; the button says what it did. */
 .infra-copy { display: flex; align-items: flex-start; gap: 8px; }
 .infra-copy > button { flex: none; }
@@ -350,3 +359,10 @@ a.infra-row:hover { background: var(--soft); }
 /* A run over several systems before its one yes: every plan with all its lines. */
 .infra-series { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 8px; text-align: left; border-top: 1px solid var(--line); }
 .infra-series > p { margin: 0; }
+/* One plan for several systems: the systems in their order; after the yes, where it stands at each. */
+.infra-systems { margin: 0; padding-left: 22px; columns: 2 180px; column-gap: 24px; }
+.infra-systems li { padding: 2px 0; overflow-wrap: anywhere; break-inside: avoid; }
+.infra-stand { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.infra-stand li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.infra-stand li > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
+.infra-stand li.current strong { color: var(--accent); }
