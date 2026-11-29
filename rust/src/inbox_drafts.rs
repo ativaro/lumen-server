@@ -206,6 +206,9 @@ pub(crate) async fn transition(
         let changed: SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,revision=revision+1,approved_revision=NULL,scheduled_at=CASE WHEN $3 THEN NULL ELSE scheduled_at END,expires=CASE WHEN $4 THEN now()+interval '24 hours' ELSE expires END WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
             .bind(id).bind(if restore || cancel {"pending"} else {"declined"}).bind(cancel).bind(restore).fetch_one(tx.connection()).await?;
         let result=public(changed.0,true)?;
+        if !restore && !cancel {
+            crate::initiatives::answered(&mut tx,id,false).await?;
+        }
         tx.commit().await?;
         Ok(Json(result))
     }).await

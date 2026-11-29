@@ -4,6 +4,7 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 import type { Notice, NoticeDraft } from "./notifications";
 import type { Routine } from "./routines";
+import { InitiativeNotice } from "./initiatives";
 
 /** Heute → Mein Tag and Heute → Lumen bleibt dran: the Wachdienst of `rust/src/day_watch.rs`.
  * What Lumen tells and why is the model's (skill lumen-day-watch); this page shows it and passes
@@ -22,6 +23,8 @@ export type Watch = {
   model_budget: { remaining: number; limit: number };
   levels: { area: string; level: "read" | "confirm" }[];
   learned: Rule[]; notices: WatchNotice[]; silent: { what: string; why: string }[];
+  /** Vorhaben in the same list: open decisions and today's reports. */
+  initiatives?: Notice[];
 };
 
 const AREAS: Record<string, [string, string, typeof Mail]> = {
@@ -156,15 +159,16 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
   const { watch, error, busy, act } = useWatch();
   if (!watch) return <>{morning}{error && <p role="alert">{error}</p>}</>;
   const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
+  const steps = watch.initiatives ?? [], list = steps.length ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{on && watch.notices.map(row => <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div> : null;
   const told = watch.notices.length, pushed = watch.notices.filter(n => n.origin?.push).length, held = watch.notices.filter(n => n.origin?.held).length;
   return <section className="watch-day" aria-labelledby="watch-day-title">
     <div className="watch-main">
       {morning}
       <h2 id="watch-day-title">{tr("Meldungen von heute")}</h2>
-      {!on ? <div className="watch-off"><Bell size={20} aria-hidden="true"/><p>{tr("Der Wachdienst ist aus. Tagsüber meldet sich Lumen nur, wenn du fragst.")}</p>
-        <button type="button" className="primary" disabled={busy} onClick={() => act(() => api("/day-watch", { enabled: true }, "PUT"))}>{tr("Wachdienst einschalten")}</button></div>
-        : told ? <div className="watch-list">{watch.notices.map(row => <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div>
-          : <p className="muted">{tr("Heute gab es noch nichts, das eine Meldung lohnt.")}</p>}
+      {!on ? <><div className="watch-off"><Bell size={20} aria-hidden="true"/><p>{tr("Der Wachdienst ist aus. Tagsüber meldet sich Lumen nur, wenn du fragst.")}</p>
+        <button type="button" className="primary" disabled={busy} onClick={() => act(() => api("/day-watch", { enabled: true }, "PUT"))}>{tr("Wachdienst einschalten")}</button></div>{list}</>
+        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss}/>)}</div>
+          : <p className="muted">{tr("Heute gab es noch nichts, das eine Meldung lohnt.")}</p>)}
       {on && <details className="watch-silent"><summary>{tr("Lumen hat heute")} {watch.today.seen} {tr(watch.today.seen === 1 ? "Neuigkeit gesehen und" : "Neuigkeiten gesehen und")} {told} {tr("gemeldet.")}{watch.today.quiet ? " " + watch.today.quiet + " " + tr(watch.today.quiet === 1 ? "Blick ohne Neues, ohne Modell." : "Blicke ohne Neues, ohne Modell.") : ""}</summary>
         {watch.silent.length ? <ul>{watch.silent.map((s, i) => <li key={i}>{s.what} <span className="small">· {s.why}</span></li>)}</ul> : <p className="small muted">{tr("Still geblieben ist heute nichts, das Lumen genannt hat.")}</p>}
       </details>}

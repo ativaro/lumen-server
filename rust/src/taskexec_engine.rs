@@ -96,6 +96,8 @@ pub(crate) struct Run<'a> {
     pub morning: bool,
     /// A Wachdienst run: its system text (skill `lumen-day-watch`, time, confirmed rules).
     pub day_watch: Option<String>,
+    /// A run of a Vorhaben: its rule is the skill `lumen-initiative`.
+    pub initiative: bool,
 }
 impl Run<'_> {
     fn learning(&self) -> bool {
@@ -119,6 +121,12 @@ pub(crate) fn contract() -> &'static Value {
 /// The rule of a Morgenüberblick run, in one place: the skill text without its front matter.
 static MORNING: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
     let text = include_str!("../../server/skills/lumen-morning-overview/SKILL.md");
+    text.splitn(3, "---\n").nth(2).unwrap_or(text).trim()
+});
+
+/// The rule of a Vorhaben run, in one place: the skill text without its front matter.
+static INITIATIVE: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
+    let text = include_str!("../../server/skills/lumen-initiative/SKILL.md");
     text.splitn(3, "---\n").nth(2).unwrap_or(text).trim()
 });
 
@@ -203,6 +211,13 @@ pub(crate) fn payload(
     }
     if let Some(rule) = &run.day_watch {
         system += rule;
+    }
+    if run.initiative {
+        system += &format!(
+            "\nCurrent UTC time: {}.\n{}",
+            crate::calendar_recurrence::iso(now, Offset::UTC),
+            *INITIATIVE
+        );
     }
     if !run.learning() {
         system += &crate::persona::instruction(persona);

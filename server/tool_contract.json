@@ -73,6 +73,325 @@
         "type": "object"
       }
     },
+    "lumen_initiative_propose": {
+      "capability": "projects",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "Propose a Vorhaben in a personal conversation when the person asks Lumen to take care of something over days until it is done: an initiative in a project (always in one; suggest the fitting project from lumen_projects_list, or attach to an existing initiative of it) with goal, deadline, last day, a plan of 1–12 steps, what Lumen may do and a cost estimate. This starts nothing: the person sees a card in the conversation and says Yes or No; only Yes creates it and its routine. Load the skill lumen-initiative first.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "initiative_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "An existing initiative of this project to work on instead of a new one."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "The goal in one sentence: what is true when it is reached."
+          },
+          "deadline": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The deadline (Frist) that matters, ISO 8601 with time zone; omit if there is none."
+          },
+          "deadline_note": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "What happens at the deadline, e.g. the contract renews for a year."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The last day: the Vorhaben ends as expired then at the latest. Not before the deadline, at most a year ahead."
+          },
+          "plan": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "title",
+                "level"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "What this step does."
+                },
+                "why": {
+                  "type": "string",
+                  "maxLength": 500,
+                  "description": "Why this step is needed, in one sentence for the person."
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "confirm"
+                  ],
+                  "description": "read: only reads (nur lesen). confirm: changes something and needs the person's Yes (mit Ja ändern)."
+                }
+              }
+            }
+          },
+          "allowed": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "What Lumen may do, in words for the person: read where, and which changes it prepares as decisions."
+          },
+          "estimate": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Estimated model runs, e.g. 'etwa 6 Modellläufe über zwei Wochen'."
+          }
+        },
+        "required": [
+          "project_id",
+          "title",
+          "goal",
+          "ends_at",
+          "plan"
+        ],
+        "title": "lumen_initiative_proposeInput",
+        "type": "object"
+      }
+    },
+    "lumen_initiative_read": {
+      "capability": "projects",
+      "private": true,
+      "writes": false,
+      "external": false,
+      "native": true,
+      "description": "Read the Vorhaben this run works on: goal, deadline, last day, the plan with each step's status, what it waits for, open decisions with their exact preview and state, and the latest history (tool calls of earlier runs, decided proposals). Only in a run of a Vorhaben; call it first.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "title": "lumen_initiative_readInput",
+        "type": "object"
+      }
+    },
+    "lumen_initiative_plan_propose": {
+      "capability": "projects",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "Propose a changed plan for this Vorhaben (new, removed or reordered steps). It becomes the person's decision; the current plan stays until they say Yes. Only in a run of a Vorhaben.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "title",
+                "level"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "What this step does."
+                },
+                "why": {
+                  "type": "string",
+                  "maxLength": 500,
+                  "description": "Why this step is needed, in one sentence for the person."
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "confirm"
+                  ],
+                  "description": "read: only reads (nur lesen). confirm: changes something and needs the person's Yes (mit Ja ändern)."
+                }
+              }
+            }
+          },
+          "why": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Why the plan should change, for the person."
+          }
+        },
+        "required": [
+          "plan",
+          "why"
+        ],
+        "title": "lumen_initiative_plan_proposeInput",
+        "type": "object"
+      }
+    },
+    "lumen_initiative_decision": {
+      "capability": "projects",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "Turn a preparation made in this run into the person's decision: kind mail with the id returned by lumen_inbox_draft, or kind calendar with the id returned by lumen_inbox_calendar_propose. The person sees the exact preview (recipients, subject, text; time and attendees) under Heute and in the Vorhaben; only their Yes carries out exactly that, without you. Every mail needs this, also to known recipients. Only in a run of a Vorhaben.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "mail",
+              "calendar"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "One plain question, e.g. 'Angebot bei Hafenstadt Mobil anfragen?'"
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Why you ask, in one or two sentences."
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "question"
+        ],
+        "title": "lumen_initiative_decisionInput",
+        "type": "object"
+      }
+    },
+    "lumen_initiative_step_done": {
+      "capability": "projects",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "Mark a plan step done. Needs the receipt id of the call that did it and the receipt id of a later reading call in this Vorhaben that checked the result (e.g. the sent mail in the thread, the saved event), plus one sentence on what the check showed. Only in a run of a Vorhaben.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "description": "The step number, from 1."
+          },
+          "receipt": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Receipt id of the call that did the step."
+          },
+          "check": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Receipt id of the later reading call that checked it."
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "step",
+          "receipt",
+          "check",
+          "note"
+        ],
+        "title": "lumen_initiative_step_doneInput",
+        "type": "object"
+      }
+    },
+    "lumen_initiative_wait": {
+      "capability": "projects",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "Say what this Vorhaben waits for and when Lumen looks again (one model run then). Without it, Lumen is woken only by the person's answer to a decision and at the last day. The time lies in the future and not after the last day. Only in a run of a Vorhaben.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "for": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "What it waits for, e.g. 'Antwort von Hafenstadt Mobil'."
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When to look again, ISO 8601 with time zone."
+          }
+        },
+        "required": [
+          "for",
+          "until"
+        ],
+        "title": "lumen_initiative_waitInput",
+        "type": "object"
+      }
+    },
+    "lumen_initiative_finish": {
+      "capability": "projects",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "End this Vorhaben: reached when the goal is reached and checked, abandoned when it can no longer be reached or makes no sense any more, with one or two sentences why. Its routine stops. Only in a run of a Vorhaben.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "reached",
+              "abandoned"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "outcome",
+          "note"
+        ],
+        "title": "lumen_initiative_finishInput",
+        "type": "object"
+      }
+    },
     "lumen_app_diagnose": {
       "capability": "tasks",
       "private": true,

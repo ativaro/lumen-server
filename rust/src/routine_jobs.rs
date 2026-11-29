@@ -434,6 +434,12 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         tx.commit().await?;
         return Ok(0);
     }
+    // A Vorhaben wakes at its own times and ends at its last day.
+    if row["template"] == crate::initiatives::TEMPLATE {
+        let queued = crate::initiatives::due(&mut tx, &row, now).await?;
+        tx.commit().await?;
+        return Ok(queued);
+    }
     let next = crate::routine_clock::next(&row, now)?;
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id)
@@ -576,7 +582,7 @@ async fn ordinary(
 }
 
 /// One automatic run of a stored routine in the account's ordinary queue; `None` for a known key.
-async fn publish(
+pub(crate) async fn publish(
     tx: &mut RequestTransaction,
     row: &Value,
     key: &str,

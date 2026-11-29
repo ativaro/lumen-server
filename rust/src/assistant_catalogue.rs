@@ -11,8 +11,15 @@ use axum::{
 use serde_json::{Value, json};
 
 /// Tools that need a stored task, conversation, project chat or Code turn are never offered here.
-const TASK_BOUND: [&str; 17] = [
+const TASK_BOUND: [&str; 24] = [
     "lumen_conversation_read",
+    "lumen_initiative_propose",
+    "lumen_initiative_read",
+    "lumen_initiative_plan_propose",
+    "lumen_initiative_step_done",
+    "lumen_initiative_wait",
+    "lumen_initiative_finish",
+    "lumen_initiative_decision",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
     "lumen_infrastructure_run",

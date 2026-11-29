@@ -458,6 +458,13 @@ impl Tools {
                 "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
             ));
         }
+        if self.template != crate::initiatives::TEMPLATE && crate::initiatives::OWN.contains(&name)
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses Werkzeug gibt es nur in einem Lauf eines Vorhabens.",
+            ));
+        }
         if self.delegated_only
             && name != "lumen_wait"
             && !crate::routines::template_tools(&self.template).contains(&name)

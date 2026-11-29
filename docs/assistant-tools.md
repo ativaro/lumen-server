@@ -101,6 +101,22 @@ limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller'
 own failed runs only, the reason as the app shows it (`error`) and
 `provider_refused`, never the provider's words.
 
+Vorhaben, an denen Lumen arbeitet (`rust/src/initiatives.rs`, Migration 226, skill
+`lumen-initiative`): `lumen_initiative_propose` stores a proposal for an initiative of a project
+(new or existing, always in a project) with goal, deadline, last day, plan, what Lumen may do and
+an estimate; the conversation shows it as a card and only the person's Yes to the hash it showed
+creates the state (`initiative_work`) and one routine (`routines.template='initiative'`). That
+routine wakes only at the Vorhaben's own wake (`lumen_initiative_wait`), after the person answered
+a decision, and at its last day, where it ends as expired with a notice and no model run. A run has
+only `initiatives::TOOLS`: its own tools, reading tools and the preparations `lumen_inbox_draft` and
+`lumen_inbox_calendar_propose`, which `lumen_initiative_decision` turns into a `decision` notice with
+the exact preview; the existing Inbox approval carries out exactly the stored draft or event, without
+a model run, and wakes the Vorhaben. A plan change (`lumen_initiative_plan_propose`) applies only on
+Yes; a step is done (`lumen_initiative_step_done`) only with the receipt of its call and a later
+reading receipt from the same Vorhaben. Each run counts in the KI-Budget. The history is the tool
+receipts of its runs and its decided proposals; project members see plan and state, only the person
+Lumen works for sees the history.
+
 `lumen_news_since` (`rust/src/news.rs`) tells what changed for the caller since a moment and
 what is due today, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,
 `household`, `infrastructure`, `runs`, `watch` = Wachdienst notices held back without push); without `area` it returns the moment, the time zone and a

@@ -121,6 +121,7 @@ pub(crate) fn template_tools(template: &str) -> &'static [&'static str] {
     match template {
         "morning_overview" => &["lumen_news_since"],
         crate::day_watch::TEMPLATE => &crate::day_watch::TOOLS,
+        crate::initiatives::TEMPLATE => &crate::initiatives::TOOLS,
         _ => &[],
     }
 }

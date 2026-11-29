@@ -322,6 +322,15 @@ pub(crate) async fn execute_with(
         }
         "lumen_about" => crate::about::execute(&mut call).await?,
         "lumen_news_since" => crate::news::execute(database, &mut call).await?,
+        "lumen_initiative_propose"
+        | "lumen_initiative_read"
+        | "lumen_initiative_plan_propose"
+        | "lumen_initiative_step_done"
+        | "lumen_initiative_wait"
+        | "lumen_initiative_finish"
+        | "lumen_initiative_decision" => {
+            crate::initiatives::execute(database, &mut call, operation).await?
+        }
         "lumen_system_status"
         | "lumen_app_diagnose"
         | "lumen_devices_list"

@@ -877,6 +877,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::proposal_api::revoke),
         )
         .route(
+            "/api/tasks/{id}/initiative-proposals",
+            get(crate::initiatives::proposals).head(not_allowed),
+        )
+        .route(
+            "/api/initiative-proposals/{id}",
+            axum::routing::post(crate::initiatives::decide),
+        )
+        .route(
+            "/api/project-collections/{id}/initiatives",
+            get(crate::initiatives::list).head(not_allowed),
+        )
+        .route(
+            "/api/initiatives/{id}",
+            get(crate::initiatives::detail).head(not_allowed),
+        )
+        .route(
+            "/api/initiatives/{id}/end",
+            axum::routing::post(crate::initiatives::stop),
+        )
+        .route(
             "/api/proposals/{id}/approve",
             axum::routing::post(crate::proposal_api::approve),
         )

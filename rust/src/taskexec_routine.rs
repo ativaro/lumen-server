@@ -323,6 +323,7 @@ pub(crate) async fn finish(
         .take(2000)
         .collect();
     let visible = crate::routine_clock::quiet(routine, now)?.unwrap_or(now);
+    let initiative = routine["template"] == "initiative";
     let mut prefs = notification_delivery::settings(tx).await?;
     let notice = notification_delivery::publish_in(
         tx,
@@ -330,9 +331,14 @@ pub(crate) async fn finish(
             task_id: Some(task_id),
             title: &title,
             body: &body,
-            kind: "suggestion",
+            // A Vorhaben reports what it did; its notice opens the Vorhaben in its project.
+            kind: if initiative { "result" } else { "suggestion" },
             key: &format!("routine:{id}"),
-            origin: json!({}),
+            origin: if initiative {
+                json!({"kind":"project","id":routine["project_id"],"initiative":routine["project_item_id"]})
+            } else {
+                json!({})
+            },
             attention: true,
             proactive: true,
             visible,

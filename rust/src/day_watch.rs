@@ -370,6 +370,10 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         .into_iter()
         .map(crate::notifications::public)
         .collect();
+    // Vorhaben stand in the same list: their open decisions (whatever day they came) and what they
+    // reported today.
+    let initiatives: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(n) FROM notifications n WHERE n.user_id=lumen_uid() AND NOT n.archived AND n.origin ? 'initiative' AND ((n.source_key LIKE 'initiative-decision:%' AND NOT n.resolved) OR (n.source_key NOT LIKE 'initiative-decision:%' AND n.updated>=$1::text::timestamptz)) ORDER BY n.updated DESC,n.id LIMIT 50")
+        .bind(start.to_string()).fetch_all(tx.connection()).await?;
     let silent: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT s FROM day_watch_looks l JOIN tasks t ON t.id=l.task_id, jsonb_array_elements(coalesce(t.engine_trace->'day_watch'->'silent','[]'::jsonb)) s WHERE l.routine_id=$1 AND l.at>=$2::text::timestamptz ORDER BY l.at LIMIT 60")
         .bind(id).bind(start.to_string()).fetch_all(tx.connection()).await?;
     let SqlJson(cost): SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('input',coalesce(sum((u.value->>'input')::bigint),0),'output',coalesce(sum((u.value->>'output')::bigint),0),'reasoning',coalesce(sum((u.value->>'reasoning')::bigint),0),'cache_read',coalesce(sum((u.value->>'cache_read')::bigint),0)) FROM day_watch_looks l JOIN tasks t ON t.id=l.task_id, jsonb_each(coalesce(t.engine_trace->'watch_usage','{}'::jsonb)) u WHERE l.routine_id=$1 AND l.at>=$2::text::timestamptz AND jsonb_typeof(u.value)='object'")
@@ -392,6 +396,7 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         "levels": levels(),
         "learned": learned(tx).await?,
         "notices": notices,
+        "initiatives": initiatives.into_iter().map(crate::notifications::public).collect::<Vec<_>>(),
         "silent": silent.into_iter().map(|row| row.0).collect::<Vec<_>>(),
     }))
 }

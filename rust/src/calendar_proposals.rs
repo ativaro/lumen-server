@@ -448,6 +448,7 @@ pub(crate) async fn decline(
     if sqlx::query("UPDATE calendar_proposals SET state='declined' WHERE id=$1 AND user_id=lumen_uid() AND state='pending'").bind(id).execute(tx.connection()).await?.rows_affected() != 1 {
         return Err(ApiError(StatusCode::CONFLICT, "Dieser Vorschlag ist nicht mehr offen."));
     }
+    crate::initiatives::answered(&mut tx, id, false).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -504,6 +505,7 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
             .bind(id)
             .execute(tx.connection())
             .await?;
+        crate::initiatives::answered(&mut tx, id, true).await?;
         tx.commit().await?;
         let effect = async {
             let mut proof = shared::begin(&db, &headers, &Method::POST).await?;
@@ -569,6 +571,7 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
         .bind(id)
         .execute(tx.connection())
         .await?;
+    crate::initiatives::answered(&mut tx, id, true).await?;
     tx.commit().await?;
     Ok(json!({"id":id,"state":"accepted"}))
 }
