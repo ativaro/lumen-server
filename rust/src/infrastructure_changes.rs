@@ -2212,7 +2212,18 @@ mod tests {
         let mut marked = plan.clone();
         marked[1] = step("reads", "systemctl restart web");
         let longer = [plan.as_slice(), &[step("changes", "reboot")]].concat();
+        // The body of a call is part of its line: another body is another plan.
+        let call = |body: &str| {
+            let mut changed = plan.clone();
+            changed[1] = step("changes", &format!("POST /api/v1/conf {body}"));
+            plan_hash(&system, &changed)
+        };
+        assert_eq!(call(r#"{"ttl":60}"#), call(r#"{"ttl":60}"#));
+        for differs in [call(r#"{"ttl":61}"#), call(r#"{"ttl":60,"x":1}"#)] {
+            assert_ne!(differs, call(r#"{"ttl":60}"#));
+        }
         for differs in [
+            call(r#"{"ttl":60}"#),
             plan_hash(&system, &swapped),
             plan_hash(&system, &other),
             plan_hash(&system, &marked),

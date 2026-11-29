@@ -2064,8 +2064,8 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
         ('POST /api/v1/update/install {"version":"1.10.0","reboot":true}', None), ("POST /api/v1/update/install", None),
         ("DELETE /api/v1/volumes/<name>", {"name": "daten-02"}), (install, {"version": '1","reboot":true,"x":"'}), ("GET /api/v1/status", None)])
     first, second, failing = (value(result)["id"] for result in seen["results"][:3])
-    assert "Einen Rumpf sendet der Server nur" in refusal(seen["results"][3])     # a body of the model's own is never sent
-    for result in seen["results"][4:6]:
+    # A body, a path or a method of the model's own is a line of no approved task: only a plan with sources may hold it.
+    for result in seen["results"][3:6]:
         assert "keiner freigegebenen Aufgabe" in refusal(result)
     assert "Platzhalterwert" in refusal(seen["results"][6]) and "als lesend" in refusal(seen["results"][7])
     assert device.requests == [] and device.bodies == []                         # proposing sends nothing
@@ -2096,6 +2096,68 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
         assert SECRET not in json.dumps(kept, default=str)
     assert "[redacted]" in done["result"]["output"] and 'Aufruf: `POST /api/v1/update/install {"version":"1.10.0","reboot":false}`' in body
     assert "Ausgang: ausgeführt, HTTP 200" in body and "Ausgang: unklar. HTTP 500" in body and body.count("\n### ") == 3
+
+
+def test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes(monkeypatch, device, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, _ = account()
+    admin.post(ORIGINS, json={"origin": device.origin}).raise_for_status()
+    service = service_access(owner, device)
+    assert enter_api(owner, service)[1].status_code == 200
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
+    page = "https://vendor.example/doku/update"
+    install = lambda body: f"POST /api/v1/update/install {body}"  # noqa: E731
+
+    def plan(body, rollback="Version 1.9.1 wieder einspielen"):
+        return dict(system_id=system["id"], reason="Synthetic reason.", risk="medium", rollback=rollback, sources=[dict(title="Doku", url=page)],
+                    steps=[dict(command="GET /api/v1/status", kind="reads", source=page), dict(command=install(body), kind="changes", source=page),
+                           dict(command="GET /api/v1/status", kind="reads", source=page)])
+
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        number = iter(range(20, 200))
+        propose = lambda body: call(native, "lumen_infrastructure_propose", body, next(number))  # noqa: E731
+        # The plan rests on the vendor's page and on the system read in this conversation (both as the app records them).
+        with connection() as db:
+            for name, arguments in (("lumen_web_read", {"url": page}), ("lumen_infrastructure_run", {"system_id": system["id"], "command": "GET /api/v1/status"})):
+                db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,finished)
+                    SELECT %s,id,data_owner,actor_id,%s,%s,'completed',now() FROM tasks WHERE id=%s""", (uuid4(), name, json.dumps(arguments), task["id"]))
+        seen["shown"] = value(propose(plan('{"version":"1.10.0","reboot":false}')))
+        seen["other"] = value(propose(plan('{"version":"1.10.0","reboot":true}')))
+        # At most 4 KiB, JSON as in a task (an object or a list), nothing the person would not see.
+        seen["large"] = refusal(propose(plan('{"version":"1.10.0","note":"%s"}' % ("a" * 4096))))
+        seen["broken"] = refusal(propose(plan('{"version":"1.10.0",}')))
+        seen["scalar"] = refusal(propose(plan('"1.10.0"')))
+        seen["hidden"] = refusal(propose(plan('{"version":"1.10.0\\u200b"}')))
+        check()
+        return "Vorgeschlagen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    step, task = run(start(owner, "ask", prompt="Spiele das Update ein.").json()["id"])
+    assert task["state"] == "completed", task["error"]
+    for name in ("large", "broken", "scalar", "hidden"):
+        assert "Nichts wurde vorgeschlagen" in seen[name], name
+    assert all("4 KiB" in seen[name] for name in ("large", "broken", "scalar", "hidden"))   # the body's own refusal
+    assert device.requests == [] and device.bodies == []                         # proposing sends nothing
+    one, two = seen["shown"]["id"], seen["other"]["id"]
+    # The body stands word for word in its line, and so in the plan's hash: another body is another plan.
+    shown = proposal(owner, one)
+    assert [row["line"] for row in shown["steps"]][1] == install('{"version":"1.10.0","reboot":false}') and shown["steps"][1]["free"] is True
+    assert shown["plan"] != proposal(owner, two)["plan"]
+    refused = approve(owner, one, plan=proposal(owner, two)["plan"])
+    assert refused.status_code == 409 and "nicht mehr der, den du gesehen hast" in refused.text and device.requests == []
+    # One yes for exactly the plan shown: the device gets exactly that body once.
+    assert approve(owner, one).status_code == 200
+    done = settled(owner, one)
+    assert done["state"] == "completed", done
+    assert [request[:2] for request in device.requests] == [("GET", "/api/v1/status"), ("POST", "/api/v1/update/install"), ("GET", "/api/v1/status")]
+    assert device.bodies == [{"version": "1.10.0", "reboot": False}] and approve(owner, one).status_code == 409
+    # The other body was never said yes to and never sent.
+    assert proposal(owner, two)["state"] == "pending" and len(device.requests) == 3
 
 
 ACTIONS = "/api/infrastructure/actions"

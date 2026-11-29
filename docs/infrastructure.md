@@ -287,8 +287,15 @@ verlangt der Server zusätzlich:
   SSH nicht mit „-“ beginnend und lesend ein einzelner einfacher Befehl ohne Verkettung, Umleitung
   oder Ersetzung (ändernde SSH-Zeilen dürfen verkettet sein, wie in einer Aufgabe); über die
   Web-Schnittstelle `METHOD /pfad` unterhalb des Ursprungs, lesend `GET`/`HEAD`, ändernd
-  `POST`/`PUT`/`PATCH`/`DELETE`, **ohne Rumpf** – einen Rumpf sendet der Server weiterhin nur, wenn
-  er wörtlich in einer freigegebenen Aufgabe steht; Platzhalterwerte wie in einer Aufgabe;
+  `POST`/`PUT`/`PATCH`/`DELETE`; Platzhalterwerte wie in einer Aufgabe;
+- ein ändernder Aufruf darf einen **Rumpf** tragen, den Lumen nach der Doku des Herstellers schreibt
+  (Freigabe des Nutzers vom 29.11.2026): nach dem Pfad und genau einem Leerzeichen in derselben Zeile,
+  geprüft wie der Rumpf einer Aufgabe (ein JSON-Objekt oder eine JSON-Liste, Platzhalter nur in
+  JSON-Zeichenketten), höchstens 4 KiB, ohne Backtick, Steuerzeichen oder unsichtbares Zeichen – auch
+  nicht als Escape wie `\u200b` (`\n` und `\t` bleiben als sichtbare Escapes erlaubt). Der Rumpf ist
+  Teil der Zeile: Die Vorschau zeigt ihn wörtlich, er geht in den Hash des Plans ein, und ein anderer
+  Rumpf ist ein anderer Plan mit einem neuen Ja. Die 500 Zeichen gelten für `METHODE /pfad` davor.
+  Sonst „Leitplanke Infrastruktur: Der Rumpf eines ändernden Aufrufs …“;
 - `risk` (gering, mittel, hoch), `rollback` (der Rückweg in Worten) und als `sources` nur Seiten, die
   dieses Gespräch mit `lumen_web_read` gelesen hat; jede Zeile aus keiner Aufgabe nennt eine davon;
 - mindestens eine lesende Zeile nach der letzten ändernden (die Nachprüfung);
@@ -336,7 +343,9 @@ frei formulierten Zeile ihre **Form** (oben), ihre Platzhalterwerte, das Ziel, d
 Not-Aus, dass gelesene Quellen genannt sind und das System im Gespräch gelesen wurde. Er prüft
 **nicht**, was eine Zeile tut: ob eine als „liest“ angegebene Zeile wirklich nichts ändert, ob eine
 ändernde Zeile hält, was die Begründung sagt, oder ob die genannte Seite die Zeile wirklich enthält.
-Eine verkettete ändernde SSH-Zeile kann beliebig viel tun, was das Konto darf. Das Konto des Zugangs
+Eine verkettete ändernde SSH-Zeile kann beliebig viel tun, was das Konto darf; ebenso ein Rumpf, den
+Lumen für einen ändernden Aufruf schrieb (bis 4 KiB): Der Server prüft seine Form als JSON, nicht, was
+das Gerät damit tut. Das Konto des Zugangs
 und die Augen der Person sind die Grenze; deshalb zeigt die Vorschau jede Zeile wortgleich und
 kennzeichnet, was aus keiner freigegebenen Aufgabe stammt. „Ohne Rückfrage“ wird dadurch nicht
 weiter: Eine Zeile, die nur in einem Plan stand, lässt sich nicht erlauben (der Server lehnt es ab:
@@ -394,11 +403,13 @@ das System; die Seite zeigt den Ausgang, sobald er da ist.
   Ausgabe); behalten werden Anfang (4 KiB) und Ende (8 KiB). Ändernde SSH-Zeilen dürfen verkettet
   sein (`apt update && apt dist-upgrade`): Der Besitzer gibt den Wortlaut frei und bestätigt ihn.
 - Aufruf: `POST`, `PUT`, `PATCH`, `DELETE` mit den Grenzen des Brokers (15 Sekunden, 1 MiB, JSON,
-  keine Weiterleitung). Ein Rumpf wird nur gesendet, wenn er wörtlich in der Aufgabe steht:
+  keine Weiterleitung). Ein Rumpf steht wörtlich in der Zeile der Aufgabe:
   ``- ändert: `POST /api/v1/update/install {"version":"<version>","reboot":false}` `` – nach dem Pfad
   ein JSON-Objekt oder -Feld. Platzhalter stehen darin in JSON-Zeichenketten; ihre geprüften Werte
-  (Buchstaben, Ziffern, `.`, `:`, `-`) können die Zeichenkette nicht verlassen. Das Modell schreibt
-  nie einen Rumpf. Ohne Rumpf in der Aufgabe sendet der Broker `{}`.
+  (Buchstaben, Ziffern, `.`, `:`, `-`) können die Zeichenkette nicht verlassen. In einem Plan darf
+  auch ein Aufruf aus keiner Aufgabe einen Rumpf tragen, den Lumen schrieb (siehe „Plan mit einem
+  Ja“); er wird genau so gesendet, wie er in der gezeigten Zeile steht. Ohne Rumpf sendet der Broker
+  `{}`.
 - Ausgang: `completed` (Exit 0 bzw. HTTP 2xx), `failed` (Befehl lief und endete mit Fehler, oder
   es wurde sicher nichts gesendet: Host-Schlüssel, Schlüssel abgelehnt, Adresse), `uncertain`
   (Zeitlimit, Verbindungsabbruch, Laufzeit oder API neu gestartet, HTTP-Antwort ohne Erfolg – wie
@@ -780,8 +791,8 @@ Quelle: https://hersteller.example/api (gelesen 2026-11-23)
 
 Ein Aufruf ist `METHODE /pfad` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`; der Pfad nach den
 Regeln der Dienstzugänge: beginnt mit `/`, kein `//`, kein `..`, kein `#`, kein Leerzeichen); eine
-Adresse, ein Header oder ein Rumpf lassen sich nicht schreiben. Ein lesender Aufruf hat die
-Methode `GET` oder `HEAD`. Freigabe und Bindung an den Inhalt sind dieselben wie bei SSH.
+Adresse oder ein Header lassen sich nicht schreiben; ein ändernder Aufruf darf nach dem Pfad einen
+JSON-Rumpf tragen. Ein lesender Aufruf hat die Methode `GET` oder `HEAD` und keinen Rumpf. Freigabe und Bindung an den Inhalt sind dieselben wie bei SSH.
 
 **Kennenlernen.** Für eine Web-Schnittstelle gibt es keinen allgemeinen ersten Aufruf. Hat der
 Besitzer im Dienstzugang lesende Vorgänge (`GET`) festgelegt, zeigt der Dialog sie als erste
@@ -1215,6 +1226,9 @@ Migration `223_infrastructure_free_plans.sql`: je Vorschlag `risk`, `rollback`, 
 leer bei allen bestehenden Vorschlägen); die Prüfung des Hashes erlaubt zusätzlich einen leeren Hash
 für einen Plan, dessen ändernde Zeile aus keiner Aufgabe stammt. Bestehende Vorschläge, freigegebene
 Aufgaben und Erlaubnisse bleiben unverändert gültig.
+Migration `228_infrastructure_call_bodies.sql`: `command` und `line` eines Vorschlags (die erste
+ändernde Zeile) dürfen bis 8000 Zeichen lang sein, damit ein Aufruf mit einem Rumpf bis 4 KiB Platz
+hat; nur die Grenzen wachsen, keine Zeile wird umgeschrieben.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -1277,8 +1291,13 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Sperre und Not-Aus halten auch einen solchen Plan an; „Als Aufgabe übernehmen“ nur für einen
   gelaufenen Plan; über den einzigen Lesezugang auch kein solcher Plan. Bestehende Tests der Pläne aus
   Aufgaben unverändert, nur mit dem Hash im Ja. Rust: `infrastructure_guides::tests` (Form einer
-  freien Zeile, kein Rumpf), `infrastructure_changes::tests` (Hash an Zeilen, Reihenfolge, Art und
-  System gebunden; nichts aus einem Plan ohne Rückfrage). Browser:
+  freien Zeile; Rumpf eines freien Aufrufs bis 4 KiB, nur JSON-Objekt oder -Liste, kein unsichtbares
+  Zeichen, auch nicht als Escape), `infrastructure_changes::tests` (Hash an Zeilen, Reihenfolge, Art
+  und System gebunden, ein anderer Rumpf ist ein anderer Hash; nichts aus einem Plan ohne Rückfrage).
+  `tests/test_infrastructure.py::test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes`:
+  Rumpf wörtlich in der Zeile und im Hash, das Ja zu einem Plan mit anderem Rumpf 409, über 4 KiB, kein
+  gültiges JSON, kein Objekt und ein unsichtbares Zeichen als Escape abgelehnt, nach dem Ja kommt genau
+  dieser Rumpf einmal am Gerät an. Browser:
   `web/tests/infrastructure-plan.browser.js` (Ja-Dialog, breit und 390 px).
 - `tests/test_infrastructure.py`, Lesezugang: root und ein über sudo ohne Passwort erlaubter Befehl
   abgelehnt (nachgestelltes Konto am Wegwerf-`sshd`, kein echtes sudo), Benutzer-ID und Gruppen vor dem
@@ -1322,7 +1341,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Werkzeug zum Zustimmen; verfallen, abgelehnt; geänderte Aufgabe, entzogenes Ziel, Sperre, Stufe
   zurück, Not-Aus zwischen Vorschlag und Ja; andere Zeile oder andere Werte als vorgeschlagen;
   zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Aufgabe,
-  eigener Rumpf des Modells abgelehnt, HTTP 500 als unklar; Meldung des Servers; Eintrag im
+  ein anderer Rumpf als in der Aufgabe gilt als Zeile aus keiner Aufgabe, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
   Festgehaltenes Zertifikat: Nachsehen nennt den Fingerabdruck eines selbst ausgestellten
   Zertifikats, ohne eine Anfrage zu senden; Eintragen nur mit dem jetzt gezeigten Zertifikat;

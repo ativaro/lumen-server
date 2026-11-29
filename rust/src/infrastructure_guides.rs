@@ -142,8 +142,10 @@ const FORM: ApiError = refused(
     "Leitplanke Infrastruktur: Eine Zeile des Plans hat nicht die Form einer Zeile einer Aufgabe: ein Befehl oder Aufruf ohne Backtick und ohne Zusatz. Nichts wurde vorgeschlagen.",
 );
 const BODY: ApiError = refused(
-    "Leitplanke Infrastruktur: Einen Rumpf sendet der Server nur, wenn er wörtlich in einer freigegebenen Aufgabe steht. Ein Aufruf des Plans, der in keiner Aufgabe steht, hat keinen Rumpf. Nichts wurde vorgeschlagen.",
+    "Leitplanke Infrastruktur: Der Rumpf eines ändernden Aufrufs steht nach dem Pfad und einem Leerzeichen in derselben Zeile: ein JSON-Objekt oder eine JSON-Liste, höchstens 4 KiB, ohne Backtick und ohne unsichtbares Zeichen, auch nicht als Escape. Nichts wurde vorgeschlagen.",
 );
+/// The largest JSON body Lumen writes for a changing call of a plan, in bytes as written.
+const BODY_BYTES: usize = 4096;
 const KIND: ApiError = refused(
     "Leitplanke Infrastruktur: Diese Zeile steht in keiner freigegebenen Aufgabe des Systems. Gib für sie kind an: reads für eine Zeile, die nach der Doku des Herstellers nichts ändert, sonst changes. Nichts wurde vorgeschlagen.",
 );
@@ -938,8 +940,9 @@ async fn target(
 /// documentation, and only the owner's yes to the whole plan lets it run. It has exactly the form
 /// a line of an approved task could have (`parse`: one line between backticks, at most 500
 /// characters, no control character, over SSH not beginning with „-“ and when reading one plain
-/// command; over a web interface a call whose method fits `reads`, without a body), its values are checked as in
-/// a task, and everything about the system holds as for `resolve`. There is no task, no note
+/// command; over a web interface a call whose method fits `reads`, a changing one with at most a
+/// JSON body of 4 KiB, see `shaped`), its values are checked as in a task, and everything about
+/// the system holds as for `resolve`. There is no task, no note
 /// (`Uuid::nil`) and no hash.
 pub(crate) async fn unlisted(
     tx: &mut RequestTransaction,
@@ -1179,11 +1182,34 @@ pub(crate) async fn again(
 }
 
 /// Whether a line of a plan of its own has the form a line of an approved task could have: read
-/// as a task with this one line, it is exactly this line (no backtick, nothing after it). A call
-/// carries no body: a body goes out only as it stands in an approved task.
+/// as a task with this one line, it is exactly this line (no backtick, nothing after it). A
+/// changing call may carry a JSON body Lumen wrote: the call before it is read as a task's line,
+/// the body as a task's body (`call`: an object or array), at most 4 KiB, with nothing the person
+/// would not see – neither as written nor once its escapes are read. The body is part of the line,
+/// so it is shown word for word and part of the plan's hash.
 fn shaped(command: &str, way: Way, reads: bool) -> Result<(), ApiError> {
+    let mut line = command;
+    // A changing call followed by something: that is its body.
+    if way == Way::Api
+        && !reads
+        && let Some((head, _)) = command.match_indices(' ').nth(1)
+        && call(&command[..head]).is_some()
+    {
+        let text = &command[head + 1..];
+        let value = call(command).and_then(|found| found.body);
+        if text.len() > BODY_BYTES
+            || text.trim() != text
+            || text
+                .chars()
+                .any(|c| c == '`' || c.is_control() || unseen(c))
+            || value.as_ref().is_none_or(hidden)
+        {
+            return Err(BODY);
+        }
+        line = &command[..head];
+    }
     let mark = if reads { "liest" } else { "ändert" };
-    let guide = parse(&format!("Zweck: Plan\n- {mark}: `{command}`"), way).map_err(|problem| {
+    let guide = parse(&format!("Zweck: Plan\n- {mark}: `{line}`"), way).map_err(|problem| {
         crate::api::carried(
             StatusCode::FORBIDDEN,
             &format!("Leitplanke Infrastruktur: Eine Zeile des Plans hat nicht die Form einer Zeile einer Aufgabe. {problem} Nichts wurde vorgeschlagen."),
@@ -1191,15 +1217,27 @@ fn shaped(command: &str, way: Way, reads: bool) -> Result<(), ApiError> {
         )
     })?;
     if guide.commands.len() != 1
-        || guide.commands[0].command != command
+        || guide.commands[0].command != line
         || guide.commands[0].action.is_some()
     {
         return Err(FORM);
     }
-    if way == Way::Api && call(command).is_some_and(|call| call.body.is_some()) {
-        return Err(BODY);
-    }
     Ok(())
+}
+
+/// Whether a JSON value holds, in a key or a string, a character the person would not see once
+/// its escape is read; a line break and a tab stand in the body as the visible `\n` and `\t`.
+fn hidden(value: &Value) -> bool {
+    let unseen_in = |text: &str| {
+        text.chars()
+            .any(|c| !matches!(c, '\n' | '\t') && (unseen(c) || c.is_control()))
+    };
+    match value {
+        Value::String(text) => unseen_in(text),
+        Value::Array(items) => items.iter().any(hidden),
+        Value::Object(map) => map.iter().any(|(key, item)| unseen_in(key) || hidden(item)),
+        _ => false,
+    }
 }
 
 /// How a checked line reaches its system, settled inside the transaction that checked it.
@@ -1517,14 +1555,46 @@ mod tests {
         }
         assert!(shaped("echo\tx", Way::Ssh, false).is_err());
         assert!(shaped("echo grün > /tmp/ä", Way::Ssh, false).is_ok());
-        // Lumen never writes a body: a call of its own goes without one.
+        // A changing call of its own may carry a JSON body Lumen wrote, checked as a task's body.
         assert!(shaped("POST /api/v1/services/web/restart", Way::Api, false).is_ok());
-        assert_eq!(
-            shaped(r#"POST /api/v1/update {"reboot":true}"#, Way::Api, false)
-                .unwrap_err()
-                .1,
-            BODY.1
+        assert!(shaped(r#"POST /api/v1/update {"reboot":true}"#, Way::Api, false).is_ok());
+        assert!(
+            shaped(
+                r#"PUT /api/v1/dns [{"name":"a","ttl":60}]"#,
+                Way::Api,
+                false
+            )
+            .is_ok()
         );
+        assert!(shaped(r#"POST /api/v1/conf {"text":"a\nb"}"#, Way::Api, false).is_ok());
+        let at = |size: usize| {
+            format!(
+                r#"POST /api/v1/conf {{"text":"{}"}}"#,
+                "a".repeat(size - 11)
+            )
+        };
+        assert!(shaped(&at(BODY_BYTES), Way::Api, false).is_ok());
+        for refused in [
+            at(BODY_BYTES + 1),                                // more than 4 KiB
+            r#"POST /api/v1/update {"reboot":tru}"#.into(),    // no JSON
+            r#"POST /api/v1/update "reboot""#.into(),          // JSON, but no object or list
+            r#"POST /api/v1/update  {"reboot":true}"#.into(),  // more than one space
+            "POST /api/v1/update {\"a\":\"\u{200B}\"}".into(), // an invisible character
+            r#"POST /api/v1/update {"a":"\u202e"}"#.into(),    // the same as an escape
+            r#"POST /api/v1/update {"a":"`id`"}"#.into(),      // a backtick
+        ] {
+            assert!(shaped(&refused, Way::Api, false).is_err(), "{refused}");
+        }
+        for refused in [
+            at(BODY_BYTES + 1),
+            r#"POST /api/v1/update {"reboot":tru}"#.into(),
+        ] {
+            assert_eq!(shaped(&refused, Way::Api, false).unwrap_err().1, BODY.1);
+        }
+        // A reading call has none, and nothing of a body counts towards the line's own 500 characters.
+        assert!(shaped(r#"GET /api/v1/status {"a":1}"#, Way::Api, true).is_err());
+        assert!(shaped(r#"POST /api/v1/status {"a":1}"#, Way::Api, true).is_err());
+        assert!(shaped(&format!("POST /{} {{}}", "a".repeat(500)), Way::Api, false).is_err());
     }
 
     fn commands(guide: &Guide) -> Vec<(&str, &str)> {

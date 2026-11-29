@@ -70,6 +70,8 @@ button.infra-row:hover, .infra-row[aria-current] { background: var(--soft); }
 /* Recorded text stays the plain text it is: line breaks kept, nothing interpreted. */
 .infra-text { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .infra-text.clamp { font-size: 12px; line-height: 18px; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+/* In a list a long line (a call with its body) shows its start; the dialog shows it whole. */
+.infra-cmd.clamp { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; padding-bottom: 0; border-bottom: 4px solid var(--soft); }
 .infra-sources { margin-top: 4px; color: var(--muted); font-size: 12px !important; line-height: 18px !important; overflow-wrap: anywhere; }
 
 .infra-table { width: 100%; border-collapse: collapse; }
