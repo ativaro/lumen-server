@@ -205,7 +205,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 # code-content: retired Python memory preference, sync, search and source handlers.
                 ('GET','/api/memory/preferences'),('PUT','/api/memory/preferences'),('GET','/api/memory/review'),
                 ('GET','/api/memory/learning-status'),('POST','/api/memory/permissions'),('GET','/api/memory/search'),
-                ('GET','/api/memory/search-status'),('POST','/api/memory/search-setup'),('GET','/bridge/memories'),
+                ('GET','/api/memory/search-status'),('GET','/bridge/memories'),
                 ('GET','/bridge/memories/context'),('POST','/bridge/memories/context/validate'),('GET','/bridge/memories/{id}'),
                 ('POST','/bridge/memories/{id}'),('GET','/api/tasks/{id}/sources'),
                 # code-content: retired Python knowledge permission, proposal and persona handlers.

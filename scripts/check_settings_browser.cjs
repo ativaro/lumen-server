@@ -26,7 +26,7 @@ const code=String.raw`async page=>{
    if(req.method()==='PUT'){if(failSave){failSave=false;return route.fulfill({status:503,json:{detail:'Synthetic save failure'}})}memory={...req.postDataJSON(),revision:memory.revision+1}}data=memory;
   }
   if(p==='/api/memory/learning-status')data={state:'completed'};
-  if(p==='/api/memory/search-status')data={mode:'ready',can_install:admin};
+  if(p==='/api/memory/search-status')data={mode:'ready'};
   if(p==='/api/storage')data={targets:[],classes:{},roots:[],origins:[]};
   if(p==='/api/files-storage')data={files:0,application:0,knowledge:0,cache:0,backups:0};
   if(p==='/api/note-collections')data=[{name:'Projekte'}];

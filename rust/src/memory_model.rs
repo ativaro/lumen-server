@@ -22,19 +22,16 @@ pub(crate) fn available(home: &Path) -> bool {
         .iter()
         .all(|(p, _)| home.join(p).is_file())
 }
-pub(crate) fn location(data: &Path) -> PathBuf {
+/// The bundle of the server image; `LUMEN_MEMORY_HOME` points elsewhere (tests, own builds).
+pub(crate) fn location() -> PathBuf {
     if let Some(path) = std::env::var_os("LUMEN_MEMORY_HOME") {
         PathBuf::from(path)
-    } else if available(&data.join("memory-search")) {
-        data.join("memory-search")
-    } else if available(Path::new("/opt/lumen-memory")) {
-        PathBuf::from("/opt/lumen-memory")
     } else {
-        data.join("memory-search")
+        PathBuf::from("/opt/lumen-memory")
     }
 }
-fn home(data: &Path) -> Option<PathBuf> {
-    let home = location(data);
+fn home() -> Option<PathBuf> {
+    let home = location();
     available(&home)
         .then(|| std::fs::canonicalize(home).ok())
         .flatten()
@@ -218,7 +215,7 @@ pub(crate) async fn retrieve(
     };
     let root = data.join("memory-index/accounts").join(actor.to_string());
     let result=async {
-        let home=home(&data).ok_or("not_installed")?;
+        let home=home().ok_or("not_installed")?;
         prepare(&data,actor,kind,&entries).await.map_err(|_|"unavailable")?;
         let request=json!({"op":"search","home":home,"boundary":actor.to_string(),"project":kind,"query":query,"entries":entries});
         let result=tokio::time::timeout(Duration::from_secs(3),exchange(&data,request)).await.map_err(|_|"unavailable")?.map_err(|_|"unavailable")?;

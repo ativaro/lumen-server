@@ -876,10 +876,6 @@ pub fn router(database: Database) -> Router {
             get(crate::memory_support::status).head(not_allowed),
         )
         .route(
-            "/api/memory/search-setup",
-            axum::routing::post(crate::memory_support::setup),
-        )
-        .route(
             "/api/tasks/{id}/proposals",
             get(crate::proposal_api::listing)
                 .post(crate::proposal_api::create)

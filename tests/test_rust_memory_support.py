@@ -1,12 +1,10 @@
-"""Encoder status and administration are native; setup can be revoked while it runs."""
+"""Encoder status is native; the search bundle comes with the image, not from a setup route."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import socket
 import struct
 import threading
-import time
 
 import pytest
 
@@ -65,7 +63,8 @@ def resident(tmp_path):
     server.close()
 
 
-def test_native_encoder_status_and_admin_setup(support):
+def test_native_encoder_status_and_no_setup_route(support):
+    """The bundle ships with the image; the server offers no second installation path."""
     native, root = support
     owner, user = account()
     status = native.get("/api/memory/search-status", headers=auth(owner))
@@ -77,21 +76,15 @@ def test_native_encoder_status_and_admin_setup(support):
         ram_mib=500,
         model_bytes=127535388,
         model_loaded=False,
-        can_install=False,
     )
-    assert native.post("/api/memory/search-setup", headers=auth(owner)).status_code == 403
-    assert not root.exists()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    avx2 = "avx2" in open("/proc/cpuinfo").read().split()
-    assert native.get("/api/memory/search-status", headers=auth(owner)).json()["can_install"] is avx2
+    assert native.post("/api/memory/search-setup", headers=auth(owner)).status_code in (404, 405)
+    assert not root.exists()
     # An installed bundle is reported without downloading or loading anything in the API.
     bundle(root)
-    installed = native.post("/api/memory/search-setup", headers=auth(owner))
-    assert installed.status_code == 200, installed.text
-    assert installed.json() == dict(ready=True)
     state = native.get("/api/memory/search-status", headers=auth(owner)).json()
-    assert state["mode"] == "unavailable" and state["model_loaded"] is False
+    assert state["mode"] == "unavailable" and state["model_loaded"] is False and "can_install" not in state
 
 
 def test_encoder_status_requires_its_mobile_area(support):
@@ -104,29 +97,6 @@ def test_encoder_status_requires_its_mobile_area(support):
     assert native.get("/api/memory/search-status", headers=auth(mobile)).status_code == 403
     grants(owner, device, ["tasks", "memory_sync"])
     assert native.get("/api/memory/search-status", headers=auth(mobile)).status_code == 200
-
-
-def test_setup_stops_when_admin_grant_is_removed(support):
-    """Downloads the pinned bundle from its real sources; run with LUMEN_TEST_MEMORY_DOWNLOAD=1."""
-    if os.getenv("LUMEN_TEST_MEMORY_DOWNLOAD") != "1":
-        pytest.skip("Network download of the pinned search bundle not requested")
-    native, root = support
-    owner, user = account()
-    with connection() as db:
-        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        reply = pool.submit(native.post, "/api/memory/search-setup", headers=auth(owner), timeout=30)
-        until = time.monotonic() + 4
-        while not list(root.glob(".setup-*")) and time.monotonic() < until:
-            time.sleep(0.01)
-        assert list(root.glob(".setup-*"))
-        with connection() as db:
-            db.execute("UPDATE users SET admin=false WHERE id=%s", (user["id"],))
-        result = reply.result(timeout=10)
-    assert result.status_code == 403, result.text
-    assert not (root / "model/model.onnx").exists()
-    assert not list(root.glob(".setup-*"))
-    assert native.get("/api/memory/search-status", headers=auth(owner)).json()["mode"] == "not_installed"
 
 
 def test_native_status_reports_only_this_accounts_index(resident, monkeypatch, tmp_path, request):

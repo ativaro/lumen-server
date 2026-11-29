@@ -85,8 +85,8 @@ der native Worker lädt es beim Start in seinem Speicherbudget (`rust/src/worker
 Es gibt dabei keinen Download. Das Modell bleibt zwischen Anfragen geladen;
 API und Worker nutzen denselben privaten Unix-Socket unter dem Datenverzeichnis.
 Das Modell läuft im Worker-Prozess selbst; nach einem Worker-Neustart wird es neu geladen.
-Eigene vollständige Suchumgebungen unter dem Datenverzeichnis und explizites
-`LUMEN_MEMORY_HOME` behalten Vorrang. Der Modell-Lock liegt bei Nutzung des Pakets
+Ein explizites `LUMEN_MEMORY_HOME` hat Vorrang (Tests, eigene Builds); eine
+Einrichtung zur Laufzeit gibt es auf dem Server nicht. Der Modell-Lock liegt bei Nutzung des Pakets
 auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein
 Suchmodell. Pro Anfrage gelten Frame-/Zeit-/Quellenlimits. Der Modellprozess
 erhält keine Datenbankzugänge. Autorisierte Snapshots werden ausschließlich im

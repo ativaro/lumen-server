@@ -578,7 +578,7 @@ pub(crate) async fn supervise(mut stopped: watch::Receiver<bool>) {
     while !*stopped.borrow() {
         let ready = match std::fs::canonicalize(data()) {
             Ok(data) => {
-                let home = crate::memory_model::location(&data);
+                let home = crate::memory_model::location();
                 match std::fs::canonicalize(&home) {
                     Ok(home) if crate::memory_model::available(&home) => Some((home, data)),
                     _ => None,

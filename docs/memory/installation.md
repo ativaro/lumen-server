@@ -2,12 +2,12 @@
 
 Desktop: Lumen Wissen → Über dich → Bedeutungssuche einrichten, danach im vorhandenen
 Einrichtungsassistenten „Bedeutungssuche einrichten · ca. 128 MB Modell“ wählen.
-Server: unterstützte Standardimages enthalten Modell und getrennte Laufzeit bereits
-unter `/opt/lumen-memory`. Der Status erscheint beim Gedächtnis; ein nachträglicher
-Download ist für neue Standardinstallationen nicht nötig. Bestehende vollständige
-Suchumgebungen im Datenverzeichnis und `LUMEN_MEMORY_HOME` behalten Vorrang.
-Nur wenn keine verwendbare Umgebung vorhanden ist, bleibt die bisherige manuelle
-Einrichtung durch Serveradministratoren verfügbar.
+Server: das Serverabbild enthält Modell und getrennte Laufzeit unter `/opt/lumen-memory`
+und schaltet die Bedeutungssuche damit für alle Konten ein. Der Server lädt nichts
+nach und hat keine eigene Einrichtung; der Status erscheint beim Gedächtnis.
+`LUMEN_MEMORY_HOME` zeigt auf ein anderes Paket (Tests, eigene Builds). Fehlt das
+Modell, bleibt die Textsuche. Eine früher von Administratoren eingerichtete Umgebung
+unter `<Datenverzeichnis>/memory-search/model` wird nicht mehr gelesen.
 Gedächtnis-/Lernfreigaben und Synchronisation werden dadurch nicht aktiviert.
 Der Wizard zeigt auch Lösungen/automatische Übernahme und den Ressourcenhinweis.
 
@@ -18,20 +18,22 @@ Desktop: zusätzlich während einer lokalen Suche; 128 MB Modelldateien,
 Laufzeitpakete und bis zu 256 MiB Index. Die Einrichtung verlangt 1 GiB freien
 Speicher. Der frische Testdownload belegte einschließlich Python-Paketen 317 MiB.
 
-Server-Installer `rust/src/memory_install.rs` (Admin-Einrichtung und Imagebau
+Server-Installer `rust/src/memory_install.rs` (Imagebau
 `lumen-backend memory-install DIR`): feste Modellrevision, die ONNX-Runtime-Bibliothek
 aus dem gepinnten onnxruntime-1.30.0-Wheel, alles mit SHA-256 geprüft und erst nach
 bestandener Prüfung atomar veröffentlicht; keine virtuelle Umgebung, keine Python-Pakete.
 Keine Suche lädt automatisch aus dem Netz nach. Modellkarte, Lizenz und die Originalhinweise
 der Bibliothek werden mit installiert. Der Desktop verwendet seinen eigenen Installer.
-Ein fehlgeschlagener Download oder entzogene Administratorrechte aktivieren keine
-unvollständige Umgebung. Erneutes Einrichten lädt gültige Bestandteile nicht erneut.
-Aktivierte Vorgängerumgebungen bleiben für einen gezielten Rückweg erhalten.
+Ein fehlgeschlagener Download bricht den Imagebau ab und veröffentlicht keine
+unvollständige Umgebung.
 
-Desktop nutzt den bestehenden abbrechbaren Setup-Prozess; Server nutzt seinen
-bestehenden Administrator-/Modelldownload-Pfad. Ein Dateilock verhindert parallele
-Installationen. Auf dem Server lädt der native Worker das Modell beim Start
-einmal in seinem eigenen Prozess und Speicherbudget.
+Desktop nutzt den bestehenden abbrechbaren Setup-Prozess; der Server bringt das Modell
+im Abbild mit. Auf dem Server lädt der native Worker das Modell beim Start
+einmal in seinem eigenen Prozess und Speicherbudget. Beim ersten Start wird nichts
+vorab berechnet: Jede Suche eines Kontos erfasst bis zu 32 Fragmente
+(`LUMEN_MEMORY_BATCH`), ein Hintergrundschritt setzt bis 20 s nach der letzten Suche
+fort. Bis ein Eintrag erfasst ist, zählt für ihn die Wortsuche. Der Index liegt
+zusätzlich unter `memory-index/accounts/<Konto>`; gespeicherte Einträge bleiben unverändert.
 API und Werkzeugprozesse verwenden dessen privaten Unix-Socket; Konto- und Notiz-/Gedächtnisindizes bleiben getrennt.
 Am Desktop gilt weiterhin der separate lokale Suchprozess. Bei fehlendem,
 überlastetem oder ausgefallenem Dienst bleibt die Textsuche verfügbar.

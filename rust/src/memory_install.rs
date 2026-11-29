@@ -1,7 +1,7 @@
 //! encoder: explicit, hash-verified installation of the memory search bundle: model, tokenizer and
-//! the ONNX Runtime library from the pinned onnxruntime 1.30.0 wheel. Used by the admin setup and
-//! by the image build (`lumen-backend memory-install DIR`). No user data is touched; a failed or
-//! cancelled setup never publishes a partial file.
+//! the ONNX Runtime library from the pinned onnxruntime 1.30.0 wheel, at image build time
+//! (`lumen-backend memory-install DIR`). No user data is touched; a failed or cancelled build
+//! never publishes a partial file.
 use crate::memory_encoder::{FILES, RUNTIME, sha256};
 use sha2::{Digest, Sha256};
 use std::{
@@ -56,7 +56,7 @@ pub(crate) enum Failure {
 }
 
 /// The model is quantized for AVX2 on Linux x86_64.
-pub(crate) fn supported() -> bool {
+fn supported() -> bool {
     cfg!(all(target_os = "linux", target_arch = "x86_64"))
         && std::fs::read_to_string("/proc/cpuinfo")
             .is_ok_and(|info| info.split_whitespace().any(|flag| flag == "avx2"))
