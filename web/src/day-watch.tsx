@@ -174,7 +174,7 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
       <section><h3>{tr("Meldungen mit Push")}</h3>
         <div className="watch-meter" role="img" aria-label={`${pushed} ${tr("von")} ${budget}`}><i style={{ width: `${Math.min(100, budget ? pushed / budget * 100 : 100)}%` }}/></div>
         <p className="small muted">{pushed} {tr("von")} {budget}. {held ? held + " " + tr("warten still auf den nächsten Morgenüberblick.") : tr("Was darüber liegt, wartet still auf den nächsten Morgenüberblick.")}</p>
-        <p className="small muted"><Moon size={13} aria-hidden="true"/> {tr("Ruhezeit")} {hour(watch.quiet.from)}–{hour(watch.quiet.until)}</p></section>
+        <p className="small muted"><Moon size={13} aria-hidden="true"/> {watch.quiet.from === watch.quiet.until ? tr("Keine Ruhezeit") : tr("Ruhezeit") + " " + hour(watch.quiet.from) + "–" + hour(watch.quiet.until)}</p></section>
       <section><h3>{tr("Gelernt")}</h3><Learned watch={watch} act={act} busy={busy}/></section>
       <button type="button" className="secondary" onClick={open}>{tr("Lumen bleibt dran einstellen")}</button>
     </aside>
@@ -217,7 +217,7 @@ export function WatchSetup() {
       <div className="watch-line"><div><h3>{tr("Meldungen mit Push pro Tag")}</h3><small className="muted">{tr("Was darüber liegt, wartet still in Lumen auf den nächsten Morgenüberblick.")}</small></div>
         <span className="watch-step"><button type="button" aria-label={tr("Weniger")} disabled={busy || budget <= 0} onClick={() => act(() => api("/day-watch", { push_budget: budget - 1 }, "PUT"))}>−</button>
           <b aria-live="polite">{budget}</b><button type="button" aria-label={tr("Mehr")} disabled={busy || budget >= 50} onClick={() => act(() => api("/day-watch", { push_budget: budget + 1 }, "PUT"))}>+</button></span></div>
-      <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit von Lumen Notification. In dieser Zeit sieht der Wachdienst nicht nach und es kommt kein Push.")}</small></div>
+      <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit von Lumen Notification. In dieser Zeit sieht der Wachdienst nicht nach und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>
         <span className="watch-row">{(["from", "until"] as const).map(key => <select key={key} aria-label={tr(key === "from" ? "Ruhezeit ab" : "Ruhezeit bis")} value={watch.quiet[key]} disabled={busy}
           onChange={e => quiet(key === "from" ? Number(e.target.value) : watch.quiet.from, key === "until" ? Number(e.target.value) : watch.quiet.until)}>
           {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{hour(i)}</option>)}</select>)}</span></div>
