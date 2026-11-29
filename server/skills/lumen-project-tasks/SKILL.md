@@ -76,7 +76,7 @@ review: use `lumen_observation_control` or `lumen_project_watch_control` with
 `action="schedule"`. Resolve relative times using the user's actual timezone and
 current date; ask one focused question only when the intended time or topic is
 materially ambiguous. Confirm the returned concrete `effective_review_at`,
-including timezone, and link the saved observation. Quiet hours can defer it;
+including timezone, and link the saved observation. The person's one quiet time can defer it;
 earlier relevant source changes remain eligible. Do not promise exact completion
 or phone delivery from a saved review time.
 

@@ -10,6 +10,7 @@ from test_auth import account
 from test_calendar_sharing import event_body
 from test_projects import collection, save
 from test_project_watch import controlled_watch_model, due
+from accounts import no_quiet
 
 
 def fixture():
@@ -21,8 +22,9 @@ def fixture():
     url='/api/calendar/local/'+calendar['id']
     event=client.post(url+'/events',json=event_body()).json()
     selection=dict(kind='calendar',calendar_id=calendar['id'],start='2026-10-01',end='2026-11-01')
+    no_quiet(client)
     response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],
-        enabled=True,source_ids=[selection],quiet_start=0,quiet_end=0))
+        enabled=True,source_ids=[selection]))
     assert response.status_code==200,response.text
     return client,project,url,event,response.json()
 

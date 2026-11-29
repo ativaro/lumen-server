@@ -25,7 +25,7 @@ wird hieraus nicht abgeleitet.
 | Reader / Compose | PDFs lesen und Stellen speichern; Texte übersetzen, umformulieren und korrigieren | Ein separater PDF-Verarbeitungsweg ist im Quellcode umgesetzt; reale Provider-/Container- und Auslieferungsprüfungen bleiben eigene Freigabeschritte. [Apps](docs/apps.md) |
 | Inbox / Kalender | IMAP/SMTP, Anhänge, Entwürfe, CalDAV und bestätigte Terminänderungen | Senden und Änderungen benötigen die jeweilige Freigabe. [Inbox](docs/inbox.md), [Kalender](docs/calendar-contract.md) |
 | Code & Automation | Werkzeuge, abgeschirmte Apps, Bausteinabläufe, manuelle und freigegebene automatische Starts | Kein beliebiger Zugriff auf Host-Shell oder Zugangsdaten. [Abläufe](docs/code-automation-v3.md) |
-| Aufträge / Routinen | Dauerhafte Queue, Abbruch, Fortschritt, Zeitpläne und Ereignisse | Rechte, Ruhezeiten, Limits und nötige Bestätigungen bleiben wirksam. [Auftragskontrolle](docs/task-control.md) |
+| Aufträge / Routinen | Dauerhafte Queue, Abbruch, Fortschritt, Zeitpläne und Ereignisse | Rechte, die Ruhezeit, Limits und nötige Bestätigungen bleiben wirksam. [Auftragskontrolle](docs/task-control.md) |
 | Audio | Aufnahme/Upload, Transkription, Zusammenfassung, Diktat und Sprachdialog | Passende Modelle und Ressourcen erforderlich. [Audio](docs/media-contract.md) |
 | Haushalt | Verträge, Geräte, Belege, Ereignisse und Fristen | Verknüpfte Dateien behalten ihre eigenen Zugriffsrechte. [Vertrag](docs/household-contract.md) |
 | Meldungen | Gemeinsamer Lesestatus, Archivieren, Zurückstellen und Erinnerungen | Desktop-Popupregeln und mobile Zustellung sind getrennte Transportwege. [Meldungen](docs/notifications.md) |

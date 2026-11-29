@@ -8,7 +8,7 @@ gegen das gespeicherte Projektziel und den eigenen Beobachtungsauftrag geprüft.
 
 1. In Lumen Notes die gewünschten Notizen für die KI freigeben.
 2. Im Projekt den Reiter Mitdenken öffnen und ein Projektziel speichern.
-3. Notizen, Projektaufgaben, Drive-Dateien, Beobachtungsauftrag und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
+3. Notizen, Projektaufgaben, Drive-Dateien, Beobachtungsauftrag und Prüfintervall wählen und Mitdenken aktivieren. Diese Auswahl umfasst
    ausdrücklich auch zukünftige Fassungen der gewählten Quellen und Änderungen am Projektplan.
 4. Bei relevanten Änderungen erscheinen Begründung, nächster Schritt und genaue
    Quellenbelege. Die Meldungszentrale öffnet Lumen Heute mit dem betroffenen Projekt.
@@ -38,7 +38,7 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 Eine Beobachtung pro Person und Projekt, 1–20 Notizen, Projektaufgaben oder Drive-Dateien, höchstens 200
 Projekteinträge und insgesamt 60.000 Zeichen Kontext. Die bestehenden 24
-automatischen Läufe pro Person innerhalb von 24 Stunden, Ruhezeiten und die
+automatischen Läufe pro Person innerhalb von 24 Stunden, die Ruhezeit und die
 Sperre paralleler Läufe derselben Routine gelten weiterhin. Geänderte Quellen
 blenden veraltete Vorschläge bis zur nächsten erfolgreichen Prüfung aus.
 
@@ -46,7 +46,7 @@ Ein abgestürzter Worker markiert einen abgelaufenen Lauf als unterbrochen.
 Fehlgeschlagene und unterbrochene Prüfungen werden im nächsten Intervall erneut
 versucht, höchstens dreimal pro Quellenstand beziehungsweise geplantem Prüfzeitpunkt.
 Danach bleibt ein sichtbarer Fehler, bis eine Quelle geändert oder die Beobachtung
-erneut aktiviert wird. Ruhezeiten und das gemeinsame Tageslimit gelten auch hier.
+erneut aktiviert wird. Die Ruhezeit und das gemeinsame Tageslimit gelten auch hier.
 Bereits gespeicherte Vorbereitungen bleiben über ihre Werkzeugquittungen bekannt;
 ein Wiederholungsversuch erzeugt für dieselbe Quelle und Fassung keine zweite Kopie.
 Feedback gilt pro stabilem Befundschlüssel; das Modell erhält daraus kein
@@ -140,7 +140,7 @@ die Beobachtung. Es entstehen keine neuen dauerhaften Dienstfreigaben.
 
 ## Intervall und laufende Prüfungen
 
-Das Prüfintervall ist im Projekt einstellbar, mindestens15 Minuten. Ruhezeiten und
+Das Prüfintervall ist im Projekt einstellbar, mindestens15 Minuten. Die Ruhezeit und
 das einstellbare Kontobudget für automatische Modellaufträge gelten weiterhin.
 Externe Quellen werden über die vorhandene dauerhafte Jobwarteschlange gelesen;
 pro Worker laufen maximal zwei Quellenprüfungen gleichzeitig. Der zentrale Scheduler hält

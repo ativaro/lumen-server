@@ -9,7 +9,7 @@ import {WatchExternalSources,type ExternalSource} from "./project-watch-sources"
 
 type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" | "file" };
 type Routine = WatchTiming & { id: string; revision: number; enabled: boolean; source_ids: (string|ExternalSource)[];
-  preparation?:Preparation; prompt: string; interval_minutes:number; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
+  preparation?:Preparation; prompt: string; interval_minutes:number; timezone: string; project_error: string };
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
@@ -69,13 +69,12 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
   const sources: Source[] = [...notes.map(n => ({...n, kind: "note" as const})), ...tasks.map(t => ({...t, kind: "project_task" as const, ai_allowed: true})), ...files.map(f=>({id:f.anchor_id,title:f.name,kind:'file' as const,ai_allowed:true}))];
   const [prompt, setPrompt] = useState("");
   const [preparation,setPreparation]=useState<Preparation>({});
-  const [quiet, setQuiet] = useState([22, 7]);
   const [interval,setIntervalMinutes]=useState(15);
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Zurich");
   const [busy, setBusy] = useState(false), [dirty, setDirty] = useState(false), [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [reviewed,setReviewed]=useState(false);
-  useEffect(()=>setReviewed(false),[selected,external,prompt,quiet,interval,zone,preparation]);
+  useEffect(()=>setReviewed(false),[selected,external,prompt,interval,zone,preparation]);
   useEffect(() => { onDirty(dirty || busy); return () => onDirty(false); }, [dirty, busy, onDirty]);
   useEffect(() => {
     const controller = new AbortController();
@@ -83,7 +82,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
       if (controller.signal.aborted) return;
       setPrompt(value.routine?.prompt || goal);setPreparation(value.routine?.preparation||{});
       setState(value); setSelected((value.routine?.source_ids || []).filter((s):s is string=>typeof s==="string")); setExternal((value.routine?.source_ids || []).filter((s):s is ExternalSource=>typeof s!=="string")); setDirty(false); setError("");
-      if (value.routine) { setIntervalMinutes(value.routine.interval_minutes||15); setQuiet([value.routine.quiet_start, value.routine.quiet_end]); setZone(value.routine.timezone); }
+      if (value.routine) { setIntervalMinutes(value.routine.interval_minutes||15); setZone(value.routine.timezone); }
       const proposal=new URLSearchParams(location.search).get('watch_proposal');
       if(proposal&&/^[0-9a-f-]{36}$/i.test(proposal)){
         const draft=await api<{configuration:Routine}>(`/projects/${projectId}/watch/proposals/${proposal}`,undefined,undefined,controller.signal);
@@ -91,7 +90,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
         const config=draft.configuration;
         setPrompt(config.prompt);setPreparation(config.preparation||{});setSelected(config.source_ids.filter((source):source is string=>typeof source==='string'));
         setExternal(config.source_ids.filter((source):source is ExternalSource=>typeof source!=='string'));
-        setIntervalMinutes(config.interval_minutes||15);setQuiet([config.quiet_start,config.quiet_end]);setZone(config.timezone);setDirty(true);
+        setIntervalMinutes(config.interval_minutes||15);setZone(config.timezone);setDirty(true);
       }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
@@ -101,7 +100,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
     try {
       const routine = await api<Routine>(`/projects/${projectId}/watch`, {
         revision: state?.routine?.revision || 0, project_revision: projectRevision, enabled,
-        source_ids: [...selected,...external], prompt, preparation, interval_minutes:interval, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
+        source_ids: [...selected,...external], prompt, preparation, interval_minutes:interval, timezone: zone,
       }, "PUT");
       setState({routine, latest: null}); setDirty(false);
       const url=new URL(location.href);url.searchParams.delete('watch_proposal');history.replaceState(null,'',url);
@@ -136,14 +135,12 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
           onClick={() => { setSelected(ids => ids.filter(id => sources.some(n => n.id === id && n.ai_allowed))); setDirty(true); }}>{tr("Auswahl bereinigen")}</button></p>}
       <WatchExternalSources projectId={projectId} value={external} change={value=>{setExternal(value);setDirty(true);}}/>
       <WatchPreparation value={preparation} change={value=>{setPreparation(value);setDirty(true)}} hasMail={external.some(source=>source.kind==='inbox')}/>
-      <details className="watch-timing"><summary>{tr('Zeitpunkt und Ruhezeiten')}</summary>
+      <details className="watch-timing"><summary>{tr('Zeitpunkt')}</summary>
       <div className="watch-clock">
         <label>{tr("Prüfintervall in Minuten")}<input type="number" min={15} max={525600} value={interval} onChange={e=>{setIntervalMinutes(Number(e.target.value));setDirty(true);}}/></label>
-        <label>{tr("Ruhezeit ab")}<input type="number" min={0} max={23} value={quiet[0]} onChange={e => { setQuiet([Number(e.target.value), quiet[1]]); setDirty(true); }} /></label>
-        <label>{tr("Ruhezeit bis")}<input type="number" min={0} max={23} value={quiet[1]} onChange={e => { setQuiet([quiet[0], Number(e.target.value)]); setDirty(true); }} /></label>
         <label>{tr("Zeitzone")}<input value={zone} maxLength={80} onChange={e => { setZone(e.target.value); setDirty(true); }} /></label>
       </div>
-      <small>{tr("Gleiche Stunden schalten die Ruhezeit aus.")}</small>
+      <small>{tr("In deiner Ruhezeit prüft Lumen nicht. Du stellst sie unter Heute → Lumen bleibt dran ein.")}</small>
       </details>
       {reviewed&&<section className="watch-review" aria-label={tr('Beobachtung prüfen')}><h4>{tr('So bleibt Lumen für dich dran')}</h4><p>{prompt}</p><p className="muted">{tr('Gewählte Quellen')}: {selected.map(id=>sources.find(source=>source.id===id)?.title||tr('Nicht verfügbar')).join(', ')}{external.length>0&&` · ${external.length} ${tr('weitere Quellen')}`}</p><p className="muted">{tr('Prüft Änderungen und bereitet Hinweise vor. Es werden keine Mails versendet oder Termine geändert.')}</p></section>}
       <div className="watch-actions">

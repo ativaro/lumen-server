@@ -34,7 +34,7 @@ def test_paused_real_routine_and_binding_fences():
     fresh=a.get('/api/routines').json()[0]
     assert not fresh['enabled'] and fresh['revision']>routine['revision']
     assert a.patch('/api/routines/'+routine['id'],json={'enabled':True,'revision':routine['revision']}).status_code==409
-    response=a.put('/api/routines/'+routine['id'],json={k:fresh[k] for k in ('name','kind','prompt','trigger','interval_minutes','cron','timezone','quiet_start','quiet_end','revision')});assert response.status_code==409,response.text
+    response=a.put('/api/routines/'+routine['id'],json={k:fresh[k] for k in ('name','kind','prompt','trigger','interval_minutes','cron','timezone','revision')});assert response.status_code==409,response.text
     entry=a.get('/api/code-library/'+entry['id']).json();payload={k:entry[k] for k in ('kind','title','description','definition','project_id','revision')};payload['definition']={'flow':entry['definition']['flow']}
     assert a.put('/api/code-library/'+entry['id'],json=payload).status_code==422
     bad=plan();bad['source_ids']=[str(uuid4())]

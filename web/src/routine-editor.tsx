@@ -17,16 +17,15 @@ const starts = [
 const days = [["*", "Jeden Tag"], ["1-5", "Montag bis Freitag"], ["1", "Montags"], ["0", "Sonntags"]];
 const intervals = [["1440", "Täglich"], ["60", "Stündlich"], ["15", "Alle 15 Minuten"]];
 const label = (rows: string[][], id: string) => rows.find(row => row[0] === id)?.[1] ?? id;
-const quiets = [["none", "Rund um die Uhr"], ["night", "Nachts nicht · 22 bis 7 Uhr"], ["custom", "Eigene Zeiten …"]];
-// Title, what it is for, start, instruction, quiet time. All of them are "Lumen fragen" with a prepared instruction.
+// Title, what it is for, start, instruction. All of them are "Lumen fragen" with a prepared instruction.
 const templates = [
-  ["Wenn jemand klingelt", "Dein Haus meldet es, Lumen sagt dir Bescheid.", "external", "Wenn es an der Tür klingelt, sag mir Bescheid und nenne die Uhrzeit.", "none"],
-  ["Haus verlassen", "Prüfen, ob noch etwas offen oder an ist.", "external", "Wenn ich das Haus verlasse, prüfe, ob noch Fenster offen oder Lichter an sind, und sag mir, welche.", "none"],
-  ["Gute Nacht", "Abends kurz nachsehen und nur Auffälliges melden.", "evening", "Prüfe, ob Türen und Fenster zu sind und ob noch Geräte laufen. Melde dich nur, wenn etwas auffällt.", "night"],
-  ["Wochenrückblick", "Was erledigt wurde und was offen ist.", "sunday", "Fasse zusammen, was diese Woche erledigt wurde und was offen geblieben ist.", "night"],
-  ["Neue Datei einordnen", "Ein Vorschlag, wohin die Datei gehört.", "file.created", "Schlage für die neue Datei vor, wohin sie gehört. Ändere nichts ohne Rückfrage.", "night"],
-  ["Notiz geändert", "Offene Aufgaben aus der Notiz herausziehen.", "document.changed", "Ziehe offene Aufgaben aus der geänderten Notiz heraus und liste sie auf.", "night"],
-  ["Eigene Aufgabe", "Leer anfangen und alles selbst festlegen.", "morning", "", "night"],
+  ["Wenn jemand klingelt", "Dein Haus meldet es, Lumen sagt dir Bescheid.", "external", "Wenn es an der Tür klingelt, sag mir Bescheid und nenne die Uhrzeit."],
+  ["Haus verlassen", "Prüfen, ob noch etwas offen oder an ist.", "external", "Wenn ich das Haus verlasse, prüfe, ob noch Fenster offen oder Lichter an sind, und sag mir, welche."],
+  ["Gute Nacht", "Abends kurz nachsehen und nur Auffälliges melden.", "evening", "Prüfe, ob Türen und Fenster zu sind und ob noch Geräte laufen. Melde dich nur, wenn etwas auffällt."],
+  ["Wochenrückblick", "Was erledigt wurde und was offen ist.", "sunday", "Fasse zusammen, was diese Woche erledigt wurde und was offen geblieben ist."],
+  ["Neue Datei einordnen", "Ein Vorschlag, wohin die Datei gehört.", "file.created", "Schlage für die neue Datei vor, wohin sie gehört. Ändere nichts ohne Rückfrage."],
+  ["Notiz geändert", "Offene Aufgaben aus der Notiz herausziehen.", "document.changed", "Ziehe offene Aufgaben aus der geänderten Notiz heraus und liste sie auf."],
+  ["Eigene Aufgabe", "Leer anfangen und alles selbst festlegen.", "morning", ""],
 ];
 const reports = [
   ["summary", "Notizen überblicken", "Listet ausgewählte Notizen mit Titel und Anfang auf.", "morning"],
@@ -34,8 +33,10 @@ const reports = [
   ["household_check", "Haushaltsfristen prüfen", "Meldet Einträge, deren Erinnerungsfrist begonnen hat.", "morning"],
 ];
 // The Morgenüberblick is a prepared routine of its own: its rule is Lumen's skill, not an instruction here.
-const morning = { trigger: "schedule", at: "07:30", days: "*", custom: false, other: false, quiet: "none", template: "morning_overview", kind: "assistant", prompt: "" };
+const morning = { trigger: "schedule", at: "07:30", days: "*", custom: false, other: false, template: "morning_overview", kind: "assistant", prompt: "" };
 const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas auffällt.", "Antworte in zwei Sätzen.", "Nenne zuerst das Wichtigste."];
+/** The one quiet time of Lumen Notification, which holds for every routine. */
+const quietText = (quiet: [number, number] | null) => !quiet ? tr("Es gilt deine Ruhezeit.") : quiet[0] === quiet[1] ? tr("Du hast keine Ruhezeit.") : tr("Deine Ruhezeit ist") + " " + quiet[0] + "–" + quiet[1] + " " + tr("Uhr") + ".";
 const kicker = (start: string) => start === "external" ? "Meldung aus dem Haus" : start.includes(".") ? "Änderung" : "Zeitplan";
 const startPatch = (start: string) => clocks[start]
   ? { trigger: "schedule", at: clocks[start][0], days: clocks[start][1], custom: false, other: false }
@@ -56,8 +57,6 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
     at: simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "09:00", days: simple ? cron[4] : "*",
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
     timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-    quiet: !routine ? "night" : routine.quiet_start === routine.quiet_end ? "none" : routine.quiet_start === 22 && routine.quiet_end === 7 ? "night" : "custom",
-    quietStart: String(routine?.quiet_start ?? 22), quietEnd: String(routine?.quiet_end ?? 7),
     template: routine?.template ?? "",
   });
   const [sources, setSources] = useState(new Set(routine?.source_ids ?? []));
@@ -65,6 +64,8 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
   const [notes, setNotes] = useState<Choice[]>([]);
   const [services, setServices] = useState<Choice[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
+  const [quiet, setQuiet] = useState<[number, number] | null>(null);
+  useEffect(() => { void api<{ quiet_from: number; quiet_until: number }>("/notifications/delivery").then(d => setQuiet([d.quiet_from, d.quiet_until]), () => setQuiet(null)); }, []);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [consent, setConsent] = useState(false);
   const [preview, setPreview] = useState<string[]>([]);
@@ -103,13 +104,12 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
   const brief = form.template === "morning_overview";
   const mayGrant = form.kind === "assistant" && serviceIds.size === 0 && !brief;
   const used = mayGrant ? connections.filter(c => chosen.has(c.id)) : [];
-  const quiet = form.quiet === "none" ? [0, 0] : form.quiet === "night" ? [22, 7] : [Number(form.quietStart), Number(form.quietEnd)];
   const body = () => {
     const [hour, minute] = form.at.split(":").map(Number);
     return {
       name: form.name.trim(), kind: form.kind, prompt: form.prompt.trim(), trigger: form.trigger,
       interval_minutes: Number(form.interval), cron: form.custom ? form.cron : `${minute} ${hour} * * ${form.days}`,
-      timezone: form.timezone, quiet_start: quiet[0], quiet_end: quiet[1],
+      timezone: form.timezone,
       source_ids: form.kind === "household_check" || brief ? [] : [...sources], service_ids: form.kind === "assistant" && !brief ? [...serviceIds] : [],
       template: form.template,
     };
@@ -119,7 +119,6 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
     form.kind === "assistant" && !brief && form.prompt.trim() === "" && "die Anweisung",
     form.trigger === "schedule" && !form.custom && !/^\d\d:\d\d$/.test(form.at) && "die Uhrzeit",
     used.length > 0 && !consent && "deine Zustimmung zur Freigabe",
-    !quiet.every(hour => Number.isInteger(hour) && hour >= 0 && hour <= 23) && "eine gültige Ruhezeit",
   ].filter(Boolean) as string[];
   // Which start button is pressed: one of the prepared times only while the form still says exactly that.
   const start = !["schedule", "interval"].includes(form.trigger) ? form.trigger
@@ -209,8 +208,8 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
             <button type="button" onClick={() => use("Morgenüberblick", { ...morning, name: tr("Morgenüberblick") })}>
               <small>{tr("Zeitplan")}</small><strong>{tr("Morgenüberblick")}</strong><span>{tr("Was heute ansteht und was seit gestern neu ist, in wenigen Sätzen.")}</span>
             </button>
-            {templates.map(([title, text, begin, prompt, quietTime]) => (
-              <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), kind: "assistant", quiet: quietTime, ...startPatch(begin) })}>
+            {templates.map(([title, text, begin, prompt]) => (
+              <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), kind: "assistant", ...startPatch(begin) })}>
                 <small>{tr(prompt ? kicker(begin) : "Frei")}</small><strong>{tr(title)}</strong><span>{tr(text)}</span>
               </button>
             ))}
@@ -221,7 +220,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
           <p className="muted">{tr("Immer derselbe Bericht, ohne KI und ohne eigene Anweisung.")}</p>
           <div className="routine-cards">
             {reports.map(([kind, title, text, begin]) => (
-              <button key={kind} type="button" onClick={() => use(title, { name: tr(title), prompt: "", kind, quiet: "night", ...startPatch(begin) })}>
+              <button key={kind} type="button" onClick={() => use(title, { name: tr(title), prompt: "", kind, ...startPatch(begin) })}>
                 <strong>{tr(title)}</strong><span>{tr(text)}</span>
               </button>
             ))}
@@ -358,14 +357,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
             )}
 
             <h2>{tr("Ruhezeit")}</h2>
-            {chips("Ruhezeit", quiets, form.quiet, id => set({ quiet: id }))}
-            {form.quiet === "custom" && (
-              <div className="routine-flow-fields">
-                <label>{tr("Ruhezeit ab (Stunde)")}<input type="number" min={0} max={23} value={form.quietStart} onChange={event => set({ quietStart: event.target.value })} /></label>
-                <label>{tr("Ruhezeit bis (Stunde)")}<input type="number" min={0} max={23} value={form.quietEnd} onChange={event => set({ quietEnd: event.target.value })} /></label>
-              </div>
-            )}
-            {form.quiet !== "none" && <p className="muted">{tr(external ? "Ereignisse in der Ruhezeit werden abgelehnt und nicht nachgeholt." : "Läufe in der Ruhezeit werden auf ihr Ende verschoben.")}</p>}
+            <p className="muted">{quietText(quiet)} {tr(external ? "Ereignisse in dieser Zeit werden abgelehnt und nicht nachgeholt." : "Läufe in dieser Zeit warten auf ihr Ende.")} {tr("Du stellst sie unter Heute → Lumen bleibt dran ein.")}</p>
             {external && <p className="muted">{tr("Läuft die Routine noch, wenn das nächste Ereignis kommt, wird es abgelehnt. Nach sechs Starts in fünf Minuten pausiert Lumen kurz.")}</p>}
             {missing.length > 0 && <p role="status">{tr("Zum Speichern fehlt noch:")} {missing.map(tr).join(", ")}</p>}
           </div>
@@ -438,7 +430,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
           <dt>{tr("Start")}</dt><dd>{startText}</dd>
           <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{fixed ? tr(label(kinds, form.kind)) : brief ? tr("Morgenüberblick") : form.prompt}</span></dd>
           <dt>{tr("Darf benutzen")}</dt><dd>{fixed ? tr("Nichts, fertiger Bericht ohne KI") : brief ? tr("Nur lesen, was neu ist") : used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
-          <dt>{tr("Ruhezeit")}</dt><dd>{quiet[0] === quiet[1] ? tr("Rund um die Uhr") : quiet[0] + "–" + quiet[1] + " " + tr("Uhr")}</dd>
+          <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet)}</dd>
           <dt>{tr("Stand")}</dt><dd>{tr(!saved ? "Noch nicht gespeichert" : !saved.enabled ? "Gespeichert, pausiert" : saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : external ? (arrived ? "Aktiv, Ereignis angekommen" : "Aktiv, wartet auf ein Ereignis") : "Aktiv")}</dd>
         </dl>
       </aside>

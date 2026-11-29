@@ -211,7 +211,7 @@ mit dem Schlüssel `infrastructure-findings:<System>`: feste Worte mit dem Namen
 Zahl offener Befunde „Wichtig“ und „Hinweis“. Sie erreicht den Besitzer erneut nur, wenn eine der
 Zahlen gestiegen ist (ein neuer oder verschärfter Befund), so, wie das System es sagt: „Wichtig
 zeitnah, Hinweise in der täglichen Zusammenfassung“ (zeitnah, wenn die Zahl „Wichtig“ stieg, sonst
-in der Zusammenfassung), „Alles in der täglichen Zusammenfassung“ oder „Nur in Lumen“; Ruhezeiten
+in der Zusammenfassung), „Alles in der täglichen Zusammenfassung“ oder „Nur in Lumen“; die Ruhezeit
 und Stunde der Zusammenfassung des Kontos gelten (`notification_delivery::publish_as`). Weniger
 Befunde ändern den Text still; sind keine mehr offen, ist sie erledigt.
 

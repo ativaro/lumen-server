@@ -15,6 +15,7 @@ from test_project_watch import setup_watch
 from test_project_automation import setup, schedule
 from test_projects import collection, save
 from rust_tool_fixture import finish_routine_jobs as finish_sources
+from accounts import no_quiet, quiet_time
 
 
 @pytest.fixture
@@ -39,9 +40,10 @@ def jobs():
 
 
 def ready(client, **changes):
+    no_quiet(client)
     row = client.post(
         "/api/routines",
-        json={"name": "Clock fixture", "kind": "summary", "quiet_start": 0, "quiet_end": 0, **changes},
+        json={"name": "Clock fixture", "kind": "summary", **changes},
     ).json()
     client.patch(
         "/api/routines/" + row["id"], json={"enabled": True, "revision": row["revision"]}
@@ -84,11 +86,7 @@ def test_native_scheduler_skips_inactive_locked_and_quiet_routines(clock, change
         assert clock() == 0
     elif change == "quiet":
         hour = datetime.now(timezone.utc).hour
-        with connection() as db:
-            db.execute(
-                "UPDATE routines SET timezone='UTC',quiet_start=%s,quiet_end=%s WHERE id=%s",
-                (hour, (hour + 1) % 24, row["id"]),
-            )
+        quiet_time(user, hour, (hour + 1) % 24, "UTC")
         assert clock() == 0
     else:
         with connection() as db:

@@ -171,7 +171,7 @@ Kleine generierte Apps laufen abgeschirmt. Sie bekommen nicht automatisch Netzwe
 
 ### Lumen Routinen und Aufträge – auch bei geschlossenem Browser
 
-Routinen führen eingerichtete Aufgaben zu einem Zeitpunkt, in Intervallen oder bei unterstützten Änderungen aus. Ruhezeiten und Zeitzonen sind berücksichtigt; unveränderte Berichte sollen dich nicht immer wieder benachrichtigen.
+Routinen führen eingerichtete Aufgaben zu einem Zeitpunkt, in Intervallen oder bei unterstützten Änderungen aus. Die eine Ruhezeit und Zeitzonen sind berücksichtigt; unveränderte Berichte sollen dich nicht immer wieder benachrichtigen.
 
 Aufträge laufen auf dem Server weiter und zeigen Status, Fehler sowie dauerhafte Ergebnisse. Du kannst laufende Arbeit abbrechen. Automatische Läufe sind begrenzt, unter anderem auf 24 Starts je Konto und Tag; Rechte und nötige Freigaben gelten auch im Hintergrund. Die Desktopverbindung und externe Dienste müssen erreichbar sein, wenn ein konkreter Schritt sie braucht.
 
@@ -185,7 +185,7 @@ Spracherkennung und optionale Vertonung benötigen die passenden Modelle und gen
 
 Halte Verträge, Geräte und eigene Ereignisse fest. Ergänze Anbieter, Referenz, Beginn, Frist, Notizen und ausgewählte Belege. Dokumente bleiben mit ihren Dateiversionen und bestehenden Zugriffsrechten verbunden.
 
-Fristerinnerungen werden bewusst eingerichtet. Sie berücksichtigen Vorlauf und Ruhezeiten, kündigen aber keine Verträge und lösen keine Zahlung oder Nachricht aus. [Haushalt](docs/household-contract.md).
+Fristerinnerungen werden bewusst eingerichtet. Sie berücksichtigen Vorlauf und die Ruhezeit, kündigen aber keine Verträge und lösen keine Zahlung oder Nachricht aus. [Haushalt](docs/household-contract.md).
 
 ### Lumen Vault – Geheimnisse geschützt aufbewahren
 

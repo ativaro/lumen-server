@@ -266,7 +266,7 @@ Regeln laufen in festgelegter Reihenfolge; unklare Wirkungen und ein Wechsel der
 UIDVALIDITY pausieren die Verarbeitung zur Prüfung.
 
 Optionale Hinweise betreffen neue Post, Antworten, Wiedervorlagen und native
-Kalendererinnerungen. Ruhezeiten verschieben die Ausgabe, stabile Quellschlüssel
+Kalendererinnerungen. Die Ruhezeit von Lumen Notification verschiebt die Ausgabe, stabile Quellschlüssel
 verhindern Wiederholungen. Bestehende Zustellkategorien werden nicht umgestellt.
 Automatische Analyse ist ein eigenes Opt-in. Polling, Zeitzone, Wochenbeginn,
 Standardkonto und externe Bilder sind unter Einstellungen steuerbar.
@@ -388,4 +388,4 @@ Der öffentliche feste Skill `lumen-inbox` wird über dieselbe Skill-Entdeckung 
 
 Alle Werkzeuge behalten aktuelle Geräte-/Inbox-/Gesprächsaudienzrechte; private Inbox-Inhalte gelangen nicht in freigegebene Projektgespräche. Mobile verwendet dieselben Fähigkeiten mit eigener expliziter Inbox-Freigabe. Bei Quellen-/Regeländerungen gilt derselbe CAS-Schutz wie in der Oberfläche. Aufrufserialisierung erhält ausgelassene optionale Felder, damit etwa eine Labeländerung keine bestehende Nachfass-Erinnerung löscht.
 
-Mailhinweise können unter Hinweise & Ruhezeiten auf persönliche und wichtige Mails begrenzt werden. Die gewählte KI-Anbindung prüft neue Mailtexte und erstellt eine kurze Zusammenfassung; Werbung und Newsletter bleiben still. Die Auswahl ist ausdrücklich einzuschalten. Der Modus alle Mails liest dafür keine Mailinhalte. Ungültige KI-Ergebnisse erzeugen keine ungeprüften Mailhinweise.
+Mailhinweise können unter Hinweise auf persönliche und wichtige Mails begrenzt werden. Die gewählte KI-Anbindung prüft neue Mailtexte und erstellt eine kurze Zusammenfassung; Werbung und Newsletter bleiben still. Die Auswahl ist ausdrücklich einzuschalten. Der Modus alle Mails liest dafür keine Mailinhalte. Ungültige KI-Ergebnisse erzeugen keine ungeprüften Mailhinweise.

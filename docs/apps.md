@@ -128,7 +128,7 @@ Zugriffsrechte; Leser können ansehen, Bearbeiter ändern. Revisionskonflikte ü
 Archivieren behält Daten/Belege; das Archiv kann nachgeladen werden.
 
 „Erinnerung einrichten“ öffnet die vorhandenen Routinen mit dem Fristencheck als
-Vorauswahl. Erst ausdrücklich aktivieren: Zeitzone, Vorlauf und Ruhezeit gelten,
+Vorauswahl. Erst ausdrücklich aktivieren: Zeitzone, Vorlauf und die Ruhezeit gelten,
 unveränderte Fristen bleiben still, neue Funde und der tatsächliche Fristbeginn
 melden sich einmal. Kein LLM für Datumsvergleich, keine automatische Kündigung,
 Zahlung oder Nachricht. MCP benötigt die neue, standardmäßig ausgeschaltete

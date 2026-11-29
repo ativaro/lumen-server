@@ -13,7 +13,7 @@ async page=>{
  await page.route(/\/api\/projects\/[^/]+$/,route=>route.fulfill({json:{project,files:[{id:fileVersion,anchor_id:file,name:"Konditionen.txt"}],items:[{id:task,title:"Freigabe einholen",kind:"manual",archived:false}],notes:[{id:note,title:"Lieferzusage",ai_allowed:true}]}}));
  await page.route('**/api/project-collections/*/question-sources',route=>route.fulfill({json:{project,items:[],next_offset:null}}));
  await page.route('**/api/projects/*/items/*',async route=>{savedGoal=route.request().postDataJSON();await route.fulfill({json:{...project,...savedGoal,revision:3}});});
- const routine={id:'44444444-4444-4444-8444-444444444444',revision:1,enabled:false,source_ids:[note],prompt:'Prüfe das Projektziel.',timezone:'Europe/Zurich',quiet_start:22,quiet_end:7,project_error:''};
+ const routine={id:'44444444-4444-4444-8444-444444444444',revision:1,enabled:false,source_ids:[note],prompt:'Prüfe das Projektziel.',timezone:'Europe/Zurich',project_error:''};
  await page.route('**/api/projects/*/watch',async route=>{
   if(route.request().method()==='PUT'){saved=route.request().postDataJSON();await route.fulfill({json:{...routine,...saved,revision:2}});}
   else await route.fulfill({json:{routine,latest:null}});
@@ -29,7 +29,7 @@ async page=>{
  if(savedGoal?.goal!=='Material und Freigabe vor Beginn bereitstellen'||savedGoal.title!==project.title)throw Error('Goal not saved independently');
  await page.getByRole('checkbox',{name:'Freigabe einholen · Aufgabe'}).check();
  await page.getByRole('checkbox',{name:'Konditionen.txt · Datei'}).check();
- await page.getByText('Zeitpunkt und Ruhezeiten',{exact:true}).click();
+ await page.getByText('Zeitpunkt',{exact:true}).click();
  await page.getByRole('spinbutton',{name:'Prüfintervall in Minuten'}).fill('60');
  await page.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).fill('Melde fehlende Freigaben vor dem Start.');
  await page.getByRole('button',{name:'Mit Lumen planen',exact:true}).click();

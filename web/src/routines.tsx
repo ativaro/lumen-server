@@ -11,7 +11,7 @@ import { RoutineEditor } from "./routine-editor";
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
   id: string; name: string; kind: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
-  timezone: string; quiet_start: number; quiet_end: number; source_ids: string[]; service_refs: { id: string }[];
+  timezone: string; source_ids: string[]; service_refs: { id: string }[];
   enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean;
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;

@@ -4,10 +4,10 @@ import { api } from "./api";
 import { tr } from "./i18n";
 
 export type SavedMailSearch={name:string;account_id:string;filters:Record<string,string|boolean|null>};
-export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; mail_notice_mode?: "all"|"relevant"; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
+export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; mail_notice_mode?: "all"|"relevant"; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
 type Section='reading'|'notices'|'lumen'|'library';
-const sections:[Section,string,typeof Bell][]=[['reading','Lesen & Schreiben',BookOpen],['notices','Hinweise & Ruhezeiten',Bell],['lumen','Lumen',Sparkles],['library','Vorlagen & Suchen',FileText]];
-const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',mail_notice_mode:'Auswahl der Mailhinweise',notify_calendar:'Terminerinnerungen',notify_followup:'Wiedervorlagen',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',quiet_start:'Beginn der Ruhezeit',quiet_end:'Ende der Ruhezeit',quiet_enabled:'Ruhezeit',timezone:'Zeitzone',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto'};
+const sections:[Section,string,typeof Bell][]=[['reading','Lesen & Schreiben',BookOpen],['notices','Hinweise',Bell],['lumen','Lumen',Sparkles],['library','Vorlagen & Suchen',FileText]];
+const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',mail_notice_mode:'Auswahl der Mailhinweise',notify_calendar:'Terminerinnerungen',notify_followup:'Wiedervorlagen',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto'};
 
 export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;title:string;address:string}[];onDirty:(dirty:boolean)=>void;assist?:(prompt:string)=>void}) {
  const [value,setValue]=useState<InboxPreferencesValue|null>(null),[saved,setSaved]=useState(''),[section,setSection]=useState<Section>('reading');
@@ -15,11 +15,10 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
  const alive=useRef(true),pending=useRef(false),controller=useRef<AbortController|null>(null),panel=useRef<HTMLFieldSetElement>(null);
  const changes=value&&saved?Object.keys(value).filter(k=>k!=='revision'&&JSON.stringify(value[k as keyof InboxPreferencesValue])!==JSON.stringify(JSON.parse(saved)[k])):[];
  const dirty=changes.length>0;
- const [timezones]=useState(()=>Array.from(new Set(['UTC',Intl.DateTimeFormat().resolvedOptions().timeZone,...Intl.supportedValuesOf('timeZone')])));
  async function load(){
   if(pending.current||dirty&&!confirm(tr('Ungespeicherte Änderungen verwerfen und die aktuellen Einstellungen laden?')))return;
   controller.current?.abort();const c=new AbortController();controller.current=c;setBusy(true);setError('');
-  try{const v=await api<InboxPreferencesValue>('/inbox/preferences',undefined,undefined,c.signal);if(c.signal.aborted)return;const initial={...v,timezone:v.revision?v.timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};setValue(initial);setSaved(JSON.stringify(initial));setNotice('');}
+  try{const v=await api<InboxPreferencesValue>('/inbox/preferences',undefined,undefined,c.signal);if(c.signal.aborted)return;const initial={...v};setValue(initial);setSaved(JSON.stringify(initial));setNotice('');}
   catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted&&alive.current)setBusy(false);}
  }
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;controller.current?.abort();};},[]);
@@ -28,13 +27,12 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
  function problem(tab:Section,message:string){setSection(tab);setError(tr(message));requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>(':invalid')?.focus());}
  async function save(){
   if(!value||pending.current||!dirty)return;
-  if(!value.timezone.trim()||value.quiet_enabled&&(!value.quiet_start||!value.quiet_end)){problem('notices','Bitte Zeitzone und Ruhezeiten prüfen.');return;}
   if(value.templates?.some(v=>!v.name.trim()||!v.body.trim())){problem('library','Jede Textvorlage braucht einen Namen und einen Text.');return;}
   pending.current=true;setBusy(true);setError('');setNotice('');
   try{const fresh=await api<InboxPreferencesValue>('/inbox/preferences',value,'PUT');if(alive.current){setValue(fresh);setSaved(JSON.stringify(fresh));setNotice(tr('Einstellungen gespeichert.'));}}
   catch(e){if(alive.current)setError((e as Error).message);}finally{pending.current=false;if(alive.current)setBusy(false);}
  }
- function toggle(key:'notify_mail'|'notify_calendar'|'notify_followup'|'auto_analyze'|'load_images'|'quiet_enabled'|'shortcuts'|'auto_next',title:string,description:string){
+ function toggle(key:'notify_mail'|'notify_calendar'|'notify_followup'|'auto_analyze'|'load_images'|'shortcuts'|'auto_next',title:string,description:string){
   return <label className="li-preference-row"><span><strong>{tr(title)}</strong><small id={'inbox-setting-'+key}>{tr(description)}</small></span><input type="checkbox" role="switch" aria-label={tr(title)} aria-describedby={'inbox-setting-'+key} checked={!!value![key]} onChange={e=>change({[key]:e.target.checked})}/></label>;
  }
  function help(prompt:string){assist?.(prompt+' Erkläre die passenden vorhandenen Inbox-Einstellungen kurz und verständlich. Beziehe dich auf meine gespeicherten Einstellungen. Mache nur Vorschläge; ändere keine Einstellungen und lies keine Mails.');}
@@ -55,17 +53,13 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
      </div>
     </>}
     {section==='notices'&&<>
-     <div className="li-preference-heading"><h3>{tr('Hinweise & Ruhezeiten')}</h3><p>{tr('Wähle, wofür Lumen dich aufmerksam machen soll.')}</p></div>
+     <div className="li-preference-heading"><h3>{tr('Hinweise')}</h3><p>{tr('Wähle, wofür Lumen dich aufmerksam machen soll.')}</p></div>
      {toggle('notify_mail','Neue Nachrichten','Lumen Notification meldet neue Post nach deiner Auswahl.')}
      {value.notify_mail&&<label>{tr('Welche Mails melden?')}<select aria-label={tr('Welche Mails melden?')} value={value.mail_notice_mode||'all'} onChange={e=>change({mail_notice_mode:e.target.value as 'all'|'relevant'})}><option value="all">{tr('Alle neuen Mails')}</option><option value="relevant">{tr('Persönliche und wichtige Mails · mit Zusammenfassung')}</option></select><small>{tr('Lumen prüft neue Mailtexte mit deiner gewählten KI-Anbindung. Bei einem Cloud-Anbieter werden sie dorthin übertragen. Newsletter und Werbung bleiben still; deine Mails bleiben in Inbox erhalten.')}</small></label>}
      {toggle('notify_calendar','An Termine erinnern','Erinnerungen aus deinen Lumen-Kalendern.')}
      {toggle('notify_followup','Wiedervorlagen und Antworten','Hinweise zu fälligen Wiedervorlagen und eingetroffenen Antworten.')}
      <p className="muted">{tr('Ob Hinweise zusätzlich als Push auf deinem Handy erscheinen, stellst du unter Lumen Notification ein.')}</p>
-     <div className="li-form-section">{toggle('quiet_enabled','Ruhezeit verwenden','Inbox-Hinweise werden während dieser Zeit zurückgehalten und danach angezeigt.')}
-      <div className="li-preference-fields"><label>{tr('Von')}<input type="time" required={value.quiet_enabled} disabled={!value.quiet_enabled} value={value.quiet_start} onChange={e=>change({quiet_start:e.target.value})}/></label><label>{tr('Bis')}<input type="time" required={value.quiet_enabled} disabled={!value.quiet_enabled} value={value.quiet_end} onChange={e=>change({quiet_end:e.target.value})}/></label>
-       <label>{tr('Zeitzone')}<input list="inbox-timezones" required maxLength={100} autoComplete="off" value={value.timezone} onChange={e=>change({timezone:e.target.value})}/><datalist id="inbox-timezones">{timezones.map(zone=><option key={zone} value={zone}/>)}</datalist></label>
-      </div><p className="muted">{tr('Über Mitternacht möglich, zum Beispiel 22:00 bis 07:00. Gleiche Uhrzeiten bedeuten keine Ruhezeit.')}</p>
-     </div>
+     <p className="muted">{tr('In deiner Ruhezeit hält Lumen auch Inbox-Hinweise zurück. Du stellst sie unter Heute → Lumen bleibt dran ein.')}</p>
     </>}
     {section==='lumen'&&<>
      <div className="li-preference-heading"><h3>{tr('Lumen in deiner Inbox')}</h3><p>{tr('Du entscheidest, wann Lumen mitliest.')}</p></div>

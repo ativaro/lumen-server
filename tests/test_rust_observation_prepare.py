@@ -17,6 +17,7 @@ from database import connection
 from native_tool import _run
 from test_rust_mcp_watch import peer as peer
 from test_rust_mail_folders import imap_server as imap_server
+from accounts import no_quiet
 
 
 def pending(probe, monkeypatch, tmp_path):
@@ -148,7 +149,8 @@ def test_slow_source_keeps_cancellation_and_revocation_available(peer, probe, mo
     from test_rust_watch_jobs import remote_watch
     client, user, service, routine = remote_watch(peer, rust_server, monkeypatch)
     project = client.get("/api/projects/"+routine["project_id"]).json()["project"]
-    configured = rust_server.put("/api/projects/"+routine["project_id"]+"/watch",headers=auth(client),json=dict(revision=routine["revision"],project_revision=project["revision"],enabled=True,source_ids=routine["source_ids"],quiet_start=0,quiet_end=0,preparation={"note_collection":"Vorbereitungen"}))
+    no_quiet(client)
+    configured = rust_server.put("/api/projects/"+routine["project_id"]+"/watch",headers=auth(client),json=dict(revision=routine["revision"],project_revision=project["revision"],enabled=True,source_ids=routine["source_ids"],preparation={"note_collection":"Vorbereitungen"}))
     configured.raise_for_status()
     identity = probe(configured.json())
     with connection() as db:
@@ -181,7 +183,8 @@ def test_mail_reference_change_after_read_prevents_preparation(imap_server, prob
     from test_project_watch_inbox import fixture
     client,user,_,project,_,_,routine=fixture(monkeypatch,tmp_path,imap_server,rust_server)
     root=client.get("/api/projects/"+project).json()["project"]
-    configured=rust_server.put("/api/projects/"+project+"/watch",headers=auth(client),json=dict(revision=routine["revision"],project_revision=root["revision"],enabled=True,source_ids=routine["source_ids"],quiet_start=0,quiet_end=0,preparation={"note_collection":"Vorbereitungen"}))
+    no_quiet(client)
+    configured=rust_server.put("/api/projects/"+project+"/watch",headers=auth(client),json=dict(revision=routine["revision"],project_revision=root["revision"],enabled=True,source_ids=routine["source_ids"],preparation={"note_collection":"Vorbereitungen"}))
     configured.raise_for_status()
     identity=probe(configured.json())
     with connection() as db:

@@ -17,7 +17,7 @@ haben ausdrückliche Bearbeitungswege und revisionierte Rücknahme. Native
 Löschungen gehen in einen wiederherstellbaren Papierkorb.
 
 Erinnerungen erlauben1–43200 Minuten Vorlauf,0 bedeutet aus. Vorhandene Lumen-
-Mitteilungen, Ruhezeiten und das persönliche Push-Opt-in bleiben maßgeblich.
+Mitteilungen, die Ruhezeit und das persönliche Push-Opt-in bleiben maßgeblich.
 Geänderte/gelöschte Termine und entzogene Rechte lösen keine alten Hinweise aus.
 Historische Meldungen werden dafür nicht umgeschrieben.
 

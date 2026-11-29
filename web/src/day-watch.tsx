@@ -82,7 +82,7 @@ export function useMorning() {
     const body = {
       name: routine?.name ?? tr("Morgenüberblick"), kind: "assistant", prompt: routine?.prompt ?? "", trigger: "schedule",
       cron: `${minute} ${hour} * * ${routine ? cron[4] : "*"}`, timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-      quiet_start: routine?.quiet_start ?? 0, quiet_end: routine?.quiet_end ?? 0, template: "morning_overview",
+      template: "morning_overview",
     };
     let current = routine ?? await api<Routine>("/routines", body);
     if (routine && simple && routine.cron !== body.cron) current = await api<Routine>("/routines/" + routine.id, { ...body, revision: routine.revision }, "PUT");

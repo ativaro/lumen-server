@@ -195,7 +195,8 @@ Server ohne diesen Zustand wird als solcher angezeigt, ohne einen falschen Absch
 zu speichern. KDE-Fremdmeldungen und deren Aktionen bleiben ausschließlich lokal.
 
 `notification_delivery.py` verwendet die vorhandene Push-Infrastruktur: je Meldungstyp
-nur Lumen, zeitnah oder tägliche Zusammenfassung, dazu Zeitzone und Ruhezeit. Standard
+nur Lumen, zeitnah oder tägliche Zusammenfassung, dazu Zeitzone und die eine Ruhezeit, die
+auch für Inbox-Hinweise und alle automatischen Läufe gilt. Standard
 ist nur Lumen. Vorhandene proaktive Push-Freigaben bleiben erhalten, bis eine ausdrückliche
 neue Zustellungswahl sie ersetzt. Die alten und neuen Einstellwege widersprechen sich
 nicht. Eine spätere Aktivierung versendet keine gesamte Historie. Gleiche Digest-Fenster
@@ -208,7 +209,7 @@ und die öffentliche Server-Origin, keinen privaten Titel oder Inhalt. Mobile ö
 Meldung nur am bereits gekoppelten passenden Server und lädt sie authentifiziert neu.
 Vault-Push behält seine zusätzliche Vault-Fähigkeit und seine eigenen Freigaben.
 Desktop beachtet weiter KDE-DND, Sperrbildschirm, Spiele, Vollbild, Spiegelung und
-Quellregeln. Zustellungs-/Ruhezeiten im Server betreffen zusätzliche Handy-Hinweise.
+Quellregeln. Zustellung und Ruhezeit im Server betreffen zusätzliche Handy-Hinweise.
 
 Neue Assistenten-/MCP-Funktion `lumen_notification_send`: gewünschte Hintergrundergebnisse,
 benötigte Rückfragen, Vorschläge und Probleme. Entscheidungen werden ausschließlich aus

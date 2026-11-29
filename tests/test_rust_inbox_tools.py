@@ -22,6 +22,7 @@ from test_rust_api import auth, rust_server as rust_server
 from test_rust_mail_folders import imap_server as imap_server
 from rust_tool_fixture import native_routines as native_routines
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
+from accounts import no_quiet
 
 
 @pytest.fixture(autouse=True)
@@ -73,9 +74,10 @@ def test_paired_mcp_inbox_only_unicode_and_revoke(drive_tools, monkeypatch, tmp_
 def watched(monkeypatch, tmp_path, imap_server, rust_server):
     client, user, cfg, project, messages, _, routine = fixture(monkeypatch, tmp_path, imap_server, rust_server)
     root = client.get('/api/projects/' + project).json()['project']
+    no_quiet(client)
     response = rust_server.put('/api/projects/' + project + '/watch', headers=auth(client), json=dict(
         revision=routine['revision'], project_revision=root['revision'], enabled=True,
-        source_ids=routine['source_ids'], quiet_start=0, quiet_end=0, preparation={'mail_drafts':True}))
+        source_ids=routine['source_ids'], preparation={'mail_drafts':True}))
     assert response.status_code == 200, response.text
     task = due(response.json())[0]
     source = task['watch_snapshot']['external'][0]['entries'][0]['id']

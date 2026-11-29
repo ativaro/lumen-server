@@ -12,7 +12,7 @@ Detailansicht mit **Zur Liste**.
 
 **Erinnerungen** gelten persönlich. Der Zeitpunkt erzeugt eine Meldung in Lumen
 Notification; Handyhinweise sind je Erinnerung optional und verwenden die
-bestehenden Zustellungseinstellungen und Ruhezeiten. Lesen der Meldung erledigt
+bestehenden Zustellungseinstellungen und die Ruhezeit. Lesen der Meldung erledigt
 keine Aufgabe. Abhaken oder Archivieren beendet die Erinnerung; Wiederöffnen
 reaktiviert sie nicht automatisch. Bei verlorenem Projektzugriff werden neue
 Titel und Inhalte nicht an ehemalige Mitglieder weitergegeben.

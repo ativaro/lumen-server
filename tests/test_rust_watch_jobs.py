@@ -13,6 +13,7 @@ from test_project_watch import setup_watch
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
 from rust_tool_fixture import drive_tools as drive_tools
+from accounts import no_quiet, quiet_time
 
 
 @pytest.fixture
@@ -60,7 +61,7 @@ def test_current_authority_and_quiet_hours_prevent_tasks(probe, state):
         edit("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
     else:
         now = datetime.now(timezone.utc).hour
-        edit("UPDATE routines SET timezone='UTC',quiet_start=%s,quiet_end=%s WHERE id=%s", (now, (now + 1) % 24, row["id"]))
+        quiet_time(user, now, (now + 1) % 24, "UTC")
     assert probe(row) is None
     with connection() as db:
         assert not db.execute("SELECT id FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()
@@ -161,8 +162,9 @@ def remote_watch(peer, rust_server, monkeypatch):
     from test_rust_api import auth
     client, user, saved, project, root, *_ = fixture(monkeypatch, peer, rust_server)
     selector = dict(kind="mcp", connection_id=saved["id"], tool=peer["watch_tool"], arguments={})
+    no_quiet(client)
     response = rust_server.put("/api/projects/" + project + "/watch", headers=auth(client), json=dict(
-        revision=0, project_revision=root["revision"], enabled=True, source_ids=[selector], quiet_start=0, quiet_end=0))
+        revision=0, project_revision=root["revision"], enabled=True, source_ids=[selector]))
     response.raise_for_status()
     return client, user, saved, response.json()
 
@@ -227,8 +229,9 @@ def test_native_probe_shares_live_vault_grant_and_cannot_revive_it(isolated_data
         origin=peer["origin"], url=peer["origin"] + "/mcp", token_secret="synthetic-mcp-secret")).raise_for_status()
     root = client.get("/api/projects/" + project).json()["project"]
     root = save(client, project, root, goal="Notice selected changes.").json()
+    no_quiet(client)
     row = rust_server.put("/api/projects/" + project + "/watch", headers=auth(client), json=dict(
-        revision=0, project_revision=root["revision"], enabled=True, quiet_start=0, quiet_end=0,
+        revision=0, project_revision=root["revision"], enabled=True,
         source_ids=[dict(kind="mcp", connection_id=identity, tool="read_state", arguments={"limit": 2})]))
     row.raise_for_status()
     row = row.json()
@@ -269,9 +272,10 @@ def test_native_admission_remains_executable_and_updates_one_notification(probe,
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, _, _, _, note, row = setup_watch()
     if personal:
+        no_quiet(client)
         response = client.put("/api/observations/" + str(uuid4()), json=dict(revision=0, enabled=True,
             title="Selected changes", prompt="Notice changes in the selected note.",
-            source_ids=[note["id"]], quiet_start=0, quiet_end=0))
+            source_ids=[note["id"]]))
         response.raise_for_status()
         row = response.json()
     def respond(task, context, check, progress):

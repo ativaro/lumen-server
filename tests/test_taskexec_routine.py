@@ -8,10 +8,12 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_devices_routines import tick
+from accounts import no_quiet
 
 
 def due(client, body):
-    created = client.post("/api/routines", json=dict(quiet_start=0, quiet_end=0, **body))
+    no_quiet(client)
+    created = client.post("/api/routines", json=dict(**body))
     assert created.status_code == 200, created.text
     routine = created.json()
     client.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": routine["revision"]}).raise_for_status()

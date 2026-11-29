@@ -52,3 +52,22 @@ def principal(client):
     else:
         row['admin'] = False
     return row
+
+
+
+def quiet_time(person, start=0, end=0, zone=None):
+    """The one quiet time of this account (Lumen Notification), set as the person would; equal
+    hours mean none. `person` is a user dict or a signed-in client."""
+    from psycopg.types.json import Jsonb
+
+    identity = person["id"] if isinstance(person, dict) else person.get("/api/me").json()["user"]["id"]
+    value = dict(quiet_from=start, quiet_until=end) | (dict(timezone=zone) if zone else {})
+    with connection() as db:
+        db.execute("INSERT INTO notification_preferences(user_id,delivery) VALUES(%s,%s) ON CONFLICT(user_id) DO UPDATE "
+                   "SET delivery=notification_preferences.delivery||excluded.delivery", (identity, Jsonb(value)))
+
+
+def no_quiet(person):
+    """No quiet time for this account: its routines, observations and notices run at any hour the
+    test happens to run."""
+    quiet_time(person)

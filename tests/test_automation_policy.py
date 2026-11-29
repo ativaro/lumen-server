@@ -9,6 +9,7 @@ from database import connection
 from native_worker import execute
 from test_auth import account
 from test_project_watch import setup_watch, due
+from accounts import no_quiet
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -32,8 +33,9 @@ def test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running():
                 kind,prompt,title,'completed',routine_id,now()-interval '1 hour',%s FROM tasks WHERE id=%s""",(manual,first['id']))
     b=client.get('/api/automation-budget').json()
     assert b['remaining']==0 and b['priority_remaining']==1
-    regular=client.post('/api/routines',json=dict(name='Regular',kind='assistant',quiet_start=0,quiet_end=0)).json()
-    summary=client.post('/api/routines',json=dict(name='Plain reminder',kind='summary',quiet_start=0,quiet_end=0)).json()
+    no_quiet(client)
+    regular=client.post('/api/routines',json=dict(name='Regular',kind='assistant')).json()
+    summary=client.post('/api/routines',json=dict(name='Plain reminder',kind='summary')).json()
     for r in (regular,summary):
         client.patch('/api/routines/'+r['id'],json=dict(enabled=True,revision=r['revision'])).raise_for_status()
     with connection() as db:

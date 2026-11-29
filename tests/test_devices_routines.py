@@ -7,6 +7,7 @@ from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 from test_auth import account
+from accounts import no_quiet
 
 
 def test_pair_scopes_revocation_and_memories():
@@ -58,13 +59,12 @@ def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
 
     monkeypatch.setattr("native_worker.respond", respond)
     a, user = account()
+    no_quiet(a)
     created = a.post(
         "/api/routines",
         json={
             "name": "Digest",
             "kind": "summary",
-            "quiet_start": 0,
-            "quiet_end": 0,
         },
     )
     assert created.status_code == 200, created.text

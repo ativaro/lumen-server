@@ -12,6 +12,7 @@ import pytest
 from test_auth import account
 from database import connection
 import native_worker
+from accounts import no_quiet
 
 
 def wait_for(check, seconds=15):
@@ -82,6 +83,7 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
             db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (task["id"],))
         worker = start()
         wait_for(lambda: a.get("/api/tasks/" + task["id"]).json()["state"] == "interrupted")
+        no_quiet(a)
         response = a.post(
             "/api/routines",
             json=dict(
@@ -89,8 +91,6 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
                 kind="summary",
                 trigger="interval",
                 interval_minutes=15,
-                quiet_start=0,
-                quiet_end=0,
             ),
         )
         assert response.status_code == 200, response.text
@@ -141,9 +141,10 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     note=client.post('/api/documents',json={'title':'Controlled source','body':'Unchanged source.','ai_allowed':True}).json()
     goals=[]
     for i in range(20):
+        no_quiet(client)
         response=client.put('/api/observations/'+str(uuid4()),json={'revision':0,'enabled':True,
             'title':f'Controlled topic {i}','prompt':'Report meaningful changes only.',
-            'source_ids':[note['id']],'quiet_start':0,'quiet_end':0,'timezone':'UTC'})
+            'source_ids':[note['id']],'timezone':'UTC'})
         response.raise_for_status();goals.append(response.json())
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE user_id=%s",(user['id'],))

@@ -11,6 +11,7 @@ from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
 from native_worker import recover_expired
+from accounts import no_quiet, quiet_time
 def setup_watch(owner=None):
     client, user = account()
     space = collection(owner or client)["id"]
@@ -27,6 +28,7 @@ def setup_watch(owner=None):
             ai_allowed=True,
         ),
     ).json()
+    no_quiet(client)
     response = client.put(
         f"/api/projects/{space}/watch",
         json=dict(
@@ -34,8 +36,6 @@ def setup_watch(owner=None):
             project_revision=project["revision"],
             enabled=True,
             source_ids=[note["id"]],
-            quiet_start=0,
-            quiet_end=0,
         ),
     )
     assert response.status_code == 200, response.text
@@ -180,9 +180,10 @@ def test_model_prepares_watch_for_review_without_activating_it(isolated_database
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     client, user, project_id, project, note, routine = setup_watch()
+    no_quiet(client)
     paused = client.put(f'/api/projects/{project_id}/watch', json=dict(
         revision=routine['revision'], project_revision=project['revision'], enabled=False,
-        source_ids=[note['id']], quiet_start=0, quiet_end=0)).json()
+        source_ids=[note['id']])).json()
     config = dict(revision=paused['revision'], project_revision=project['revision'], enabled=True,
                   source_ids=[note['id']], prompt='Behalte die Lieferzusage im Blick.', timezone='Europe/Zurich')
     decisions = iter([
@@ -210,10 +211,11 @@ def test_model_prepares_watch_for_review_without_activating_it(isolated_database
 def test_personal_observation_reuses_watcher_without_creating_a_project(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, user = account()
+    no_quiet(client)
     note = client.post('/api/documents', json=dict(title='Lieferzusage', body='Die Lieferung kommt am Dienstag.', ai_allowed=True)).json()
     identity = str(uuid4())
     body = dict(revision=0, enabled=True, title='Lieferungen im Blick', prompt='Melde geänderte Liefertermine.',
-                source_ids=[note['id']], quiet_start=0, quiet_end=0)
+                source_ids=[note['id']])
     response = client.put('/api/observations/'+identity, json=body)
     assert response.status_code == 200, response.text
     assert response.json()['project_id'] is None
@@ -318,6 +320,7 @@ def test_watch_change_to_evidence_and_feedback(isolated_database, monkeypatch, t
     assert len(feed) == 1 and feed[0]["evidence"][0]["quote"] == note["body"]
     suggestion = feed[0]
     # Saving the same selection invalidates display until reevaluated, but must not alert twice.
+    no_quiet(client)
     routine = client.put(
         f"/api/projects/{space}/watch",
         json=dict(
@@ -325,8 +328,6 @@ def test_watch_change_to_evidence_and_feedback(isolated_database, monkeypatch, t
             project_revision=project["revision"],
             enabled=True,
             source_ids=[note["id"]],
-            quiet_start=0,
-            quiet_end=0,
         ),
     ).json()
     assert client.get(f"/api/projects/{space}/suggestions").json() == []
@@ -474,6 +475,7 @@ def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, m
     execute(retried[0]['id'])
     assert client.get('/api/tasks/' + str(retried[0]['id'])).json()['state'] == 'completed'
     assert client.get(f'/api/projects/{space}/suggestions').json()[0]['snoozed_until']
+    no_quiet(client)
     response = client.put(
         f"/api/projects/{space}/watch",
         json=dict(
@@ -481,8 +483,6 @@ def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, m
             project_revision=project["revision"],
             enabled=True,
             source_ids=[note["id"]],
-            quiet_start=0,
-            quiet_end=0,
         ),
     )
     assert response.status_code == 200
@@ -496,14 +496,9 @@ def test_watch_respects_quiet_hours_role_revocation_and_archiving(isolated_datab
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user, space, project, note, routine = setup_watch(owner=account()[0])
     hour = datetime.now(timezone.utc).hour
-    with connection() as db:
-        db.execute(
-            "UPDATE routines SET timezone='UTC',quiet_start=%s,quiet_end=%s WHERE id=%s",
-            (hour, (hour + 1) % 24, routine["id"]),
-        )
+    quiet_time(user, hour, (hour + 1) % 24, "UTC")
     assert due(routine) == []
-    with connection() as db:
-        db.execute("UPDATE routines SET quiet_start=0,quiet_end=0 WHERE id=%s", (routine["id"],))
+    no_quiet(user)
     task = due(routine)[0]
     with connection() as db:
         db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s", (space,user["id"]),)

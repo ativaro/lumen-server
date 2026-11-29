@@ -13,7 +13,7 @@ def setup_reminders(push=False):
     assert (
         owner.put(
             "/api/inbox/preferences",
-            json={**prefs, "notify_calendar": True, "quiet_enabled": False, "poll_minutes": 0},
+            json={**prefs, "notify_calendar": True, "poll_minutes": 0},
         ).status_code
         == 200
     )
@@ -210,7 +210,7 @@ def test_shared_calendar_revocation_stops_the_pending_phone_hint(isolated_databa
     assert (
         recipient.put(
             "/api/inbox/preferences",
-            json={**prefs, "notify_calendar": True, "quiet_enabled": False, "poll_minutes": 0},
+            json={**prefs, "notify_calendar": True, "poll_minutes": 0},
         ).status_code
         == 200
     )

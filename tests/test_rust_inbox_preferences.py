@@ -17,7 +17,7 @@ def test_native_preferences_defaults_and_complete_payload(request,monkeypatch,tm
     assert native.get(path,headers=auth(owner)).json()==original
     event,calendar=str(uuid4()),str(uuid4())
     payload={**original,'load_images':True,'notify_mail':True,'mail_notice_mode':'relevant',
-        'timezone':'Europe/Zurich','poll_minutes':15,'quiet_enabled':False,'default_account':cfg['id'],
+        'poll_minutes':15,'default_account':cfg['id'],
         'saved_searches':[dict(name='Offene Angebote',account_id=cfg['id'],filters=dict(query='Angebot',after_date='2026-10-01',status='unread'))],
         'recipient_groups':[dict(name='Team',emails=['one@example.test','two@example.test'])],
         'templates':[dict(name='Rückfrage',body='Hallo 👋\nBitte sende mir die Unterlagen.')],
@@ -40,7 +40,7 @@ def test_native_preferences_defaults_and_complete_payload(request,monkeypatch,tm
 
 
 @pytest.mark.parametrize('changes',[
-    {'quiet_start':'25:00'}, {'timezone':'Missing/Zone'}, {'poll_minutes':1}, {'revision':-1},
+    {'quiet_start':'22:00'}, {'timezone':'Europe/Zurich'}, {'poll_minutes':1}, {'revision':-1},
     {'recipient_groups':[dict(name='Team',emails=['one@example.test','ONE@example.test'])]},
     {'templates':[dict(name=' ',body='Body')]},
     {'calendar':{'colors':{str(uuid4()):'red'}}}, {'unknown':True},

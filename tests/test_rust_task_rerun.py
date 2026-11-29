@@ -7,6 +7,7 @@ from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_task_create import body
 from test_rust_provider_models import runtime as runtime, configured
+from accounts import no_quiet
 
 
 def restart(native, owner, task, request=None):
@@ -64,7 +65,8 @@ def test_native_rerun_revalidates_reference_and_revision(rust_server):
 
 def test_native_manual_routine_rerun_uses_current_routine_without_enabling_it(rust_server):
     owner,user=account()
-    routine=owner.post('/api/routines',json={'name':'Manual','kind':'summary','prompt':'Original task','quiet_start':0,'quiet_end':0}).json()
+    no_quiet(owner)
+    routine=owner.post('/api/routines',json={'name':'Manual','kind':'summary','prompt':'Original task'}).json()
     task=owner.post('/api/tasks',json=body(kind='summary')).json()
     with connection() as db:
         db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s WHERE id=%s',(routine['id'],routine['revision'],task['id']))

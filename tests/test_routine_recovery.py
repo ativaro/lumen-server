@@ -6,14 +6,14 @@ from test_auth import account
 from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
+from accounts import no_quiet
 def routine():
     client, user = account()
+    no_quiet(user)
     body = dict(
         name="日本語 · Überprüfung",
         trigger="schedule",
         cron="30 2 * * *",
-        quiet_start=0,
-        quiet_end=0,
     )
     response = client.post("/api/routines", json=body)
     assert response.status_code == 200

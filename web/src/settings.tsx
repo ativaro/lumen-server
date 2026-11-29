@@ -255,22 +255,17 @@ export function SettingsPage(props: Props) {
       case "notifications":
         return (
           <section className="panel form-panel">
-            <h2>{tr("Meldungen und ruhige Zeiten")}</h2>
+            <h2>{tr("Meldungen und Ruhezeit")}</h2>
             <NotificationPreferences />
             <p>
               {tr(
-                "Servermeldungen findest du über die Glocke. Ruhezeiten legst du pro Routine fest; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
+                "Servermeldungen findest du über die Glocke. Deine eine Ruhezeit gilt für Meldungen, Inbox-Hinweise und alle automatischen Läufe; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
               )}
             </p>
             {destination(
               "Meldungen",
               "Meldungen lesen, später erinnern lassen oder archivieren.",
               "notifications",
-            )}
-            {destination(
-              "Ruhezeiten für Routinen",
-              "Zeitfenster und Zeitzone je Routine einstellen.",
-              "routines",
             )}
             {destination(
               "Verbundene Geräte",
@@ -300,7 +295,7 @@ export function SettingsPage(props: Props) {
             <h2>{tr("Regelmäßig für dich da")}</h2>
             <p>
               {tr(
-                "Jede Routine hat eigene Quellen, Dienstfreigaben, Zeitpläne und Ruhezeiten.",
+                "Jede Routine hat eigene Quellen, Dienstfreigaben und Zeitpläne. In deiner Ruhezeit warten ihre Läufe.",
               )}
             </p>
             {destination(

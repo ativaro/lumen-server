@@ -9,6 +9,7 @@ from test_rust_mcp_watch import peer as peer
 from test_rust_service_calls import service
 import native_worker as task_execution
 from database import connection
+from accounts import no_quiet
 
 
 @pytest.fixture
@@ -198,9 +199,8 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
         "kind": "assistant",
         "prompt": "Check only the selected status",
         "service_ids": [service["id"]],
-        "quiet_start": 0,
-        "quiet_end": 0,
     }
+    no_quiet(owner)
     preview = owner.post("/api/routines/preview", json=body)
     assert preview.status_code == 200 and preview.json()["writes"] is False
     routine = owner.post("/api/routines", json=body).json()

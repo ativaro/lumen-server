@@ -6,6 +6,7 @@ import pytest
 from native_worker import execute
 from test_auth import account
 from test_project_watch import controlled_watch_model, setup_watch, due
+from accounts import no_quiet
 
 
 def upload(client, body, previous=None):
@@ -16,9 +17,10 @@ def upload(client, body, previous=None):
 
 
 def configure(client, project, root, routine, file):
+    no_quiet(client)
     return client.put(f'/api/projects/{project}/watch',json=dict(
         revision=routine['revision'],project_revision=root['revision'],enabled=True,
-        source_ids=[file['id']],quiet_start=0,quiet_end=0))
+        source_ids=[file['id']]))
 
 
 def test_file_versions_compare_contents_skip_rename_and_stop_on_trash(isolated_database, monkeypatch, tmp_path):

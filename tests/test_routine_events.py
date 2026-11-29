@@ -5,18 +5,18 @@ from test_auth import account
 from database import connection
 from native_worker import routine_tick as tick
 from native_worker import execute
+from accounts import no_quiet, quiet_time
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
     a, user = account()
     b, other = account()
+    no_quiet(a)
     routine = a.post(
         "/api/routines",
         json=dict(
             name="Burst",
             trigger="document.changed",
-            quiet_start=0,
-            quiet_end=0,
         ),
     ).json()
     a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1})
@@ -55,7 +55,8 @@ def _external(client, **fields):
     """A saved routine with the external event start, its key and its event path."""
     from urllib.parse import urlsplit
 
-    routine = client.post("/api/routines", json=dict(name="Haus", trigger="external", quiet_start=0, quiet_end=0, **fields))
+    no_quiet(client)
+    routine = client.post("/api/routines", json=dict(name="Haus", trigger="external", **fields))
     assert routine.status_code == 200, routine.text
     routine = routine.json()
     key = client.post("/api/routines/" + routine["id"] + "/event-key", json={"revision": routine["revision"]})
@@ -161,14 +162,16 @@ def test_external_events_share_the_burst_pause_quiet_hours_and_the_saved_start(i
     # Quiet hours refuse the event; another saved start closes the address without touching the key.
     hour = datetime.now(ZoneInfo("Europe/Zurich")).hour
     current = a.get("/api/routines").json()[0]
-    body = dict(name="Haus", trigger="external", timezone="Europe/Zurich", quiet_start=hour, quiet_end=(hour + 2) % 24)
+    body = dict(name="Haus", trigger="external", timezone="Europe/Zurich")
     assert a.put("/api/routines/" + routine["id"], json={**body, "revision": current["revision"]}).status_code == 200
     current = a.get("/api/routines").json()[0]
     assert a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": current["revision"]}).status_code == 200
+    quiet_time(a, hour, (hour + 2) % 24, "Europe/Zurich")
     quiet = remote.post(path, json={"id": "8"}, headers=headers)
     assert quiet.status_code == 429 and "Ruhezeit" in quiet.json()["detail"]
     current = a.get("/api/routines").json()[0]
-    body = dict(name="Haus", trigger="interval", quiet_start=0, quiet_end=0)
+    no_quiet(a)
+    body = dict(name="Haus", trigger="interval")
     assert a.put("/api/routines/" + routine["id"], json={**body, "revision": current["revision"]}).status_code == 200
     current = a.get("/api/routines").json()[0]
     assert a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": current["revision"]}).status_code == 200

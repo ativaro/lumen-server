@@ -9,6 +9,7 @@ from test_projects import collection, save, create
 from test_rust_api import rust_server as rust_server, auth
 from test_inbox_tasks import inbox_target as inbox_target
 from rust_tool_fixture import running
+from accounts import no_quiet
 
 
 def setup():
@@ -16,6 +17,7 @@ def setup():
     project=collection(owner)['id']
     root=owner.get('/api/projects/'+project).json()['project']
     root=save(owner,project,root,goal='Notice changes in the selected evidence.').json()
+    no_quiet(owner)
     note=owner.post('/api/documents',json={'title':'Material','body':'Version one','ai_allowed':True}).json()
     task=create(owner,project,project,'An open checkbox','manual')
     return owner,user,project,root,note,task
@@ -25,8 +27,7 @@ def test_native_project_watch_activation_and_pause_preserve_existing_contract(ru
     owner,user,project,root,note,task=setup()
     path='/api/projects/'+project+'/watch'
     body={'revision':0,'project_revision':root['revision'],'enabled':True,
-          'source_ids':[note['id'],task['id']],'prompt':'Report useful changes.',
-          'quiet_start':0,'quiet_end':0,'interval_minutes':30}
+          'source_ids':[note['id'],task['id']],'prompt':'Report useful changes.','interval_minutes':30}
     result=rust_server.put(path,headers=auth(owner),json=body)
     assert result.status_code==200,result.text
     value=result.json()
@@ -51,6 +52,7 @@ def test_native_watch_rejects_stale_goal_missing_sources_and_foreign_project(rus
         assert response.status_code==status,response.text
     with connection() as db:
         db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
+    no_quiet(owner)
     assert rust_server.put(path,headers=auth(owner),json=body).status_code==409
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM routines WHERE project_id=%s',(project,)).fetchone()['n']==0
@@ -60,7 +62,7 @@ def test_native_watch_configuration_uses_existing_single_dispatch(rust_server):
     from test_project_watch import due
     owner,user,project,root,note,task=setup()
     body={'revision':0,'project_revision':root['revision'],'enabled':True,
-          'source_ids':[note['id'],task['id']],'quiet_start':0,'quiet_end':0}
+          'source_ids':[note['id'],task['id']]}
     response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(owner),json=body)
     assert response.status_code==200,response.text
     runs=due(response.json())

@@ -17,14 +17,16 @@ from test_project_collections import create as create_project
 from test_project_watch import due
 from test_projects import save as save_project
 from rust_tool_fixture import invoke_project_tool
+from accounts import no_quiet
 
 
 def personal_watch(client, note):
     identity = str(uuid4())
+    no_quiet(client)
     response = client.put('/api/observations/' + identity, json=dict(
         revision=0, enabled=True, title='Selected observation',
         prompt='Notice relevant changes in the selected note.',
-        source_ids=[note['id']], quiet_start=0, quiet_end=0,
+        source_ids=[note['id']],
     ))
     response.raise_for_status()
     return response.json()
@@ -35,10 +37,11 @@ def project_watch(client, project_id, note):
     saved = save_project(client, project_id, project, goal='Track relevant source changes.')
     saved.raise_for_status()
     project = saved.json()
+    no_quiet(client)
     response = client.put('/api/projects/' + project_id + '/watch', json=dict(
         revision=0, project_revision=project['revision'], enabled=True,
         prompt='Notice relevant changes in the selected note.',
-        source_ids=[note['id']], quiet_start=0, quiet_end=0,
+        source_ids=[note['id']],
     ))
     response.raise_for_status()
     return response.json()

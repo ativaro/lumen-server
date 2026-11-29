@@ -19,6 +19,7 @@ from test_inbox import setup
 from test_native_tools import rpc
 from test_project_checklist import edit, task as project_task
 from test_projects import collection
+from accounts import no_quiet
 
 TODAY = datetime.now(timezone.utc).date()
 
@@ -125,8 +126,9 @@ def test_moment_defaults_to_the_last_overview_and_an_empty_day_is_empty(isolated
     assert all(entry["count"] == 0 for entry in empty["areas"].values()), empty
     since = datetime.fromisoformat(empty["since"].replace("Z", "+00:00"))
     assert timedelta(hours=23, minutes=59) < datetime.now(timezone.utc) - since < timedelta(hours=24, minutes=1)
+    no_quiet(client)
     routine = client.post("/api/routines", json=dict(name="Morgenüberblick", kind="assistant", trigger="schedule", cron="30 7 * * *",
-                                                     timezone="Europe/Zurich", quiet_start=0, quiet_end=0, template="morning_overview")).json()
+                                                     timezone="Europe/Zurich", template="morning_overview")).json()
     earlier = datetime.now(timezone.utc) - timedelta(hours=5)
     with connection() as db:
         last = running_task(user, routine_id=routine["id"], routine_revision=routine["revision"], kind="assistant")
@@ -150,8 +152,8 @@ def test_a_shared_conversation_reads_no_news(isolated_database):
 
 def test_one_morning_overview_runs_at_its_time_with_only_its_tool_and_always_tells(monkeypatch, isolated_database, rust_server):
     client, user = account()
-    body = dict(name="Morgenüberblick", kind="assistant", prompt="", trigger="schedule", cron="30 7 * * *", timezone="UTC",
-                quiet_start=0, quiet_end=0, template="morning_overview")
+    no_quiet(user)
+    body = dict(name="Morgenüberblick", kind="assistant", prompt="", trigger="schedule", cron="30 7 * * *", timezone="UTC", template="morning_overview")
     created = client.post("/api/routines", json=body)
     assert created.status_code == 200, created.text
     routine = created.json()

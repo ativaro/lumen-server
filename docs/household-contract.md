@@ -17,7 +17,7 @@ Löschung über das Modell. Sichtbare Quellenlinks folgen denselben Dateirechten
 
 Fristen erscheinen in der App mit Datum und Vorlauf. Optional richtet der Nutzer
 über die vorhandenen Routinen einen täglichen Fristencheck ein: eigene Zeitzone,
-Ruhezeit, Pause und Zustellung über den bestehenden Meldungsweg. Keine still
+die Ruhezeit, Pause und Zustellung über den bestehenden Meldungsweg. Keine still
 aktivierten Erinnerungen, keine automatische Mail. Pro Prüflauf ein stabiler
 Fund pro Frist; Wiederholung meldet unveränderte Fristen nicht erneut. Ausgewählte
 Fristen gelten als Daten und benötigen keine Sprach-/Schlüsselworterkennung.

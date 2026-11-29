@@ -12,6 +12,7 @@ from test_project_watch import controlled_watch_model, due
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mcp_watch import peer as peer, configured
 from rust_tool_fixture import drive_tools as drive_tools
+from accounts import no_quiet
 
 @pytest.fixture(autouse=True)
 def isolated_case(isolated_database, drive_tools):
@@ -49,7 +50,8 @@ def test_mcp_writer_foreign_target_and_invalid_ticket_never_called(monkeypatch, 
 def test_revoke_while_model_runs_blocks_publication(monkeypatch, peer, rust_server):
     client,user,saved,project,root,_,state,calls=fixture(monkeypatch,peer,rust_server)
     selector=dict(kind='mcp',connection_id=saved['id'],tool=peer['watch_tool'],arguments={})
-    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
+    no_quiet(client)
+    response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector]))
     response.raise_for_status()
     def answer(task,context,check,progress):
         assert 'normal' in context

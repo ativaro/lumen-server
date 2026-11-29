@@ -17,6 +17,7 @@ from test_project_automation import schedule
 from test_project_watch import setup_watch, output as watch_output
 from test_projects import collection, create, save
 from test_task_context import task_publication_snapshot
+from accounts import no_quiet
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +134,8 @@ def test_plain_and_real_standard_routine_reruns_remain_supported():
     plain = owner.post('/api/tasks', json=dict(prompt='Plain', idempotency_key=str(uuid4()))).json()
     plain = owner.post('/api/tasks/'+plain['id']+'/cancel').json()
     restart(owner, plain).raise_for_status()
-    routine = owner.post('/api/routines', json=dict(name='Ordinary routine', kind='summary', trigger='interval', interval_minutes=60, quiet_start=0, quiet_end=0)).json()
+    no_quiet(owner)
+    routine = owner.post('/api/routines', json=dict(name='Ordinary routine', kind='summary', trigger='interval', interval_minutes=60)).json()
     owner.patch('/api/routines/'+routine['id'], json=dict(revision=routine['revision'], enabled=True)).raise_for_status()
     tick(datetime.now(timezone.utc)+timedelta(minutes=61))
     with connection() as db:

@@ -11,6 +11,7 @@ import native_worker
 from database import connection
 from native_worker import routine_tick as tick
 from test_project_watch_calendar import fixture
+from accounts import quiet_time
 
 
 @pytest.mark.parametrize('external', [False, True])
@@ -190,7 +191,8 @@ def test_review_time_obeys_quiet_hours_and_source_revocation(isolated_database, 
     first=due(routine)[0];task_execution.execute(first['id'])
     now=datetime.now(timezone.utc).replace(hour=2)
     with connection() as db:
-        db.execute("UPDATE routines SET next_review_at=%s,next_run=%s,timezone='UTC',quiet_start=22,quiet_end=7 WHERE id=%s",(now-timedelta(minutes=1),now-timedelta(minutes=1),routine['id']))
+        db.execute("UPDATE routines SET next_review_at=%s,next_run=%s,timezone='UTC' WHERE id=%s",(now-timedelta(minutes=1),now-timedelta(minutes=1),routine['id']))
+    quiet_time(user,22,7,'UTC')
     tick(now)
     finish_routine_jobs(routine["id"])
     with connection() as db:

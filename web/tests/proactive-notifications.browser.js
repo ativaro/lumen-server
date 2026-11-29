@@ -43,7 +43,7 @@ async page => {
   assert(await page.evaluate(()=>!window.__noticeInjected),'Result HTML cannot execute');
   await page.goto(origin+'/?app=settings');
   await main.getByRole('button',{name:/^Benachrichtigungen/}).click();
-  await main.getByText('Zustellung und Ruhezeiten',{exact:true}).click();
+  await main.getByText('Zustellung und Ruhezeit',{exact:true}).click();
   const choice=main.getByRole('combobox',{name:'Vorschläge',exact:true});
   await choice.waitFor();assert(await choice.inputValue()==='inbox','Push opt-in by default');
   await choice.selectOption('immediate');
@@ -51,7 +51,7 @@ async page => {
   await main.getByText('Zustellung gespeichert.',{exact:true}).waitFor();
   assert(preferences.modes.suggestion==='immediate'&&writes.length===1,'Opt-in saved once');
   await page.reload();await main.getByRole('button',{name:/^Benachrichtigungen/}).click();
-  await main.getByText('Zustellung und Ruhezeiten',{exact:true}).click();
+  await main.getByText('Zustellung und Ruhezeit',{exact:true}).click();
   assert(await choice.inputValue()==='immediate','Preference survives reload');
   await choice.selectOption('inbox');
   await main.getByRole('button',{name:'Zustellung speichern',exact:true}).click();

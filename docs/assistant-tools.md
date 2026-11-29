@@ -133,7 +133,7 @@ model run in the budget and sends its notice every morning, also when the text e
 
 The Wachdienst (`rust/src/day_watch.rs`) is the prepared routine `template='day_watch'` (one per
 person, every 15 minutes, switched on only under Heute → Lumen bleibt dran; the Routinen page leaves
-it out). It keeps the quiet hours of Lumen Notification. A look counts, without a model, what is new
+it out). It keeps the one quiet time of Lumen Notification. A look counts, without a model, what is new
 since the last look read to its end (mail, calendar changes, tasks due today, house events, findings,
 own failed runs; `day_watch_looks`); only news starts one model run, which counts in the model
 budget. The run gets `lumen_news_since`, `lumen_inbox_read`, `lumen_inbox_calendar_propose` and

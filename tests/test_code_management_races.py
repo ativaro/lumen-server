@@ -14,6 +14,7 @@ from test_code_library import make
 from test_code_management import payload
 from database import connection
 import native_worker
+from accounts import no_quiet
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -96,7 +97,8 @@ def test_archive_and_enable_keep_clock_paused(monkeypatch,archive_first):
 
 @pytest.mark.parametrize('rebind',[False,True])
 def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
-    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
+    no_quiet(client)
+    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read'}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     replacement=client.post('/api/routines',json={'name':'Other clock','kind':'assistant','prompt':'Read'}).json()
     now=datetime.now(timezone.utc)
@@ -144,7 +146,8 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
 
 
 def test_archive_wins_before_real_scheduler_tick(monkeypatch):
-    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
+    no_quiet(client)
+    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read'}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     now=datetime.now(timezone.utc)
     with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))

@@ -4,6 +4,7 @@ from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_api import rust_server as rust_server, auth
 from test_projects import collection
 from test_auth import account
+from accounts import no_quiet
 
 
 @pytest.fixture(autouse=True)
@@ -39,14 +40,15 @@ def test_native_mail_activation_uses_live_sources_and_permissions(imap_server,ru
     root=owner.get('/api/projects/'+project).json()['project']
     root=save(owner,project,root,goal='Änderungen im Postfach erkennen.').json()
     selection={'kind':'inbox','account_id':cfg['id'],'folder':'INBOX'}
-    body={'revision':0,'project_revision':root['revision'],'enabled':True,'source_ids':[selection],'quiet_start':0,'quiet_end':0}
+    body={'revision':0,'project_revision':root['revision'],'enabled':True,'source_ids':[selection]}
     path='/api/projects/'+project+'/watch'
+    no_quiet(owner)
     response=rust_server.put(path,headers=auth(owner),json=body)
     assert response.status_code==200,response.text
     assert response.json()['enabled'] and response.json()['source_ids']==[selection]
     assert set(imap_server['parts_read'])=={'1','2'}
     identity=str(uuid4())
-    personal={'revision':0,'title':'Persönliche Post','prompt':'Wichtige Änderungen erkennen.','enabled':True,'source_ids':[selection],'quiet_start':0,'quiet_end':0}
+    personal={'revision':0,'title':'Persönliche Post','prompt':'Wichtige Änderungen erkennen.','enabled':True,'source_ids':[selection]}
     reply=rust_server.put('/api/observations/'+identity,headers=auth(owner),json=personal)
     assert reply.status_code==200,reply.text
     owner.delete('/api/inbox/accounts/'+cfg['id']).raise_for_status()
@@ -69,8 +71,9 @@ def test_native_mail_proposal_reads_sources_before_review(imap_server,rust_serve
     from uuid import uuid4
     mixed(imap_server)
     owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    no_quiet(user)
     selected={'kind':'inbox','account_id':cfg['id'],'folder':'INBOX'}
-    config={'revision':0,'enabled':True,'prompt':'Notice important mail changes.','source_ids':[selected],'quiet_start':0,'quiet_end':0}
+    config={'revision':0,'enabled':True,'prompt':'Notice important mail changes.','source_ids':[selected]}
     task=running(owner,user)
     if personal:
         config['title']='Mail watch'

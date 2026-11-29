@@ -58,7 +58,7 @@ async page => {
     if(path==='/api/notifications/delivery')return send(delivery);
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
-    if(path==='/api/routines')return send([{id:'50000000-0000-4000-8000-000000000001',name:'Morgenüberblick',kind:'assistant',prompt:'',trigger:'schedule',cron:'30 7 * * *',timezone:'Europe/Zurich',quiet_start:0,quiet_end:0,source_ids:[],service_refs:[],enabled:true,revision:3,next_run:at(7,30),project_error:'',can_write:true,event_key:false,template:'morning_overview',notice:{id:7,title:'Morgenüberblick',body:'Heute stehen 3 Termine an.\nÜber Nacht blieben 11 Neuigkeiten still.',updated:at(7,30)}}]);
+    if(path==='/api/routines')return send([{id:'50000000-0000-4000-8000-000000000001',name:'Morgenüberblick',kind:'assistant',prompt:'',trigger:'schedule',cron:'30 7 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:3,next_run:at(7,30),project_error:'',can_write:true,event_key:false,template:'morning_overview',notice:{id:7,title:'Morgenüberblick',body:'Heute stehen 3 Termine an.\nÜber Nacht blieben 11 Neuigkeiten still.',updated:at(7,30)}}]);
     if(path==='/api/notifications/feed'||path==='/api/notifications')return send({items:[],next:null,unread:0});
     if(path==='/api/devices'||path==='/api/system')return send(path.endsWith('devices')?[]:{unavailable:true});
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'graphite'},enabled:false,revision:0});

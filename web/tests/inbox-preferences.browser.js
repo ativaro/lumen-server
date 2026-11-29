@@ -9,10 +9,9 @@ async tab=>{
  assert(await page.getByRole('button',{name:'Post',exact:true}).isEnabled(),'Read-only loading must not lock navigation as unsaved changes');
  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=preferences&area=preferences&templates=1&groups=1&saved-searches=1');
  await page.getByRole('switch',{name:'Mit Tastenkürzeln arbeiten',exact:true}).press('Space');
- await button('Hinweise & Ruhezeiten').click();
+ await button('Hinweise').click();
  await page.getByRole('switch',{name:'An Termine erinnern',exact:true}).check();
- await page.getByRole('switch',{name:'Ruhezeit verwenden',exact:true}).uncheck();
- assert(!(await page.getByLabel('Von',{exact:true}).isEnabled()),'Inactive quiet time is visibly disabled');
+ assert(await page.getByText('In deiner Ruhezeit hält Lumen auch Inbox-Hinweise zurück.',{exact:false}).isVisible(),'The one quiet time is named, not a second one');
  await button('Vorlagen & Suchen').click();await button('Vorlage hinzufügen').click();
  await page.getByRole('textbox',{name:'Name',exact:true}).last().fill('Kurze Rückfrage');
  await button('Lesen & Schreiben').click();await button('Speichern').click();
@@ -21,7 +20,7 @@ async tab=>{
  await page.getByRole('textbox',{name:'Text',exact:true}).last().fill('Bitte sende mir die Unterlagen.\n\nVielen Dank.');
  await button('Speichern').click();await page.getByText('Einstellungen gespeichert.',{exact:true}).waitFor({state:'visible'});
  const saved=(await inspect()).filter(r=>r.method==='PUT').at(-1).body;
- assert(saved.shortcuts===true&&saved.notify_calendar===true&&saved.quiet_enabled===false,'Changes survive section switches');
+ assert(saved.shortcuts===true&&saved.notify_calendar===true&&!('quiet_enabled' in saved)&&!('timezone' in saved),'Changes survive section switches');
  assert(saved.load_images===true&&saved.auto_analyze===false&&saved.poll_minutes===0,'Unrelated privacy and polling settings preserved');
  assert(saved.recipient_groups[0].name==='Projektteam'&&saved.calendar.view==='week'&&saved.saved_searches[0].name==='Offene Angebote','Hidden shared settings preserved');
  assert(saved.templates[1].body.includes('\n\n'),'Template whitespace preserved');

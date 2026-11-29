@@ -7,7 +7,7 @@ Version prüfen, vorab herunterladen und installieren. Die Modi sind Benachricht
 Vorab herunterladen und Automatisch im gewählten täglichen UTC-Zeitfenster.
 Standard ist Benachrichtigen. Eine laufende Aufgabe verschiebt die Installation.
 Neue Versionen erscheinen einmal pro Release im vorhandenen Mitteilungseingang
-der aktiven Serveradministratoren. Persönliche Zustell- und Ruhezeitregeln gelten
+der aktiven Serveradministratoren. Persönliche Zustellregeln und die Ruhezeit gelten
 weiterhin. Nach einem fehlgeschlagenen Wechsel wird dieselbe Mitteilung aktualisiert.
 
 Der Rust-Dienst `updater/` ist vom Anwendungsprozess und dessen Neustarts unabhängig.

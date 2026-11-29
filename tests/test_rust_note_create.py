@@ -16,6 +16,7 @@ from test_remote_mcp import isolated as isolated
 from test_rust_mcp_watch import peer as peer
 from test_rust_mail_folders import imap_server as imap_server
 from test_rust_api import auth, rust_server as rust_server
+from accounts import no_quiet
 
 
 def test_note_create_replays_one_receipt_and_preserves_current_data(drive_tools):
@@ -71,11 +72,12 @@ def external_preparation(monkeypatch, tmp_path, kind, *, peer=None, imap_server=
         client, _, saved, project, root, _, _, _ = fixture(monkeypatch, peer, rust_server)
         tools = rust_server.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools", headers=auth(client)).json()
         selector = dict(kind='mcp', connection_id=saved['id'], tool=tools[0]['name'], arguments={})
-        response = rust_server.put(f'/api/projects/{project}/watch', headers=auth(client), json=dict(revision=0, project_revision=root['revision'], enabled=True, source_ids=[selector], quiet_start=0, quiet_end=0))
+        no_quiet(client)
+        response = rust_server.put(f'/api/projects/{project}/watch', headers=auth(client), json=dict(revision=0, project_revision=root['revision'], enabled=True, source_ids=[selector]))
         response.raise_for_status()
         routine = response.json()
     root = client.get(f'/api/projects/{project}').json()['project']
-    configured = (rust_server if kind in ('mcp','inbox') else client).put(f'/api/projects/{project}/watch', headers=auth(client) if kind in ('mcp','inbox') else {}, json=dict(revision=routine['revision'], project_revision=root['revision'], enabled=True, source_ids=routine['source_ids'], quiet_start=0, quiet_end=0, preparation=dict(note_collection='Prepared')))
+    configured = (rust_server if kind in ('mcp','inbox') else client).put(f'/api/projects/{project}/watch', headers=auth(client) if kind in ('mcp','inbox') else {}, json=dict(revision=routine['revision'], project_revision=root['revision'], enabled=True, source_ids=routine['source_ids'], preparation=dict(note_collection='Prepared')))
     configured.raise_for_status()
     task = due(configured.json())[0]
     decisions = iter([dict(action='tool', tool='lumen_notes_create', arguments=dict(title='Prepared source', body='Selected source checked.')), dict(action='answer', evaluation=dict(summary='Prepared', findings=[]))])

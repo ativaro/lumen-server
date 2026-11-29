@@ -9,6 +9,7 @@ from test_project_watch import controlled_watch_model, due
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_mail_body import leaf
+from accounts import no_quiet
 
 
 def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolated_database,monkeypatch,tmp_path,rust_server):
@@ -88,8 +89,9 @@ def fixture(monkeypatch,tmp_path,imap_server,rust_server):
         return result
     imap_server['read_mail']=read
     selection=dict(kind='inbox',account_id=account['id'],folder='INBOX')
+    no_quiet(client)
     response=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=0,project_revision=root['revision'],
-        enabled=True,source_ids=[selection],quiet_start=0,quiet_end=0))
+        enabled=True,source_ids=[selection]))
     assert response.status_code==200,response.text
     return client,user,account,project,messages,calls,response.json()
 
@@ -146,8 +148,9 @@ def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isola
     url='/api/calendar/local/'+calendar['id']
     event=client.post(url+'/events',json={**event_body(),'title':'Abstimmung bestätigt'}).json()
     root=client.get('/api/projects/'+project).json()['project']
+    no_quiet(client)
     routine=rust_server.put('/api/projects/'+project+'/watch',headers=auth(client),json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
-        source_ids=routine['source_ids']+[dict(kind='calendar',calendar_id=calendar['id'],start='2026-10-01',end='2026-11-01')],quiet_start=0,quiet_end=0)).json()
+        source_ids=routine['source_ids']+[dict(kind='calendar',calendar_id=calendar['id'],start='2026-10-01',end='2026-11-01')])).json()
     keys=[]
     def answer(task,context,check,progress):
         check();value=json.loads(context)

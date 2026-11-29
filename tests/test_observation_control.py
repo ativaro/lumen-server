@@ -13,14 +13,16 @@ from database import connection
 from test_auth import account
 from test_native_tools import running, rpc
 from rust_tool_fixture import invoke_project_tool
+from accounts import no_quiet, quiet_time
 
 
 def observation(client):
     note = client.post('/api/documents', json=dict(title='Unterlagen', body='Antwort noch offen.', ai_allowed=True)).json()
     identity = str(uuid4())
+    no_quiet(client)
     saved = client.put('/api/observations/'+identity, json=dict(revision=0, enabled=True,
         title='Unterlagen nachverfolgen', prompt='Prüfe, ob die Antwort eingetroffen ist.',
-        source_ids=[note['id']], quiet_start=0, quiet_end=0))
+        source_ids=[note['id']]))
     saved.raise_for_status()
     return saved.json(), note
 
@@ -105,7 +107,8 @@ def test_review_reports_quiet_hours_and_cancels_old_evaluation(isolated_database
     client, user, project, _, note, saved = setup_watch()
     old = due(saved)[0]
     with connection(user['id']) as db:
-        db.execute("UPDATE routines SET timezone='UTC',quiet_start=22,quiet_end=7 WHERE id=%s", (saved['id'],))
+        db.execute("UPDATE routines SET timezone='UTC' WHERE id=%s", (saved['id'],))
+    quiet_time(user, 22, 7, "UTC")
     requested = (datetime.now(timezone.utc)+timedelta(days=1)).replace(hour=23,minute=0,second=0,microsecond=0)
     from rust_tool_fixture import invoke_project_tool
     result = invoke_project_tool(running(client,user), 'lumen_project_watch_control',

@@ -5,6 +5,7 @@ import pytest
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_auth import account
 from database import connection
+from accounts import no_quiet
 
 
 
@@ -37,13 +38,12 @@ def test_proactive_worker_emits_one_finding_and_reports_invalid_output(
     from native_worker import execute
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
+    no_quiet(client)
     routine = client.post(
         "/api/routines",
         json=dict(
             name="Proactive",
             kind="assistant",
-            quiet_start=0,
-            quiet_end=0,
         ),
     ).json()
     client.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1})

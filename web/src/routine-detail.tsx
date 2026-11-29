@@ -127,7 +127,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
           <section aria-labelledby="routine-task-title">
             <h2 id="routine-task-title" className="eyebrow">{tr("ANWEISUNG")}</h2>
             <p>{routine.prompt || routine.name}</p>
-            <p className="muted">{start} · {startDetail}. {routine.quiet_start === routine.quiet_end ? tr("Keine Ruhezeit.") : tr("Ruhezeit") + " " + routine.quiet_start + "–" + routine.quiet_end + " " + tr("Uhr") + "."}</p>
+            <p className="muted">{start} · {startDetail}.</p>
           </section>
 
           {event && (

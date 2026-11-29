@@ -82,7 +82,7 @@ def test_automation_repeats_in_project_history_and_pauses_on_edits(isolated_data
     assert (
         client.put(
             "/api/routines/" + str(routine["id"]),
-            json={key: routine[key] for key in ("revision", "name", "kind", "prompt", "trigger", "interval_minutes", "cron", "timezone", "quiet_start", "quiet_end", "source_ids")},
+            json={key: routine[key] for key in ("revision", "name", "kind", "prompt", "trigger", "interval_minutes", "cron", "timezone", "source_ids")},
         ).status_code
         == 409
     )

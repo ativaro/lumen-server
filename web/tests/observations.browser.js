@@ -14,7 +14,7 @@ async page=>{
   }
   if(path==='/api/observations')return send({items:outsidePage?[]:items,next_offset:null,budget});
   if(path.startsWith('/api/observations/')){
-   if(path.includes('/proposals/'))return send({id:'33333333-3333-4333-8333-333333333333',configuration:{title:'Vorgeschlagenes Thema',prompt:'Melde wichtige Änderungen.',revision:0,enabled:true,source_ids:[file.id],timezone:'Europe/Zurich',interval_minutes:30,quiet_start:22,quiet_end:7},sources:[file],active:false});
+   if(path.includes('/proposals/'))return send({id:'33333333-3333-4333-8333-333333333333',configuration:{title:'Vorgeschlagenes Thema',prompt:'Melde wichtige Änderungen.',revision:0,enabled:true,source_ids:[file.id],timezone:'Europe/Zurich',interval_minutes:30},sources:[file],active:false});
    const id=path.split('/').at(-1);
    if(request.method()==='PUT'){
     const body=request.postDataJSON();writes.push(body);
@@ -55,7 +55,7 @@ async page=>{
  items[0].next_review_at='2026-11-06T22:00:00+00:00';items[0].effective_review_at='2026-11-07T06:00:00+00:00';
  outsidePage=true;
  await page.goto(origin+'/tests/project-watch.html?personal=1&observation='+items[0].id);
- await page.getByText('Prüfung nach der Ruhezeit',{exact:false}).waitFor();
+ await page.getByText('Prüfung nach deiner Ruhezeit',{exact:false}).waitFor();
  assert(await page.locator('time').getAttribute('datetime')===items[0].effective_review_at,'Display actual review after quiet hours');
  assert(await page.getByRole('heading',{name:'Dein Thema',exact:true}).evaluate(e=>e===document.activeElement),'Editor receives focus for deep link');
  assert(await page.getByRole('textbox',{name:'Worauf soll Lumen achten?',exact:true}).inputValue()===items[0].prompt,'Direct link opens a theme outside the first page');

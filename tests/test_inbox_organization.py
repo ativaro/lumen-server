@@ -46,7 +46,7 @@ def test_preferences_do_not_enable_background_actions_implicitly():
     assert other.get("/api/inbox/preferences").json()["notify_mail"] is False
     assert owner.put("/api/inbox/preferences", json=original).status_code == 409
     assert (
-        owner.put("/api/inbox/preferences", json={**changed.json(), "quiet_start": "99:99"}).status_code
+        owner.put("/api/inbox/preferences", json={**changed.json(), "poll_minutes": 7}).status_code
         == 422
     )
 
@@ -113,7 +113,7 @@ def test_settings_edit_keeps_groups_templates_and_calendar_preferences():
              'recipient_groups':[{'name':'Team','emails':['team@example.test']}],
              'calendar':{'view':'week','visible':None,'colors':{}}}
     baseline=owner.put('/api/inbox/preferences',json=payload).json()
-    edited=owner.put('/api/inbox/preferences',json={**baseline,'quiet_enabled':False,'poll_minutes':0,'auto_next':True})
+    edited=owner.put('/api/inbox/preferences',json={**baseline,'poll_minutes':0,'auto_next':True})
     assert edited.status_code==200,edited.text
     for field in ('templates','recipient_groups','calendar'):
         assert edited.json()[field]==baseline[field]
