@@ -15,7 +15,8 @@ fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
 Bereiche: Haus, Mail, Kalender, Aufgaben, Notizen, Dateien. Ohne eigene Zeile gilt überall „mit
 Ja ändern“; nichts wird ohne Zutun der Person lockerer. Der Kalender kennt kein „ohne Rückfrage“:
 Termine bleiben Vorschläge. Ist der Wachdienst aus (der Schalter von „Lumen bleibt dran“), läuft
-nirgends ein Schritt ohne Rückfrage; die gespeicherten Stufen bleiben.
+nirgends ein Schritt ohne Rückfrage; die gespeicherten Stufen bleiben. Lumens eigene Läufe starten in der einen
+Ruhezeit nicht (`automation_policy::quiet`), also nimmt Lumen dort auch keinen Schritt von sich aus.
 
 Was ein Schritt sein kann (`lumen_act`), ist fest: eine Notiz in der Sammlung „Von Lumen“, eine
 Erinnerung, das Sortieren einer Mail (Labels, Favorit, Nachfassen, Zurückstellen, Warten auf
