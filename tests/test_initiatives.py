@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 import native_worker
+from accounts import no_quiet
 from database import connection
 from native_worker import running_task, tool
 from test_auth import account
@@ -109,6 +110,7 @@ def test_nothing_starts_without_yes_and_only_the_exact_card_starts(isolated_data
 
 def test_wakes_decisions_budget_and_last_day(monkeypatch, tmp_path, isolated_database, rust_server):
     owner, user, cfg = setup(monkeypatch, tmp_path)
+    no_quiet(user)  # the clock jumps hours ahead; the default quiet time must not hold a wake
     project = collection(owner, "Haushalt")["id"]
     task = running_task(user, kind="assistant")
     proposed = proposal(task, project)
@@ -258,6 +260,7 @@ def test_wakes_decisions_budget_and_last_day(monkeypatch, tmp_path, isolated_dat
 
 def test_a_step_is_done_only_with_a_receipt_and_a_later_reading_check(monkeypatch, tmp_path, isolated_database, rust_server):
     owner, user, cfg = setup(monkeypatch, tmp_path)
+    no_quiet(user)  # the clock jumps hours ahead; the default quiet time must not hold a wake
     project = collection(owner, "Haushalt")["id"]
     task = running_task(user, kind="assistant")
     proposed = proposal(task, project)
