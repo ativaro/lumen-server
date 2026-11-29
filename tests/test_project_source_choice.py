@@ -81,9 +81,9 @@ def test_all_except_leaves_sources_out_of_conversation_and_followups(file_projec
                                                          project_chat=True, sources=extra.pop('sources', []), **extra))
 
     chosen = [dict(id=n['id'], kind='note', revision=n['revision']) for n in notes]
-    assert ask(selected_sources=True, sources=chosen).status_code == 400
-    assert ask(selected_sources=True, sources=chosen[:1], excluded=[dict(kind='note', id=notes[1]['id'])]).status_code == 400
-    assert ask(excluded=[dict(kind='folder', id=str(uuid4()))]).status_code == 400
+    assert ask(selected_sources=True, sources=chosen).status_code == 422
+    assert ask(selected_sources=True, sources=chosen[:1], excluded=[dict(kind='note', id=notes[1]['id'])]).status_code == 422
+    assert ask(excluded=[dict(kind='folder', id=str(uuid4()))]).status_code == 422
 
     left = [dict(kind='note', id=notes[3]['id']), dict(kind='file', id=paper['id'])]
     response = ask(excluded=left)
