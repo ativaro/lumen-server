@@ -29,7 +29,7 @@ pub(crate) const TEMPLATE: &str = "initiative";
 /// The tools an initiative run has (`routines::template_tools`): its own tools, reading tools, the two preparations that
 /// become decisions and its small own steps (`lumen_act`, within the person's levels). Nothing else exists in such a run;
 /// there is no tool that sends or pays.
-pub(crate) const TOOLS: [&str; 33] = [
+pub(crate) const TOOLS: [&str; 34] = [
     "lumen_initiative_read",
     "lumen_initiative_plan_propose",
     "lumen_initiative_step_done",
@@ -62,6 +62,8 @@ pub(crate) const TOOLS: [&str; 33] = [
     "lumen_notes_read",
     "lumen_project_read",
     "lumen_project_tasks",
+    // Lists the person's reminders too, so a reminder step can be checked by reading.
+    "lumen_notifications_list",
     "lumen_web_search",
     "lumen_web_read",
 ];

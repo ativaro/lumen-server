@@ -190,7 +190,7 @@ function StepItem({ row, act, busy, levels, quiet }: { row: WatchNotice; act: (w
     <time>{clock(row.created)}</time>
     <div>
       <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={step.state === "done" && !step.asked ? "done" : step.state === "proposed" ? "suggestion" : "hint"}>{step.state === "done" && <Check size={13} aria-hidden="true"/>}{tr(chip)}</span></div>
-      <h3>{row.title}</h3><p>{row.body}</p>
+      <h3>{row.title}</h3><p>{tr(row.body)}</p>
       {line && <p className="small muted watch-stepline">{line}</p>}
       <div className="watch-row">
         {step.state === "proposed" && <>

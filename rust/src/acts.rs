@@ -116,16 +116,7 @@ pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Lev
 pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, ApiError> {
     let row = stored(tx).await?;
     let on = switch(tx).await?;
-    let house = match row["house_service"]
-        .as_str()
-        .and_then(|v| v.parse::<Uuid>().ok())
-    {
-        Some(id) => crate::mcp_grants::service(tx, id, false)
-            .await
-            .ok()
-            .and_then(|(row, _)| row["title"].as_str().map(str::to_owned)),
-        None => None,
-    };
+    let house = serving_house(tx).await?;
     let levels = AREAS
         .iter()
         .map(|area| {
@@ -170,11 +161,28 @@ pub(crate) fn prepares(tool: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether an acting run may see this tool now: the house only once one is chosen, a preparation
+/// The title of the chosen house while its connection still serves: not removed, switched on,
+/// with tools. The stored choice stays as it is; a house that no longer serves is no house.
+async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, ApiError> {
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid()")
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    Ok(match crate::mcp_grants::service(tx, id, false).await {
+        Ok((row, cfg)) if cfg["enabled"] == true && cfg["allow_tools"] == true => {
+            row["title"].as_str().map(str::to_owned)
+        }
+        _ => None,
+    })
+}
+
+/// Whether an acting run may see this tool now: the house only while one serves, a preparation
 /// only while its area is more than „nur lesen“.
 pub(crate) async fn offered(tx: &mut RequestTransaction, tool: &str) -> Result<bool, ApiError> {
     match tool {
-        "lumen_house_read" => Ok(stored(tx).await?["house_service"].is_string()),
+        "lumen_house_read" => Ok(serving_house(tx).await?.is_some()),
         _ => match prepares(tool) {
             Some(area) => Ok(level(tx, area).await? != Level::Read),
             None => Ok(true),

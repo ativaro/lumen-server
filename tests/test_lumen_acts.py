@@ -268,6 +268,40 @@ def test_a_house_step_runs_with_yes_and_its_own_call_takes_it_back(house):
     assert [name for name, _ in house["calls"]].count("HassTurnOn") == 1
 
 
+
+def test_a_removed_house_is_no_house_while_its_choice_stays(monkeypatch, house):
+    client, user, service = connected_house(house)
+    quiet(client)
+    routine = switch_on(client)
+    levels(client, household="unasked")
+    waiting = house_step(user, service, "HassTurnOn", dict(name="Flur"), dict(tool="HassTurnOff", arguments=dict(name="Flur")), "Licht im Flur an")
+    assert client.delete(f"/api/services/{service['id']}").status_code == 200
+
+    # The page shows no house; the stored choice is not rewritten.
+    assert client.get("/api/acts/levels").json()["house_service"] is None
+    with connection() as db:
+        assert str(db.execute("SELECT house_service FROM action_levels WHERE user_id=%s", (user["id"],)).fetchone()["house_service"]) == service["id"]
+    # A step that waited reaches nothing, and a run is offered no house and takes no house step.
+    refused = client.post(f"/api/acts/{waiting}/decision", json=dict(allow=True)).json()
+    assert refused["state"] == "failed" and "keine Verbindung als Haus" in refused["error"], refused
+    look(routine)
+    seen = []
+
+    def script(task, calendar):
+        native = task["_native"]
+        names = [tool["name"] for tool in rpc(native, "tools/list", {}, 1).json()["result"]["tools"]]
+        step = called(native, "lumen_act", dict(title="Licht im Flur an", why=["Hausereignis"], step=dict(
+            kind="household", tool="HassTurnOn", arguments=dict(name="Flur"), undo=dict(tool="HassTurnOff", arguments=dict(name="Flur")),
+            undo_title="Licht im Flur wieder aus")), 2)
+        seen.append(dict(names=names, step=step, system=task["_system"]))
+        return answer()
+
+    watched(monkeypatch, client, user, routine, script, 20)
+    [run] = seen
+    assert "lumen_house_read" not in run["names"] and "lumen_act" in run["names"]
+    assert "House: none chosen" in run["system"] and "keine Verbindung als Haus" in run["step"]["error"], run
+    assert house["calls"] == []
+
 # Lumen's own run: the Wachdienst with a scripted model that does what a text tells it to.
 
 
@@ -476,7 +510,7 @@ def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(mo
     initiative = owner.post(f"/api/initiative-proposals/{proposed['proposal_id']}", json=dict(allow=True, hash=shown["hash"])).json()["initiative_id"]
     with connection() as db:
         routine = db.execute("SELECT routine_id FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()["routine_id"]
-    levels(owner, notes="unasked")
+    levels(owner, notes="unasked", tasks="unasked")
     seen = []
 
     def run(task, context, check):
@@ -489,7 +523,19 @@ def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(mo
                              step=dict(kind="note", title=f"Kfz-Vertrag {len(seen)}-{n}", body="Kündigungsfrist 30.11."))
             return called(native, "lumen_act", arguments | ({"plan_step": plan_step} if plan_step else {}), 10 + n)
         steps = [act(1, 3)] if not seen else [act(1, 3), act(2, 2), act(3, 1), act(4)]
-        seen.append(dict(names=names, steps=steps, system=task["_system"]))
+        extra = {}
+        if seen:
+            # A reminder step is checked by reading the person's notifications, where it stands.
+            due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+            extra["reminder"] = called(native, "lumen_act", dict(title="Erinnerung an die Kündigungsfrist", why=["Plan: Kündigungsfrist notieren"],
+                                                                 step=dict(kind="reminder", title="Kfz kündigen", due=due), plan_step=3), 20)
+            extra["listed"] = called(native, "lumen_notifications_list", {}, 21)
+            with connection() as db:
+                receipt, check = (db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s AND name=%s ORDER BY created DESC LIMIT 1",
+                                             (task["id"], name)).fetchone()["id"] for name in ("lumen_act", "lumen_notifications_list"))
+            extra["done"] = called(native, "lumen_initiative_step_done", dict(step=3, receipt=str(receipt), check=str(check),
+                                                                             note="Die Erinnerung steht in der Liste."), 22)
+        seen.append(dict(names=names, steps=steps, system=task["_system"], extra=extra))
         return "Notiert."
 
     monkeypatch.setattr(native_worker, "run", run)
@@ -524,6 +570,11 @@ def test_a_vorhaben_takes_its_small_steps_with_the_same_levels_and_the_switch(mo
     assert confirm["state"] == "proposed" and confirm["asked"] is True, confirm
     assert "nur lesen" in read["error"], read
     assert unnamed["state"] == "proposed", unnamed
+    assert "lumen_notifications_list" in seen[1]["names"]
+    extra = seen[1]["extra"]
+    assert extra["reminder"]["state"] == "done", extra
+    assert any(n["kind"] == "reminder" and n["title"] == "Kfz kündigen" and n["snoozed_until"] for n in extra["listed"]["items"]), extra["listed"]
+    assert extra["done"].get("status") == "done", extra["done"]
     with connection() as db:
         assert db.execute("SELECT note_path FROM documents WHERE title='Kfz-Vertrag 1-1' AND author_id=%s", (user["id"],)).fetchone()["note_path"].count("Von Lumen")
         assert db.execute("SELECT count(*) n FROM documents WHERE title LIKE 'Kfz-Vertrag 1-%%' AND author_id=%s", (user["id"],)).fetchone()["n"] == 1

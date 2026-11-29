@@ -46,7 +46,9 @@ Das Haus ist die eine Verbindung (Remote-MCP), die die Person unter „Lumen ble
 wählt. Lumen liest ihre Werkzeuge und Zustände (`lumen_house_read`). Ein Hausschritt nennt den
 Aufruf und den Aufruf, der ihn zurücknimmt; beide sind an Verbindung und Revision gebunden. Ein
 Werkzeug, das sein Dienst als zerstörend kennzeichnet (`destructiveHint`), ist nie ein Schritt.
-Hausaufrufe laufen im API-Prozess, der die Vault-Freigaben hält.
+Hausaufrufe laufen im API-Prozess, der die Vault-Freigaben hält. Eine entfernte, ausgeschaltete oder
+werkzeuglose Verbindung ist kein Haus: Lumen bietet dann weder `lumen_house_read` noch einen Hausschritt
+an; die gespeicherte Wahl bleibt unverändert stehen.
 
 ## Inhalte von außen
 

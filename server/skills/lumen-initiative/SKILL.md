@@ -57,7 +57,8 @@ no access; the tools of the run decide what exists.
 - Mark a step done with `lumen_initiative_step_done` only with the receipt of the
   call that did it and the receipt of a later reading call that checked the
   result (for a decision: the reading call that shows the sent mail or saved
-  event). Write in one sentence what the check showed.
+  event; for a reminder: `lumen_notifications_list`, where it stands with its
+  time in `snoozed_until`). Write in one sentence what the check showed.
 - When you need something to happen first (an answer mail, the person's
   decision, a date), call `lumen_initiative_wait` with what you wait for and by
   when you look again. Without a wait, you are woken only by the person's answer

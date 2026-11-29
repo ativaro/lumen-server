@@ -70,11 +70,10 @@ async fn house(
     tx: &mut RequestTransaction,
     expected: Option<(Uuid, i64)>,
 ) -> Result<(Uuid, Value, Value), ApiError> {
-    let chosen: Option<Uuid> =
-        sqlx::query_scalar("SELECT house_service FROM action_levels WHERE user_id=lumen_uid()")
-            .fetch_optional(tx.connection())
-            .await?
-            .flatten();
+    // A removed connection is no house; the stored choice stays as it is.
+    let chosen: Option<Uuid> = sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid()")
+        .fetch_optional(tx.connection())
+        .await?;
     let id = chosen.ok_or(NO_HOUSE)?;
     let (row, cfg) = grants::service(tx, id, false).await?;
     if cfg["enabled"] != true
