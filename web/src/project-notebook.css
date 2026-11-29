@@ -49,3 +49,5 @@
 .lpn-upload{display:flex;flex-direction:column;gap:8px}.lpn-upload>button{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:8px 14px;border:1px solid var(--line);background:var(--soft);font-weight:600}
 .lpn-progress{display:flex;flex-direction:column;gap:6px}.lpn-progress>span{display:flex;justify-content:space-between;gap:12px}.lpn-progress>span>span:first-child{min-width:0;overflow-wrap:anywhere}
 .lpn-progress progress{width:100%;height:5px;appearance:none;border:0;border-radius:4px;overflow:hidden;background:var(--soft)}.lpn-progress progress::-webkit-progress-bar{background:var(--soft)}.lpn-progress progress::-webkit-progress-value{background:var(--accent)}.lpn-progress progress::-moz-progress-bar{background:var(--accent)}
+.lpn-add-source{flex:none;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--soft);font-weight:600}
+.lpn-resource .lpn-is-source{display:inline-flex;margin-top:0;font-size:14px}

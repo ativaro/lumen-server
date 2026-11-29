@@ -329,7 +329,10 @@ pub(crate) async fn inherit(
             source["request_only"] = json!(true);
         }
     }
-    if matches!(current["role"].as_str(), Some("manager" | "editor")) && current["archived"] != true
+    // Only a new conversation becomes a source; a follow-up keeps a removal as source.
+    if root
+        && matches!(current["role"].as_str(), Some("manager" | "editor"))
+        && current["archived"] != true
     {
         let linked=sqlx::query("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES($1,'conversation',$2) ON CONFLICT DO NOTHING").bind(project).bind(conversation).execute(tx.connection()).await?.rows_affected()>0;
         if linked {

@@ -227,6 +227,40 @@ pub(crate) async fn details(
     Ok(json!({"project":project,"links":links,"next_offset":next}))
 }
 
+/// The conversations of a project, newest first: those linked to it (its sources) and the asker's own
+/// conversations held in it. A conversation removed as a source stays listed with `source: false`.
+pub(crate) async fn conversations(
+    State(db): State<Database>,
+    Path(identity): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
+    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let after = offset(params.get("offset"))?;
+    current(&mut tx, id).await?;
+    let mut rows:Vec<(Uuid,bool)>=sqlx::query_as("WITH c AS(SELECT resource_id AS id,true AS source,created FROM project_collection_links WHERE project_id=$1 AND kind='conversation' UNION ALL SELECT t.conversation_id,false,t.created FROM project_chat_contexts p JOIN tasks t ON t.id=p.task_id WHERE p.project_id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id IS NOT NULL) SELECT id,bool_or(source) FROM c GROUP BY id ORDER BY max(created) DESC,id LIMIT 51 OFFSET $2")
+        .bind(id).bind(after).fetch_all(tx.connection()).await?;
+    let next = (rows.len() > 50).then_some(after + 50);
+    rows.truncate(50);
+    let references = rows
+        .iter()
+        .map(|(id, _)| ("conversation".to_owned(), *id))
+        .collect::<Vec<_>>();
+    let mut resources = crate::project_sources::resolve(&mut tx, &references).await?;
+    let items = rows
+        .into_iter()
+        .filter_map(|(id, source)| {
+            let resource = resources.remove(&("conversation".to_owned(), id));
+            (source || resource.is_some()).then(|| json!({"kind":"conversation","resource_id":id,"source":source,"available":resource.is_some(),"resource":resource}))
+        })
+        .collect::<Vec<_>>();
+    tx.commit().await?;
+    Ok(Json(json!({"items":items,"next_offset":next})))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {

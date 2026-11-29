@@ -17,7 +17,7 @@ export type ChangeSource=(path:'links'|'web-links'|'folder-exclusions',body:obje
 const kinds:Record<Kind,{icon:typeof FileText;name:string;plural:string;hint:string;keeps:string}>={
  file:{icon:FileText,name:'Datei',plural:'Dateien',hint:'Vom Gerät oder aus Lumen Drive',keeps:'Die Datei bleibt in Drive.'},
  note:{icon:StickyNote,name:'Notiz',plural:'Notizen',hint:'Aus deinen Notizen',keeps:'Die Notiz bleibt in Notes.'},
- conversation:{icon:MessageSquare,name:'Gespräch',plural:'Gespräche',hint:'Ein Gespräch mit Lumen',keeps:'Das Gespräch wird aus dem Projekt gelöst und bleibt in Lumen erhalten.'},
+ conversation:{icon:MessageSquare,name:'Gespräch',plural:'Gespräche',hint:'Ein Gespräch mit Lumen',keeps:'Das Gespräch bleibt erhalten. Gespräche aus diesem Projekt bleiben unter „Bisherige Gespräche“.'},
  folder:{icon:Folder,name:'Drive-Ordner',plural:'Ordner',hint:'Alle Dateien eines Ordners',keeps:'Der Ordner und seine Dateien bleiben in Drive.'},
  url:{icon:Link,name:'Weblink',plural:'Weblinks',hint:'Eine Webseite',keeps:'Den Link kannst du jederzeit wieder hinzufügen.'},
 };

@@ -8,7 +8,7 @@ async page => {
  const sources=[source(noteId,'note','Anforderungen und offene Fragen'),source(lockedId,'note','Private gesperrte Notiz',undefined,{eligible:false,reason:'Diese Notiz ist für Lumen gesperrt.'})];
  const linkId='20000000-0000-4000-8000-000000000009',folderId='40000000-0000-4000-8000-000000000001',folderFile='40000000-0000-4000-8000-000000000002',existingFile='40000000-0000-4000-8000-000000000003';
  const folderSource=source(folderFile,'file','Messreihe 2025.csv',{kind:'folder',resource_id:folderId});
- const writes=[],errors=[],reads=[];let tasks=[],links=[{kind:'url',resource_id:linkId,available:true,resource:{id:linkId,title:'example.test/zinsen',url:'https://example.test/zinsen',revision:1,readable:true}},{kind:'folder',resource_id:folderId,available:true,resource:{id:folderId,title:'Messreihen',revision:1}}],items=[],status={changed:0,unavailable:0,added:0,outdated:false,sources:[]};let failNote=true,revoked=false,uploads={};
+ const writes=[],errors=[],reads=[];let tasks=[],links=[{kind:'url',resource_id:linkId,available:true,resource:{id:linkId,title:'example.test/zinsen',url:'https://example.test/zinsen',revision:1,readable:true}},{kind:'folder',resource_id:folderId,available:true,resource:{id:folderId,title:'Messreihen',revision:1}}],items=[],status={changed:0,unavailable:0,added:0,outdated:false,sources:[]};let failNote=true,revoked=false,uploads={},detached=[];
  page.on('pageerror',error=>errors.push(error.message));
  await page.addInitScript(()=>{localStorage.setItem('lumen-language','de');localStorage.setItem('lumen-theme','graphite');window.confirm=()=>true;});
  await page.route('**/api/**',async route=>{
@@ -27,7 +27,9 @@ async page => {
   if(path.endsWith('/source-preview')){assert(req.postDataJSON().id===noteId,'Preview read a locked source');data={title:sources[0].title,text:'Eine geprüfte Quelle mit konkretem Inhalt.',provenance:{id:noteId,kind:'note',revision:1}};}
   if(path==='/api/project-collections/resources/search')data={items:url.searchParams.get('kind')==='note'?[{id:'20000000-0000-4000-8000-000000000003',kind:'note',title:'Zusätzliche Projektquelle',revision:1}]:[],next_offset:null};
   const bump=()=>{assert(req.postDataJSON().revision===project.revision,'Stale project revision '+req.postDataJSON().revision);project={...project,revision:project.revision+1};data=project;};
-  if(path===`/api/project-collections/${projectId}/links`&&method==='DELETE'){const body=req.postDataJSON();sources.splice(sources.findIndex(s=>s.link.kind===body.kind&&s.link.resource_id===body.resource_id),1);links=links.filter(r=>r.resource_id!==body.resource_id);bump();}
+  if(path===`/api/project-collections/${projectId}/conversations`)data={items:[...links.filter(r=>r.kind==='conversation').map(r=>({...r,source:true})),...detached.map(r=>({...r,source:false}))],next_offset:null};
+  if(path===`/api/project-collections/${projectId}/links`&&method==='POST'&&req.postDataJSON().kind==='conversation'){const id=req.postDataJSON().resource_id,ref=detached.find(r=>r.resource_id===id);detached=detached.filter(r=>r!==ref);links.push(ref);sources.push(source(id,'conversation',ref.resource.title,{kind:'conversation',resource_id:id}));bump();}
+  else if(path===`/api/project-collections/${projectId}/links`&&method==='DELETE'){const body=req.postDataJSON();if(body.kind==='conversation')detached.push(links.find(r=>r.resource_id===body.resource_id));sources.splice(sources.findIndex(s=>s.link.kind===body.kind&&s.link.resource_id===body.resource_id),1);links=links.filter(r=>r.resource_id!==body.resource_id);bump();}
   else if(path===`/api/project-collections/${projectId}/links`){const body=req.postDataJSON(),title=uploads[body.resource_id]||'Zusätzliche Projektquelle';sources.push(source(body.resource_id,body.kind,title));links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:{id:body.resource_id,title,revision:1}});bump();}
   if(path===`/api/project-collections/${projectId}/folder-exclusions`){const body=req.postDataJSON();assert(body.folder_id===folderId&&body.file_id===folderFile,'Folder file left out by the wrong assignment');if(method==='POST')sources.splice(sources.indexOf(folderSource),1);else sources.push(folderSource);bump();}
   if(path==='/api/files')data=url.searchParams.get('name')==='Bestand.txt'?[{id:existingFile,revision:4,folder_id:null}]:[];
@@ -131,6 +133,17 @@ async page => {
  const except=writes.filter(w=>w.path.endsWith('/questions')).at(-1).body;
  assert(except.selected_sources===false&&except.sources.length===0&&except.excluded.length===1&&except.excluded[0].kind==='note'&&except.excluded[0].id==='50000000-0000-4000-8000-000000000007','All except one did not send the one left out');
  await article.getByRole('button',{name:/^(Gesprächsübersicht|Alle Ausarbeitungen)$/,exact:true}).click();
+ // A conversation removed as a source stays under "Bisherige Gespräche" and is added again there.
+ const talk=links.find(r=>r.kind==='conversation'&&r.resource.title==='Was zeigen die Messnotizen?');
+ sources.push(source(talk.resource_id,'conversation',talk.resource.title,{kind:'conversation',resource_id:talk.resource_id}));await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));
+ const listed=article.locator('.lpn-resource',{hasText:talk.resource.title});await listed.getByText('Ist Quelle',{exact:true}).waitFor();
+ await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: '+talk.resource.title,exact:true}).click();
+ await sidebar.getByRole('alertdialog').getByText('Das Gespräch bleibt erhalten. Gespräche aus diesem Projekt bleiben unter „Bisherige Gespräche“.',{exact:false}).waitFor();
+ await sidebar.getByRole('alertdialog').getByRole('button',{name:'Entfernen',exact:true}).click();
+ await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: '+talk.resource.title,exact:true}).waitFor({state:'detached'});
+ await listed.getByRole('button',{name:'Als Quelle hinzufügen',exact:true}).click();await listed.getByText('Ist Quelle',{exact:true}).waitFor();
+ await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: '+talk.resource.title,exact:true}).waitFor();
+ const relinked=writes.filter(w=>w.path.endsWith('/links')).slice(-2);assert(relinked.map(w=>w.method).join()==='DELETE,POST'&&relinked.every(w=>w.body.kind==='conversation'&&w.body.resource_id===talk.resource_id),'Conversation was not detached and added again as a source');
  const sizes=[];for(const width of [1056,736,390,320]){
   await page.setViewportSize({width,height:900});
   await article.getByRole('button',{name:'Ausarbeitungen',exact:true}).click();
@@ -148,5 +161,5 @@ async page => {
  assert(!reads.some(p=>p.includes('workspace')),'Unexpected product scope');
  revoked=true;await page.evaluate(()=>dispatchEvent(new Event('focus')));await article.getByText('Projekt konnte nicht geladen werden.',{exact:true}).waitFor();assert(await article.getByRole('heading',{name:project.title,exact:true}).count()===0,'Revoked project remained visible');
  assert(errors.length===0,'Page errors: '+errors.join('; '));
- return {passed:true,synthetic:true,backend:'mocked; real RLS and persistence checked by pytest',checks:['source assignment','device upload into Drive','new version only when confirmed','folder file left out and taken back','all except one of more than 20','source preview','locked source','explicit empty selection','in-project answer','note retry','source change notice','output format and exact source revision','result task provenance','responsive overflow'],sizes,questions:writes.filter(w=>w.path.endsWith('/questions')).length,errors};
+ return {passed:true,synthetic:true,backend:'mocked; real RLS and persistence checked by pytest',checks:['source assignment','device upload into Drive','new version only when confirmed','folder file left out and taken back','all except one of more than 20','conversation stays listed when removed as source','source preview','locked source','explicit empty selection','in-project answer','note retry','source change notice','output format and exact source revision','result task provenance','responsive overflow'],sizes,questions:writes.filter(w=>w.path.endsWith('/questions')).length,errors};
 }

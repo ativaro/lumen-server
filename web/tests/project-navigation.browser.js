@@ -22,6 +22,7 @@ async page=>{
   }
   const sourceProject=projects.find(v=>p==='/api/project-collections/'+v.id+'/question-sources');
   if(sourceProject)data={project:sourceProject,items:[],next_offset:null};
+  if(p.startsWith('/api/project-collections/')&&p.endsWith('/conversations'))data={items:[],next_offset:null};
   return route.fulfill({json:data});
  });
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));

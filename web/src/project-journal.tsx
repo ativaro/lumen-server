@@ -36,13 +36,15 @@ const formats=[
  ['video','Video-Überblick','Vertonte Folien mit Quellen','Erstelle einen vertonten Video-Überblick aus den ausgewählten Quellen mit verständlichem Aufbau, passenden Folien und vollständigem Sprechtext.'],
 ] as const;
 const formatIcons={living:Activity,decision:Scale,scenario:SlidersHorizontal,gaps:ScanSearch,explainer:Network,debate:MessagesSquare,action_plan:ListChecks};
+/** A conversation of the project; `source` says whether Lumen reads it as a source. */
+type Conversation=ProjectReference&{source:boolean};
 const labels:Record<ResourceKind,string>={file:'Datei',note:'Notiz',conversation:'Gespräch',task:'Auftrag',project_task:'Aufgabe',folder:'Drive-Ordner',url:'Weblink'};
 
 type Props={
  unavailable:(message:string)=>void;project:Project;links:ProjectReference[];hasMore:boolean;busy:boolean;editable:boolean;
  focus:string;setFocus:(value:string)=>void;question:string;setQuestion:(value:string)=>void;ask:(text?:string,options?:QuestionOptions)=>void;edit:()=>void;archive:()=>void;
  view:JournalView;setView:(value:JournalView)=>void;changeSource:ChangeSource;onSourcesDirty:(value:boolean)=>void;
- open:(ref:ProjectReference,output?:boolean)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
+ open:(ref:ProjectReference,output?:boolean)=>void;unlink:(ref:ProjectReference)=>void;relink:(ref:ProjectReference)=>void;more:()=>void;
  createdTask:(id:string)=>void;initialTask?:string;onTasksDirty:(value:boolean)=>void;tasksChanged:()=>void;
  openExternal?:(kind:'inbox'|'calendar'|'inbox_task',id:string)=>void;members:()=>void;
  chat:Task|null;changedChat:(task:Task)=>void;closeChat:()=>void;chatDirty:(value:boolean)=>void;
@@ -56,7 +58,8 @@ export function ProjectJournal(p:Props){
  const [audioStyle,setAudioStyle]=useState('podcast');
  const [debateAudio,setDebateAudio]=useState(false);
  const [preview,setPreview]=useState<(Omit<ProjectSource,'link'>&{quote?:string})|null>(null),[content,setContent]=useState<{text:string;truncated?:boolean;content_status?:string}|null>(null),[previewError,setPreviewError]=useState('');
- const dialog=useRef<HTMLDialogElement>(null),sourceRequest=useRef<AbortController|null>(null),prune=useRef(false);
+ const [convs,setConvs]=useState<Conversation[]>([]),[convNext,setConvNext]=useState<number|null>(null);
+ const dialog=useRef<HTMLDialogElement>(null),sourceRequest=useRef<AbortController|null>(null),convRequest=useRef<AbortController|null>(null),prune=useRef(false);
  useEffect(()=>{const params=new URLSearchParams(location.search);if(params.has('watch_proposal')||params.has('watch'))setView('watch');else if(params.has('initiative'))setView('initiatives');},[project.id]);
  useEffect(()=>{
   const c=new AbortController();sourceRequest.current=c;setLoading(true);setError('');
@@ -66,6 +69,17 @@ export function ProjectJournal(p:Props){
   }).catch(e=>{if(!c.signal.aborted){if([401,403,404].includes(e.status)){setSources([]);p.unavailable(e.message);}else setError(e.message);}}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
   return()=>c.abort();
  },[project.id,project.revision,retry]);
+ // The conversation list is kept apart from the sources: removing one as a source keeps it listed.
+ useEffect(()=>{
+  const c=new AbortController();convRequest.current=c;
+  void api<{items:Conversation[];next_offset:number|null}>(`/project-collections/${project.id}/conversations`,undefined,undefined,c.signal).then(r=>{if(!c.signal.aborted){setConvs(r.items);setConvNext(r.next_offset);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
+  return()=>c.abort();
+ },[project.id,project.revision,retry]);
+ async function moreConversations(){
+  const c=convRequest.current;if(!c||c.signal.aborted||convNext===null)return;
+  try{const r=await api<{items:Conversation[];next_offset:number|null}>(`/project-collections/${project.id}/conversations?offset=${convNext}`,undefined,undefined,c.signal);if(!c.signal.aborted){setConvs(old=>[...old,...r.items]);setConvNext(r.next_offset);}}
+  catch(e){if(!c.signal.aborted)setError((e as Error).message);}
+ }
  useEffect(()=>{let timer:ReturnType<typeof setTimeout>;const refresh=()=>{if(document.hidden)return;clearTimeout(timer);timer=setTimeout(()=>setRetry(n=>n+1),200);};window.addEventListener('lumen-project-files',refresh);window.addEventListener('focus',refresh);return()=>{clearTimeout(timer);window.removeEventListener('lumen-project-files',refresh);window.removeEventListener('focus',refresh);};},[]);
  useEffect(()=>{
   if(!preview){dialog.current?.close();return;}dialog.current?.showModal();setContent(null);setPreviewError('');
@@ -83,8 +97,8 @@ export function ProjectJournal(p:Props){
  const options:QuestionOptions={sources:selection===null?[]:chosen.map(({id,kind,revision})=>({id,kind,revision})),selected_sources:selection!==null,...(selection!==null&&chosenLinks.length?{web_links:chosenLinks.map(k=>k.slice(4))}:{}),
   ...(selection===null&&excluded.length?{excluded:excluded.map(k=>({kind:k.slice(0,k.indexOf(':')),id:k.slice(k.indexOf(':')+1)}))}:{})};
  const more=next!==null?'+':'',reading=tr('Lumen liest {x} von {y} Quellen').replace('{x}',count+more).replace('{y}',sources.length+links.filter(r=>r.kind==='folder'||r.kind==='url').length+more);
- const conversations=links.filter(r=>r.available&&r.kind==='conversation');
- const results=links.map(r=>r.resource?.output?{...r,resource:{...r.resource,...r.resource.output}}:r).filter(r=>r.available&&['conversation','task','project_task'].includes(r.kind)&&resultKinds.includes(r.resource?.kind||''));
+ const conversations=convs.filter(r=>r.available);
+ const results=[...convs,...links.filter(r=>r.kind!=='conversation')].map(r=>r.resource?.output?{...r,resource:{...r.resource,...r.resource.output}}:r).filter(r=>r.available&&['conversation','task','project_task'].includes(r.kind)&&resultKinds.includes(r.resource?.kind||''));
  const selectedFormat=formats.find(f=>f[0]===format)!;
  const showingOutput=view==='journal'&&!!chat?.project_context?.format;
  const ready=!busy&&!loading&&!invalidSelection;
@@ -108,7 +122,9 @@ export function ProjectJournal(p:Props){
   if(output)p.ask(focus.trim()||tr(selectedFormat[3]),{...options,format:format==='audio'?audioStyle:format==='debate'&&debateAudio?'debate_audio':format,length,purpose:format==='research'?'research':'analysis'});
   else p.ask(undefined,options);
  }
- function resource(ref:ProjectReference){const isSource=view==='journal'&&sources.some(s=>s.kind==='conversation'&&(s.id===ref.resource?.id||s.id===ref.resource_id));return <div className="lpn-resource" key={ref.kind+ref.resource_id}><button disabled={busy||!ref.available} onClick={()=>p.open(ref,view==='results')}><MessageSquare size={16}/><span><strong>{ref.resource?.title||tr('Inhalt nicht mehr verfügbar')}</strong><small>{ref.resource?.format&&<>{tr(ref.resource.format==='podcast'?'Podcast':ref.resource.format==='debate_audio'?'Quellendebatte · Audio':formats.find(f=>f[0]===ref.resource?.format)?.[1]||ref.resource.format)} · </>}{tr(ref.resource?.state?states[ref.resource.state]||ref.resource.state:labels[ref.kind])}</small></span></button>{isSource?<small className="lpn-is-source">{tr('Ist Quelle')}</small>:editable&&<button title={tr('Nur Zuordnung entfernen; Original behalten')} aria-label={tr('Zuordnung entfernen')} disabled={busy} onClick={()=>p.unlink(ref)}><X size={14}/></button>}</div>;}
+ function resource(ref:ProjectReference|Conversation){const conversation='source' in ref;return <div className="lpn-resource" key={ref.kind+ref.resource_id}><button disabled={busy||!ref.available} onClick={()=>p.open(ref,view==='results')}><MessageSquare size={16}/><span><strong>{ref.resource?.title||tr('Inhalt nicht mehr verfügbar')}</strong><small>{ref.resource?.format&&<>{tr(ref.resource.format==='podcast'?'Podcast':ref.resource.format==='debate_audio'?'Quellendebatte · Audio':formats.find(f=>f[0]===ref.resource?.format)?.[1]||ref.resource.format)} · </>}{tr(ref.resource?.state?states[ref.resource.state]||ref.resource.state:labels[ref.kind])}</small></span></button>
+  {conversation?ref.source?<small className="lpn-is-source">{tr('Ist Quelle')}</small>:editable&&<button className="lpn-add-source" disabled={busy||!ref.available} onClick={()=>p.relink(ref)}>{tr('Als Quelle hinzufügen')}</button>
+  :editable&&<button title={tr('Nur Zuordnung entfernen; Original behalten')} aria-label={tr('Zuordnung entfernen')} disabled={busy} onClick={()=>p.unlink(ref)}><X size={14}/></button>}</div>;}
  return <>
   <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr('LUMEN PROJEKTE')}</small><h1>{project.title}</h1></div><details className="lpn-project-menu"><summary>{tr('Projekt verwalten')}</summary><div>{project.role==='manager'&&<button disabled={busy} onClick={p.members}>{tr('Projektmitglieder')}</button>}{project.role!=='reader'&&<><button disabled={busy||project.archived} onClick={p.edit}>{tr('Bearbeiten')}</button><button disabled={busy||!!question.trim()} onClick={p.archive}>{tr(project.archived?'Wiederherstellen':'In den Papierkorb')}</button></>}<button onClick={()=>setView('watch')}>{tr('Mitdenken')}</button></div></details></header>
   {project.archived&&<p className="muted">{tr('Im Papierkorb – Originalinhalte bleiben erhalten.')}</p>}
@@ -123,11 +139,11 @@ export function ProjectJournal(p:Props){
       <form className="lpn-output-form" onSubmit={e=>{e.preventDefault();submit(true);}}><label>{tr('Worauf soll Lumen achten?')}<textarea rows={3} required={format==='research'} maxLength={11000} value={focus} onChange={e=>setFocus(e.target.value)} placeholder={tr(selectedFormat[3])}/></label><div>{format==='audio'&&<label>{tr('Ausgabe')}<select value={audioStyle} onChange={e=>setAudioStyle(e.target.value)}><option value="podcast">{tr('Podcast mit zwei Stimmen')}</option><option value="audio">{tr('Überblick mit einer Stimme')}</option></select></label>}{format==='debate'&&<label>{tr('Ausgabe')}<select value={debateAudio?'audio':'text'} onChange={e=>setDebateAudio(e.target.value==='audio')}><option value="text">{tr('Text')}</option><option value="audio">{tr('Audio mit Transkript')}</option></select></label>}<label>{tr('Umfang')}<select value={length} onChange={e=>setLength(e.target.value as typeof length)}><option value="short">{tr('Kurz')}</option><option value="standard">{tr('Ausgewogen')}</option><option value="detailed">{tr('Ausführlich')}</option></select></label><span className="muted">{reading}</span><button className="primary" disabled={!outputReady||!editable}>{tr(busy?'Wird gestartet …':selectedFormat[1]+' erstellen')}</button></div></form>
       {!outputReady&&ready&&<p className="lpn-caption">{tr('Wähle mindestens eine freigegebene Quelle für die Ausarbeitung.')}</p>}
       {(['audio','video'].includes(format)||(format==='debate'&&debateAudio))&&<p className="lpn-caption">{tr('Lumen erstellt eine vertonte Datei auf dem Server. Je nach Umfang kann das mehrere Minuten dauern.')} <a href="/?app=media">{tr('Sprachausgabe in Audio Studio einrichten')}</a></p>}
-      <h3>{tr('Im Projekt gespeichert')}</h3>{results.map(resource)}{!results.length&&<p className="muted">{tr('Deine erste Ausarbeitung erscheint hier automatisch.')}</p>}{p.hasMore&&<button disabled={busy} onClick={p.more}>{tr('Weitere Inhalte')}</button>}
+      <h3>{tr('Im Projekt gespeichert')}</h3>{results.map(resource)}{!results.length&&<p className="muted">{tr('Deine erste Ausarbeitung erscheint hier automatisch.')}</p>}{(p.hasMore||convNext!==null)&&<button disabled={busy} onClick={()=>{if(p.hasMore)p.more();void moreConversations();}}>{tr('Weitere Inhalte')}</button>}
     </section>:<section className="lpn-conversation" aria-label={tr('Mit dem Projekt sprechen')}>
       {chat?<ProjectConversation task={chat} changed={p.changedChat} close={()=>{p.closeChat();if(chat.project_context?.format)setView('results');}} dirty={p.chatDirty} project={project} createdTask={p.createdTask} research={topic=>{p.closeChat();setFormat('research');setFocus(topic);setView('results');}} previewSource={source=>setPreview({...source,title:sources.find(s=>s.id===source.id&&s.kind===source.kind)?.title||tr('Quelle'),eligible:true,reason:''})} regenerate={()=>{if(!ready)return;const output=chat.project_context?.format;p.ask(output?tr("Erstelle diese Ausarbeitung mit dem aktuellen ausgewählten Quellenstand neu."):tr("Prüfe und aktualisiere die bisherige Antwort anhand des aktuellen ausgewählten Quellenstands."),{...options,...(output?{format:output,...(output==='living'?{previous_output:chat.id}:{}),length:chat.project_context?.length,purpose:output==='research'?'research':'analysis'}:{})});}}/>:<><div className="lpn-intro"><small className="lpj-eyebrow">{tr('DEIN PROJEKT VERSTEHEN')}</small><h2>{tr('Was möchtest du herausfinden?')}</h2><p>{project.notes||tr('Frag Lumen nach deinen Quellen. Aussagen bleiben mit ihren Belegen nachvollziehbar.')}</p></div>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();submit();}}><label className="sr-only" htmlFor="project-question">{tr('Frage zum Projekt')}</label><textarea id="project-question" rows={3} maxLength={12000} disabled={busy} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={tr('Frag etwas zu deinen Quellen …')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit();}}}/><div><small>{reading}</small><button className="primary" disabled={!ready||!question.trim()} type="submit"><ArrowUp size={16}/>{tr(busy?'Wird gesendet …':'Senden')}</button></div></form>
-      <div className="lpn-suggestions">{['Was sind die wichtigsten Erkenntnisse?','Wo widersprechen sich die Quellen?','Welche Fragen bleiben offen?'].map(text=><button key={text} disabled={!ready} onClick={()=>p.ask(tr(text),options)}>{tr(text)}</button>)}</div><h3>{tr('Bisherige Gespräche')}</h3>{conversations.map(resource)}{!conversations.length&&<p className="muted">{tr('Hier beginnt dein erstes Gespräch zu diesem Projekt.')}</p>}{p.hasMore&&<button disabled={busy} onClick={p.more}>{tr('Weitere Inhalte')}</button>}</>}
+      <div className="lpn-suggestions">{['Was sind die wichtigsten Erkenntnisse?','Wo widersprechen sich die Quellen?','Welche Fragen bleiben offen?'].map(text=><button key={text} disabled={!ready} onClick={()=>p.ask(tr(text),options)}>{tr(text)}</button>)}</div><h3>{tr('Bisherige Gespräche')}</h3>{conversations.map(resource)}{!conversations.length&&<p className="muted">{tr('Hier beginnt dein erstes Gespräch zu diesem Projekt.')}</p>}{convNext!==null&&<button disabled={busy} onClick={()=>void moreConversations()}>{tr('Weitere Gespräche laden')}</button>}</>}
     </section>}
    </div>
   </div>

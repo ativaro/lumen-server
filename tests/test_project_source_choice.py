@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 from database import connection
+from test_auth import account
 from rust_tool_fixture import invoke_project_read
 from test_project_file_links import change_link, detail, file_project as file_project, source_page, upload
 
@@ -108,3 +109,41 @@ def test_all_except_leaves_sources_out_of_conversation_and_followups(file_projec
     listing = invoke_project_read(task_row(child.json()['id']), dict(project_id=project['id']), uuid4())
     ids = {row['id'] for row in listing['sources'] if row['kind'] != 'conversation'}
     assert ids == {n['id'] for n in notes} - {notes[3]['id']}
+
+
+def conversations(client, project):
+    response = client.get('/api/project-collections/' + project['id'] + '/conversations')
+    assert response.status_code == 200, response.text
+    return {row['resource_id']: row for row in response.json()['items']}
+
+
+def test_conversation_removed_as_source_stays_listed_and_is_added_again(file_project):
+    owner, user, project = file_project
+    root = '/api/project-collections/' + project['id']
+    revision = detail(owner, project)['project']['revision']
+    response = owner.post(root + '/questions', json=dict(request_id=str(uuid4()), revision=revision, question='Erste Frage',
+                                                          project_chat=True, sources=[]))
+    assert response.status_code == 200, response.text
+    first = response.json()['task']
+    conversation = first['conversation_id']
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Antwort' WHERE id=%s", (first['id'],))
+    assert sources(owner, project)[first['id']]['link'] == {'kind': 'conversation', 'resource_id': conversation}
+    assert conversations(owner, project)[conversation]['source'] is True
+
+    change_link(owner, project, conversation, kind='conversation', remove=True)
+    assert first['id'] not in sources(owner, project)
+    listed = conversations(owner, project)[conversation]
+    assert listed['source'] is False and listed['available'] and listed['resource']['title']
+
+    # Continuing the conversation does not make it a source again.
+    child = owner.post('/api/tasks', json=dict(prompt='Weiter', parent_id=first['id'], idempotency_key=str(uuid4())))
+    assert child.status_code == 200, child.text
+    assert conversations(owner, project)[conversation]['source'] is False
+    assert not [row for row in detail(owner, project)['links'] if row['kind'] == 'conversation']
+
+    change_link(owner, project, conversation, kind='conversation')
+    assert conversations(owner, project)[conversation]['source'] is True
+    assert sources(owner, project)[first['id']]['link']['resource_id'] == conversation
+    stranger, _ = account()
+    assert stranger.get(root + '/conversations').status_code == 404

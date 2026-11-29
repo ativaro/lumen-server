@@ -6095,7 +6095,6 @@
   "Eine Webseite": "A web page",
   "Die Datei bleibt in Drive.": "The file stays in Drive.",
   "Die Notiz bleibt in Notes.": "The note stays in Notes.",
-  "Das Gespräch wird aus dem Projekt gelöst und bleibt in Lumen erhalten.": "The conversation is detached from the project and stays in Lumen.",
   "Der Ordner und seine Dateien bleiben in Drive.": "The folder and its files stay in Drive.",
   "Den Link kannst du jederzeit wieder hinzufügen.": "You can add the link again at any time.",
   "Adresse der Webseite": "Web page address",
@@ -7220,5 +7219,7 @@
   "Rückweg, nur wenn ab der Änderung ein Schritt nicht gut ausgeht": "Way back, only if a step from the change on does not end well",
   "Nicht ausgeführt: Ein System davor endete nicht gut.": "Not run: a system before it did not end well.",
   "In dieser Gruppe steht kein System.": "No system stands in this group.",
-  "nicht mehr erreichbar, gilt als gestoppt": "no longer reachable, counts as stopped"
+  "nicht mehr erreichbar, gilt als gestoppt": "no longer reachable, counts as stopped",
+  "Als Quelle hinzufügen": "Add as source",
+  "Das Gespräch bleibt erhalten. Gespräche aus diesem Projekt bleiben unter „Bisherige Gespräche“.": "The conversation is kept. Conversations from this project stay under “Previous conversations”."
 }

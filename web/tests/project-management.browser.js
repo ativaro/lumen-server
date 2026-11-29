@@ -23,6 +23,7 @@ async page => {
     if (path === '/api/conversations') data={items:[],next:null};
     if (path === '/api/project-collections') data={items:[project],next_offset:null};
     if(path.endsWith('/question-sources'))data={project,items:[],next_offset:null};
+    if(path.startsWith('/api/project-collections/')&&path.endsWith('/conversations'))data={items:[],next_offset:null};
     if (path === '/api/project-collections/'+id) {
       if (method === 'PUT') {
         const body=request.postDataJSON();

@@ -2080,6 +2080,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::project_links::change).delete(crate::project_links::change),
         )
         .route(
+            "/api/project-collections/{identity}/conversations",
+            get(crate::project_collections::conversations).head(not_allowed),
+        )
+        .route(
             "/api/project-collections/{identity}/folder-exclusions",
             axum::routing::post(crate::project_links::folder_exclusion)
                 .delete(crate::project_links::folder_exclusion),
