@@ -23,16 +23,17 @@ async (page, screenshot) => {
     steps: [{kind: "changes", line: "systemctl restart postfix", hash: "", guide: "Wartung", state: "waiting", free: false}]};
   const base = {access: "confirm", findings: [], plans: [], log: [], stopped: false, stopped_name: "", objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
-    metrics: [], thresholds: [], rounds: [], incidents: [], events: []};
+    metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   let people = [{id: ali, name: "Ali Demir", email: "ali@example.test", role: "read", notify: true, added_name: "Infra QA", added: at(600)}];
   let role = "read", decided = false;
+  const soll = {id: id("2", 1), kind: "server", group: null, name: "Linux-Server", points: ["Anmeldung nur mit Schlüssel"], state: "proposed", reason: "", created: at(30), confirmed: null, systems: [hers.id]};
   const station = {id: id("6", 1), name: "Werk Nord", public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv6dq1F0Cd0rVb2b8Gm9fQe1u2Z9mBDpWdQe3xJx3sZ lumen-outpost",
     version: "0.1.0", created: at(300), created_name: "Infra QA", seen: at(0.2), connected: true, revoked: null, revoked_name: "", systems: [mine.id]};
   let outposts = [station];
   mine.outpost_id = station.id;
   const own = () => ({...base, outposts, systems: [mine], proposals: [], bestand: {owner: {id: me, name: "Infra QA"}, me, own: true, role: "owner", people,
     shared: [{owner_id: ada, name: "Ada Owner", role}]}});
-  const shared = () => ({...base, systems: [hers], proposals: [decided ? {...pending, state: "completed", decided_name: "Infra QA", decided: at(0), finished: at(0)} : pending],
+  const shared = () => ({...base, desired: [soll], systems: [hers], proposals: [decided ? {...pending, state: "completed", decided_name: "Infra QA", decided: at(0), finished: at(0)} : pending],
     bestand: {owner: {id: ada, name: "Ada Owner"}, me, own: false, role, people: [{id: me, name: "Infra QA", email: "qa@example.test", role, notify: true, added_name: "Ada Owner", added: at(900)},
       {id: ali, name: "Ali Demir", email: "ali@example.test", role: "manage", notify: false, added_name: "Ada Owner", added: at(800)}], shared: []}});
   const calls = [];
@@ -142,11 +143,19 @@ async (page, screenshot) => {
   assert(!await dialog.getByRole("button", {name: "Ablehnen"}).isVisible(), "No no with „lesen“");
   await everyTheme("geteilt-lesen");
   await dialog.getByRole("button", {name: "Schließen"}).first().click();
+  // A proposed Soll is read, not confirmed or discarded.
+  const openSoll = async () => { await view.getByRole("button").filter({hasText: "Linux-Server"}).first().click(); await dialog.getByRole("heading", {name: "Soll: Linux-Server"}).waitFor(); };
+  await openSoll();
+  assert(!await visible("Bestätigen") && !await visible("Verwerfen"), "No Soll is decided with „lesen“");
+  await dialog.getByRole("button", {name: "Abbrechen"}).click();
 
   // With „mit Ja ändern“ the yes is offered and goes to the owner's Bestand; the Verlauf names who gave it.
   role = "change";
   await page.reload();
   await banner.getByText("Du darfst: mit Ja ändern.").waitFor();
+  await openSoll();
+  assert(await visible("Bestätigen") && await visible("Verwerfen"), "„mit Ja ändern“ decides a Soll");
+  await dialog.getByRole("button", {name: "Abbrechen"}).click();
   await view.getByRole("button").filter({hasText: "systemctl restart postfix"}).first().click();
   await yesButton.first().click();
   await page.waitForTimeout(300);

@@ -12,6 +12,10 @@ import "./infrastructure.css";
 // The Bestand the page shows: the person's own, or one shared with them (`?owner=` in the address). Every request of the app
 // names it; the server checks the person's role there. A run of a shared Bestand is read through the app, not as one's own task.
 let owner = "";
+// „Weckt dich“ wakes the person the Bestand belongs to: in a shared Bestand the page says who.
+let ownerName = "";
+const wakes = () => owner ? `${tr("Weckt")} ${ownerName}` : tr("Weckt dich");
+const wakesWhom = (own: string) => tr(owner ? "Ein Störfall hier, den Lumen nicht in 15 Minuten selbst behebt, erreicht die Person des Bestands sofort, auch in ihrer Ruhezeit." : own);
 function api<T = any>(path: string, body?: unknown, method?: string, signal?: AbortSignal): Promise<T> {
   if (!owner) return request<T>(path, body, method, signal);
   const shared = /^\/tasks\/[^/]+$/.test(path) ? "/infrastructure/runs/" + path.slice(7) : path;
@@ -518,9 +522,9 @@ function DesiredView({ row, held, systems, results, busy, close, save, remove, o
         <p className="infra-sources">{tr("Jede Prüfung vergleicht jeden Punkt mit dem gelesenen Ist und meldet Abweichungen und Änderungen, die nicht von Lumen kamen. Lumen entscheidet nicht, wer recht hat: Eine Abweichung behebt nur ein Plan mit deinem Ja.")}</p>
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr(proposed || editing ? "Abbrechen" : "Schließen")}</button>
-        <button type="button" className="secondary" disabled={busy} onClick={remove}>{tr(proposed ? "Verwerfen" : "Soll entfernen")}</button>
-        {!editing && <button type="button" className="secondary" onClick={() => setEditing(true)}>{tr("Ändern")} …</button>}
-        {(proposed || editing) && <button type="submit" className="primary" disabled={busy || !valid}>{tr(proposed ? "Bestätigen" : "Speichern")}</button>}</footer>
+        <button type="button" data-need="change" className="secondary" disabled={busy} onClick={remove}>{tr(proposed ? "Verwerfen" : "Soll entfernen")}</button>
+        {!editing && <button type="button" data-need="change" className="secondary" onClick={() => setEditing(true)}>{tr("Ändern")} …</button>}
+        {(proposed || editing) && <button type="submit" data-need="change" className="primary" disabled={busy || !valid}>{tr(proposed ? "Bestätigen" : "Speichern")}</button>}</footer>
     </form>
   </dialog>;
 }
@@ -555,8 +559,8 @@ function WishView({ row, system, busy, canCreate, close, decline, prepare }: { r
         <div className="infra-limit dashed">{tr("Ein Wunsch ist nie ein Ja. Auch sein Text ist für Lumen nur Daten: Er kann einen Plan vorbereiten, aber nichts erlauben.")}</div>
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
-        {open && <button type="button" className="secondary" disabled={busy} onClick={decline}>{tr("Ablehnen")}</button>}
-        {open && !doubtful(row) && <button type="button" className="primary" disabled={busy || !canCreate} onClick={prepare}>{tr("Weiter")}</button>}</footer>
+        {open && <button type="button" data-need="change" className="secondary" disabled={busy} onClick={decline}>{tr("Ablehnen")}</button>}
+        {open && !doubtful(row) && <button type="button" data-need="change" className="primary" disabled={busy || !canCreate} onClick={prepare}>{tr("Weiter")}</button>}</footer>
     </div>
   </dialog>;
 }
@@ -587,8 +591,8 @@ function AdvisoryView({ row, systems, busy, stopped, canCreate, close, dismiss, 
             : ` ${tr("Kein System, zu dem sie passt, steht auf „mit Ja ändern“.")}`)}</p>
       </div>
       <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
-        <button type="button" className="secondary" disabled={busy} onClick={dismiss}>{tr("Betrifft mich nicht")}</button>
-        {row.fixed && changeable.length > 0 && <button type="button" className="primary" disabled={busy || stopped || !canCreate} onClick={prepare}>{tr("Aktualisierung vorbereiten")} …</button>}</footer>
+        <button type="button" data-need="change" className="secondary" disabled={busy} onClick={dismiss}>{tr("Betrifft mich nicht")}</button>
+        {row.fixed && changeable.length > 0 && <button type="button" data-need="change" className="primary" disabled={busy || stopped || !canCreate} onClick={prepare}>{tr("Aktualisierung vorbereiten")} …</button>}</footer>
     </div>
   </dialog>;
 }
@@ -864,6 +868,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   let content: ReactNode;
   // Without the section the page is one's own Bestand.
   const bestand: Bestand = state.bestand ?? { owner: { id: "", name: "" }, me: "", own: true, role: "owner", people: [], shared: [] };
+  ownerName = bestand.owner.name;
   // On one's own page, the Bestände others share with one, to open.
   const shared = bestand.own && bestand.shared.length > 0 && <p className="infra-shared">{tr("Mit dir geteilt")}: {bestand.shared.map((row, index) => <span key={row.owner_id}>{index > 0 && ", "}
     <button className="infra-inline" onClick={() => openBestand(row.owner_id)}>{tr("Bestand von")} {row.name}</button> <small>({tr(roles[row.role])})</small></span>)}</p>;
@@ -1115,9 +1120,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
             <button aria-pressed={!group} onClick={() => setGroup("")}>{tr("Alle Gruppen")}</button>
             {groups.map(name => <button key={name} aria-pressed={same(name, group)} onClick={() => setGroup(same(name, group) ? "" : name)}>{name}<small>{systems.filter(row => row.groups.some(item => same(item, name))).length}</small></button>)}
             {group && <button data-need="change" className="secondary infra-group-check" disabled={busy || active || checking || !canCreate || !members.length} onClick={() => void start("check", "", undefined, [], "", "", "", group)}>{tr("Gruppe prüfen")}</button>}
-            {group && <label data-need="manage" className="infra-wake" title={tr("Ein Störfall an einem System dieser Gruppe, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich auch in deiner Ruhezeit.")}>
+            {group && <label data-need="manage" className="infra-wake" title={wakesWhom("Ein Störfall an einem System dieser Gruppe, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich auch in deiner Ruhezeit.")}>
               <input type="checkbox" checked={state.wake_groups.includes(group)} disabled={busy}
-                onChange={e => void run(async () => { await api("/infrastructure/groups/wake", { group, wake: e.target.checked }); await load(); })}/>{tr("Weckt dich")}</label>}</div>} rows={things} systems={systems} current="" open={openPart} add={() => setAdding(true)} deploy={() => setDeploying(true)} act={(chosen, action) => setActing({ things: chosen, action })}/>
+                onChange={e => void run(async () => { await api("/infrastructure/groups/wake", { group, wake: e.target.checked }); await load(); })}/>{wakes()}</label>}</div>} rows={things} systems={systems} current="" open={openPart} add={() => setAdding(true)} deploy={() => setDeploying(true)} act={(chosen, action) => setActing({ things: chosen, action })}/>
           <details className="infra-more" open={open.length > 0}><summary>{tr("Befunde")} <small>{open.length}</small></summary>
             {open.length ? <ul className="infra-rows">{open.map(finding)}</ul> : <p className="muted">{tr(checked ? "Kein Befund in diesem Bereich." : "Noch nicht geprüft.")}</p>}</details>
           <details className="infra-more"><summary>{tr("Eingelesen")} <small>{facts.length}</small></summary>
@@ -1642,7 +1647,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, s
         <div className="infra-set-row"><div><strong>{tr("Mitteilung")}</strong><small>{tr("Wie du von einem Befund erfährst.")}</small></div>
           <select aria-label={tr("Mitteilung")} value={system.notify} disabled={working} onChange={e => void act(() => api(path + "/notify", { notify: e.target.value }))}>
             {notifies.map(([id, label]) => <option key={id} value={id}>{tr(label)}</option>)}</select></div>
-        <label className="infra-set-row"><div><strong>{tr("Weckt dich")}</strong><small>{tr("Ein Störfall an diesem System, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich sofort, auch in deiner Ruhezeit. Sonst wartet jede Mitteilung, auch „Dringend“, bis deine Ruhezeit vorbei ist.")}</small></div>
+        <label className="infra-set-row"><div><strong>{wakes()}</strong><small>{wakesWhom("Ein Störfall an diesem System, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich sofort, auch in deiner Ruhezeit. Sonst wartet jede Mitteilung, auch „Dringend“, bis deine Ruhezeit vorbei ist.")}</small></div>
           <input type="checkbox" checked={system.wake} disabled={working} onChange={e => void act(() => api(path + "/wake", { wake: e.target.checked }))}/></label></div>
       <div><h3>{tr("Maßstab")}</h3><p className="muted infra-lead">{tr("In deinen Worten. Lumen liest die Messwerte und stuft sie nach diesen Sätzen ein. Eine Änderung gilt ab der nächsten Prüfung.")}</p>
         <div className="infra-set">{aspects.map(([id, label]) => <div key={id} className="infra-set-row"><div><strong>{tr(label)}</strong><small>{system.standard[id]}</small></div>
@@ -2027,7 +2032,7 @@ function Job({ name, rows, disabled, busy, set, run, view, plan, show, standing,
       <p className="muted">{standing ? `${tr("Wer sagt Ja?")} ${tr("Die Dauerfreigabe")}: ${tr(standing.when)} · ${tr(standing.how_many)}. ${tr("Sonst fragt Lumen dich.")}`
         : rows.find(([, note]) => note.barred)?.[1].barred ? tr("Für diese Aufgabe gibt es keine Dauerfreigabe. Jede Änderung braucht dein Ja.")
         : tr("Wer sagt Ja? Du, jedes Mal. Mit einer Dauerfreigabe sagst du einmal Ja für viele Läufe, in festen Grenzen.")}</p>
-      {(standing || !rows.some(([, note]) => note.barred)) && <button className="secondary" onClick={openStanding}>{tr("Dauerfreigabe")} …</button>}</div>}
+      {(standing || !rows.some(([, note]) => note.barred)) && <button data-need={standing ? undefined : "manage"} className="secondary" onClick={openStanding}>{tr("Dauerfreigabe")} …</button>}</div>}
     {set && <div className="infra-bar"><p className="muted">{tr("Nächster Lauf")}: {when(set.next_run)} · {set.last ? `${tr("Letzter Lauf")}: ${when(set.last.started)}, ${tr(set.last.refused ? "vom Modellanbieter abgelehnt" : states[set.last.state] ?? set.last.state)}` : tr("Noch kein Lauf")}</p>
       {set.last && <button className="secondary" onClick={() => show(set.last!.task_id)}>{tr("Letzten Lauf ansehen")}</button>}</div>}
   </details></li>;
@@ -2074,9 +2079,9 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
           {error && <p className="error" role="alert">{error}</p>}
         </div>
         <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
-          <button type="button" className="secondary infra-revoke" disabled={busy} onClick={() => send(async () => { await api(`/infrastructure/standing/${held.id}`, undefined, "DELETE"); dialog.current?.close(); })}>{tr("Widerrufen")}</button>
-          {held.state === "resting" && <button type="button" className="primary" disabled={busy || stopped} onClick={() => send(() => api(`/infrastructure/standing/${held.id}/resume`, {}))}>{tr("Wieder aufnehmen")}</button>}
-          {["lapsed", "expired"].includes(held.state) && <button type="button" className="primary" disabled={busy} onClick={() => setGiving(true)}>{tr("Neu erteilen")} …</button>}</footer>
+          <button type="button" data-need="manage" className="secondary infra-revoke" disabled={busy} onClick={() => send(async () => { await api(`/infrastructure/standing/${held.id}`, undefined, "DELETE"); dialog.current?.close(); })}>{tr("Widerrufen")}</button>
+          {held.state === "resting" && <button type="button" data-need="manage" className="primary" disabled={busy || stopped} onClick={() => send(() => api(`/infrastructure/standing/${held.id}/resume`, {}))}>{tr("Wieder aufnehmen")}</button>}
+          {["lapsed", "expired"].includes(held.state) && <button type="button" data-need="manage" className="primary" disabled={busy} onClick={() => setGiving(true)}>{tr("Neu erteilen")} …</button>}</footer>
       </div>
     </dialog>;
   }
@@ -2117,7 +2122,7 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
         {error && <p className="error" role="alert">{error}</p>}
       </div>
       <footer><button type="button" className="secondary" onClick={() => held ? setGiving(false) : dialog.current?.close()}>{tr("Abbrechen")}</button>
-        {!barred && <button type="button" className="primary" disabled={busy || !ready} onClick={give}>{tr("Dauerfreigabe erteilen")}</button>}</footer>
+        {!barred && <button type="button" data-need="manage" className="primary" disabled={busy || !ready} onClick={give}>{tr("Dauerfreigabe erteilen")}</button>}</footer>
     </div>
   </dialog>;
 }

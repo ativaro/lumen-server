@@ -68,6 +68,9 @@ ALTER TABLE infrastructure_guides
 -- Who allowed a step to run without asking.
 ALTER TABLE infrastructure_allowances
  ADD COLUMN granted_by uuid REFERENCES users(id) ON DELETE SET NULL;
+-- Who gave a Dauerfreigabe (its name stands in granted_name).
+ALTER TABLE infrastructure_standing
+ ADD COLUMN granted_by uuid REFERENCES users(id) ON DELETE SET NULL;
 -- Who switched the emergency stop last.
 ALTER TABLE infrastructure_settings
  ADD COLUMN stopped_name text NOT NULL DEFAULT '' CHECK(length(stopped_name)<=200);

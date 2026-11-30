@@ -14,12 +14,13 @@ use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     infrastructure_guides as guides,
+    infrastructure_shares::{self as shares, Need, Person},
     notification_delivery::{self as delivery, Mode, Notice},
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
@@ -381,15 +382,19 @@ struct Grant {
     valid_days: i64,
 }
 
+/// A Dauerfreigabe is a yes in advance for many runs, a rule of the Bestand as „Ohne Rückfrage“
+/// is: in a shared Bestand it is given, taken up and taken back only by who manages it.
 async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-) -> Result<RequestTransaction, ApiError> {
-    let tx = db.begin(headers, method, Scope::Area("services")).await?;
+    uri: &Uri,
+) -> Result<(RequestTransaction, Person), ApiError> {
+    let mut tx = db.begin(headers, method, Scope::Area("services")).await?;
     // The person, in the browser: never a device, the phone, a task, a conversation or Lumen.
     guides::person(&tx)?;
-    Ok(tx)
+    let person = shares::enter(&mut tx, uri, Need::Manage).await?;
+    Ok((tx, person))
 }
 
 /// `POST /api/infrastructure/standing`: the person gives a Dauerfreigabe, in the browser, for a task
@@ -398,6 +403,7 @@ pub(crate) async fn grant(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -407,7 +413,7 @@ pub(crate) async fn grant(
     )
     .await?;
     let body: Grant = serde_json::from_value(value).map_err(|_| invalid())?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri).await?;
     let guide = body.guide.trim();
     let mut days = body.days.clone();
     days.sort();
@@ -477,7 +483,6 @@ pub(crate) async fn grant(
     let note: Uuid = note
         .and_then(|id| id.as_str().and_then(|id| id.parse().ok()))
         .ok_or_else(invalid)?;
-    let name = tx.session.name.clone();
     // One that changed or ran out ends by itself, so that it can be given anew; a live one stays.
     let live: Option<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT ", columns!(), " FROM infrastructure_standing s WHERE s.user_id=lumen_uid() AND s.guide=$1 AND s.revoked IS NULL FOR UPDATE"))
         .bind(guide)
@@ -506,7 +511,7 @@ pub(crate) async fn grant(
         })
         .collect();
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO infrastructure_standing(id,user_id,guide,note_id,systems,content,incident,days,from_hour,to_hour,timezone,most,until,next_start,granted_name) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(days=>$12::int),$13::text::timestamptz,left($14,200))")
+    sqlx::query("INSERT INTO infrastructure_standing(id,user_id,guide,note_id,systems,content,incident,days,from_hour,to_hour,timezone,most,until,next_start,granted_name,granted_by) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(days=>$12::int),$13::text::timestamptz,left($14,200),$15)")
         .bind(id)
         .bind(guide)
         .bind(note)
@@ -520,7 +525,8 @@ pub(crate) async fn grant(
         .bind(if window { body.most } else { 1 })
         .bind(body.valid_days as i32)
         .bind(next)
-        .bind(&name)
+        .bind(&person.name)
+        .bind(person.id)
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
@@ -532,9 +538,10 @@ pub(crate) async fn grant(
 pub(crate) async fn resume(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT ", columns!(), " FROM infrastructure_standing s WHERE s.id=$1 AND s.user_id=lumen_uid() AND s.revoked IS NULL FOR UPDATE"))
         .bind(id)
         .fetch_optional(tx.connection())
@@ -566,10 +573,9 @@ pub(crate) async fn resume(
             .to_string(),
         )
     };
-    let name = tx.session.name.clone();
     sqlx::query("UPDATE infrastructure_standing SET resting=NULL,resting_detail='',resumed=now(),resumed_name=left($2,200),next_start=coalesce($3::text::timestamptz,next_start) WHERE id=$1")
         .bind(id)
-        .bind(&name)
+        .bind(&person.name)
         .bind(next)
         .execute(tx.connection())
         .await?;
@@ -582,13 +588,13 @@ pub(crate) async fn resume(
 pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
-    let name = tx.session.name.clone();
+    let (mut tx, person) = begin(&db, &headers, &Method::DELETE, &uri).await?;
     let taken = sqlx::query("UPDATE infrastructure_standing SET revoked=now(),revoked_name=left($2,200) WHERE id=$1 AND user_id=lumen_uid() AND revoked IS NULL")
         .bind(id)
-        .bind(&name)
+        .bind(&person.name)
         .execute(tx.connection())
         .await?
         .rows_affected();
@@ -902,11 +908,11 @@ pub(crate) async fn ended(
     state: &str,
     detail: &str,
 ) -> Result<(), ApiError> {
-    let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT p.standing_id,d.guide,s.name,d.revoked IS NOT NULL FROM infrastructure_proposals p JOIN infrastructure_standing d ON d.id=p.standing_id JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1")
+    let row: Option<(Uuid, String, String, bool, String, String)> = sqlx::query_as("SELECT p.standing_id,d.guide,s.name,d.revoked IS NOT NULL,d.granted_name,d.revoked_name FROM infrastructure_proposals p JOIN infrastructure_standing d ON d.id=p.standing_id JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.id=$1")
         .bind(proposal)
         .fetch_optional(tx.connection())
         .await?;
-    let Some((standing, guide, system, revoked)) = row else {
+    let Some((standing, guide, system, revoked, granted, by)) = row else {
         return Ok(());
     };
     let detail = detail.trim().trim_end_matches('.');
@@ -927,11 +933,11 @@ pub(crate) async fn ended(
     }
     let did = if sent {
         format!(
-            "Lumen hat die Aufgabe „{guide}“ an „{system}“ allein ausgeführt, in den Grenzen deiner Dauerfreigabe."
+            "Lumen hat die Aufgabe „{guide}“ an „{system}“ allein ausgeführt, in den Grenzen der Dauerfreigabe von {granted}."
         )
     } else {
         format!(
-            "Lumen wollte die Aufgabe „{guide}“ an „{system}“ allein ausführen, in den Grenzen deiner Dauerfreigabe."
+            "Lumen wollte die Aufgabe „{guide}“ an „{system}“ allein ausführen, in den Grenzen der Dauerfreigabe von {granted}."
         )
     };
     let (title, body) = if well {
@@ -943,7 +949,12 @@ pub(crate) async fn ended(
         (
             "Infrastruktur: Allein gelaufen – angehalten",
             format!(
-                "{did} Du hast die Dauerfreigabe widerrufen; Lumen hat vor dem nächsten Schritt angehalten. Stand: {detail}."
+                "{did} {} die Dauerfreigabe widerrufen; Lumen hat vor dem nächsten Schritt angehalten. Stand: {detail}.",
+                if by.is_empty() {
+                    "Jemand hat".to_owned()
+                } else {
+                    format!("{by} hat")
+                }
             ),
         )
     } else {
@@ -966,11 +977,8 @@ pub(crate) async fn ended(
         proactive: false,
         visible: Timestamp::now(),
     };
-    if well {
-        delivery::publish_as(tx, notice, &prefs, Mode::Inbox).await?;
-    } else {
-        delivery::publish(tx, notice, &prefs).await?;
-    }
+    // Who looks after the Bestand with „bekommt Mitteilungen“ hears of it as the owner does.
+    shares::publish(tx, notice, &prefs, well.then_some(Mode::Inbox)).await?;
     Ok(())
 }
 

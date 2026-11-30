@@ -213,3 +213,65 @@ def test_who_manages_a_bestand_brings_only_their_own_rights():
     assert page["admin"] is False and page["ranges"] == [] and page["bestand"]["role"] == "manage"
     # Entering and removing systems stays with the person the Bestand belongs to.
     assert manager.post("/api/infrastructure/systems" + at, json=dict(service_id=str(uuid4()), name="x", kind="server", location="")).status_code == 403
+
+
+def test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_who_may_change(monkeypatch, target, rust_server, tmp_path):
+    from test_infrastructure_standing import STANDING, content, maintenance, now_window, standing, systems, task_for
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    (eins,) = systems(owner, target, "eins")
+    task_for(owner, "Wartung", maintenance(tmp_path)["text"], [eins])
+    reader, reading = named("Ali Demir")
+    changer, changing = named("Bo Bauer")
+    manager, managing = named("Mo Meier")
+    for person, role in ((reading, "read"), (changing, "change"), (managing, "manage")):
+        assert owner.post(SHARES, json=dict(email=person["email"], role=role)).status_code == 200
+    at = f"?owner={user['id']}"
+
+    # A Dauerfreigabe is a yes in advance for many runs: only who manages gives it, and it carries their name.
+    body = dict(guide="Wartung", content=content(owner, "Wartung", [eins]), read=True, valid_days=90, most=1, **now_window())
+    assert [client.post(STANDING + at, json=body).status_code for client in (reader, changer)] == [403, 403]
+    assert manager.post(STANDING, json=body).status_code == 409           # without the Bestand named: their own, where it is not
+    made = manager.post(STANDING + at, json=body)
+    assert made.status_code == 200, made.text
+    held = standing(owner, "Wartung")
+    assert (held["id"], held["granted_name"]) == (made.json()["id"], "Mo Meier")
+    with connection() as db:
+        assert db.execute("SELECT granted_by FROM infrastructure_standing WHERE id=%s", (held["id"],)).fetchone()["granted_by"] == managing["id"]
+    # Taken back the same way; the page names who did.
+    assert [client.delete(f"{STANDING}/{held['id']}{at}").status_code for client in (reader, changer)] == [403, 403]
+    assert changer.post(f"{STANDING}/{held['id']}/resume{at}").status_code == 403
+    assert manager.delete(f"{STANDING}/{held['id']}{at}").status_code == 200
+    gone = next(row for row in owner.get("/api/infrastructure").json()["standing"] if row["id"] == held["id"])
+    assert (gone["state"], gone["revoked_name"]) == ("revoked", "Mo Meier")
+
+    # „Weckt dich“ is a setting of the Bestand: who manages sets it, and it wakes the person the Bestand belongs to.
+    wake = f"/api/infrastructure/systems/{eins['id']}/wake{at}"
+    assert [client.post(wake, json={"wake": True}).status_code for client in (reader, changer, manager)] == [403, 403, 200]
+    assert owner.get("/api/infrastructure").json()["systems"][0]["wake"] is True
+
+    # A Soll, a Herstellermeldung and a Wunsch: seen with „lesen“, decided with „mit Ja ändern“.
+    soll, meldung, wunsch = (str(uuid4()) for _ in range(3))
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_desired(id,user_id,kind,name,points,state) VALUES(%s,%s,'server','Linux-Server',%s,'proposed')",
+                   (soll, user["id"], json.dumps(["Anmeldung nur mit Schlüssel"])))
+        db.execute("INSERT INTO infrastructure_advisories(id,user_id,url,source,read,title,body,severity,affects) "
+                   "VALUES(%s,%s,'https://vendor.example/a1','Hersteller',now(),'Lücke in 1.0','Text','important','1.0')", (meldung, user["id"]))
+        db.execute("INSERT INTO infrastructure_wishes(id,user_id,via,quote,what,asked) VALUES(%s,%s,'conversation','Bitte neu starten','Neustart',now())",
+                   (wunsch, user["id"]))
+    seen = reader.get("/api/infrastructure" + at).json()
+    assert [seen["desired"][0]["id"], seen["wishes"][0]["id"]] == [soll, wunsch]
+    confirm = dict(name="Linux-Server", points=["Anmeldung nur mit Schlüssel"])
+    decisions = ((f"/api/infrastructure/desired/{soll}", confirm), (f"/api/infrastructure/advisories/{meldung}/dismiss", None),
+                 (f"/api/infrastructure/wishes/{wunsch}/decline", None))
+    for path, sent in decisions:
+        assert reader.post(path + at, json=sent).status_code == 403, path
+        assert changer.post(path, json=sent).status_code == 404, path      # their own Bestand has none
+        assert changer.post(path + at, json=sent).status_code == 200, path
+    assert reader.delete(f"/api/infrastructure/desired/{soll}{at}").status_code == 403
+    shown = owner.get("/api/infrastructure").json()
+    assert (shown["desired"][0]["state"], shown["wishes"][0]["state"]) == ("confirmed", "declined")
+    with connection() as db:
+        assert db.execute("SELECT dismissed FROM infrastructure_advisories WHERE id=%s", (meldung,)).fetchone()["dismissed"]

@@ -7541,6 +7541,8 @@
   "Der Abendüberblick liegt in deiner Ruhezeit. Wähle eine Uhrzeit davor.": "The evening overview falls in your quiet time. Choose a time before it.",
   "Du hast schon einen Morgenüberblick. Du findest ihn unter Heute und unter Routinen.": "You already have a morning overview. You find it under Today and under Routines.",
   "Bestand von": "Inventory of",
+  "Weckt": "Wakes",
+  "Ein Störfall hier, den Lumen nicht in 15 Minuten selbst behebt, erreicht die Person des Bestands sofort, auch in ihrer Ruhezeit.": "An incident here that Lumen does not settle within 15 minutes reaches the person the inventory belongs to at once, also in their quiet hours.",
   "Der Bestand gehört dieser Person; Läufe und Zugänge laufen über ihr Konto.": "The inventory belongs to this person; runs and accesses go through their account.",
   "Diesen Bestand nicht mehr mitbetreuen? Wieder hinzufügen kann dich nur, wer ihn verwaltet.": "Stop looking after this inventory? Only someone who manages it can add you again.",
   "Du darfst": "You may",

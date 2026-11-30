@@ -12,11 +12,12 @@ use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     infrastructure_guides as guides,
+    infrastructure_shares::Need,
 };
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -408,12 +409,14 @@ pub(crate) async fn begun(
 pub(crate) async fn decline(
     State(db): State<Database>,
     headers: HeaderMap,
+    uri: Uri,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
     guides::person(&tx)?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
     let done = sqlx::query("UPDATE infrastructure_wishes SET state='declined',decided=now() WHERE id=$1 AND user_id=lumen_uid() AND state='open'")
         .bind(id)
         .execute(tx.connection())

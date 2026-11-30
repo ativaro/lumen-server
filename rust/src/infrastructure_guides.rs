@@ -1754,7 +1754,14 @@ pub(crate) async fn run(
         if unasked(&resolved)?.as_ref() != Some(&reader) {
             return Err(READER_MOVED);
         }
-        let kept = kept(&mut call.request, task, body.system_id, reader.access(), asked).await?;
+        let kept = kept(
+            &mut call.request,
+            task,
+            body.system_id,
+            reader.access(),
+            asked,
+        )
+        .await?;
         if let Some(failure) = kept {
             call.finish().await?;
             return Err(failure);

@@ -1518,16 +1518,22 @@ Gespräch weitergegebene Bitte prüft der Server nur am Namen.
 
 ## Mehrere Admins in einem Bestand
 
-Seit Block 2g (Stufe `infra-block2g1-20261130`) lässt sich ein **Bestand**, also die Systeme einer
+Seit Block 2g (Stufe `infra-block2g-20261130`) lässt sich ein **Bestand**, also die Systeme einer
 Person, mit weiteren aktiven Lumen-Konten teilen (`infrastructure_shares.rs`, Migration
 `246_infrastructure_shares.sql`). Jede Person bekommt genau eine Rolle:
 
 - **lesen:** sieht in der App, was die Person des Bestands sieht, nie Zugangsdaten, und darf den
   Not-Aus einschalten; ausschalten darf sie ihn nicht;
 - **mit Ja ändern:** sagt außerdem Ja oder Nein zu Plänen und Aktionen, startet Prüfungen und
-  Fragen und schließt Störfälle;
+  Fragen, schließt Störfälle, bestätigt, ändert oder entfernt ein Soll, legt eine Herstellermeldung
+  beiseite oder lässt die Aktualisierung vorbereiten und führt einen Wunsch weiter oder lehnt ihn ab;
 - **verwalten:** ändert außerdem Zugänge (ersetzen, nie lesen), Freigaben von Aufgaben, „Ohne
-  Rückfrage“, Stufe, Messwerte, Schwellen, Zeitpläne, Ereignisschlüssel und wer mitbetreut.
+  Rückfrage“, Dauerfreigaben (erteilen, wieder aufnehmen, widerrufen), „Weckt dich“, Stufe,
+  Messwerte, Schwellen, Zeitpläne, Ereignisschlüssel und wer mitbetreut.
+
+Eine Dauerfreigabe ist ein Ja im Voraus für viele Läufe und damit eine Regel des Bestands wie „Ohne
+Rückfrage“: Ein einzelnes Ja gibt „mit Ja ändern“, eine Dauerfreigabe nur „verwalten“. Anhalten kann
+jede Rolle, mit dem Not-Aus, der vorgeht.
 
 Systeme eintragen und entfernen bleibt bei der Person, der der Bestand gehört. Es ist das Muster der
 Projekt- und Vault-Mitglieder (eine Tabelle mit Rollen, eine Rollenfunktion mit `SECURITY DEFINER`,
@@ -1547,8 +1553,9 @@ wem nichts geteilt ist, bekommt 404, gleich welche Kennung er nennt. Entfernt od
 der nächsten Anfrage.
 
 **Wer was gab.** Jedes Ja und Nein (`decided_by`, `decided_name`), jede Freigabe einer Aufgabe
-(`approved_by`, `approved_name`), jedes „Ohne Rückfrage“ (`granted_by`, `granted_name`) und der
-Not-Aus (`stopped_name`) tragen die Person, die sie gab. Das Änderungsprotokoll in Notes schreibt
+(`approved_by`, `approved_name`), jedes „Ohne Rückfrage“ und jede Dauerfreigabe (`granted_by`, `granted_name`; aufgenommen und
+widerrufen: `resumed_name`, `revoked_name`) und der Not-Aus (`stopped_name`) tragen die Person, die
+sie gab. Die Mitteilung zu einem Lauf, der allein lief, nennt „die Dauerfreigabe von <Name>“. Das Änderungsprotokoll in Notes schreibt
 „Zugestimmt: <Name>“, der Verlauf zeigt den Namen, auch beim Klick auf eine Aktion, die Zeitleiste
 eines Störfalls „Ja von …“. Ein Ja mit „lesen“ lehnt der Server ab, bevor er den Vorschlag ansieht.
 
@@ -1568,11 +1575,14 @@ folgen die Kopien (`lumen_infrastructure_mirror`). Ein Klick auf die Kopie öffn
 Restgrenzen: Läufe und Fragen in einem geteilten Bestand gehören der Person des Bestands und zählen
 in ihr Budget; das eigene Gespräch mit Lumen und der eigene Morgenüberblick reichen nicht in einen
 geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
-die App zeigt ihren Inhalt. Eine Vertretung mit Weckruf (Block 2e) ist noch keine Rolle.
+die App zeigt ihren Inhalt. „Weckt dich“ (Block 2e) weckt nur die Person des Bestands; wer
+mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine Vertretung mit
+Weckruf ist noch keine Rolle. Eine Dauerfreigabe gilt weiter, wenn die Person, die sie erteilt hat,
+den Bestand nicht mehr mitbetreut; widerrufen kann sie, wer verwaltet.
 
 ## Außenposten
 
-Seit Block 2g (Stufe `infra-block2g2-20261130`) erreicht Lumen Systeme in einem anderen Netz über einen
+Seit Block 2g (Stufe `infra-block2g-20261130`) erreicht Lumen Systeme in einem anderen Netz über einen
 **Außenposten** (`infrastructure_outposts.rs`, Migration `247_infrastructure_outposts.sql`, Programm
 `rust/outpost`, `lumen-outpost`). Ein System steht entweder **direkt** oder **am Außenposten X**
 (`infrastructure_systems.outpost_id`).
@@ -1909,6 +1919,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   selbst gegangen oder Person gesperrt: 404. `test_nobody_reads_a_credential_and_who_manages_replaces_it`:
   keine Seite enthält einen Schlüssel; ersetzen mit „mit Ja ändern“ 403, zu kurz 400, mit „verwalten“
   ok, nicht zurückgegeben, verschlüsselt gespeichert, das Gerät sieht danach den neuen Schlüssel.
+  `test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_who_may_change`:
+  Dauerfreigabe erteilen, wieder aufnehmen und widerrufen mit „lesen“ und „mit Ja ändern“ 403, mit
+  „verwalten“ trägt sie den Namen (`granted_by`, `revoked_name`); „Weckt dich“ nur mit „verwalten“;
+  Soll, Herstellermeldung und Wunsch mit „lesen“ sichtbar und 403, mit „mit Ja ändern“ entschieden.
   Rust: `infrastructure_shares::tests`, `a_mitteilung_says_how_it_went_out`.
 - Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
   Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite

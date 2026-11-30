@@ -11,11 +11,12 @@ use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     infrastructure_guides as guides,
+    infrastructure_shares::Need,
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -295,6 +296,7 @@ pub(crate) async fn confirm(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -311,6 +313,7 @@ pub(crate) async fn confirm(
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
     guides::person(&tx)?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
     let scope: Option<(Option<String>, Option<String>)> = sqlx::query_as("SELECT kind,group_name FROM infrastructure_desired WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
         .bind(id)
         .fetch_optional(tx.connection())
@@ -337,12 +340,14 @@ pub(crate) async fn confirm(
 pub(crate) async fn remove(
     State(db): State<Database>,
     headers: HeaderMap,
+    uri: Uri,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
     guides::person(&tx)?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
     let removed =
         sqlx::query("DELETE FROM infrastructure_desired WHERE id=$1 AND user_id=lumen_uid()")
             .bind(id)
