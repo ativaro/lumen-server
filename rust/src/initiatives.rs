@@ -1296,7 +1296,7 @@ m AS (SELECT d.state FROM mail_drafts d JOIN c ON c.id=d.id AND c.name='lumen_in
 k AS (SELECT p.state FROM calendar_proposals p JOIN c ON c.id=p.id AND c.name='lumen_inbox_calendar_propose'),
 a AS (SELECT a.state,a.asked FROM acts a JOIN t ON t.id=a.task_id),
 p AS (SELECT p.state FROM initiative_proposals p JOIN w ON p.item_id=w.item_id WHERE p.kind='plan'),
-u AS (SELECT x.input,x.output+x.reasoning AS output FROM token_usage x JOIN t ON x.session=t.engine_session WHERE x.measured)
+u AS (SELECT x.input+x.cache_read+x.cache_write AS input,x.output+x.reasoning AS output FROM token_usage x JOIN t ON x.session=t.engine_session WHERE x.measured)
 SELECT jsonb_build_object(
  'sent',(SELECT count(*) FROM m WHERE state IN ('queued','scheduled','sending','accepted')),
  'changed',(SELECT count(*) FROM k WHERE state='accepted')+(SELECT count(*) FROM a WHERE state IN ('done','undoing','undone','undo_failed')),

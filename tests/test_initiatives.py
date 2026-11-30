@@ -604,6 +604,9 @@ def test_each_end_gets_a_bilanz_from_the_history_and_only_lessons_taken_over_are
     assert {"lumen_memory_list", "lumen_memory_read"} <= first["names"] and not {"lumen_initiative_balance", "lumen_memory_propose"} & first["names"]
     assert first["early"].get("error") or first["early"]["result"].get("isError"), first["early"]
     with connection() as db:
+        # One measured run: the input counts what the model read, also from and into the provider's cache.
+        db.execute("UPDATE tasks SET engine_session='bilanz-measured' WHERE id=%s", (first["task"],))
+        db.execute("INSERT INTO token_usage VALUES(%s,'bilanz-measured','2026-11-01','openai','m',true,12,202,189,30766,12201)", (user["id"],))
         for state, asked in (("done", False), ("undone", True)):
             db.execute("INSERT INTO acts(id,user_id,task_id,kind,area,title,step,asked,state) VALUES(%s,%s,%s,'note','notes','Notiz zum Vertrag','{}',%s,%s)",
                        (uuid4(), user["id"], first["task"], asked, state))
@@ -632,7 +635,7 @@ def test_each_end_gets_a_bilanz_from_the_history_and_only_lessons_taken_over_are
     assert {k: v for k, v in figures.items() if k not in ("tokens", "open_steps")} == dict(
         sent=1, changed=2, unclear=0, undone=1, yes=3, no=1, unanswered=0, runs=2, run_days=1, days=1)
     assert figures["open_steps"] == ["Alten Vertrag lesen", "Angebot anfragen", "Vergleichen"]
-    assert figures["tokens"] == dict(input=0, output=0, measured_runs=0)
+    assert figures["tokens"] == dict(input=12 + 30766 + 12201, output=202 + 189, measured_runs=1)
     # The figures are what the history shows.
     detail = owner.get(f"/api/initiatives/{a}").json()
     history = [e for e in detail["history"] if e["at"] <= detail["ended_at"]]
