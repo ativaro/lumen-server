@@ -144,7 +144,8 @@ pub(crate) async fn note(
         ));
     }
     let title = record["title"].as_str().unwrap_or_default();
-    let (title, content) = match body.summary {
+    // The note may be named after the summary; its first line always names the recording.
+    let (name, content) = match body.summary {
         Some(task) => {
             let result: Option<String> = sqlx::query_scalar("SELECT result FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND kind='meeting_summary' AND state='completed' AND NOT dismissed")
                 .bind(task).fetch_optional(tx.connection()).await?.flatten();
@@ -174,13 +175,13 @@ pub(crate) async fn note(
     let marks = body.marks && !record["recording"].is_null();
     let text = compose(
         id,
-        &title,
+        title,
         record["created"].as_str().unwrap_or_default(),
         &content,
         marks,
     );
     let write = Write::parse(
-        json!({"operation_id":Uuid::new_v5(&id, body.request_id.as_bytes()),"kind":"note","title":title,"body":text,"collection":body.collection}),
+        json!({"operation_id":Uuid::new_v5(&id, body.request_id.as_bytes()),"kind":"note","title":name,"body":text,"collection":body.collection}),
         true,
     )?;
     let (note, _) = create_in(&mut tx, write).await?;

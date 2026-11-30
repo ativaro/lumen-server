@@ -69,6 +69,7 @@ def test_note_takes_lumens_summary_as_written(audio):
     assert created.status_code == 200, created.text
     row = stored(created.json()["id"])
     assert row["title"] == "Planung Küche – Zusammenfassung"
+    assert row["body"].startswith(f"Aus der Aufnahme [„Planung Küche“]({link}) vom ")
     assert row["body"].endswith(f"\n\n## Beschlüsse\n\n- Fliesen bestellen [01:01]({link}&t=61)\n\n## Offene Punkte\n\n- [ ] Termin klären [00:00]({link}&t=0)\n")
     # Only a finished summary of this person counts.
     stranger, other = account()
