@@ -1307,9 +1307,10 @@ kein System hat, sieht den Bereich nicht. Der Bereich enthält seit dem letzten 
 - **Was ansteht** in 60 Tagen: Messwerte mit Datum (Tage bis zum Ende, Stunden seit der letzten
   Sicherung, mit Schwelle), Fristen der Bausteine und neue Entwürfe von Lumen.
 
-Restgrenze: Eine zweite
-Überschreitung desselben Messwerts in einer Nacht ersetzt die erste; die erste steht dann nur in den
-Mitteilungen.
+Jede Liste trägt ihre Gesamtzahl. Damit die Antwort unter der Grenze eines Werkzeugs von 16 000
+Zeichen bleibt, zeigt sie bei langen Einträgen weniger davon (20, 10, 5, 2 oder 1 je Liste).
+Restgrenze: Eine zweite Überschreitung desselben Messwerts in einer Nacht ersetzt die erste; die
+erste steht dann nur in den Mitteilungen.
 
 ## Zustandsprüfung und Fragen
 

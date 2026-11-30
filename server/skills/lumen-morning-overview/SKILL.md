@@ -35,7 +35,9 @@ tool only reports what is there. This skill grants no access.
   a backup older than its Schwelle or clearly older than its rhythm, a due day).
   Put several systems with the same result into one sentence („9 von 9
   Sicherungen …“). A plan is approved only in the Infrastruktur app; say so
-  where one waits.
+  where one waits. Every list has its `total`; `items` shows the first of them
+  and fewer when they are long. Count with `total`, and do not call the data
+  incomplete for that.
 - Write in the person's language, in whole sentences, one topic per line, without
   headings, lists of bullets, greetings or closing offers. At most six sentences,
   and at most three more for the infrastructure. Use names, titles and times

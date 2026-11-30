@@ -28,6 +28,9 @@ pub(crate) const AREAS: [&str; 9] = [
 const ITEMS: usize = 20;
 /// New mails looked at per call. A fuller mailbox is counted, and `truncated` says so.
 const MAILS: i64 = 500;
+/// What the area `infrastructure` may take in one answer: the tool's answers are cut beyond
+/// 16000 characters (`tool_dispatch`), and the moment and the day stand beside it.
+const INFRASTRUCTURE_SIZE: usize = 15_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -380,14 +383,28 @@ async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiErr
         ("changed", changed),
         ("coming", coming),
     ];
-    let mut total = findings.len();
-    let mut value = page(findings, json!({}));
-    for (key, rows) in lists {
-        total += rows.len();
-        value[key] = page(rows, json!({}));
+    Ok(fit(&findings, &lists))
+}
+
+/// The lists of the area, each with its total and as many items as fit in one answer: fewer of
+/// each when they are long, never fewer than one.
+fn fit(findings: &[Value], lists: &[(&str, Vec<Value>)]) -> Value {
+    let first = |rows: &[Value], shown: usize| json!({"total":rows.len(),"items":&rows[..rows.len().min(shown)]});
+    let total = findings.len() + lists.iter().map(|(_, rows)| rows.len()).sum::<usize>();
+    let mut shown = ITEMS;
+    loop {
+        let mut value = first(findings, shown);
+        for (key, rows) in lists {
+            value[*key] = first(rows, shown);
+        }
+        value["total"] = json!(total);
+        if shown == 1
+            || crate::file_upload::python_json(&value).chars().count() <= INFRASTRUCTURE_SIZE
+        {
+            return value;
+        }
+        shown /= 2;
     }
-    value["total"] = json!(total);
-    Ok(value)
 }
 
 /// The caller's own runs that failed since the moment, with the reason the app shows.
@@ -506,6 +523,28 @@ mod tests {
         assert_eq!(value["total"], 30);
         assert_eq!(value["items"].as_array().unwrap().len(), ITEMS);
         assert_eq!(value["overlaps"], json!([]));
+    }
+
+    #[test]
+    fn the_infrastructure_fits_one_answer_and_keeps_every_total() {
+        let long = |n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|i| json!({"n":i,"text":"ä".repeat(300)}))
+                .collect()
+        };
+        let lists: Vec<(&str, Vec<Value>)> = ["incidents", "runs", "rounds", "plans"]
+            .into_iter()
+            .map(|key| (key, long(30)))
+            .collect();
+        let value = fit(&long(25), &lists);
+        assert!(crate::file_upload::python_json(&value).chars().count() <= INFRASTRUCTURE_SIZE);
+        assert_eq!(value["total"], 25 + 4 * 30);
+        assert_eq!(value["runs"]["total"], 30);
+        assert!(!value["runs"]["items"].as_array().unwrap().is_empty());
+        // Short lists show every item.
+        let value = fit(&long(2), &[("runs", vec![json!({"n":1})])]);
+        assert_eq!(value["items"].as_array().unwrap().len(), 2);
+        assert_eq!(value["runs"]["items"], json!([{"n":1}]));
     }
 
     #[test]
