@@ -38,7 +38,7 @@ async (page, screenshot) => {
   const thresholds = [{...group, system_id: null, metric: "Platte belegt", state: "set", reason: ""}, {...metrics[2].proposed, system_id: web1.id, metric: "Zertifikat", state: "proposed"}];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
-    metrics, thresholds, rounds: []};
+    metrics, thresholds, rounds: [], incidents: [], events: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
@@ -91,7 +91,7 @@ async (page, screenshot) => {
   const items = section.locator(".infra-metrics > li");
   assert(await items.count() === 4, "Four Messwerte");
   const first = await items.nth(0).innerText();
-  for (const part of ["Platte belegt", "93 %", "über der Schwelle seit", "7 Tage:", "Schwelle: über 90 % · Wichtig · Gruppe „Webserver“"])
+  for (const part of ["Platte belegt", "93 %", "über der Schwelle seit", "7 Tage:", "Schwelle: über 90 % · Wichtig · Gruppe „Webserver“ · Nur melden"])
     assert(first.includes(part), "The Messwert says: " + part + "\n" + first);
   assert(await items.nth(0).locator("svg.infra-spark line.limit").count() === 1, "The Schwelle is drawn into the course");
   assert(await items.nth(1).locator("svg.infra-spark line.limit").count() === 0 && (await items.nth(1).innerText()).includes("Keine Schwelle"), "Without a Schwelle no line");
@@ -106,7 +106,7 @@ async (page, screenshot) => {
   await items.nth(2).getByRole("button", {name: "Übernehmen"}).click();
   await page.waitForTimeout(300);
   const taken = calls.filter(row => row.path === "/infrastructure/thresholds").at(-1);
-  assert(JSON.stringify(taken.input) === JSON.stringify({system_id: web1.id, metric: "Zertifikat", above: false, value: 14, urgency: "urgent"}), "Taken over as proposed: " + JSON.stringify(taken));
+  assert(JSON.stringify(taken.input) === JSON.stringify({system_id: web1.id, metric: "Zertifikat", above: false, value: 14, urgency: "urgent", incident: true}), "Taken over as proposed: " + JSON.stringify(taken));
 
   // Setting a Schwelle: from which value, how urgent, for this system or its group.
   await items.nth(0).getByRole("button", {name: "Schwelle ändern …"}).click();
@@ -122,6 +122,6 @@ async (page, screenshot) => {
   await dialog.getByRole("button", {name: "Speichern"}).click();
   await page.waitForTimeout(300);
   const set = calls.filter(row => row.path === "/infrastructure/thresholds").at(-1);
-  assert(JSON.stringify(set.input) === JSON.stringify({system_id: web1.id, metric: "Platte belegt", above: true, value: 85.5, urgency: "urgent"}), "Set for the system: " + JSON.stringify(set));
+  assert(JSON.stringify(set.input) === JSON.stringify({system_id: web1.id, metric: "Platte belegt", above: true, value: 85.5, urgency: "urgent", incident: false}), "Set for the system: " + JSON.stringify(set));
   return "messwerte: ok";
 };

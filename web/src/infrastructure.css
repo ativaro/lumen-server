@@ -384,3 +384,21 @@ a.infra-row:hover { background: var(--soft); }
 .infra-unit { display: flex; align-items: center; gap: 8px; }
 .infra-unit input { width: 120px; }
 .infra-dialog .infra-ways + .infra-ways { margin-top: 8px; }
+
+/* Störfall: its Zeitleiste as time, kind and what happened; on narrow screens the kind goes above the text. */
+.infra-timeline { margin: 8px 0 16px; padding: 0; list-style: none; }
+.infra-timeline li { display: grid; grid-template-columns: 48px 112px minmax(0, 1fr); gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.infra-timeline li:first-child { border-top: 0; }
+.infra-timeline time, .infra-entry { color: var(--muted); font-variant-numeric: tabular-nums; }
+.infra-entry.changes { color: var(--warning); }
+.infra-entry.ok { color: var(--success); }
+.infra-entry.bad { color: var(--danger); }
+.infra-timeline .infra-text { margin: 0; overflow-wrap: anywhere; }
+.infra-incident-head { flex-wrap: wrap; justify-content: flex-start; }
+.infra-incident-head > h2 { flex: 1 1 320px; }
+.infra-incident-foot { flex-wrap: wrap; margin-top: 12px; }
+.infra-incident-foot > p { flex: 1 1 280px; }
+@media (max-width: 760px) {
+  .infra-timeline li { grid-template-columns: 48px minmax(0, 1fr); gap: 2px 8px; }
+  .infra-timeline li > :nth-child(3) { grid-column: 2; }
+}

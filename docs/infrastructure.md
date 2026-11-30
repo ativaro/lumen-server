@@ -1228,6 +1228,57 @@ dich“ nennt Überschreitungen und vorgeschlagene Schwellen. Restgrenzen: feste
 Minuten zum Erledigen, sechs Stunden Ruhe, drei Fehlversuche) für jede Schwelle; eine Schwelle je
 Messwert; Systeme über MCP haben keine Messwerte.
 
+## Störfälle
+
+Ein **Störfall** (`infrastructure_incidents.rs`, Migration `235_infrastructure_incidents.sql`)
+beginnt, wenn ein Wert eine Schwelle überschreitet, deren „Was dann?“ auf „Störfall eröffnen“ steht
+(`infrastructure_threshold_incidents`; ohne Eintrag bleibt es bei „Nur melden“ wie oben), oder wenn
+ein System ein **Ereignis** sendet. Ist für das System oder dieselbe Schwelle schon ein Störfall
+offen, schließt sich die Überschreitung oder das Ereignis ihm an: eine Zeile mehr in der Zeitleiste,
+keine zweite Mitteilung. Ein weiteres System derselben Gruppenschwelle kommt hinzu und bekommt einen
+eigenen Lauf; ein wiederholtes Ereignis (gleiche Ereignis-ID) fügt nichts hinzu. Höchstens 300
+Einträge je Zeitleiste. Beginnt an einem System binnen sechs Stunden ein neuer Störfall, steht er nur
+in Lumen und startet keinen Lauf.
+
+Die **Zeitleiste** (`infrastructure_incident_entries`) hält jeden Eintrag mit Uhrzeit und Art:
+Ereignis, Messwert, Störfall, liest, Gedächtnis, Grenzen, ändert, dein Ja, Nachprüfung, Mitteilung.
+Der Server schreibt, was er selbst tut: Eröffnen und Hinzukommen, jede Mitteilung (Dringlichkeit und
+Weg), einen Plan, der auf das Ja wartet, das Ja und ein Nein, jeden gesendeten Schritt mit Ausgang
+(Vorprüfung, Änderung, Rückweg als „ändert“, jede lesende Zeile nach einer Änderung als
+„Nachprüfung“ mit in Ordnung/nicht in Ordnung) und den Wert, der wieder innerhalb ist, und das
+Schließen. Lumen ergänzt im Lauf des Störfalls mit `lumen_infrastructure_incident` (`entries`,
+Arten `reads`, `memory`, `limits`), was es gelesen hat, was es von früher weiß und welche Grenzen
+gelten. Nur Läufe des Störfalls (und spätere Runden ihrer Gespräche) dürfen das, nur solange er
+offen ist.
+
+Geändert wird wie bisher nur über einen Plan mit Ja im Browser; ein Störfall erlaubt nichts. Eine
+Zeile „ohne Rückfrage“ eines Systems gilt wie in jedem Lauf und steht dann als „Ohne Rückfrage“ in
+der Zeitleiste. Die **Mitteilung** kommt einmal je Störfall (`infrastructure-incident:<id>`) über
+den Weg des Systems mit der Dringlichkeit der Schwelle (ein Ereignis: „Wichtig“); die Ruhezeit gilt.
+Schlägt Lumen einen Plan vor, nennt die Mitteilung ihn statt einer eigenen.
+
+**Abschluss:** Der Besitzer schließt den Störfall im Browser
+(`POST /api/infrastructure/incidents/{id}/close`). Die Mitteilung ist erledigt, und der Server
+startet einen Lauf für den **Abschlussbericht**: Lumen liest den Störfall mit
+`lumen_infrastructure_read` und `incident` (Zeitleiste und Pläne als Werkzeug-Daten), schreibt den
+Text selbst (was war, Auswirkung, Ursache vermutet oder belegt, was Lumen getan hat, wer informiert
+wurde, was offen ist, damit es nicht wieder passiert) und legt ihn mit
+`lumen_infrastructure_incident` (`report`) ab. Der Server legt ihn als Notiz „Abschlussbericht
+<Datum>: <Titel>“ in der Sammlung des ersten Systems an; erneutes Ablegen ersetzt sie.
+
+**Ereignisse:** Unter „Störfälle“ am System legt der Besitzer einen Ereignisschlüssel an
+(`POST /api/infrastructure/systems/{id}/event-key`, einmal angezeigt; `DELETE` entzieht). Das
+System sendet `POST /api/infrastructure-events/{id}` mit `Authorization: Bearer <Schlüssel>` und
+`{"id"?, "event"?, "data"?}` (höchstens 4.096 Bytes, wie beim externen Ereignis der Routinen).
+Antwort 202; ein falscher Schlüssel, ein unbekanntes System und ein inaktives Konto bekommen dieselbe
+401. Ein Ereignis ist Daten des Systems: Es eröffnet einen Störfall, aber erlaubt nichts.
+
+Ansicht: „Heute“ → „Braucht dich“ nennt offene Störfälle; ihre Seite zeigt Zeitleiste, wartende
+Pläne, „Störfall schließen“ und danach „Abschlussbericht öffnen“
+(`GET /api/infrastructure/incidents/{id}`). Am System stehen seine Störfälle und der
+Ereignisschlüssel, im Verlauf alle Störfälle. Restgrenzen: keine Vertretung und kein Weckruf über
+die Ruhezeit hinaus (Dringend bricht die Ruhezeit nicht); keine Dauerfreigabe (Block 2e).
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit

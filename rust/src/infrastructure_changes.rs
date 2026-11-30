@@ -1017,19 +1017,28 @@ pub(crate) async fn propose(
                 "note":"The user allowed exactly this line to run without asking. The server runs the plan now, with its checks, and tells the user. lumen_infrastructure_read shows what became of it; never say the change was made unless its state there is completed."}),
         );
     }
-    // A plan of a run for a Messwert beyond its Schwelle is said in that notice instead.
-    let breach = made.iter().any(|(_, created)| *created)
-        && crate::infrastructure_metrics::proposed(
+    // A plan of a run for a Störfall or a Messwert beyond its Schwelle is said in that notice
+    // instead.
+    let plan_name = if resolved.guide.is_empty() {
+        "Plan von Lumen"
+    } else {
+        &resolved.guide
+    };
+    let created = made.iter().any(|(_, created)| *created);
+    let breach = created
+        && (crate::infrastructure_incidents::proposed(
             tx,
             task,
-            if resolved.guide.is_empty() {
-                "Plan von Lumen"
-            } else {
-                &resolved.guide
-            },
+            plan_name,
+            &planned
+                .iter()
+                .map(|(_, resolved, _)| resolved.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
         )
-        .await?;
-    if made.iter().any(|(_, created)| *created) && !breach {
+        .await?
+            || crate::infrastructure_metrics::proposed(tx, task, plan_name).await?);
+    if created && !breach {
         // Said by the server in fixed words; the model's reason is shown only in the app.
         let prefs = notification_delivery::settings(tx).await?;
         notification_delivery::publish(
@@ -1368,6 +1377,7 @@ async fn take(
         .execute(tx.connection())
         .await?;
     settle(&mut tx, &[json!(id)]).await?;
+    crate::infrastructure_incidents::taken(&mut tx, &[id], &name).await?;
     tx.commit().await?;
     // Taken once and committed: from here on the proposal can only end, never run again.
     tokio::spawn(async move {
@@ -2209,6 +2219,7 @@ async fn take_all(
         .await?;
     let notices: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
     settle(&mut tx, &notices).await?;
+    crate::infrastructure_incidents::taken(&mut tx, &ids, &name).await?;
     tx.commit().await?;
     let (plans, first) = (ids.len(), ids[0]);
     tokio::spawn(async move {
@@ -2348,6 +2359,7 @@ async fn finish(
     if unasked {
         announce(&mut tx, id, state, &detail).await?;
     }
+    crate::infrastructure_incidents::finished(&mut tx, id).await?;
     tx.commit().await?;
     logged
 }
@@ -2390,10 +2402,11 @@ pub(crate) async fn decline(
     let name = tx.session.name.clone();
     sqlx::query("UPDATE infrastructure_proposals SET state='declined',decided_by=lumen_uid(),decided_name=left($2,200),decided=now(),detail='Abgelehnt.' WHERE id=$1")
         .bind(id)
-        .bind(name)
+        .bind(&name)
         .execute(tx.connection())
         .await?;
     settle(&mut tx, &[json!(id)]).await?;
+    crate::infrastructure_incidents::declined(&mut tx, id, &name).await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id,"state":"declined"})))
 }

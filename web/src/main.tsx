@@ -1216,7 +1216,7 @@ function App() {
               initialKind={routineKind}
             />
           )}
-          {page === "infrastructure" && <Infrastructure key={profile.user.id} canCreate={canCreate}/>}
+          {page === "infrastructure" && <Infrastructure key={profile.user.id} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }}/>}
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}

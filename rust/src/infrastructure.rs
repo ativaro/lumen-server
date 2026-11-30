@@ -26,9 +26,10 @@ use uuid::Uuid;
 
 /// The Lumen tools of an infrastructure run; nothing else of Lumen is reachable from it. The
 /// Notes tools work only inside the collections of the systems (`guides::note_scope`).
-pub(crate) const TOOLS: [&str; 14] = [
+pub(crate) const TOOLS: [&str; 15] = [
     "lumen_infrastructure_read",
     "lumen_infrastructure_measure",
+    "lumen_infrastructure_incident",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
     "lumen_infrastructure_run",
@@ -43,9 +44,10 @@ pub(crate) const TOOLS: [&str; 14] = [
     "lumen_conversation_read",
 ];
 /// The tools that record into the app or reach a system exist only inside an infrastructure run.
-pub(crate) const RECORDING: [&str; 6] = [
+pub(crate) const RECORDING: [&str; 7] = [
     "lumen_infrastructure_inventory",
     "lumen_infrastructure_measure",
+    "lumen_infrastructure_incident",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
     "lumen_infrastructure_run",
@@ -938,6 +940,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let stopped = changes::stopped(tx).await?;
     // The Messwerte with their latest value, the Schwellen and what Lumen proposed for them.
     let measured = crate::infrastructure_metrics::listed(tx, None).await?;
+    // The latest Störfälle in short, and which systems may send events.
+    let incidents = crate::infrastructure_incidents::listed(tx).await?;
     // The inventory as numbers: how many parts of which kind each system lists, and how many of
     // them are not in order. The parts themselves are the page's (`page`).
     let inventory = rows(tx, "SELECT jsonb_build_object('system_id',o.system_id,'area',o.area,'role',o.role,'kind',o.kind,'count',count(*),'not_ok',count(*) FILTER (WHERE EXISTS(SELECT 1 FROM infrastructure_states s WHERE s.object_id=o.id AND s.grade IN ('notice','important')))) FROM infrastructure_objects o WHERE o.user_id=lumen_uid() GROUP BY o.system_id,o.area,o.role,o.kind ORDER BY o.area,o.kind,o.system_id").await?;
@@ -951,7 +955,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     Ok(
         json!({"access":"read_only","systems":systems,"findings":findings,"plans":plans,"last_check":last.into_iter().next(),
             "rounds":going,"proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
-            "metrics":measured["metrics"],"thresholds":measured["thresholds"]}),
+            "metrics":measured["metrics"],"thresholds":measured["thresholds"],
+            "incidents":incidents["incidents"],"events":incidents["events"]}),
     )
 }
 
@@ -1092,7 +1097,7 @@ pub(crate) fn shown_reader(reader: &Value, ssh: &Option<Value>, service: Option<
 
 /// A note of a system's collection: the one that is already there with this title (and, if
 /// given, exactly this text), otherwise a new one Lumen may read.
-async fn note(
+pub(crate) async fn note(
     tx: &mut RequestTransaction,
     collection: &str,
     title: &str,
@@ -2871,9 +2876,18 @@ pub(crate) async fn tool(
     if call.name == "lumen_infrastructure_measure" {
         return crate::infrastructure_metrics::tool(call).await;
     }
+    if call.name == "lumen_infrastructure_incident" {
+        return crate::infrastructure_incidents::tool(call, operation).await;
+    }
     if call.name == "lumen_infrastructure_read" {
-        crate::code_source::fields(&call.arguments, &["search", "metrics"])?;
+        crate::code_source::fields(&call.arguments, &["search", "metrics", "incident"])?;
         let mut value = state(&mut call.request).await?;
+        // One Störfall with its whole Zeitleiste and the plans of its runs, on request.
+        if let Some(incident) = call.arguments.get("incident") {
+            let incident: Uuid = serde_json::from_value(incident.clone()).map_err(|_| invalid())?;
+            value["incident"] =
+                crate::infrastructure_incidents::shown(&mut call.request, incident).await?;
+        }
         // The course of the Messwerte of one system, on request: hours of the last week and days
         // of the last ninety.
         if let Some(system) = call.arguments.get("metrics") {

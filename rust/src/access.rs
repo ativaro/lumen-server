@@ -727,6 +727,23 @@ impl Database {
         self.mcp_actor(row.try_get("user_id")?).await
     }
 
+    /// The key of a system's event input acts as the system's owner; it never gains a session.
+    pub(crate) async fn infrastructure_event(
+        &self,
+        system: Uuid,
+        token: &str,
+    ) -> Result<RequestTransaction, Error> {
+        let mut tx = self.transaction().await?;
+        let row = sqlx::query("SELECT i.user_id,i.token_hash FROM infrastructure_event_inputs i JOIN infrastructure_systems s ON s.id=i.system_id AND s.user_id=i.user_id JOIN users u ON u.id=i.user_id WHERE i.system_id=$1 AND u.active")
+            .bind(system).fetch_optional(&mut *tx).await?.ok_or(Error::InvalidDeviceToken)?;
+        let hash: String = row.try_get("token_hash")?;
+        if !bool::from(hash.as_bytes().ct_eq(digest(token).as_bytes())) {
+            return Err(Error::InvalidDeviceToken);
+        }
+        tx.commit().await?;
+        self.mcp_actor(row.try_get("user_id")?).await
+    }
+
     /// Only the native MCP gate calls this after validating its short-lived signed observation ticket.
     pub(crate) async fn mcp_actor(&self, actor: Uuid) -> Result<RequestTransaction, Error> {
         let mut tx = self.transaction().await?;

@@ -623,6 +623,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_infrastructure_run"
         | "lumen_infrastructure_inventory"
         | "lumen_infrastructure_measure"
+        | "lumen_infrastructure_incident"
         | "lumen_infrastructure_propose" => ("services", true, &["services"]),
         _ => return Err(crate::api::invalid()),
     })

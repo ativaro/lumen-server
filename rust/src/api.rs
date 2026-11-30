@@ -640,6 +640,23 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_metrics::set),
         )
         .route(
+            "/api/infrastructure/incidents/{id}",
+            get(crate::infrastructure_incidents::get),
+        )
+        .route(
+            "/api/infrastructure/incidents/{id}/close",
+            axum::routing::post(crate::infrastructure_incidents::close),
+        )
+        .route(
+            "/api/infrastructure/systems/{id}/event-key",
+            axum::routing::post(crate::infrastructure_incidents::renew)
+                .delete(crate::infrastructure_incidents::revoke),
+        )
+        .route(
+            "/api/infrastructure-events/{id}",
+            axum::routing::post(crate::infrastructure_incidents::receive),
+        )
+        .route(
             "/api/infrastructure/thresholds/{id}",
             axum::routing::delete(crate::infrastructure_metrics::remove_threshold),
         )

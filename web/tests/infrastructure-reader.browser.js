@@ -31,7 +31,7 @@ async (page, screenshot) => {
     {reader: {way: "ssh", own: false, user: "lumen-lesen", uid: 1001, at: earlier, public_key: "ssh-ed25519 AAAAC3Synthetic3"}});
   const systems = [reading, plain, beside];
   const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: [{kind: "reads", command: "uname -a"}]}, can_add_ssh: true, admin: true, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: [{kind: "reads", command: "uname -a"}]}, can_add_ssh: true, admin: true, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: [], incidents: [], events: []};
   const tasks = new Map(), calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

@@ -44,14 +44,14 @@ fn input(event: &str, data: &Value) -> Result<String, ApiError> {
 }
 
 /// One readable event: the key of its run, its name, its data and both as the input of the run.
-struct Parsed {
-    key: String,
-    event: String,
-    data: Value,
+pub(crate) struct Parsed {
+    pub(crate) key: String,
+    pub(crate) event: String,
+    pub(crate) data: Value,
     input: String,
 }
 
-fn parse(body: &[u8]) -> Result<Parsed, ApiError> {
+pub(crate) fn parse(body: &[u8]) -> Result<Parsed, ApiError> {
     if body.len() > LIMIT {
         return Err(ApiError(
             StatusCode::PAYLOAD_TOO_LARGE,
