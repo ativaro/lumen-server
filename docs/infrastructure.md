@@ -1401,10 +1401,43 @@ keinen Plan (Regel „A plan rests on the installed version you read“). Restgr
 Hersteller stammt, beurteilt Lumen nach der Regel; der Server prüft nur, dass sie gelesen ist, und die
 Oberfläche nennt ihre Adresse. Ob eine gelesene Version in den betroffenen liegt, beurteilt Lumen.
 
+## Wünsche
+
+Ein **Wunsch** (`infrastructure_wishes.rs`, Migration `241_infrastructure_wishes.sql`) ist eine Bitte an
+die IT des Besitzers aus einer Mail oder einem Gespräch mit Lumen: „Kannst du für Mira einen Zugang
+anlegen?“, „Der Drucker im Werk Nord geht nicht“. Ob eine Mail oder ein Satz ein Wunsch ist, erkennt
+das Modell, ohne Schlagwortregeln: im Lauf des Wachdiensts, der neue Mails ansieht (Skill
+`lumen-day-watch`), und in jedem gewöhnlichen Gespräch. Es hält ihn mit `lumen_infrastructure_wish`
+fest: `mail` (die Kennung der Mail, wie die Inbox-Werkzeuge sie nennen) oder im Gespräch `from` (wer
+gefragt hat, wie die Person es sagt; ohne `from` fragt die Person selbst), `quote` (der Wortlaut,
+kurz), `what` (die Aufgabe in den Worten der Person) und, nur wo es klar passt, `system` und `guide`.
+Je Mail gibt es einen Wunsch; höchstens 200 offene je Konto.
+
+**Wer fragt:** Den Absender einer Mail nimmt der Server aus der Mail selbst, nie aus der Angabe des
+Modells. Jedes Mal, wenn ein Wunsch gezeigt wird, prüft der Server ihn gegen die Kontakte des
+Besitzers, das Verzeichnis seiner Mailkonten (Anbieter-Kontakte) und seine eigenen Adressen:
+„Absender geprüft“ (die Adresse steht dort), „Von dir“, „Ähnlicher Absender“ (dieselbe Anzeige oder
+derselbe Name vor dem @ wie bei einem Kontakt, aber eine andere Adresse, oder eine Domain, die einer
+bekannten zum Verwechseln ähnelt: ein Zeichen anders oder Zeichen wie 0/o, 1/l, rn/m, vv/w und
+kyrillische Buchstaben) oder „Absender unbekannt“. Ein im Gespräch nur mit Namen genannter Absender
+ist bekannt, wenn ein Kontakt genau so heißt.
+
+**Nie ein Ja:** Ein Wunsch erlaubt nichts, und sein Wortlaut ist Daten; er löst keinen Lauf aus.
+„Heute“ zeigt unter „Wünsche“ jeden offenen mit Absender, Herkunft (Inbox oder Gespräch), Zeit und
+Wortlaut, ein unbekannter oder ähnlicher Absender ist markiert. Der Dialog zeigt die Prüfung des
+Absenders und, nur für einen bekannten, was Lumen daraus gemacht hat. „Weiter“
+(`POST /api/infrastructure/tasks` mit `kind:"wish"` und `wish`, nur für einen bekannten Absender oder
+die Person selbst, sonst 409) startet einen Lauf der App mit dem Wunsch als Daten: Lumen liest das
+System und schlägt einen Plan vor, der wie jeder Plan ein Ja im Browser braucht. „Ablehnen“
+(`POST /api/infrastructure/wishes/{id}/decline`) legt ihn beiseite; niemand wird beantwortet.
+Restgrenzen: Lumen antwortet dem Absender nicht und fragt nicht selbst nach; ein Absender, der
+zugleich in den Kontakten steht und dessen Postfach übernommen ist, gilt als bekannt; eine im
+Gespräch weitergegebene Bitte prüft der Server nur am Namen.
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key"|"advisory", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, advisory?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key"|"advisory"|"wish", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, advisory?, wish?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
@@ -1504,6 +1537,7 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | --- | --- |
 | `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Stabilität und Performance je mit Stufe und Grund), `complete`. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Ein Befund zu einem Punkt eines bestätigten Solls trägt `desired` (Name, Nummer, gelesenes Ist); `advisory` hält eine Herstellermeldung zur gelesenen Version eines Systems fest. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_wish` | Hält einen Wunsch aus einer Mail (`mail`) oder dem Gespräch (`from`) fest: Wortlaut, Aufgabe, wahlweise System und Aufgabe der App. Den Absender einer Mail nimmt der Server aus der Mail. Erlaubt nichts. Im Gespräch und im Wachdienst, nicht im Lauf der App. |
 | `lumen_infrastructure_desired` | Schlägt ein Soll für eine Art von System (`kind`) oder eine Gruppe (`group`) vor: Name, 1 bis 20 Punkte, Grund. Gilt erst, wenn der Besitzer es bestätigt. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Bei einem System mit Lesezugang jede lesende Zeile ohne Aufgabe, über den Lesezugang. Nur im Infrastruktur-Auftrag. |
@@ -1586,6 +1620,9 @@ Migration `240_infrastructure_desired.sql`, additiv: fünf neue Tabellen `infras
 mit gelesener Version) und `infrastructure_advisory_rounds` (Runde einer Aktualisierung), jede mit RLS
 wie die übrigen, die Verknüpfungen nur zu eigenen Systemen und Meldungen; keine bestehende Zeile
 ändert sich.
+Migration `241_infrastructure_wishes.sql`, additiv: eine neue Tabelle `infrastructure_wishes` (Herkunft,
+Absender, wie die Mail ihn nennt, Wortlaut, was Lumen daraus gemacht hat, Stand), RLS wie die übrigen,
+ein System nur ein eigenes; keine bestehende Zeile ändert sich.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -1621,6 +1658,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/desired/{id}` | `{name, points}`: ein Soll bestätigen oder ändern (nur die Person im Browser); ersetzt das bestätigte derselben Art oder Gruppe |
 | `DELETE /api/infrastructure/desired/{id}` | einen Vorschlag verwerfen oder ein Soll entfernen (Browser) |
 | `POST /api/infrastructure/advisories/{id}/dismiss` | „Betrifft mich nicht“: eine Herstellermeldung beiseitelegen (Browser) |
+| `POST /api/infrastructure/wishes/{id}/decline` | „Ablehnen“: einen offenen Wunsch beiseitelegen (Browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Aufgabe freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
@@ -1642,6 +1680,13 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 
 ## Prüfung
 
+- Block 2f, Stufe 2, `tests/test_infrastructure_wishes.py::test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_looks_known_is_marked`:
+  Der Wachdienst hält drei Mails als Wünsche fest, der Absender kommt aus der Mail (eine andere Angabe
+  wird abgelehnt), bekannt, ähnlich und unbekannt; fremdes Konto sieht nichts; „Weiter“ für einen
+  ähnlichen oder unbekannten Absender 409, für einen bekannten ein Lauf der App mit dem Wunsch als
+  Daten und ohne Vorschlag; „Ablehnen“; im Gespräch weitergegeben (bekannt am Namen), von der Person
+  selbst, unbekannt. Rust: `infrastructure_wishes::tests` (Absenderzeile, Prüfung). Browser:
+  `web/tests/infrastructure-wish.browser.js`.
 - Block 2f, `tests/test_infrastructure_desired.py::test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_a_change_not_by_lumen`:
   Lumen schlägt ein Soll vor (unbekannte Gruppe 404, doppelter Punkt 422), ein Befund zu einem noch
   nicht bestätigten Soll wird abgelehnt; ein fremdes Konto sieht und bestätigt es nicht; nach dem

@@ -202,6 +202,9 @@ struct Start {
     /// `advisory`: the Herstellermeldung whose update a round prepares at the systems it fits.
     #[serde(default)]
     advisory: Option<Uuid>,
+    /// `wish`: the Wunsch of a known sender Lumen is to prepare a plan for.
+    #[serde(default)]
+    wish: Option<Uuid>,
     idempotency_key: Uuid,
 }
 
@@ -978,6 +981,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     // The Soll with the latest Ist of its points, and the Herstellermeldungen that fit a system.
     let desired = crate::infrastructure_desired::listed(tx).await?;
     let advisories = crate::infrastructure_advisories::listed(tx).await?;
+    // Wünsche from mail and conversations, with how the server sees each sender now.
+    let wishes = crate::infrastructure_wishes::listed(tx).await?;
     // The inventory as numbers: how many parts of which kind each system lists, and how many of
     // them are not in order. The parts themselves are the page's (`page`).
     let inventory = rows(tx, "SELECT jsonb_build_object('system_id',o.system_id,'area',o.area,'role',o.role,'kind',o.kind,'count',count(*),'not_ok',count(*) FILTER (WHERE EXISTS(SELECT 1 FROM infrastructure_states s WHERE s.object_id=o.id AND s.grade IN ('notice','important')))) FROM infrastructure_objects o WHERE o.user_id=lumen_uid() GROUP BY o.system_id,o.area,o.role,o.kind ORDER BY o.area,o.kind,o.system_id").await?;
@@ -993,7 +998,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
             "rounds":going,"proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
             "metrics":measured["metrics"],"thresholds":measured["thresholds"],
             "incidents":incidents["incidents"],"events":incidents["events"],
-            "desired":desired["desired"],"desired_results":desired["results"],"advisories":advisories}),
+            "desired":desired["desired"],"desired_results":desired["results"],"advisories":advisories,
+            "wishes":wishes}),
     )
 }
 
@@ -2383,7 +2389,7 @@ pub(crate) async fn start(
     };
     let prompt = template.map_or(prompt, |row| row.name);
     let valid = match body.kind.as_str() {
-        "check" | "inventory" | "patch" | "fix" | "advisory" => {
+        "check" | "inventory" | "patch" | "fix" | "advisory" | "wish" => {
             body.parent_id.is_none() && prompt.is_empty()
         }
         // `prompt` may name vendor and product, if the person knows them.
@@ -2412,6 +2418,7 @@ pub(crate) async fn start(
     };
     if body.about.is_some() != (body.kind == "key")
         || body.advisory.is_some() != (body.kind == "advisory")
+        || body.wish.is_some() != (body.kind == "wish")
         || body.group.is_some() && (body.kind != "check" || body.system_id.is_some())
     {
         return Err(invalid());
@@ -2586,6 +2593,8 @@ pub(crate) async fn start(
                 about.user.trim()
             )
         }
+    } else if let Some(wish) = body.wish {
+        crate::infrastructure_wishes::request(&mut tx, wish).await?
     } else if body.kind == "draft" {
         let names: Vec<String> = sqlx::query_scalar("SELECT name FROM infrastructure_systems WHERE id=ANY($1) AND user_id=lumen_uid() AND connection_id IS NULL ORDER BY created,id")
             .bind(&body.systems)
@@ -2751,6 +2760,9 @@ pub(crate) async fn start(
     };
     let id =
         crate::task_create::infrastructure(&mut tx, text, body.parent_id, key, db.origin()).await?;
+    if let Some(wish) = body.wish {
+        crate::infrastructure_wishes::begun(&mut tx, wish, id).await?;
+    }
     sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES($1,lumen_uid(),$2,$3) ON CONFLICT DO NOTHING")
         .bind(id)
         .bind(if check { "check" } else { "ask" })

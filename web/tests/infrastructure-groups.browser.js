@@ -35,7 +35,7 @@ async (page, screenshot) => {
     proposal(11, web1, "completed", {series: "t:plan-0", detail: "alle 5 Schritte ausgeführt", created: earlier, decided_name: "Infra QA", decided: earlier,
       steps: lines.map((row, index) => ({...row, state: index === 4 ? "skipped" : "completed"}))})];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [...open, ...ran], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   // The check of the group goes on with the check of the next system; the Lumen column follows it.
   const next = {...task, id: id("7", 2), prompt: "Zustandsprüfung nur des Systems „web-02“"};

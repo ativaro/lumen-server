@@ -152,8 +152,10 @@ person, every 15 minutes, switched on only under Heute → Lumen bleibt dran; th
 it out). It keeps the one quiet time of Lumen Notification. A look counts, without a model, what is new
 since the last look read to its end (mail, calendar changes, tasks due today, house events, findings,
 own failed runs; `day_watch_looks`); only news starts one model run, which counts in the model
-budget. The run gets `lumen_news_since`, `lumen_inbox_read`, `lumen_inbox_calendar_propose` and
-`lumen_inbox_calendar_edit`, decides under the skill `lumen-day-watch` (the one place of the rule)
+budget. The run gets `lumen_news_since`, `lumen_inbox_read`, `lumen_inbox_calendar_propose`,
+`lumen_inbox_calendar_edit` and `lumen_infrastructure_wish` (a mail that asks for something about the
+person's IT becomes a Wunsch in the Infrastructure app; see docs/infrastructure.md, „Wünsche“), decides under
+the skill `lumen-day-watch` (the one place of the rule)
 and returns notices (`hint` → kind `message`, `suggestion`) with reasons. A notice names a calendar
 proposal only when this run prepared it; „Ja, so machen“ is the existing proposal approval.
 `push_budget` notices a day push (when proactive push is on); the rest wait silently for the next

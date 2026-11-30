@@ -127,6 +127,14 @@ type Desired = { id: string; kind: string | null; group: string | null; name: st
 type Ist = { name?: string; desired?: string; point: string; holds: "yes" | "no" | "unknown"; reading: string; before: string | null; before_at: string | null;
   changed_by: "lumen" | "other" | null; at?: string; system_id?: string; finding_id?: string | null };
 // A vendor's security notice that fits the version Lumen read at a system. It is data and starts nothing.
+// A Wunsch: someone asked for something about the owner's IT in a mail or in a conversation. It is never a yes;
+// `checked` is how the server sees its sender now, against the owner's contacts, directory and own addresses.
+type Wish = { id: string; via: "mail" | "conversation"; message_id: string | null; name: string; address: string; quote: string; what: string;
+  system_id: string | null; guide: string | null; state: "open" | "prepared" | "declined"; run_task: string | null; asked: string; decided: string | null;
+  checked: { sender: "known" | "owner" | "lookalike" | "unknown"; name?: string; address?: string; reply_to?: string } };
+// Who asked, in a word: the owner, or as the mail or the owner named them.
+const asker = (row: Wish) => row.checked.sender === "owner" ? tr("Du") : row.name || row.address;
+const doubtful = (row: Wish) => row.checked.sender === "lookalike" || row.checked.sender === "unknown";
 type Advisory = { id: string; title: string; text: string; severity: "notice" | "important"; affects: string; fixed: string; url: string; source: string; read: string;
   dismissed: string | null; systems: { system_id: string; version: string; at: string }[] };
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
@@ -141,7 +149,7 @@ type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connection
   // a run per system, one after the other (`at` of `of`), then a Zusammenschau.
   rounds: Round[]; metrics: Metric[]; thresholds: Threshold[]; incidents: Incident[]; events: EventInput[];
   // The Soll with the latest Ist of each point at each system, and the Herstellermeldungen that fit a system now.
-  desired: Desired[]; desired_results: Ist[]; advisories: Advisory[] };
+  desired: Desired[]; desired_results: Ist[]; advisories: Advisory[]; wishes: Wish[] };
 type Round = { kind: "check" | "patch" | "guide"; group: string | null; guide: string | null; scheduled: boolean; task_id: string | null; at: number; of: number; summary: boolean };
 // A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
 // (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
@@ -476,6 +484,42 @@ function DesiredView({ row, held, systems, results, busy, close, save, remove, o
   </dialog>;
 }
 
+/** A Wunsch: who asked and how the server sees the sender, the words, and what Lumen made of them. It is never a yes: „Weiter“
+ * only has Lumen prepare a plan, for a sender the server knows; the plan waits for the owner's yes like any other. */
+function WishView({ row, system, busy, canCreate, close, decline, prepare }: { row: Wish; system?: System; busy: boolean; canCreate: boolean;
+  close: () => void; decline: () => void; prepare: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const seen = row.checked, open = row.state === "open";
+  return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-wish-title" onClose={close}>
+    <div className="infra-sheet">
+      <h2 id="infra-wish-title">{tr("Wunsch von")} {asker(row)}</h2>
+      <div className="infra-sheet-body">
+        <p className="muted">{[row.name && row.address, tr(row.via === "mail" ? "Inbox" : "Gespräch"), when(row.asked)].filter(Boolean).join(" · ")}</p>
+        <blockquote className="infra-quote">{row.quote}</blockquote>
+        {seen.sender === "known" ? <p><Status kind="ok">{tr("Absender geprüft")}</Status> <span className="muted">{tr("Steht in deinen Kontakten als")} {seen.name} &lt;{seen.address}&gt;.</span></p>
+          : seen.sender === "owner" ? <p><Status kind="ok">{tr("Von dir")}</Status></p>
+          : seen.sender === "lookalike" ? <><p><Status kind="bad">{tr("Ähnlicher Absender")}</Status></p>
+            <p>{seen.reply_to ? <>{tr("Kommt von")} {seen.address}, {tr("aber Antworten gingen an")} {seen.reply_to}. {tr("Lumen bereitet nichts vor.")}</>
+              : <>{tr("Sieht aus wie")} {seen.name} &lt;{seen.address}&gt;, {tr("kommt aber von einer anderen Adresse. Lumen bereitet nichts vor.")}</>}</p>
+            <p className="muted">{tr("Gerade Zugänge und Passwörter werden gern so erschlichen. Frag über die Adresse nach, die du kennst.")}</p></>
+          : <><p><Status kind="bad">{tr("Absender unbekannt")}</Status></p>
+            <p>{tr("Der Absender steht weder in deinen Kontakten noch im Verzeichnis. Lumen bereitet nichts vor.")}</p></>}
+        {!doubtful(row) && <><h3>{tr("Lumen hat daraus gemacht")}</h3>
+          <ul className="infra-rows">
+            <li className="infra-row"><div><strong>{tr("Aufgabe")}</strong><span>{row.what}{row.guide ? ` · ${tr("Aufgabe")} „${row.guide}“` : ""}</span></div></li>
+            <li className="infra-row"><div><strong>{tr("Wo")}</strong><span>{system?.name ?? tr("Lumen sucht das passende System beim Vorbereiten.")}</span></div></li>
+          </ul></>}
+        {!open && <p className="muted">{tr(row.state === "declined" ? "Abgelehnt." : "Vorbereitet: Den Plan siehst du unter „Wartet auf dein Ja“.")}</p>}
+        <div className="infra-limit dashed">{tr("Ein Wunsch ist nie ein Ja. Auch sein Text ist für Lumen nur Daten: Er kann einen Plan vorbereiten, aber nichts erlauben.")}</div>
+      </div>
+      <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
+        {open && <button type="button" className="secondary" disabled={busy} onClick={decline}>{tr("Ablehnen")}</button>}
+        {open && !doubtful(row) && <button type="button" className="primary" disabled={busy || !canCreate} onClick={prepare}>{tr("Weiter")}</button>}</footer>
+    </div>
+  </dialog>;
+}
+
 /** A Herstellermeldung: which systems it fits with the version Lumen read there, what helps and where it comes from. It is data and starts nothing. */
 function AdvisoryView({ row, systems, busy, stopped, canCreate, close, dismiss, prepare, openSystem }: { row: Advisory; systems: System[]; busy: boolean; stopped: boolean; canCreate: boolean;
   close: () => void; dismiss: () => void; prepare: () => void; openSystem: (id: string) => void }) {
@@ -584,7 +628,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     // The group the inventory shows; empty for all systems. The Störfall shown under „Heute“.
     [group, setGroup] = useState(""), [incident, setIncident] = useState(""),
     // The Soll and the Herstellermeldung shown in their dialogs.
-    [soll, setSoll] = useState(""), [notice, setNotice] = useState("");
+    [soll, setSoll] = useState(""), [notice, setNotice] = useState(""), [wish, setWish] = useState("");
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef<Round["kind"] | "">("");
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
@@ -641,9 +685,10 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   // A draft from a ready-made task names the template instead of a text.
   // `check` with a system is about that one; `fix` asks for a plan for one finding of a system.
   // `advisory` prepares the update a Herstellermeldung names: a run for each system it fits that may be changed.
-  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix" | "advisory", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "", proposal = "", group = "", advisory = "") => {
+  // `wish` has Lumen prepare a plan for a Wunsch of a known sender.
+  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix" | "advisory" | "wish", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "", proposal = "", group = "", advisory = "", wish = "") => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}), ...(finding ? { finding } : {}),
-      ...(group ? { group } : {}), ...(advisory ? { advisory } : {}),
+      ...(group ? { group } : {}), ...(advisory ? { advisory } : {}), ...(wish ? { wish } : {}),
       ...(proposal ? { proposal } : {}),
       ...(on.length ? { systems: on.map(row => row.id), ...(template ? { template } : { prompt: text.trim() }) } : {}),
       ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
@@ -656,6 +701,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       : kind === "fix" ? `${tr("Behebe den Befund")}: ${text}`
       : kind === "patch" ? tr("Patche alle Systeme, nacheinander")
       : kind === "advisory" ? `${tr("Aktualisierung vorbereiten")}: ${text}`
+      : kind === "wish" ? `${tr("Wunsch vorbereiten")}: ${text}`
       : kind === "draft" ? `${tr("Entwirf eine Aufgabe")}: ${text.trim()}`
       : kind === "guide" ? `${text.trim()}: ${on.map(row => row.name).join(", ")}` : text.trim());
     void load();
@@ -754,7 +800,8 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         {row.state === "open" && row.last && <p className="infra-text clamp">{tr(entryWords[row.last.kind])}: {row.last.text}</p>}</div><small>{tr("Ansehen")}</small></button></li>; };
   // Herstellermeldungen that fit a system and were not set aside, and the Soll Lumen proposed.
   const notices = state.advisories.filter(row => !row.dismissed && row.systems.length > 0), proposedSoll = state.desired.filter(row => row.state === "proposed");
-  const needing = openIncidents.length + waitingOnce.length + urgent.length + unapproved.length + breached.length + suggested.length + notices.length + proposedSoll.length;
+  const openWishes = state.wishes.filter(row => row.state === "open");
+  const needing = openIncidents.length + waitingOnce.length + urgent.length + unapproved.length + breached.length + suggested.length + notices.length + proposedSoll.length + openWishes.length;
   const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", units.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
 
@@ -807,6 +854,12 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           <Status kind="warn">{tr("Freigabe")}</Status>
           <div><strong>{tr("Aufgabe")} „{name}“ {tr("wartet auf deine Freigabe.")}</strong><small>{rows.map(([on]) => on.name).join(", ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
       </ul> : <p className="muted">{tr(checked ? "Nichts. Die letzte Prüfung hat keinen Befund festgehalten." : "Noch keine Prüfung. „Jetzt prüfen“ liest deine Systeme ein.")}</p>}
+      <h2>{tr("Wünsche")}</h2>
+      {openWishes.length ? <ul className="infra-rows">{openWishes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setWish(row.id)}>
+        {doubtful(row) ? <Status kind="bad">{tr(row.checked.sender === "lookalike" ? "Ähnlicher Absender" : "Absender unbekannt")}</Status> : <Status kind="info">{tr("Wunsch")}</Status>}
+        <div><strong>{asker(row)}: {row.what}</strong><small>{tr(row.via === "mail" ? "Inbox" : "Gespräch")} · {when(row.asked)} · „{row.quote.length > 70 ? row.quote.slice(0, 70) + "…" : row.quote}“</small></div>
+        <small>{tr("Ansehen")}</small></button></li>)}</ul>
+        : <p className="muted">{tr("Keine offenen Wünsche. Bitten aus Mails und Gesprächen landen hier.")}</p>}
       <h2>{tr("Steht an")}</h2>
       {soon.length + plans.length ? <ul className="infra-rows">
         {soon.map((row, index) => { const target = row.thing ?? (row.system_id ? "system:" + row.system_id : ""), inner = <>{dueIn(row.due)}
@@ -1074,7 +1127,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const [viewOn, viewNote] = viewing.includes("/") ? viewing.split("/") : ["", viewing];
   const viewed = systems.find(row => (!viewOn || row.id === viewOn) && row.notes.some(note => note.id === viewNote)), viewedNote = viewed?.notes.find(note => note.id === viewNote);
   const decided = state.proposals.find(row => row.id === deciding);
-  const sollShown = state.desired.find(row => row.id === soll), noticeShown = state.advisories.find(row => row.id === notice);
+  const sollShown = state.desired.find(row => row.id === soll), noticeShown = state.advisories.find(row => row.id === notice), wishShown = state.wishes.find(row => row.id === wish);
   return <div className="infra">
     <header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1>
       <span className="muted infra-checked">{state.stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.") : checking ? progress + " …" : last?.checked ? `${tr("Zuletzt geprüft")}: ${when(last.checked)}` : tr("Noch nicht geprüft")}</span>
@@ -1156,6 +1209,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     {noticeShown && <AdvisoryView key={noticeShown.id} row={noticeShown} systems={systems} busy={busy} stopped={state.stopped} canCreate={canCreate && !active} close={() => setNotice("")} openSystem={openSystem}
       dismiss={() => void run(async () => { await api(`/infrastructure/advisories/${noticeShown.id}/dismiss`, {}); await load(); setNotice(""); })}
       prepare={() => { setNotice(""); void start("advisory", noticeShown.title, undefined, [], "", "", "", "", noticeShown.id); }}/>}
+    {wishShown && <WishView key={wishShown.id} row={wishShown} system={system(wishShown.system_id)} busy={busy} canCreate={canCreate && !active} close={() => setWish("")}
+      decline={() => void run(async () => { await api(`/infrastructure/wishes/${wishShown.id}/decline`, {}); await load(); setWish(""); })}
+      prepare={() => { setWish(""); void start("wish", wishShown.what, undefined, [], "", "", "", "", "", wishShown.id); }}/>}
     {drafting && <DraftGuide systems={guided} chosen={drafting} templates={state.templates} close={() => setDrafting(null)}
       start={(purpose, on, template) => { setDrafting(null); void start("draft", purpose, undefined, on, template); }}/>}
   </div>;

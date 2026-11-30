@@ -39,7 +39,7 @@ async (page, screenshot) => {
   const thresholds = [{...group, system_id: null, metric: "Platte belegt", state: "set", reason: ""}, {...metrics[2].proposed, system_id: web1.id, metric: "Zertifikat", state: "proposed"}];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
-    metrics, thresholds, rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: []};
+    metrics, thresholds, rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

@@ -653,6 +653,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_advisories::dismiss),
         )
         .route(
+            "/api/infrastructure/wishes/{id}/decline",
+            axum::routing::post(crate::infrastructure_wishes::decline),
+        )
+        .route(
             "/api/infrastructure/incidents/{id}/close",
             axum::routing::post(crate::infrastructure_incidents::close),
         )

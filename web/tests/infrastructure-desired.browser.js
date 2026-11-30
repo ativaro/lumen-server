@@ -35,7 +35,7 @@ async (page, screenshot) => {
     dismissed: null, systems: [{system_id: fw.id, version: "24.7", at: at(30)}]};
   const state = {access: "confirm", systems: [fw, db], findings: [deviation], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
-    metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [proposed, confirmed], desired_results: results, advisories: [advisory]};
+    metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [proposed, confirmed], desired_results: results, advisories: [advisory], wishes: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: at(0), kind: "assistant", can_write: true};
   const calls = [];
   await page.unroute("**/api/**");

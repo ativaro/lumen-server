@@ -26,9 +26,10 @@ pub(crate) const TEMPLATE: &str = "day_watch";
 /// What a Wachdienst run may use: read, prepare a calendar change that only the person's yes
 /// applies (the existing calendar proposals), read the house and take steps within the levels the
 /// person set (`acts`).
-pub(crate) const TOOLS: [&str; 6] = [
+pub(crate) const TOOLS: [&str; 7] = [
     "lumen_news_since",
     "lumen_inbox_read",
+    "lumen_infrastructure_wish",
     "lumen_inbox_calendar_propose",
     "lumen_inbox_calendar_edit",
     "lumen_act",

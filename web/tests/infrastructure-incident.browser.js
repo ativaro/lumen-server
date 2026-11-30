@@ -42,7 +42,7 @@ async (page, screenshot) => {
     settled: full.entries.some(entry => entry.mark === "ok"), last: full.entries.at(-1)});
   const state = {access: "confirm", systems: [mail], findings: [], plans: [], log: [], proposals: [pending], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
-    metrics, thresholds: [{...limit, system_id: mail.id, metric: "Warteschlange", state: "set", reason: ""}], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: []};
+    metrics, thresholds: [{...limit, system_id: mail.id, metric: "Warteschlange", state: "set", reason: ""}], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

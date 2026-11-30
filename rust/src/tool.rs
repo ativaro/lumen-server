@@ -366,6 +366,10 @@ pub(crate) async fn execute_with(
         | "lumen_infrastructure_propose" => {
             crate::infrastructure::tool(database, &mut call, operation).await?
         }
+        // A Wunsch is recorded where it is recognised: in a conversation or by the Wachdienst.
+        "lumen_infrastructure_wish" => {
+            crate::infrastructure_wishes::tool(&mut call, operation).await?
+        }
         // vault2: Vault labels, proposals and request status
         "lumen_vault_entries"
         | "lumen_vault_request"

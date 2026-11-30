@@ -104,6 +104,7 @@ mod infrastructure_incidents;
 mod infrastructure_metrics;
 mod infrastructure_probe;
 mod infrastructure_settings;
+mod infrastructure_wishes;
 // inbox-calendar
 mod inbox_attachment_upload;
 mod inbox_attachments;

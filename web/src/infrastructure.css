@@ -239,8 +239,11 @@ a.infra-row:hover { background: var(--soft); }
 @media (max-width: 760px) { .infra-quick, .infra-stock thead th:nth-child(7) { display: none; } }
 /* „Löschen“: the one action that cannot be taken back. */
 .panorama button.infra-danger, .panorama button.infra-danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+/* The words of a Wunsch: someone else's text, set apart. */
+.infra-quote { margin: 0; padding: 2px 0 2px 12px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--line); }
 .infra-limit { margin: 0; padding: 10px 12px; font-size: 13px; border: 1px solid var(--line); border-radius: var(--infra-part); }
 .infra-limit.bad { border-color: var(--danger); border-style: dashed; }
+.infra-limit.dashed { border-color: var(--warning); border-style: dashed; }
 .infra-limit p { margin: 0 0 8px; }
 .infra-limit label { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; }
 .infra-limit label input { flex: 1 1 160px; }
