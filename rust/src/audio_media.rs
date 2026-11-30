@@ -337,15 +337,9 @@ pub(crate) async fn source_areas(
 
 pub(crate) async fn library(
     State(db): State<Database>,
-    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let params = params(&uri)?;
     let mut tx = begin(&db, &headers, &Method::GET, Some(&["media"])).await?;
-    let name = params.get("name");
-    if name.is_some_and(|n| n.chars().count() > 200) {
-        return Err(invalid());
-    }
     let device = audio(&tx);
     let mut areas = None;
     let mut held = None;
@@ -354,9 +348,8 @@ pub(crate) async fn library(
         held = Some(revision(&mut tx, device, None).await?);
         areas = Some(source_areas(&mut tx, device).await?);
     }
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'created',created,'version',version,'sha256',sha256,'area',CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END) FROM files WHERE current AND NOT trashed AND mime=ANY($1) AND ($2::text IS NULL OR name=$2) ORDER BY created DESC LIMIT 200")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'created',created,'version',version,'sha256',sha256,'area',CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END) FROM files WHERE current AND NOT trashed AND mime=ANY($1) ORDER BY created DESC LIMIT 200")
         .bind(AUDIO_MIMES)
-        .bind(name)
         .fetch_all(tx.connection())
         .await?;
     let mobile = matches!(tx.session.device, Device::Mobile(_));

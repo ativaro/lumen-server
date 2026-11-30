@@ -96,7 +96,6 @@ def test_typed_recording_upload_replay_range_content_and_isolation(audio):
     assert part.status_code == 206 and part.content == wav()[:16]
     assert audio.client.get('/api/files/' + row['id'] + '/content').status_code == 403
     assert [r['id'] for r in audio.client.get('/api/media/library').json()] == [row['id']]
-    assert audio.client.get('/api/media/library', params={'name': 'absent.wav'}).json() == []
     other, _ = account()
     assert other.get(path).status_code == 404
     plain = audio.owner.post('/api/files', files={'file': ('Note.txt', b'not audio', 'text/plain')}).json()
