@@ -89,12 +89,16 @@ pub(crate) async fn general(
     )))
 }
 
-pub(crate) async fn query(
-    tx: &mut RequestTransaction,
-    kind: Kind,
-    owners: Option<&[String]>,
-    selection: Selection<'_>,
-) -> Result<Matches, ApiError> {
+/// The rows a search may rank, as its transaction read them.
+struct Candidates {
+    preferences: Value,
+    ranking: Ranking<(Uuid, i64)>,
+    metadata: HashMap<Uuid, Value>,
+    model: Vec<Value>,
+}
+
+/// The shared locks a search reads under, and the memory settings it reads with.
+async fn fence(tx: &mut RequestTransaction, kind: Kind) -> Result<Value, ApiError> {
     let actor = tx.session.id;
     if kind == Kind::Memory {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
@@ -103,12 +107,6 @@ pub(crate) async fn query(
             .await?;
     }
     let preferences = crate::memory_preferences::load(tx).await?;
-    if kind == Kind::Memory && preferences["enabled"] != true {
-        return Ok(Matches {
-            rows: vec![],
-            mode: "disabled".into(),
-        });
-    }
     let boundaries=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM (SELECT lumen_data_destinations() AS data_owner) d ORDER BY lumen_data_key(data_owner)").fetch_all(tx.connection()).await?;
     for row in boundaries {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
@@ -116,8 +114,24 @@ pub(crate) async fn query(
             .execute(tx.connection())
             .await?;
     }
+    Ok(preferences)
+}
+
+const FILTER: &str = "kind=$1 AND NOT deleted AND (CASE WHEN kind='memory' THEN confirmed AND ($2 OR memory_meta->>'kind' IS DISTINCT FROM 'solution') ELSE ai_allowed END) AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND ($3::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT value::lumen_data_owner FROM unnest($3::text[]) AS value)))";
+
+/// `None` while the memory is switched off.
+async fn candidates(
+    tx: &mut RequestTransaction,
+    kind: Kind,
+    owners: Option<&[String]>,
+    query: &str,
+) -> Result<Option<Candidates>, ApiError> {
+    let actor = tx.session.id;
+    let preferences = fence(tx, kind).await?;
+    if kind == Kind::Memory && preferences["enabled"] != true {
+        return Ok(None);
+    }
     let solutions = preferences["solutions"] == true;
-    const FILTER: &str = "kind=$1 AND NOT deleted AND (CASE WHEN kind='memory' THEN confirmed AND ($2 OR memory_meta->>'kind' IS DISTINCT FROM 'solution') ELSE ai_allowed END) AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND ($3::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT value::lumen_data_owner FROM unnest($3::text[]) AS value)))";
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM documents WHERE {FILTER}"
     )))
@@ -132,7 +146,7 @@ pub(crate) async fn query(
             "Gedächtnissuche ist auf 5000 aktive Erinnerungen begrenzt.",
         ));
     }
-    let mut ranking = Ranking::new(selection.query);
+    let mut ranking = Ranking::new(query);
     let mut metadata = HashMap::new();
     let mut model = Vec::new();
     let mut budget = 64000usize;
@@ -142,8 +156,7 @@ pub(crate) async fn query(
             .bind(kind.name()).bind(solutions).bind(owners).bind(after).fetch_all(tx.connection()).await?;
         let more = rows.len() == 50;
         after = rows.last().map(|r| r.0);
-        let wants_model = !selection
-            .query
+        let wants_model = !query
             .trim_matches(lumen_memory::unicode::whitespace)
             .is_empty();
         (ranking,metadata,model,budget)=tokio::task::spawn_blocking(move || {
@@ -161,11 +174,46 @@ pub(crate) async fn query(
             break;
         }
     }
-    let (scores, excerpts, mode) = if model.is_empty() {
+    Ok(Some(Candidates {
+        preferences,
+        ranking,
+        metadata,
+        model,
+    }))
+}
+
+type Scored = (
+    crate::memory_model::Scores,
+    crate::memory_model::Excerpts,
+    String,
+);
+
+/// The local model's scores and excerpts of the candidates, and the search mode.
+async fn scored(actor: Uuid, kind: Kind, query: &str, candidates: &mut Candidates) -> Scored {
+    let model = std::mem::take(&mut candidates.model);
+    if model.is_empty() {
         (HashMap::new(), HashMap::new(), "text".into())
     } else {
-        crate::memory_model::retrieve(actor, kind.name(), selection.query, model).await
-    };
+        crate::memory_model::retrieve(actor, kind.name(), query, model).await
+    }
+}
+
+/// The selected rows as they are now; a row changed since it was ranked is left out.
+async fn selected(
+    tx: &mut RequestTransaction,
+    kind: Kind,
+    owners: Option<&[String]>,
+    selection: Selection<'_>,
+    candidates: Candidates,
+    (scores, excerpts, mode): Scored,
+) -> Result<Matches, ApiError> {
+    let Candidates {
+        preferences,
+        ranking,
+        metadata,
+        ..
+    } = candidates;
+    let solutions = preferences["solutions"] == true;
     let category = selection.category.map(str::to_owned);
     let offset = selection.offset;
     let limit = selection.limit;
@@ -245,6 +293,22 @@ pub(crate) async fn query(
     Ok(Matches { rows: result, mode })
 }
 
+pub(crate) async fn query(
+    tx: &mut RequestTransaction,
+    kind: Kind,
+    owners: Option<&[String]>,
+    selection: Selection<'_>,
+) -> Result<Matches, ApiError> {
+    let Some(mut candidates) = candidates(tx, kind, owners, selection.query).await? else {
+        return Ok(Matches {
+            rows: vec![],
+            mode: "disabled".into(),
+        });
+    };
+    let scores = scored(tx.session.id, kind, selection.query, &mut candidates).await;
+    selected(tx, kind, owners, selection, candidates, scores).await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Search {
@@ -254,13 +318,33 @@ struct Search {
     offset: i64,
 }
 
-pub(crate) async fn tool(call: &mut ToolCall, kind: Kind) -> Result<Value, ApiError> {
+/// `lumen_notes_search` and `lumen_memory_list`.
+pub(crate) async fn tool(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    let kind = if call.name == "lumen_notes_search" {
+        Kind::Note
+    } else {
+        Kind::Memory
+    };
     let args: Search = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
         return Err(invalid());
     }
+    let actor = call.request.session.id;
     let owners = call.file_owners().await?;
-    let result = query(
+    let found = candidates(&mut call.request, kind, owners.as_deref(), &args.query).await?;
+    // The model ranks without any task or source lock; the call is proven again after.
+    call.finish().await?;
+    let Some(mut found) = found else {
+        return Ok(json!([]));
+    };
+    let scores = scored(actor, kind, &args.query, &mut found).await;
+    let (mut call, _) = crate::tool::authorize(db, proof).await?;
+    fence(&mut call.request, kind).await?;
+    let result = selected(
         &mut call.request,
         kind,
         owners.as_deref(),
@@ -275,6 +359,8 @@ pub(crate) async fn tool(call: &mut ToolCall, kind: Kind) -> Result<Value, ApiEr
                 Shape::Context
             },
         },
+        found,
+        scores,
     )
     .await?;
     if call.file_owners().await? != owners {
@@ -283,6 +369,7 @@ pub(crate) async fn tool(call: &mut ToolCall, kind: Kind) -> Result<Value, ApiEr
             "Der Leserkreis hat sich während der Suche geändert.",
         ));
     }
+    call.finish().await?;
     Ok(json!(result.rows))
 }
 

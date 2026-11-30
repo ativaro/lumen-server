@@ -2,7 +2,13 @@
 
 The scripted model reaches the run's own listener exactly as an engine would.
 """
+from contextlib import contextmanager
 import json
+import os
+import socket
+import struct
+from threading import Event, Thread
+import time
 from uuid import uuid4
 
 import pytest
@@ -11,6 +17,7 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_native_tools import rpc
+from test_rust_memory_support import bundle
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_taskexec import note, submit
 
@@ -66,6 +73,67 @@ def test_tools_are_listed_called_recorded_and_replayed(monkeypatch, isolated_dat
         ("lumen_notes_search", "completed"), ("lumen_notes_read", "completed"), ("lumen_notes_read", "failed")]
     assert rows[1]["sources"] == [source["id"]] and rows[1]["source_revisions"] == {source["id"]: 1}
     assert rows[2]["error"].startswith("Ungültige Werkzeugparameter: die Eingabe enthält ein unbekanntes Feld (erlaubt: ")
+
+
+@contextmanager
+def late_model(data, seconds):
+    """The worker's resident encoder, standing in: it answers each search late and without scores."""
+    root = data / "memory-search"
+    root.mkdir(parents=True, mode=0o700)
+    server = socket.socket(socket.AF_UNIX)
+    descriptor = os.open(root, os.O_DIRECTORY)
+    server.bind(f"/proc/self/fd/{descriptor}/model.sock")
+    os.close(descriptor)
+    server.listen(4)
+    asked = Event()
+
+    def serve():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            with client, client.makefile("rb") as stream:
+                stream.read(struct.unpack("!I", stream.read(4))[0])
+                asked.set()
+                time.sleep(seconds)
+                answer = json.dumps(dict(mode="text", scores=[])).encode()
+                client.sendall(struct.pack("!I", len(answer)) + answer)
+
+    Thread(target=serve, daemon=True).start()
+    try:
+        yield asked
+    finally:
+        server.close()
+
+
+def test_a_search_waiting_for_the_model_holds_no_lock_on_its_task(monkeypatch, tmp_path, isolated_database, rust_server):
+    # The model takes longer than the database waits for a lock (2 s). Meanwhile the run proves its
+    # lease and reports progress: both write the task row the search must not keep locked.
+    client, user = account()
+    source = note(client, "Plan", "Synthetic source body", ai_allowed=True)
+    bundle(tmp_path / "model")
+    monkeypatch.setenv("LUMEN_MEMORY_HOME", str(tmp_path / "model"))
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    seen = {}
+
+    with late_model(tmp_path / "data", 2.5) as asked:
+        def respond(task, context, check, progress):
+            native = task["_native"]
+            search = Thread(target=lambda: seen.update(found=value(call(native, "lumen_notes_search", {"query": "Plan"}, 2))))
+            search.start()
+            assert asked.wait(5)
+            progress("Teil")
+            search.join()
+            check()
+            return "Synthetic answer"
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        identity = submit(client, tools=True)
+        step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    assert [row["id"] for row in seen["found"]] == [source["id"]]
+    assert [(row["name"], row["state"]) for row in receipts(identity)] == [("lumen_notes_search", "completed")]
 
 
 def test_a_repeated_write_stops_the_connection_and_fails_the_run(monkeypatch, isolated_database, rust_server):
