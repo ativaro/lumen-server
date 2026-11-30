@@ -13,13 +13,18 @@ Kein Secret-Feld im lesenden API-/MCP-Schema und keine Anfragekörper in Logs.
 
 - Dienstursprünge werden unter Einstellungen → Dienstzugänge von einem Administrator freigegeben; alternativ am Host mit `LUMEN_SERVICE_ORIGINS`.
   In derselben Liste stehen die SSH-Ziele der App [Infrastruktur](infrastructure.md) als `ssh://adresse:port`; für sie gelten dieselben Adressregeln, sie geben keinen Dienstzugang frei.
-  Requests akzeptieren nur HTTPS, keine URL-Zugangsdaten/Redirects/Proxies.
+  Requests akzeptieren nur HTTPS, keine URL-Zugangsdaten/Proxies/Cookies. Weiterleitungen folgt nur ein
+  lesender Aufruf (GET/HEAD), höchstens drei und jede an denselben Ursprung (Schema, Host, Port).
   DNS wird pro Request geprüft; Loopback, Link-local, Multicast und nicht
   spezifizierte Ziele sind gesperrt. Verbindung geht an die geprüfte Adresse,
   TLS prüft weiterhin den ursprünglichen Hostnamen.
 - Jede Operation hat einen festen HTTP-Pfad und Methode; keine freie URL oder
   frei vom Modell gesetzte Auth-Header. Generische Bearer-/API-Key-/ID+Secret-
-  Header, kein BookStack-Sonderfall. JSON-Antworten auf 1 MiB und 15 Sekunden Lesezeit begrenzt; bekannte
+  Header, kein BookStack-Sonderfall. Antworten auf 1 MiB und 15 Sekunden Lesezeit begrenzt; ein ändernder
+  Aufruf nimmt nur JSON an. Antwortet ein lesender Aufruf nicht mit JSON (etwa mit einer Start- oder
+  Anmeldeseite) oder mit einer Weiterleitung, der er nicht folgt, kommt sie als `{"page":{…}}` zurück:
+  Medientyp, Kopfzeilen `Server`/`Location`, Titel, Generator und der Anfang des sichtbaren Texts ohne
+  Skripte, als fremde Daten; eine längere Seite endet nach 1 MiB (`cut`). Bekannte
   Zugangswerte einschließlich verbreiteter Kodierungen werden vor Rückgabe geschwärzt.
   Das ist keine allgemeine Erkennung beliebiger Geheimnisse in fremden Inhalten;
   erlaube nur vertrauenswürdige, dafür geeignete Dienstendpunkte.

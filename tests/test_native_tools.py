@@ -25,7 +25,7 @@ def running(client, user):
         ).fetchone()
 
 
-def rpc(native, method, params=None, identity=1, token=None):
+def rpc(native, method, params=None, identity=1, token=None, timeout=5.0):
     return httpx.post(
         native["url"],
         headers={
@@ -35,6 +35,7 @@ def rpc(native, method, params=None, identity=1, token=None):
         json=dict(
             jsonrpc="2.0", id=identity, method=method, **({"params": params} if params is not None else {})
         ),
+        timeout=timeout,
     )
 
 

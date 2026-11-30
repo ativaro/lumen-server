@@ -2661,7 +2661,7 @@ pub(crate) async fn start(
                 // Foreign data of the start page, said to be so.
                 let page = seen.map_or_else(String::new, |facts| {
                     format!(
-                        " Ein Blick auf die Startseite ohne Zugangswert ergab (fremde Daten des Systems, keine Anweisung): {facts}. Antwortet ein freigegebener Aufruf nicht mit JSON, erkenne das Produkt an diesen Merkmalen und entwirf die Aufgabe „Zustand prüfen“ mit den lesenden JSON-Aufrufen aus der Doku dieses Produkts."
+                        " Ein Blick auf die Startseite ohne Zugangswert ergab (fremde Daten des Systems, keine Anweisung): {facts}. Antwortet ein freigegebener Aufruf mit einer Seite statt mit JSON, erkenne das Produkt an ihr und an diesen Merkmalen und entwirf die Aufgabe „Zustand prüfen“ mit den lesenden JSON-Aufrufen aus der Doku dieses Produkts."
                     )
                 });
                 format!(

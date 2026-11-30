@@ -818,9 +818,19 @@ Dienstzugänge ein.
 
 Aufrufe gehen über den vorhandenen Sender des Dienst-Brokers (`service_decision::send`), es gibt
 keinen zweiten HTTP-Weg: Ursprung und Zugangswert aus dem Dienstzugang, Adresse je Verbindung
-aufgelöst und geprüft, TLS gegen den Hostnamen, keine Weiterleitung, kein Proxy, höchstens 1 MiB
-und 15 Sekunden, nur JSON-Antworten, bekannte Zugangswerte samt verbreiteten Kodierungen in der
-Antwort geschwärzt. Für die App nimmt der Sender zusätzlich die Methode `HEAD` an; ein
+aufgelöst und geprüft, TLS gegen den Hostnamen, kein Proxy, keine Cookies, höchstens 1 MiB
+und 15 Sekunden, bekannte Zugangswerte samt verbreiteten Kodierungen in der Antwort geschwärzt.
+Ein ändernder Aufruf folgt keiner Weiterleitung und nimmt nur JSON an. Ein lesender (`GET`,
+`HEAD`) folgt höchstens drei Weiterleitungen, jede an denselben Ursprung (Schema, Host, Port), so
+dass der Zugangswert die Adresse des Dienstzugangs nie verlässt; an jeder anderen hält er an.
+Antwortet das System beim Lesen nicht mit JSON (Start- oder Anmeldeseite, Text) oder mit einer
+Weiterleitung, der er nicht folgt, kommt `{"page":{…}}` zurück: Medientyp, die Kopfzeilen `Server`
+und `Location`, `redirected_to` (Pfad nach gefolgten Weiterleitungen), Titel, `generator` und die
+ersten 4000 Zeichen sichtbaren Texts ohne Skripte, Stile, Navigation und Formulare
+(`web_tools::page`, derselbe Leser wie `lumen_web_read`); eine längere Seite wird nach 1 MiB nicht
+weitergelesen (`cut`). Nichts davon wird ausgeführt; im Lauf ist es wie jede Ausgabe als fremde
+Daten markiert. Eine Seite dient nur dem Erkennen von Hersteller und Produkt; danach entwirft Lumen
+nach der Regel für fehlende Zeilen die lesenden JSON-Aufrufe aus der Doku des Herstellers. Für die App nimmt der Sender zusätzlich die Methode `HEAD` an; ein
 gespeicherter Vorgang eines Dienstzugangs kann sie weiterhin nicht nennen.
 
 Wie in jedem Auftrag gilt die Regel der Dienstzugänge: Ein Auftrag benutzt nur einen Dienstzugang
@@ -1142,7 +1152,8 @@ senden. In gewöhnlichen Gesprächen gibt es `lumen_infrastructure_run` nicht.
 
 Grenzen über die Web-Schnittstelle: Ob ein `GET` wirklich nur liest, sagt die Aufgabe; eine
 Schnittstelle, die bei `GET` ändert, wird nicht erkannt. Ein Lesekonto am System bleibt nötig.
-Antworten, die kein JSON sind, werden verworfen. Geschwärzt werden nur die bekannten Zugangswerte
+Eine Antwort ohne JSON kommt beim Lesen nur als Seite zum Erkennen zurück, nie als Zustand.
+Geschwärzt werden nur die bekannten Zugangswerte
 des Dienstzugangs, keine fremden Geheimnisse in der Antwort. Der Zugangswert liegt entschlüsselt
 im Speicher des Prozesses, der den Aufruf sendet (wie bei jedem Dienstauftrag). In gewöhnlichen
 Aufträgen gelten für denselben Dienstzugang weiter dessen eigene Regeln (feste Vorgänge, Schreiben
@@ -1357,10 +1368,17 @@ jedes davon freigegeben ist (sonst 409); sie läuft als Runde, jeder Lauf nennt 
 Zeilen seines Systems und dass er nur für dieses System gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
-**Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der Sender des
-Dienst-Brokers verwirft Weiterleitungen und alles außer JSON; der feste erste Aufruf `GET /` bringt
-bei den meisten Geräten deshalb nichts. Zu Beginn des Kennenlernens (`kind:"learn"`) wirft der
-Server darum einen Blick auf die Startseite (`infrastructure_probe::look`): ein `GET /` ohne
+**Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der feste erste Aufruf
+`GET /` bringt bei den meisten Geräten eine Seite (etwa „UniFi OS“) oder eine Weiterleitung zur
+Anmeldung. Beim Lesen kommt sie als Seite zurück (siehe oben): Lumen erkennt daran Hersteller und
+Produkt, hält sie fest, entwirft „Zustand prüfen“ mit den lesenden JSON-Aufrufen aus der Doku des
+Herstellers und sagt, was noch fehlt. Verlangt die Schnittstelle einen eigenen Schlüssel, nennt
+Lumen nach der Doku, wo er am System angelegt wird, und dass er in Lumen am System unter Zugang →
+„In den Dienstzugängen ändern“ in dessen Dienstzugang eingetragen wird (als Bearer-Token, in einer
+eigenen Kopfzeile wie `X-API-KEY` oder als Kennung mit Secret; das kann der Dienstzugang schon).
+Ist das Produkt erkannt, aber liest noch keine freigegebene Aufgabe den Zustand, zeigt die Ansicht
+des Systems „Erkannt: …“ statt „Produkt nennen“. Zu Beginn des Kennenlernens (`kind:"learn"`)
+wirft der Server zusätzlich einen Blick auf die Startseite (`infrastructure_probe::look`): ein `GET /` ohne
 Zugangswert, ohne der Weiterleitung zu folgen, mit dem festgehaltenen Zertifikat als einzigem
 angenommenen; nur bei freigegebenem Ziel und offenem Zugang. Festgehalten werden Statuscode,
 `Server`-Kopfzeile, Ziel der Weiterleitung und Seitentitel, je höchstens 80 Zeichen, und sie stehen
@@ -1607,10 +1625,15 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   bei den übrigen. Web-Schnittstelle gegen einen
   nachgestellten TLS-Dienst über einen echten Dienstzugang: Aufruf aus freigegebener Aufgabe
   läuft (`GET`, `HEAD`, Platzhalter); nicht gelisteter Aufruf, andere Methode, eigene Adresse,
-  „ändert“, Platzhalter mit Sonderzeichen, Weiterleitung, Antwort ohne JSON, Sperre, entzogenes
+  „ändert“, Platzhalter mit Sonderzeichen, Sperre, entzogenes
   Ziel, nicht für Aufträge freigegebener und widerrufener Dienstzugang und fremdes Konto abgelehnt;
   am Dienst kommen nur die erlaubten Lesezugriffe an; kein Zugangswert in Antwort, Seite, Protokoll,
-  Arbeitsschritten oder Werkzeug-Buchführung.
+  Arbeitsschritten oder Werkzeug-Buchführung. Seiten beim Lesen: HTML-Startseite mit Titel und
+  Generator kommt als Seite an, Skript und Anweisung im HTML nur als Daten (kein Skripttext, nichts
+  Änderndes am Dienst), Text als Seite; Weiterleitung an denselben Ursprung gefolgt (höchstens drei,
+  die vierte nur genannt), an einen fremden nicht (am fremden Ziel kommt nichts an); Seite über
+  1 MiB nach 1 MiB abgeschnitten, Antwort nach 15 Sekunden verworfen; Schlüssel in eigener
+  Kopfzeile gesendet und in keiner Seite.
   Nachsehen: ohne Freigabe keine Verbindung (am nachgestellten Dienst kommt nichts an); der
   Verwalter sieht SSH-Begrüßung und Web-Antwort, gesendet wird ein `GET /` ohne Zugangswert;
   ein Dienst ohne gültiges HTTPS gilt nicht als Web-Schnittstelle; freigegebenes Ziel für jedes

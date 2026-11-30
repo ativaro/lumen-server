@@ -98,7 +98,7 @@ const SERVICE: ApiError = refused(
 );
 pub(crate) const UNSENT: ApiError = ApiError(
     StatusCode::BAD_GATEWAY,
-    "Der Aufruf wurde nicht beantwortet oder die Antwort verworfen: Lumen nimmt keine Weiterleitung, nur JSON und höchstens 1 MiB in 15 Sekunden an.",
+    "Der Aufruf wurde nicht beantwortet oder die Antwort verworfen: Lumen wartet höchstens 15 Sekunden auf höchstens 1 MiB, folgt nur beim Lesen höchstens drei Weiterleitungen an derselben Adresse und nimmt bei einem ändernden Aufruf nur JSON an.",
 );
 const LOCKED: ApiError = refused(
     "Leitplanke Infrastruktur: Der Zugang zu diesem System ist gesperrt. Nichts wurde ausgeführt. Der Besitzer kann ihn in der Infrastruktur-App entsperren.",

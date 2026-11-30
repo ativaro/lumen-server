@@ -16,6 +16,9 @@ use sqlx::types::Json as SqlJson;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// The most a call's answer may hold, in bytes.
+const LIMIT: usize = 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decision {
@@ -268,6 +271,30 @@ pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiE
     send_held(cfg, call, None).await
 }
 
+/// A read follows at most three redirects, each to the origin it was sent to (scheme, host and
+/// port), so the stored credential never leaves the service's address; any other it stops at.
+fn within(first: reqwest::Url) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        // The first of `previous` is the call itself.
+        if attempt.previous().len() <= 3 && attempt.url().origin() == first.origin() {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// A header of a foreign answer as plain text, short.
+fn told(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?;
+    let plain: String = value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect();
+    (!plain.is_empty()).then_some(plain)
+}
+
 /// `send` for a system of the Infrastructure app whose certificate the owner held fast: with a
 /// `pin` exactly the certificate with this fingerprint is accepted, and no other.
 pub(crate) async fn send_held(
@@ -310,7 +337,11 @@ pub(crate) async fn send_held(
     let header = cfg["header"].as_str().ok_or_else(invalid)?;
     let mut client = reqwest::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(if read {
+            within(url.clone())
+        } else {
+            reqwest::redirect::Policy::none()
+        })
         .retry(reqwest::retry::never())
         .http1_only()
         .connect_timeout(Duration::from_secs(10))
@@ -320,6 +351,7 @@ pub(crate) async fn send_held(
         client = client.tls_backend_preconfigured(crate::tls_pin::pinned(pin).ok_or_else(invalid)?);
     }
     let client = client.build().map_err(|_| denied())?;
+    let sent = url.clone();
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut request = client
             .request(
@@ -335,28 +367,56 @@ pub(crate) async fn send_held(
         }
         let response = request.send().await.map_err(|_| denied())?;
         let status = response.status().as_u16();
-        if (300..400).contains(&status) {
+        let moved = (300..400).contains(&status);
+        if moved && !read {
             return Err(denied());
         }
-        let json_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.to_ascii_lowercase().contains("json"));
+        let headers = response.headers().clone();
+        let kind = told(&headers, "content-type").unwrap_or_default();
+        let json_type = kind.to_ascii_lowercase().contains("json");
+        // A read answered with anything but JSON (a start or sign-in page, text) or with a
+        // redirect it may not follow comes back as a page: what it shows, to recognise the system.
+        let page = read && (moved || !json_type);
+        let ended = response.url().clone();
         let mut stream = response.bytes_stream();
         let mut body = Vec::new();
+        let mut cut = false;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| denied())?;
-            if body.len() + chunk.len() > 1024 * 1024 {
-                return Err(denied());
+            let room = LIMIT - body.len();
+            if chunk.len() > room {
+                if !page {
+                    return Err(denied());
+                }
+                // A page is read up to the limit and no further.
+                body.extend_from_slice(&chunk[..room]);
+                cut = true;
+                break;
             }
             body.extend_from_slice(&chunk);
         }
-        if !body.is_empty() && !json_type {
-            return Err(denied());
-        }
-        let value = if body.is_empty() {
+        let value = if page && (moved || !body.is_empty()) {
+            let mut page = crate::web_tools::page(&kind, &body);
+            for name in ["server", "location"] {
+                if let Some(value) = told(&headers, name) {
+                    page[name] = json!(value);
+                }
+            }
+            if ended != sent {
+                let path = ended.path();
+                page["redirected_to"] = json!(match ended.query() {
+                    Some(query) => format!("{path}?{query}"),
+                    None => path.to_owned(),
+                });
+            }
+            if cut {
+                page["cut"] = json!(true);
+            }
+            json!({ "page": page })
+        } else if body.is_empty() {
             json!({})
+        } else if !json_type {
+            return Err(denied());
         } else {
             crate::mcp_frames::json(&body)?
         };

@@ -803,7 +803,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
                   <small>{set ? tr(rhythms[set.every][1]) : note.problem ? tr(note.problem) : note.purpose}</small></div>
                   <small className={note.state === "approved" ? "muted" : "infra-warn"}>{tr(guideStates[note.state!][1])}</small></button></li>; })}</ul>
               : <p className="muted">{tr(shown.old ? "Aufgaben gibt es, sobald das System neu eingerichtet ist." : "Noch keine Aufgabe. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
-            {guided && !shown.old && guides.length > 0 && guides.every(note => note.name === "Kennenlernen") && <p className="muted infra-lead">{tr("Lumen kennt das Produkt noch nicht.")} <button className="infra-inline" onClick={() => setPane("general")}>{tr("Produkt nennen")}</button></p>}</section>
+            {guided && !shown.old && guides.length > 0 && guides.every(note => note.name === "Kennenlernen") && <p className="muted infra-lead">{shown.product
+              ? `${tr("Erkannt")}: ${shown.product}. ${tr("Noch liest keine freigegebene Aufgabe den Zustand; was fehlt, sagt die letzte Prüfung.")}`
+              : <>{tr("Lumen kennt das Produkt noch nicht.")} <button className="infra-inline" onClick={() => setPane("general")}>{tr("Produkt nennen")}</button></>}</p>}</section>
           <section><h2>{tr("Letzte Änderungen")}</h2>
             {changes.length ? <ul className="infra-rows">{changes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}><div>
               <span>{row.action ? `${tr(actionWords[row.action])}: ${row.part ?? ""}` : `${planName(row)}: ${row.line}`}</span>

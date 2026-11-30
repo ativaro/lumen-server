@@ -34,7 +34,9 @@ async (page, screenshot) => {
   pve.approved = 3;
   // A line allowed earlier that rests after a run that did not end well.
   pve.without_asking = [{id: id("e", 1), guide: "Steuern", line: "vmctl start mail", object_id: id("c", 2), part: "mail", granted: earlier, last: earlier, resting: true}];
-  const fw = base(2, "fw-01", "firewall", "Keller, Schrank 2", {via: "api", service_id: id("6", 2), pin: "sha256:" + "ab".repeat(32), level: "read",
+  // Recognised from its start page, but no approved task reads its state yet.
+  const fw = base(2, "fw-01", "firewall", "Keller, Schrank 2", {via: "api", service_id: id("6", 2), pin: "sha256:" + "ab".repeat(32), level: "read", product: "Konsole OS 4.3",
+    notes: [{id: id("8", 200), title: "fw-01", kind: "profile"}, guide(21, "Kennenlernen", "approved", "Erkennt Produkt und Version.", [["reads", "GET /"]])], approved: 1,
     service: {id: id("6", 2), title: "Lesekonto fw-01", origin: "https://fw-01.intern.example", usable: true},
     states: {stability: held("ok", "Läuft."), performance: held("ok", "Viel Luft."), security: held("ok", "Aktuell.")}});
   const old = base(3, "alt-01", "server", "Büro", {old: true, collection: "alt-01",
@@ -335,6 +337,11 @@ async (page, screenshot) => {
   // A web system: its service access and the certificate held anew only after comparing it.
   await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
   await view.getByRole("button", {name: "fw-01", exact: true}).click();
+  // What Lumen recognised stands there, and what is still missing; nobody is asked to name the product.
+  const known = await view.locator(".infra-lead").filter({hasText: "Erkannt"}).innerText();
+  assert(known === "Erkannt: Konsole OS 4.3. Noch liest keine freigegebene Aufgabe den Zustand; was fehlt, sagt die letzte Prüfung."
+    && !(await view.getByRole("button", {name: "Produkt nennen"}).count()), "A recognised web system: " + known);
+  await shot("web-erkannt");
   await view.getByRole("button", {name: "Einstellungen"}).click();
   const web = await view.locator(".infra-pane").innerText();
   assert(web.includes("Dienstzugang „Lesekonto fw-01“") && web.includes("AB:AB:AB") && web.includes("In den Dienstzugängen ändern"), "A web system's access: " + web);
