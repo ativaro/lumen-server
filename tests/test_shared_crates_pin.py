@@ -11,7 +11,7 @@ def test_shared_crate_copies_and_notices_match_their_pins():
 
 
 def test_program_notices_cover_their_locks(monkeypatch):
-    """`lumen-photo-ai` and `lumen-code-agent` have their own Cargo.lock; licenses/<program> names every locked
+    """`lumen-photo-ai`, `lumen-code-agent` and `lumen-outpost` have their own Cargo.lock; licenses/<program> names every locked
     package with its notice texts."""
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     monkeypatch.syspath_prepend(str(scripts))

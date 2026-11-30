@@ -543,6 +543,13 @@ It contains musl libc 1.2.5 (MIT) from the Rust musl targets; its COPYRIGHT is
 `licenses/code-agent/musl-COPYRIGHT`. LLVM's libunwind from the same targets is
 Apache-2.0 WITH LLVM-exception (Rust standard-library notices).
 
+The program of an Außenposten, `lumen-outpost` (`rust/outpost`, its own lock), is linked
+statically for Linux on x86_64 and aarch64 in the same way. Its locked crates (all MIT,
+Apache-2.0, BSD, ISC, Unicode-3.0, CDLA-Permissive-2.0 or Unlicense alternatives) include
+reqwest 0.13.5 and Rustls 0.23.46 with its ring 0.17.14 provider, as in the Rust backend;
+their original notice texts are in `licenses/outpost/manifest.json`, the COPYRIGHT of musl
+libc 1.2.5 in `licenses/outpost/musl-COPYRIGHT`.
+
 Native project sources use async-imap 0.12.0, mail-parser 1.0.2,
 icalendar 0.17.17 and rrule 0.14.0 (MIT OR Apache-2.0), with Jiff 1.0.3
 (Unlicense OR MIT) for timezone resolution and jsonschema 0.63.1 (MIT) for

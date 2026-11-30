@@ -2,7 +2,7 @@
 """Notices of the crates locked for Lumen's own Rust programs with a Cargo.lock of their own, in licenses/<program>.
 
 usage: program_notices.py [<program> <vendor folder>]
-<program> is photo-ai (lumen-photo-ai) or code-agent (lumen-code-agent). With the output folder of
+<program> is photo-ai (lumen-photo-ai), code-agent (lumen-code-agent) or outpost (lumen-outpost). With the output folder of
 `cargo vendor --locked --manifest-path rust/<program>/Cargo.toml <vendor folder>` its notices are collected
 anew (same collection as for the document core); without arguments every program's folder is checked
 against its lock."""
@@ -22,6 +22,9 @@ PROGRAMS = {
     'code-agent': ('Every package locked for the program on SSH build machines (lumen-code-agent); original '
                    'notice texts. It links musl 1.2.5 of the Rust musl targets statically: musl-COPYRIGHT is '
                    'https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5.', {'musl-COPYRIGHT'}),
+    'outpost': ('Every package locked for the program of an Außenposten (lumen-outpost); original notice texts. '
+                'It links musl 1.2.5 of the Rust musl targets statically: musl-COPYRIGHT is '
+                'https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5.', {'musl-COPYRIGHT'}),
 }
 
 

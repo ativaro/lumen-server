@@ -4,7 +4,8 @@ Die Server-Images enthalten kein Python: Ihre letzte Stufe beginnt mit
 `debian:bookworm-slim`, und es gibt keine Python-Laufzeitsperre mehr
 (`requirements.lock` und `requirements-hashed.txt` sind entfallen). Die Fotomodelle (Analyse und Bearbeitung) laufen im Rust-Programm
 `lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; ebenso das Programm für
-SSH-Buildrechner `lumen-code-agent` (`rust/code-agent/Cargo.lock`). Die Hinweistexte
+SSH-Buildrechner `lumen-code-agent` (`rust/code-agent/Cargo.lock`) und das Programm eines
+Außenpostens `lumen-outpost` (`rust/outpost/Cargo.lock`). Die Hinweistexte
 ihrer Crates prüft und erneuert `scripts/program_notices.py`. Nur der Image-Bau
 verwendet noch eine gehashte Python-Umgebung
 (`deploy/photo-export-requirements-hashed.txt`, Versionen in

@@ -12,6 +12,14 @@ nichts außer seinen eigenen Schlüsseln. Widerrufst du ihn in Lumen, nimmt der 
 er beendet sich; ein Befehl, der gerade läuft, wird nicht abgebrochen. Der Token ist sein Zugang: Wer ihn
 hat, bekommt seine Aufträge. Halte den Ordner geheim.
 
+## Woher das Programm kommt
+
+Eine Datei je Architektur, statisch gebaut, ohne Installation. Sie liegt im Abbild der Code-Laufzeit deines
+Lumen-Servers unter `/usr/local/lib/lumen/outpost/x86_64/lumen-outpost` (oder `aarch64`); kopiere sie von
+dort an den Standort. Die Lizenzhinweise der enthaltenen Bibliotheken liegen im selben Abbild unter
+`/app/licenses/outpost`. Aus dem Quelltext baust du sie mit
+`cargo build --release --locked --manifest-path rust/outpost/Cargo.toml`.
+
 ## Einrichten
 
 Voraussetzung am Rechner des Standorts: Linux (x86_64 oder aarch64), OpenSSH-Client (`ssh`, `ssh-keygen`),

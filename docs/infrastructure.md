@@ -1588,7 +1588,10 @@ Seit Block 2g (Stufe `infra-block2g-20261130`) erreicht Lumen Systeme in einem a
 (`infrastructure_systems.outpost_id`).
 
 **Programm.** `lumen-outpost <Ordner>` ist ein einzelnes, statisch gebautes Programm (Linux x86_64 und
-aarch64) mit kurzer Anleitung (`rust/outpost/README.md`). Es baut von sich aus eine ausgehende
+aarch64) mit kurzer Anleitung (`rust/outpost/README.md`). Es liegt im Abbild der Code-Laufzeit unter
+`/usr/local/lib/lumen/outpost/<x86_64|aarch64>/lumen-outpost`, die Anleitung daneben, die Hinweistexte
+seiner Crates unter `/app/licenses/outpost` (Quelle `licenses/outpost`, `scripts/program_notices.py`);
+aus dem Quelltext baut es `cargo build --release --locked --manifest-path rust/outpost/Cargo.toml`. Es baut von sich aus eine ausgehende
 HTTPS-Verbindung zum Server auf und fragt nach Aufträgen (`POST /api/infrastructure-outposts/{id}/next`,
 höchstens 25 Sekunden Warten, dann neu), mit seinem Schlüssel als Bearer (wie der Ereignisschlüssel: nur
 einmal gezeigt, nur der Hash gespeichert). Es beantwortet jeden Auftrag mit `…/done`. Am Standort wird

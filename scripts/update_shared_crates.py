@@ -36,7 +36,11 @@ def digest(data):
 
 # Packages published without their notice texts: the texts at the root of their repository.
 UPSTREAM = {'zune-core': ('etemesi254/zune-image', ('LICENSE.md', 'LICENSE-ZLIB')),
-            'zune-jpeg': ('etemesi254/zune-image', ('LICENSE.md', 'LICENSE-ZLIB'))}
+            'zune-jpeg': ('etemesi254/zune-image', ('LICENSE.md', 'LICENSE-ZLIB')),
+            'jni': ('jni-rs/jni-rs', ('LICENSE-MIT', 'LICENSE-APACHE')),
+            'jni-macros': ('jni-rs/jni-rs', ('LICENSE-MIT', 'LICENSE-APACHE')),
+            'jni-sys-macros': ('jni-rs/jni-sys', ('LICENSE-MIT', 'LICENSE-APACHE')),
+            'rustls-platform-verifier-android': ('rustls/rustls-platform-verifier', ('LICENSE-MIT', 'LICENSE-APACHE'))}
 
 
 def upstream(folder):
