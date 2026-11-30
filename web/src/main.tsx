@@ -576,7 +576,8 @@ function App() {
             updates.request();
             if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request();
           }
-          if (event.kind === "project.changed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
+          // A finished answer of a project conversation is listed as a source from then on.
+          if (event.kind === "project.changed" || event.kind === "task.completed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
           if (event.kind === "photos.changed") refreshPhotos(false);
           else if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
         } catch { /* A malformed event must not interrupt the existing status polling. */ }

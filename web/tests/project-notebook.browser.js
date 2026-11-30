@@ -10,7 +10,7 @@ async page => {
  const folderSource=source(folderFile,'file','Messreihe 2025.csv',{kind:'folder',resource_id:folderId});
  const writes=[],errors=[],reads=[];let tasks=[],links=[{kind:'url',resource_id:linkId,available:true,resource:{id:linkId,title:'example.test/zinsen',url:'https://example.test/zinsen',revision:1,readable:true}},{kind:'folder',resource_id:folderId,available:true,resource:{id:folderId,title:'Messreihen',revision:1}}],items=[],status={changed:0,unavailable:0,added:0,outdated:false,sources:[]};let failNote=true,revoked=false,uploads={},detached=[];
  page.on('pageerror',error=>errors.push(error.message));
- await page.addInitScript(()=>{localStorage.setItem('lumen-language','de');localStorage.setItem('lumen-theme','graphite');window.confirm=()=>true;});
+ await page.addInitScript(()=>{localStorage.setItem('lumen-language','de');localStorage.setItem('lumen-theme','graphite');window.confirm=()=>true;window.EventSource=class{constructor(){window.lumenLive=this;setTimeout(()=>this.onopen?.(),0);}close(){}addEventListener(){}};});
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method();let data=[];
   if(method!=='GET')writes.push({path,method,body:method==='PUT'?null:req.postDataJSON()});else reads.push(path);
@@ -135,7 +135,9 @@ async page => {
  await article.getByRole('button',{name:/^(Gesprächsübersicht|Alle Ausarbeitungen)$/,exact:true}).click();
  // A conversation removed as a source stays under "Bisherige Gespräche" and is added again there.
  const talk=links.find(r=>r.kind==='conversation'&&r.resource.title==='Was zeigen die Messnotizen?');
- sources.push(source(talk.resource_id,'conversation',talk.resource.title,{kind:'conversation',resource_id:talk.resource_id}));await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));
+ // Its answer finishes: the live event alone brings the conversation into the source column.
+ sources.push(source(talk.resource_id,'conversation',talk.resource.title,{kind:'conversation',resource_id:talk.resource_id}));await page.evaluate(()=>window.lumenLive.onmessage({data:JSON.stringify({kind:'task.completed',payload:{id:'turn'}})}));
+ await sidebar.getByRole('checkbox',{name:'Lumen darf lesen: '+talk.resource.title,exact:true}).waitFor();
  const listed=article.locator('.lpn-resource',{hasText:talk.resource.title});await listed.getByText('Ist Quelle',{exact:true}).waitFor();
  await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: '+talk.resource.title,exact:true}).click();
  await sidebar.getByRole('alertdialog').getByText('Das Gespräch bleibt erhalten. Gespräche aus diesem Projekt bleiben unter „Bisherige Gespräche“.',{exact:false}).waitFor();
