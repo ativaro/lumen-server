@@ -18,7 +18,7 @@ async (page, screenshot) => {
     notes: [{id: id("8", 100), title: "mail-01", kind: "profile"}, learn], approved: 1, notify: "important", without_asking: [], reader: null, groups: [], operation: "running", actions: []};
   const incident = id("5", 1), title = "„Warteschlange“ an „mail-01“ über der Schwelle";
   const limit = {id: id("6", 1), above: true, value: 500, urgency: "urgent", group: null, incident: true};
-  const metrics = [{id: id("4", 1), system_id: mail.id, name: "Warteschlange", unit: "Mails", command: "postqueue -j | wc -l", every: 5, last: {at: at(1), value: 512},
+  const metrics = [{id: id("4", 1), system_id: mail.id, name: "Warteschlange", unit: "Mails", command: "postqueue -j | wc -l", every: 5, pick: {read: "number"}, last: {at: at(1), value: 512},
     breach: {since: at(14), value: 512, threshold: 500, above: true, urgency: "urgent", task: id("7", 1), incident}, threshold: limit, proposed: null, hours: null}];
   const pending = {id: id("3", 1), system_id: mail.id, guide: "Wartung", line: "systemctl restart postfix", reason: "Der Dienst hängt.", detail: "", decided_name: "", created: at(9),
     expires: new Date(Date.now() + 6 * 60e3).toISOString(), plan: "b".repeat(64), risk: "low", rollback: "Keiner nötig.", sources: [], state: "pending", decided: null, finished: null,

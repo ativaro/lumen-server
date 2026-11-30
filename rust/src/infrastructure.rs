@@ -708,6 +708,18 @@ pub(crate) async fn run(tx: &mut RequestTransaction, task: Uuid) -> Result<bool,
         .await?)
 }
 
+/// Whether the task is the check of one system (alone or as part of a round): it may take
+/// longer than other runs (`taskexec_engine::CHECK_TIME`).
+pub(crate) async fn system_check(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks WHERE task_id=$1 AND kind='check' AND system_id IS NOT NULL)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
 /// A repeated task keeps the guard of the one it repeats.
 pub(crate) async fn inherit(
     tx: &mut RequestTransaction,

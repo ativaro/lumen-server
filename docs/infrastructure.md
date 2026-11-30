@@ -92,8 +92,8 @@ klappen auf Wunsch auf.
 
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
-Zug, keinen SSH-Schlüssel aus dem Vault, keinen Morgenbericht und keine Verlaufsmessung oder
-Prognose. Die Oberfläche zeigt dafür nichts an.
+Zug, keinen SSH-Schlüssel aus dem Vault und keine Prognose. Die Oberfläche zeigt dafür nichts an.
+Was seit dem letzten Morgen lief, steht im Morgenüberblick (Abschnitt „Im Morgenüberblick“).
 
 ## Drei Zustände, Systemseite und Einstellungen
 
@@ -1228,6 +1228,9 @@ dich“ nennt Überschreitungen und vorgeschlagene Schwellen. Restgrenzen: feste
 Minuten zum Erledigen, sechs Stunden Ruhe, drei Fehlversuche) für jede Schwelle; eine Schwelle je
 Messwert; Systeme über MCP haben keine Messwerte.
 
+„Steht an“ unter Heute nennt neben Fristen der Bausteine auch Messwerte, die ein Datum lesen
+(`until`) und in höchstens 60 Tagen enden, etwa das Ende eines Zertifikats.
+
 ## Störfälle
 
 Ein **Störfall** (`infrastructure_incidents.rs`, Migration `235_infrastructure_incidents.sql`)
@@ -1279,6 +1282,35 @@ Pläne, „Störfall schließen“ und danach „Abschlussbericht öffnen“
 Ereignisschlüssel, im Verlauf alle Störfälle. Restgrenzen: keine Vertretung und kein Weckruf über
 die Ruhezeit hinaus (Dringend bricht die Ruhezeit nicht); keine Dauerfreigabe (Block 2e).
 
+## Im Morgenüberblick
+
+Seit Block 2d (30.11.2026) gibt es für die Infrastruktur keinen eigenen Bericht: Wer Systeme
+eingetragen hat, bekommt sie im vorhandenen **Morgenüberblick** unter Heute → Mein Tag (eine Routine
+je Person, Regel im Skill `lumen-morning-overview`). Der Text kommt vom Modell; der Server liefert
+nur Daten, mit dem Werkzeug `lumen_news_since` im Bereich `infrastructure` (`rust/src/news.rs`). Wer
+kein System hat, sieht den Bereich nicht. Der Bereich enthält seit dem letzten Morgenüberblick:
+
+- **Was lief:** beendete Läufe (Prüfung oder Frage, System, Ergebnis, ob eine Überschreitung, ein
+  Ereignis, das Schließen eines Störfalls oder die Person sie gestartet hat) und Runden über mehrere Systeme mit dem Stand je System und der
+  Zusammenschau;
+- **Überschreitungen**, die begannen, wieder innerhalb sind oder noch halten, mit Wert, Schwelle
+  und Dringlichkeit;
+- **Pläne** von Lumen mit Stand (wartet auf dein Ja, verfallen, ausgeführt, abgelehnt) und ob einer
+  ohne Rückfrage lief; ein Ja gibt es nur in der App;
+- **Geänderte Messwerte**: Zahlen und Zustände, deren Wert vom letzten vor dem Morgenüberblick
+  abweicht, mit `lumen_changed`, ob dazwischen ein Plan von Lumen an diesem System lief. Mehr zeigen
+  die vorhandenen Daten über fremde Änderungen nicht: Befunde und Bestand ersetzt jede Prüfung;
+- **Störfälle**, die offen sind (mit Dringlichkeit, Systemen und dem letzten Eintrag der Zeitleiste),
+  und die seit dem letzten Morgenüberblick geschlossen wurden, mit dem Titel des Abschlussberichts in
+  Notes;
+- **offene Befunde** „Wichtig“ und „Hinweis“ wie unter „Braucht dich“;
+- **Was ansteht** in 60 Tagen: Messwerte mit Datum (Tage bis zum Ende, Stunden seit der letzten
+  Sicherung, mit Schwelle), Fristen der Bausteine und neue Entwürfe von Lumen.
+
+Restgrenze: Eine zweite
+Überschreitung desselben Messwerts in einer Nacht ersetzt die erste; die erste steht dann nur in den
+Mitteilungen.
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
@@ -1287,7 +1319,8 @@ gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und verme
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
 **Runde über mehrere Systeme.** Ein Lauf hat für seinen Modellzug eine feste Frist (180 s,
-`taskexec_engine`); viele Systeme in einem Lauf schafft er nicht. Deshalb ist alles, was mehrere
+`RUN_TIME` in `taskexec_engine`; die Prüfung eines Systems, die auch seine Messwerte einrichtet,
+360 s, `CHECK_TIME`, seit Block 2d); viele Systeme in einem Lauf schafft er nicht. Deshalb ist alles, was mehrere
 Systeme angeht, eine Runde mit einem Lauf je System, einer nach dem anderen: eine Prüfung ohne
 `system_id` (aller Systeme oder einer Gruppe), `patch` und `guide` (auch auf einem System) sowie ein
 Zeitplan. Jeder Lauf hat den Text für ein System (Prüfung, Patchen eines Systems, die Aufgabe mit

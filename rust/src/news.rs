@@ -323,11 +323,71 @@ async fn household(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     Ok(page(events, json!({"due_entries":due})))
 }
 
-/// The open findings of the Infrastruktur app, as its Heute tab counts them.
+/// Whether the caller has entered a system in the Infrastruktur app: without one the area is not
+/// part of the overview.
+async fn has_systems(call: &mut ToolCall) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid())",
+    )
+    .fetch_one(call.request.connection())
+    .await?)
+}
+
+/// The Infrastruktur app since the moment, each list with its total: the open findings as its
+/// Heute tab counts them (`items`), Störfälle that are open or were closed since (`incidents`),
+/// the runs that ended (`runs`) and the rounds over several
+/// systems (`rounds`), Messwerte beyond their Schwelle (`breaches`), Lumen's plans and whether one
+/// waits for a yes (`plans`), Messwerte whose value changed and whether Lumen changed that system
+/// meanwhile (`changed`), and what comes up in 60 days (`coming`): a date read as a Messwert, the
+/// age of one, a part's due day, a draft plan. `total` adds them up.
 async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('title',f.title,'text',f.body,'grade',CASE f.severity WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=f.system_id),'created',f.created,'new',f.created>$1::text::timestamptz) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.kind='finding' AND f.severity IN ('notice','important') AND f.created>=", crate::infrastructure::baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.severity='important' DESC,f.created DESC,f.id LIMIT 200"))
-        .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
-    Ok(page(rows, json!({})))
+    let since = w.since.to_string();
+    let today = w.today.to_string();
+    let findings = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('title',f.title,'text',f.body,'grade',CASE f.severity WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=f.system_id),'created',f.created,'due',f.due,'new',f.created>$1::text::timestamptz) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.kind='finding' AND f.severity IN ('notice','important') AND f.created>=", crate::infrastructure::baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.severity='important' DESC,f.created DESC,f.id LIMIT 200"))
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    // Who started a run, by its key: a Messwert beyond its Schwelle, an event of a system, the
+    // closing of a Störfall (its report) or the person. A schedule starts a round.
+    let runs = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',i.kind,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=i.system_id),'title',t.title,'state',t.state,'error',nullif(t.error,''),'result',left(t.result,400),'started_by',CASE WHEN t.idempotency_key LIKE 'infrastructure-metric:%' THEN 'threshold' WHEN t.idempotency_key LIKE 'infrastructure-event:%' THEN 'event' WHEN t.idempotency_key LIKE 'infrastructure-incident-report:%' THEN 'report' ELSE 'person' END,'at',t.updated) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND t.state IN ('completed','failed','cancelled','interrupted') AND t.updated>$1::text::timestamptz AND NOT EXISTS(SELECT 1 FROM infrastructure_rounds r WHERE r.user_id=lumen_uid() AND t.id=ANY(r.tasks)) ORDER BY t.updated DESC,t.id LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    let rounds = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',r.kind,'group',r.group_name,'guide',r.guide,'started_by',CASE WHEN r.schedule_id IS NULL THEN 'person' ELSE 'schedule' END,'started',r.created,'ended',r.ended,'waiting',cardinality(r.systems),'systems',(SELECT coalesce(jsonb_agg(jsonb_build_object('system',(SELECT s.name FROM infrastructure_tasks i JOIN infrastructure_systems s ON s.id=i.system_id WHERE i.task_id=t.id),'state',t.state,'error',nullif(t.error,'')) ORDER BY u.n),'[]'::jsonb) FROM unnest(r.tasks) WITH ORDINALITY u(id,n) JOIN tasks t ON t.id=u.id),'summary',(SELECT left(t.result,800) FROM tasks t WHERE t.id=r.summary AND t.state='completed')) FROM infrastructure_rounds r WHERE r.user_id=lumen_uid() AND (r.ended IS NULL OR r.ended>$1::text::timestamptz) ORDER BY r.created DESC,r.id LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    // A Störfall that is open, with the latest entry of its Zeitleiste, or was closed since the
+    // moment, with the Abschlussbericht Lumen laid down in Notes (or the state of its run).
+    let incidents = values(sqlx::query_scalar("SELECT jsonb_build_object('title',i.title,'state',i.state,'urgency',CASE i.urgency WHEN 'urgent' THEN 'Dringend' WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'systems',(SELECT coalesce(jsonb_agg(s.name ORDER BY s.name),'[]'::jsonb) FROM infrastructure_systems s WHERE s.id=ANY(i.systems)),'opened',i.opened,'closed',i.closed,'closed_by',nullif(i.closed_name,''),'latest',(SELECT jsonb_build_object('at',e.at,'kind',e.kind,'text',e.text) FROM infrastructure_incident_entries e WHERE e.incident_id=i.id ORDER BY e.at DESC,e.id DESC LIMIT 1),'report',(SELECT d.title FROM documents d WHERE d.id=i.note_id AND NOT d.deleted),'report_run',(SELECT t.state FROM tasks t WHERE t.id=i.report_task)) FROM infrastructure_incidents i WHERE i.user_id=lumen_uid() AND (i.state='open' OR i.closed>$1::text::timestamptz) ORDER BY i.state='open' DESC,i.opened DESC,i.id LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    // A breach that began or settled since the moment, or still holds.
+    let breaches = values(sqlx::query_scalar("SELECT jsonb_build_object('metric',m.name,'system',s.name,'unit',m.unit,'value',m.breach->'value','threshold',m.breach->'threshold','above',m.breach->'above','urgency',CASE m.breach->>'urgency' WHEN 'urgent' THEN 'Dringend' WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'since',m.breach->'since','holds',NOT m.breach ? 'cleared','back',m.breach->'cleared','looked_into',m.breach->>'task' IS NOT NULL) FROM infrastructure_metrics m JOIN infrastructure_systems s ON s.id=m.system_id WHERE m.user_id=lumen_uid() AND m.breach ? 'since' AND (NOT m.breach ? 'cleared' OR (m.breach->>'cleared')::timestamptz>$1::text::timestamptz) ORDER BY m.breach->>'since' DESC,m.id LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    // A plan stays `pending` until the app next looks; past its time it has expired.
+    let plans = values(sqlx::query_scalar("SELECT jsonb_build_object('plan',coalesce(nullif(p.guide,''),'Plan von Lumen'),'system',s.name,'state',CASE WHEN p.state='pending' AND p.expires<=now() THEN 'expired' ELSE p.state END,'waits_for_yes',p.state='pending' AND p.expires>now(),'unasked',p.allowance_id IS NOT NULL,'decided_by',nullif(p.decided_name,''),'reason',left(p.reason,300),'series',nullif(p.series,''),'created',p.created,'expires',p.expires,'finished',p.finished) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id WHERE p.user_id=lumen_uid() AND (p.created>$1::text::timestamptz OR p.finished>$1::text::timestamptz OR p.state='pending' AND p.expires>now()) ORDER BY p.state='pending' AND p.expires>now() DESC,p.created DESC,p.id LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    // A counted or read state that differs from its last value before the moment. Dates change by
+    // themselves and stand under `coming`.
+    let changed = values(sqlx::query_scalar("SELECT jsonb_build_object('metric',m.name,'system',s.name,'unit',m.unit,'before',b.value,'now',(m.last->>'value')::float8,'at',m.last->'at','lumen_changed',EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.user_id=lumen_uid() AND p.system_id=m.system_id AND p.started>$1::text::timestamptz)) FROM infrastructure_metrics m JOIN infrastructure_systems s ON s.id=m.system_id CROSS JOIN LATERAL (SELECT x.value FROM infrastructure_samples x WHERE x.metric_id=m.id AND x.at<=$1::text::timestamptz ORDER BY x.at DESC,x.span='raw' DESC LIMIT 1) b WHERE m.user_id=lumen_uid() AND coalesce(m.pick->>'read','number') IN ('number','present') AND jsonb_typeof(m.last->'value')='number' AND (m.last->>'value')::float8<>b.value ORDER BY s.name,m.name LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?);
+    let mut coming = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('kind',CASE m.pick->>'read' WHEN 'until' THEN 'ends' ELSE 'age' END,'metric',m.name,'system',s.name,CASE m.pick->>'read' WHEN 'until' THEN 'days_left' ELSE 'hours' END,m.last->'value','at',m.last->'at','threshold',", crate::infrastructure_metrics::holds!(), ",'beyond',m.breach ? 'since' AND NOT m.breach ? 'cleared') FROM infrastructure_metrics m JOIN infrastructure_systems s ON s.id=m.system_id WHERE m.user_id=lumen_uid() AND jsonb_typeof(m.last->'value')='number' AND (m.pick->>'read'='since' OR m.pick->>'read'='until' AND (m.last->>'value')::float8<=60) ORDER BY m.pick->>'read' DESC,(m.last->>'value')::float8,m.id LIMIT 200"))
+        .fetch_all(call.request.connection()).await?);
+    coming.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','due','name',o.name,'what',o.kind,'system',s.name,'due',o.due,'note',o.detail) FROM infrastructure_objects o JOIN infrastructure_systems s ON s.id=o.system_id WHERE o.user_id=lumen_uid() AND o.due<=$1::date+60 ORDER BY o.due,o.name LIMIT 200")
+        .bind(&today).fetch_all(call.request.connection()).await?));
+    coming.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','plan','title',p.title,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=p.system_id),'risk',p.risk,'duration',p.duration,'created',p.created) FROM infrastructure_plans p WHERE p.user_id=lumen_uid() AND p.created>$1::text::timestamptz ORDER BY p.created DESC LIMIT 200")
+        .bind(&since).fetch_all(call.request.connection()).await?));
+    let lists = [
+        ("incidents", incidents),
+        ("runs", runs),
+        ("rounds", rounds),
+        ("breaches", breaches),
+        ("plans", plans),
+        ("changed", changed),
+        ("coming", coming),
+    ];
+    let mut total = findings.len();
+    let mut value = page(findings, json!({}));
+    for (key, rows) in lists {
+        total += rows.len();
+        value[key] = page(rows, json!({}));
+    }
+    value["total"] = json!(total);
+    Ok(value)
 }
 
 /// The caller's own runs that failed since the moment, with the reason the app shows.
@@ -388,7 +448,7 @@ pub(crate) async fn execute(db: &Database, call: &mut ToolCall) -> Result<Value,
     // says so instead of hiding the others.
     let mut areas = serde_json::Map::new();
     for name in AREAS {
-        if !readable(call, name) {
+        if !readable(call, name) || name == "infrastructure" && !has_systems(call).await? {
             continue;
         }
         sqlx::query("SAVEPOINT news_area")

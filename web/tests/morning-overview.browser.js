@@ -1,4 +1,5 @@
-async page => {
+async (page, screenshot) => {
+  const shot=async name=>{if(screenshot){await page.waitForTimeout(200);await screenshot(name);}};
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
@@ -70,11 +71,24 @@ async page => {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow '+width+theme);
     const box=await block.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=width,'Block fits '+width+theme);
   }
+  // A person with systems in the Infrastruktur app reads them in the same overview, line by line as Lumen wrote it.
+  const infra='Der Störfall „Mailserver nimmt keine Mails an“ an mail-01 ist noch offen; zuletzt hat Lumen um 03:16 den Dienst neu gestartet, der Abschlussbericht zu „Platte voll“ liegt in Notes.\nSeit gestern liefen 2 Prüfungen: nas-01 ist in Ordnung, fw-01 antwortete nicht in der Frist.\n„Belegt“ an nas-01 liegt seit 05:12 über der Schwelle, 93 % statt höchstens 90 %; Lumen hat nachgesehen.\nAn fw-01 stieg „Regeln“ von 86 auf 87, ohne dass Lumen dort etwas geändert hat.\nDer Plan „Dienst neu starten“ für nas-01 wartet bis 07:40 auf dein Ja in der Infrastruktur-App.\nDas Zertifikat auf infra-test3.lumen-staging.svc.cluster.local endet in 12 Tagen.\n'+body;
+  routines=[{...routines[0],notice:{id:7,title:'Morgenüberblick',body:infra,updated:now}}];
+  await page.setViewportSize({width:1440,height:1000});await page.reload();
+  await block.getByText('wartet bis 07:40 auf dein Ja',{exact:false}).waitFor();
+  assert(await block.locator('li').count()===9,'One line per line, infrastructure included');
+  for(const [theme,word] of [['glass','glas'],['graphite','graphit'],['atelier','atelier'],['midnight','mitternacht']])for(const width of [1440,390]){
+    await page.setViewportSize({width,height:width===390?844:900});await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    await block.scrollIntoViewIfNeeded();
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with infrastructure '+width+theme);
+    assert(await block.locator('li').evaluateAll(rows=>rows.every(row=>row.scrollWidth<=row.clientWidth+1)),'Every line wraps '+width+theme);
+    await shot('morgen-infra-'+word+'-'+width);
+  }
   await page.setViewportSize({width:1440,height:1000});
   await block.getByRole('button',{name:'Mit Lumen besprechen',exact:true}).click();
   await page.waitForURL(/app=conversations/);
   assert((await page.locator('.conversation-composer textarea').inputValue()).includes('Morgenüberblick'),'The discussion starts from the overview');
   assert(writes.length===4,'Discussing writes nothing');
   assert(errors.length===0,'No browser errors: '+errors.join(','));
-  return {passed:true,suggested:'07:30',created:true,shown:true,timeChanged:true,discussion:true,themes:4,widths:3,writes:writes.length};
+  return {passed:true,suggested:'07:30',created:true,shown:true,timeChanged:true,infrastructure:true,discussion:true,themes:4,widths:3,writes:writes.length};
 }

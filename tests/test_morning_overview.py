@@ -40,6 +40,39 @@ def mail(db, user, account_id, uid, subject, created, verdict=None):
                    (uuid4(), user["id"], identity, check["id"]))
 
 
+def system(db, user, name):
+    """A system of the Infrastruktur app as its owner entered it, with no host behind it."""
+    identity = uuid4()
+    db.execute("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,%s,%s,'server')", (identity, user["id"], Jsonb({"hostname": name}), name))
+    return identity
+
+
+def infra_run(db, user, system_id, state="completed", result="", error="", kind="check", **fields):
+    """A finished run of the Infrastruktur app on one system."""
+    run = running_task(user, **fields)
+    db.execute("UPDATE tasks SET state=%s,result=%s,error=%s WHERE id=%s", (state, result, error, run["id"]))
+    db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES(%s,%s,%s,%s)", (run["id"], user["id"], kind, system_id))
+    return run["id"]
+
+
+def metric(db, user, system_id, name, value, read="number", before=None, breach=None):
+    """A Messwert with its latest value as the server keeps it, and a value read 30 hours ago."""
+    identity, now = uuid4(), datetime.now(timezone.utc)
+    db.execute("INSERT INTO infrastructure_metrics(id,user_id,system_id,name,command,pick,last,breach) VALUES(%s,%s,%s,%s,'cat /srv/wert',%s,%s,%s)",
+               (identity, user["id"], system_id, name, Jsonb({"read": read}), Jsonb({"value": value, "at": now.isoformat()}), breach and Jsonb(breach)))
+    if before is not None:
+        db.execute("INSERT INTO infrastructure_samples(metric_id,user_id,span,at,value,low,high) VALUES(%s,%s,'raw',%s,%s,%s,%s)",
+                   (identity, user["id"], now - timedelta(hours=30), before, before, before))
+
+
+def plan(db, user, system_id, guide, expires, state="pending", started=None):
+    """A plan of Lumen for one system, as the app stores it."""
+    run = running_task(user)
+    db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,expires,started) "
+               "VALUES(%s,%s,%s,%s,%s,'',%s,'systemctl restart smbd','systemctl restart smbd','Der Dienst antwortet nicht.',%s,%s,%s)",
+               (uuid4(), user["id"], system_id, run["id"], uuid4(), guide, state, expires, started))
+
+
 def test_each_area_holds_what_its_source_holds_for_the_caller_only(monkeypatch, tmp_path, isolated_database):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     stranger_client, stranger = account()
@@ -69,6 +102,7 @@ def test_each_area_holds_what_its_source_holds_for_the_caller_only(monkeypatch, 
     owner.post("/api/documents", json=dict(kind="note", title="Geheim", body="nicht für Lumen", ai_allowed=False)).raise_for_status()
     stranger_client.post("/api/documents", json=dict(kind="note", title="Fremde Notiz", body="x", ai_allowed=True)).raise_for_status()
     with connection() as db:
+        system(db, user, "nas-01")
         for person, title in ((user, "Speicher wird knapp"), (stranger, "Fremder Befund")):
             check = running_task(person)
             db.execute("INSERT INTO infrastructure_findings(id,user_id,task_id,kind,area,severity,title,body) VALUES(%s,%s,%s,'finding','storage','important',%s,'Noch 5 %% frei')",
@@ -117,6 +151,92 @@ def test_each_area_holds_what_its_source_holds_for_the_caller_only(monkeypatch, 
         assert foreign_text not in text, foreign_text
     with pytest.raises(HTTPException):
         news(task, area="contacts")
+
+
+def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_only(isolated_database):
+    client, user = account()
+    stranger_client, stranger = account()
+    task = running_task(user)
+    # Without a system the Morgenüberblick has nothing of the Infrastruktur app.
+    assert "infrastructure" not in news(task)["areas"]
+    now = datetime.now(timezone.utc)
+    reports = {prefix: owner.post("/api/documents", json=dict(kind="note", title=prefix + "Abschlussbericht: Platte voll", body="Bericht", ai_allowed=True)).json()["id"]
+               for owner, prefix in ((client, ""), (stranger_client, "fremd-"))}
+    with connection() as db:
+        for person, prefix in ((user, ""), (stranger, "fremd-")):
+            nas, fw = system(db, person, prefix + "nas-01"), system(db, person, prefix + "fw-01")
+            # Störfälle: one open, one closed since the last overview with its report in Notes, one closed long before.
+            report = infra_run(db, person, nas, kind="ask", idempotency_key=f"infrastructure-incident-report:{uuid4()}")
+            for title, closed, note in ((prefix + "Mailserver nimmt keine Mails an", None, None), (prefix + "Platte voll", now - timedelta(hours=1), reports[prefix]),
+                                        (prefix + "Alter Störfall", now - timedelta(hours=30), None)):
+                incident = uuid4()
+                db.execute("INSERT INTO infrastructure_incidents(id,user_id,title,state,systems,urgency,opened,closed,note_id,report_task) VALUES(%s,%s,%s,%s,%s,'important',%s,%s,%s,%s)",
+                           (incident, person["id"], title, "closed" if closed else "open", [nas], now - timedelta(hours=40), closed, note, note and report))
+                db.execute("INSERT INTO infrastructure_incident_entries(incident_id,user_id,at,kind,text) VALUES(%s,%s,%s,'incident','Lumen eröffnet den Störfall.'),(%s,%s,%s,'reads',%s)",
+                           (incident, person["id"], now - timedelta(hours=3), incident, person["id"], now - timedelta(hours=2), prefix + "Lumen liest die Warteschlange."))
+            infra_run(db, person, nas, kind="ask", result=prefix + "Ereignis gelesen.", idempotency_key=f"infrastructure-event:{nas}:{uuid4()}")
+            single = infra_run(db, person, nas, result=prefix + "Alles gelesen.", title=prefix + "Prüfung nas-01")
+            parts = [infra_run(db, person, nas), infra_run(db, person, fw, state="failed", error="Zeit abgelaufen")]
+            summary = running_task(person)
+            db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (prefix + "fw-01 antwortete nicht.", summary["id"]))
+            db.execute("INSERT INTO infrastructure_rounds(id,user_id,kind,tasks,summary,ended) VALUES(%s,%s,'check',%s,%s,now())", (uuid4(), person["id"], parts, summary["id"]))
+            breach = dict(since=(now - timedelta(hours=2)).isoformat(), value=93.0, threshold=90.0, above=True, urgency="important", task=None)
+            metric(db, person, nas, prefix + "Belegt", 93.0, breach=breach)
+            metric(db, person, fw, prefix + "Regeln", 87.0, before=86.0)
+            metric(db, person, nas, prefix + "Freigabe aktiv", 0.0, read="present", before=1.0)
+            metric(db, person, nas, prefix + "Unverändert", 5.0, before=5.0)
+            metric(db, person, nas, prefix + "Zertifikat", 12.0, read="until")
+            metric(db, person, nas, prefix + "Zertifikat Wurzel", 400.0, read="until")
+            metric(db, person, nas, prefix + "Sicherung", 30.0, read="since")
+            db.execute("INSERT INTO infrastructure_objects(id,user_id,system_id,area,kind,name,due) VALUES(%s,%s,%s,'security','Lizenz',%s,%s)",
+                       (uuid4(), person["id"], nas, prefix + "Wartungsvertrag", TODAY + timedelta(days=10)))
+            plan(db, person, nas, prefix + "Dienst neu starten", now + timedelta(minutes=10))
+            plan(db, person, fw, prefix + "Regel entfernen", now - timedelta(minutes=5))
+            # The plan Lumen carried out on nas-01 explains the change of its state there.
+            plan(db, person, nas, prefix + "Freigabe schließen", now - timedelta(hours=1), state="completed", started=now - timedelta(hours=2))
+            # What the last check of nas-01 found; it holds until the next one.
+            db.execute("INSERT INTO infrastructure_findings(id,user_id,system_id,task_id,kind,area,severity,title,body,created) VALUES(%s,%s,%s,%s,'finding','storage','important',%s,'Noch 7 %% frei',clock_timestamp())",
+                       (uuid4(), person["id"], nas, single, prefix + "Speicher wird knapp"))
+    overview = news(task)["areas"]["infrastructure"]
+    infra = news(task, area="infrastructure")["infrastructure"]
+    incidents = {row["title"]: row for row in infra["incidents"]["items"]}
+    assert set(incidents) == {"Mailserver nimmt keine Mails an", "Platte voll"} and infra["incidents"]["items"][0]["state"] == "open"
+    opened, closed = incidents["Mailserver nimmt keine Mails an"], incidents["Platte voll"]
+    assert (opened["urgency"], opened["systems"], opened["latest"]["text"], opened["report"]) == ("Wichtig", ["nas-01"], "Lumen liest die Warteschlange.", None)
+    assert (closed["state"], closed["report"], closed["report_run"]) == ("closed", "Abschlussbericht: Platte voll", "completed")
+    runs = {row["started_by"]: row for row in infra["runs"]["items"]}
+    assert set(runs) == {"person", "event", "report"}
+    assert (runs["person"]["system"], runs["person"]["state"], runs["person"]["result"]) == ("nas-01", "completed", "Alles gelesen.")
+    assert runs["event"]["result"] == "Ereignis gelesen."
+    (rounded,) = infra["rounds"]["items"]
+    assert rounded["systems"] == [dict(system="nas-01", state="completed", error=None), dict(system="fw-01", state="failed", error="Zeit abgelaufen")]
+    assert rounded["summary"] == "fw-01 antwortete nicht." and rounded["waiting"] == 0
+    (beyond,) = infra["breaches"]["items"]
+    assert (beyond["metric"], beyond["system"], beyond["value"], beyond["threshold"], beyond["urgency"], beyond["holds"]) == ("Belegt", "nas-01", 93.0, 90.0, "Wichtig", True)
+    plans = {row["plan"]: row for row in infra["plans"]["items"]}
+    assert plans["Dienst neu starten"]["waits_for_yes"] is True and plans["Dienst neu starten"]["state"] == "pending"
+    assert plans["Regel entfernen"]["state"] == "expired" and not plans["Regel entfernen"]["waits_for_yes"]
+    assert plans["Freigabe schließen"]["state"] == "completed" and infra["plans"]["items"][0]["plan"] == "Dienst neu starten"
+    changed = {row["metric"]: (row["system"], row["before"], row["now"], row["lumen_changed"]) for row in infra["changed"]["items"]}
+    assert changed == {"Regeln": ("fw-01", 86.0, 87.0, False), "Freigabe aktiv": ("nas-01", 1.0, 0.0, True)}
+    coming = {row.get("metric") or row.get("name"): row for row in infra["coming"]["items"]}
+    assert set(coming) == {"Zertifikat", "Sicherung", "Wartungsvertrag"}
+    assert (coming["Zertifikat"]["kind"], coming["Zertifikat"]["days_left"]) == ("ends", 12.0)
+    assert (coming["Sicherung"]["kind"], coming["Sicherung"]["hours"]) == ("age", 30.0)
+    assert (coming["Wartungsvertrag"]["kind"], coming["Wartungsvertrag"]["due"]) == ("due", (TODAY + timedelta(days=10)).isoformat())
+    (finding,) = infra["items"]
+    assert finding["title"] == "Speicher wird knapp" and finding["grade"] == "Wichtig"
+    assert infra["total"] == overview["count"] == 1 + 2 + 3 + 1 + 1 + 3 + 2 + 3
+    assert "fremd" not in json.dumps(infra).lower()
+
+
+def test_morgenueberblick_is_the_one_word_for_the_morning_text():
+    """What Lumen writes in the morning has one name; the former „Morgenbericht“ stands nowhere in the product."""
+    root = native_worker.ROOT
+    found = [str(path.relative_to(root)) for folder in ("server", "rust/src", "web/src", "web/tests", "docs", "desktop")
+             for path in (root / folder).rglob("*") if path.is_file() and path.suffix in {".md", ".json", ".rs", ".ts", ".tsx", ".js", ".py", ".sql", ".html", ".css"}
+             and "morgenbericht" in path.read_text(errors="ignore").lower()]
+    assert found == []
 
 
 def test_moment_defaults_to_the_last_overview_and_an_empty_day_is_empty(isolated_database):

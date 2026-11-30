@@ -20,7 +20,8 @@ grants no access. Steps you may take on your own follow „Lumen handelt“ belo
   about to start, a mail that asks the person for something with a date or a
   consequence (who wants what by when), a task that became due today, an
   important infrastructure finding, a failed run of their own, a house event that
-  needs attention. Leave quiet: newsletters, advertising, notifications,
+  needs attention. Messwerte beyond their Schwelle, Störfälle and plans that wait
+  for a yes already reach the person through their own notices: do not repeat them. Leave quiet: newsletters, advertising, notifications,
   confirmations, mails the existing mail check did not flag unless their content
   clearly asks the person for something, routine house events, changes the
   person obviously made themselves, and anything the Morgenüberblick already

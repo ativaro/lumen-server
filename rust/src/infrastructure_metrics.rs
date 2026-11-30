@@ -418,6 +418,7 @@ macro_rules! holds {
         "(SELECT jsonb_build_object('id',t.id,'above',t.above,'value',t.value,'urgency',t.urgency,'group',t.group_name,'incident',EXISTS(SELECT 1 FROM infrastructure_threshold_incidents x WHERE x.threshold_id=t.id)) FROM infrastructure_thresholds t WHERE t.user_id=m.user_id AND t.state='set' AND lower(t.metric)=lower(m.name) AND (t.system_id=s.id OR t.system_id IS NULL AND EXISTS(SELECT 1 FROM unnest(s.groups) g WHERE lower(g)=lower(t.group_name))) ORDER BY t.system_id IS NULL,t.created LIMIT 1)"
     };
 }
+pub(crate) use holds;
 
 /// The Messwerte of the caller with their latest value, the Schwelle that holds, Lumen's
 /// proposals and a breach that holds; with `history` the course of the Messwerte of that system

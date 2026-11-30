@@ -2,7 +2,7 @@ async page => {
  const check=(ok,message)=>{if(!ok)throw Error(message);}, calls=[], writes=[], errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  const plan={version:3,nodes:[{id:'a'.repeat(32),kind:'manual',title:'Start',config:'{"kind":"text","text":"Beispiel"}'},{id:'b'.repeat(32),kind:'notify',title:'Mich informieren',config:''}]};
- const entry=(id,kind,definition={},editor=null)=>({id,kind,title:{routine:'Morgenbericht',automation:'Belege prüfen',tool:'Text prüfen',code:'Import reparieren',app:'Alter Rechner'}[id],description:'Synthetischer Eintrag',definition,editor,project_id:null,favorite:false,archived:false,revision:1,last_task:null});
+ const entry=(id,kind,definition={},editor=null)=>({id,kind,title:{routine:'Tagesnotiz',automation:'Belege prüfen',tool:'Text prüfen',code:'Import reparieren',app:'Alter Rechner'}[id],description:'Synthetischer Eintrag',definition,editor,project_id:null,favorite:false,archived:false,revision:1,last_task:null});
  const entries=[entry('tool','tool',{prompt:'Prüfe den Text.'}),entry('routine','automation',{editor:'routine',flow:JSON.stringify(plan)},'routine'),entry('automation','automation',{flow:JSON.stringify(plan)}),entry('code','code',{prompt:'Prüfe den Import.'}),entry('app','app',{html:'<h1>Bestand</h1>'})];
  let created=null;
  const goalTask={id:'goal',state:'completed',result:'',error:''};

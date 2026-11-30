@@ -1,6 +1,7 @@
 // Lumen Infrastructure, block 2b, against synthetic responses: Messwerte on a system's page (latest value, the course of the
 // last week as a line with its Schwelle dashed, the Schwelle of the group), a breach and a proposed Schwelle under „Braucht dich“,
-// taking over Lumen's proposal and setting a Schwelle for the system with its Dringlichkeit. All four themes, 1440 and 390 px.
+// taking over Lumen's proposal and setting a Schwelle for the system with its Dringlichkeit, and the end of a certificate read
+// as a Messwert under „Steht an“ (block 2d). All four themes, 1440 and 390 px.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
 async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
@@ -19,12 +20,12 @@ async (page, screenshot) => {
   const systems = [system(1, "web-01", ["Webserver"]), system(2, "web-02", ["Webserver"])];
   const [web1] = systems;
   const group = {id: id("6", 1), above: true, value: 90, urgency: "important", group: "Webserver"};
-  const metric = (n, name, unit, last, more = {}) => ({id: id("4", n), system_id: web1.id, name, unit, command: "df --output=pcent /", every: 5,
+  const metric = (n, name, unit, last, more = {}) => ({id: id("4", n), system_id: web1.id, name, unit, command: "df --output=pcent /", every: 5, pick: {read: "number"},
     last: {at: now, value: last}, breach: null, threshold: null, proposed: null, hours: null, ...more});
   const metrics = [
     metric(1, "Platte belegt", "%", 93, {threshold: group, breach: {since: earlier, value: 93, threshold: 90, above: true, urgency: "important", task: id("7", 2)}}),
     metric(2, "Dienst nginx", "", 1, {command: "systemctl is-active nginx"}),
-    metric(3, "Zertifikat", "Tage", 12.5, {command: "openssl x509 -enddate -noout -in /etc/ssl/web.pem", every: 60,
+    metric(3, "Zertifikat", "Tage", 12.5, {command: "openssl x509 -enddate -noout -in /etc/ssl/web.pem", every: 60, pick: {after: "notAfter=", read: "until"},
       proposed: {id: id("6", 2), above: false, value: 14, urgency: "urgent", group: null, reason: "Läuft in 12 Tagen ab; die Erneuerung braucht laut Hersteller einen Arbeitstag."}}),
     // Back within its Schwelle, still settling: it does not say „über der Schwelle“ any more.
     metric(4, "Kontingent belegt", "%", 20, {command: "cat /srv/daten/belegt.txt", threshold: {...group, id: id("6", 3), value: 30, group: null},
@@ -82,6 +83,11 @@ async (page, screenshot) => {
   assert(needText.includes("Lumen schlägt eine Schwelle vor: Zertifikat unter 14 Tage · Dringend"), "The proposed Schwelle stands there: " + needText);
   assert(needText.includes("Kontingent belegt wieder innerhalb der Schwelle") && !needText.includes("Kontingent belegt über der Schwelle"), "A settling breach is back within: " + needText);
   await everyTheme("braucht-dich", false);
+  // „Steht an“: a Messwert that reads a date ends on its day, as the Morgenüberblick says it.
+  const coming = view.locator(".infra-rows").nth(1);
+  const comingText = await coming.innerText();
+  assert(comingText.includes("Zertifikat") && comingText.includes("Messwert") && /in 1[23] Tagen/.test(comingText) && !comingText.includes("Platte belegt"), "The certificate comes up: " + comingText);
+  await everyTheme("steht-an", false, coming);
 
   // The system's page: each Messwert with its value, its course and what holds for it.
   await needs.getByRole("button").filter({hasText: "Platte belegt über der Schwelle"}).click();

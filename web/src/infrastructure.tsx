@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { api, states, type Task } from "./api";
+import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote } from "./conversations";
 import { locale, tr } from "./i18n";
@@ -136,6 +137,7 @@ type Urgency = "notice" | "important" | "urgent";
 type Limit = { id: string; above: boolean; value: number; urgency: Urgency; group: string | null; incident?: boolean };
 type Point = [number, number, number, number];
 type Metric = { id: string; system_id: string; name: string; unit: string; command: string; every: number;
+  pick: { read?: "number" | "present" | "until" | "since" };
   last: { at: string; value?: number | null; error?: string; misses?: number } | null;
   // `under`: back within its Schwelle since then; the breach settles after 15 minutes there.
   breach: { since: string; value: number | null; threshold: number; above: boolean; urgency: Urgency; task: string | null; under?: string | null; incident?: string } | null;
@@ -608,7 +610,10 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const count = (id: Area) => units.filter(row => row.area === id).length;
   // What ends when, the nearest first: parts and records that carry a day.
   const deadlines: Deadline[] = [...objects.filter(row => row.due).map(row => ({ due: row.due!, what: row.kind, name: row.name, system_id: row.system_id, note: row.detail, thing: row.id })),
-    ...findings.filter(row => row.due).map(row => ({ due: row.due!, what: tr(row.kind === "finding" ? "Befund" : "Eingelesen"), name: row.title, system_id: row.system_id, note: "" }))]
+    ...findings.filter(row => row.due).map(row => ({ due: row.due!, what: tr(row.kind === "finding" ? "Befund" : "Eingelesen"), name: row.title, system_id: row.system_id, note: "" })),
+    // A Messwert that reads a date (the end of a certificate) ends on the day its days left reach.
+    ...state.metrics.filter(row => row.pick.read === "until" && typeof row.last?.value === "number")
+      .map(row => ({ due: calendarDay(new Date(Date.parse(row.last!.at) + row.last!.value! * 86400e3)), what: tr("Messwert"), name: row.name, system_id: row.system_id, note: "", thing: "system:" + row.system_id }))]
     .sort((a, b) => a.due.localeCompare(b.due));
   const soon = deadlines.filter(row => days(row.due) <= 60);
   const dueIn = (due: string) => { const left = days(due);

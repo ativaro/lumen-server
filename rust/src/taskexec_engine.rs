@@ -99,10 +99,20 @@ pub(crate) struct Run<'a> {
     /// A run of a Vorhaben: its rule is the skill `lumen-initiative`, followed by the rules and
     /// levels of its own steps (`acts::instructions`).
     pub initiative: Option<String>,
+    /// A check of one system in the Infrastruktur app: it gets `CHECK_TIME`.
+    pub infrastructure_check: bool,
 }
 impl Run<'_> {
     fn learning(&self) -> bool {
         self.native.is_some_and(|native| native.learning)
+    }
+    /// How long its exchange with the engine may take, unless it is a learning run.
+    fn time(&self) -> Duration {
+        if self.infrastructure_check {
+            CHECK_TIME
+        } else {
+            RUN_TIME
+        }
     }
     fn stored(&self) -> Option<i32> {
         self.generation
@@ -590,6 +600,11 @@ pub(crate) const LIMITED: &str = "Der Modellanbieter nimmt gerade keine Anfragen
 /// The engine (OpenCode) retries a refused request itself, up to five times, as long as the provider
 /// says. A next attempt that leaves the run less than this before its deadline is not waited for.
 const ANSWER_TIME: Duration = Duration::from_secs(60);
+/// How long the exchange of one model run with the engine may take; the engine stops it there.
+const RUN_TIME: Duration = Duration::from_secs(180);
+/// A check of one system in the Infrastruktur app reads it, records what it found and sets up
+/// its Messwerte, each a tool call of its own: it may take longer than other runs.
+const CHECK_TIME: Duration = Duration::from_secs(360);
 
 #[derive(Default)]
 struct Wait {
@@ -1136,7 +1151,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     };
     let deadline = session
         .deadline
-        .unwrap_or_else(|| Instant::now() + Duration::from_secs(180));
+        .unwrap_or_else(|| Instant::now() + session.run.time());
     let _ = session.engine.set((slot.clone(), deadline));
     let message = crate::engine_response::exchange(
         &slot.engine,
@@ -1334,6 +1349,16 @@ pub(crate) async fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_of_one_infrastructure_system_has_its_own_longer_time() {
+        assert_eq!(Run::default().time(), Duration::from_secs(180));
+        let check = Run {
+            infrastructure_check: true,
+            ..Default::default()
+        };
+        assert_eq!(check.time(), Duration::from_secs(360));
+    }
 
     #[test]
     fn payloads_equal_the_python_capture() {

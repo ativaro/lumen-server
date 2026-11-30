@@ -133,7 +133,12 @@ what is due today, one area per call (`mail`, `calendar`, `tasks`, `notes`, `pro
 `household`, `infrastructure`, `runs`, `watch` = Wachdienst notices held back without push); without `area` it returns the moment, the time zone and a
 count per readable area. It reuses the queries of the apps and reads an area only with the device
 grant of the tool that shows it; it judges nothing. A mail's `needs_reaction` is the stored
-verdict of the Inbox mail check. Personal conversations and routines only. The moment defaults to
+verdict of the Inbox mail check. `infrastructure` is part of the count only for a person with
+systems in the Infrastruktur app; it holds the open findings, the Störfälle that are open or were
+closed since the moment (with the title of their Abschlussbericht), the runs and rounds that ended, the
+Messwerte beyond their Schwelle, Lumen's plans (`waits_for_yes`), Messwerte whose value differs from
+the last one before the moment (`lumen_changed` says whether a plan of Lumen ran on that system
+meanwhile: the existing data show no other author) and what comes up in 60 days. Personal conversations and routines only. The moment defaults to
 the last completed Morgenüberblick, otherwise 24 hours ago, at most 31 days back.
 
 The Morgenüberblick is the prepared routine `template='morning_overview'` (one per person, a
