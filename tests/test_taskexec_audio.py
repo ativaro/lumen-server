@@ -83,12 +83,38 @@ def test_a_foreign_or_wrong_recording_is_not_transcribed(isolated_database, rust
     stranger, _ = account()
     foreign = finished(queued(user, kind="transcription", media_file=recording(stranger, wav()), speech_language="auto"))
     assert (foreign["state"], foreign["error"]) == ("failed", "Verarbeitung fehlgeschlagen. Bitte erneut versuchen.")
-    stereo = io.BytesIO()
-    with wave.open(stereo, "wb") as stream:
-        stream.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
-        stream.writeframes(b"\1\0\1\0" * 100)
-    wrong = finished(queued(user, kind="transcription", media_file=recording(client, stereo.getvalue()), speech_language="auto"))
-    assert wrong["error"] == "Spracherkennung benötigt Mono-WAV, 16 kHz, 16 Bit und höchstens 15 Minuten."
+    broken = finished(queued(user, kind="transcription", media_file=recording(client, b"RIFF kein Ton"), speech_language="auto"))
+    assert (broken["state"], broken["error"]) == ("failed", "Die Aufnahme konnte nicht gelesen werden.")
+
+
+def pcm(channels, width, rate, seconds, sample):
+    data = io.BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((channels, width, rate, 0, "NONE", "not compressed"))
+        stream.writeframes(sample * (rate * seconds))
+    return data.getvalue()
+
+
+def test_the_server_converts_any_recording_itself_and_stores_no_copy(isolated_database, rust_server, media, monkeypatch):
+    """No Drive file for the recognizer: the job folder holds the converted sound, and only there."""
+    client, user = account()
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "inspect", (
+        'printf \'{"transcription":[{"offsets":{"from":0,"to":900},"text":"%s %s %s"}]}\' '
+        '"$(od -An -tu2 -j22 -N2 audio.wav)" "$(od -An -tu4 -j24 -N4 audio.wav)" "$(ls | tr \'\\n\' \' \')" > transcript.json')))
+    stereo = recording(client, pcm(2, 2, 44100, 1, b"\1\0\2\0"))
+
+    def drive():
+        with connection() as db:
+            return db.execute("SELECT id,name FROM files WHERE (data_owner).user_id=%s AND purpose='user' ORDER BY id", (user["id"],)).fetchall()
+
+    before = drive()
+    task = finished(queued(user, kind="transcription", media_file=stereo, speech_language="de"))
+    assert task["state"] == "completed", task["error"]
+    assert task["result"].split() == ["[00:00]", "1", "16000", "audio.wav"]
+    assert drive() == before and not any("Spracherkennung" in row["name"] for row in before)
+    assert not list((media / "speech-jobs").iterdir())
+    longer = finished(queued(user, kind="transcription", media_file=recording(client, pcm(1, 1, 8000, 905, b"\x80")), speech_language="de"))
+    assert (longer["state"], longer["error"]) == ("failed", "Aufnahmen dürfen höchstens 15 Minuten lang sein.")
 
 
 def test_text_is_rendered_in_parts_into_one_audio_file(isolated_database, rust_server, media, monkeypatch):

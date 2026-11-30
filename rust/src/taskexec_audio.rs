@@ -223,15 +223,12 @@ async fn recording(
     let (row, _) = crate::file_read::file(&mut tx, file, None, db.origin())
         .await
         .map_err(other)?;
-    let wav = matches!(
-        row["mime"].as_str(),
-        Some("audio/wav" | "audio/x-wav" | "audio/wave")
-    );
+    let audio = row["mime"]
+        .as_str()
+        .is_some_and(|mime| crate::audio_media::AUDIO_MIMES.contains(&mime));
     if crate::photo_publish::owner(&row).map_err(other)?.sql() != owner.sql()
-        || !wav
-        || row["size"]
-            .as_u64()
-            .is_none_or(|size| size > 32 * 1024 * 1024)
+        || !audio
+        || row["size"].as_u64().is_none_or(|size| size > LARGEST)
     {
         return Err(Failure::Other);
     }
@@ -299,12 +296,13 @@ pub(crate) async fn transcribe(
     let output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(directory.0.join("audio.wav"))
+        .open(directory.0.join("source"))
         .map_err(other)?;
     // The private copy is exactly the stored recording: size and digest are verified.
     crate::file_copy::verified(stored, &row, Some(output), false)
         .await
         .map_err(other)?;
+    prepare(&directory.0, &consent).await?;
     let text = recognize(
         &directory.0,
         task["speech_language"].as_str().unwrap_or("auto"),
@@ -318,6 +316,109 @@ pub(crate) async fn transcribe(
     } else {
         text
     })
+}
+
+/// The largest recording, the upload limit of the Audio Studio.
+const LARGEST: u64 = 64 * 1024 * 1024;
+const UNREADABLE: &str = "Die Aufnahme konnte nicht gelesen werden.";
+
+/// The WAV header of a private file; the head is enough for format and length.
+async fn header(path: &Path) -> Result<Option<Wav>, Failure> {
+    use tokio::io::AsyncReadExt;
+    let mut head = Vec::with_capacity(64 * 1024);
+    tokio::fs::File::open(path)
+        .await
+        .map_err(other)?
+        .take(64 * 1024)
+        .read_to_end(&mut head)
+        .await
+        .map_err(other)?;
+    Ok(wav(&head))
+}
+
+/// The copied recording `source` becomes `audio.wav` as the recognizer reads it: mono, 16 kHz,
+/// 16 bit. Such a recording is taken as it is; any other is converted on this server by FFmpeg
+/// behind `isolate` (offline, only this job folder), cut one second after the limit so that a
+/// longer recording is still told apart. Nothing of it is stored outside the job folder.
+async fn prepare(directory: &Path, guard: &impl Guard) -> Result<(), Failure> {
+    let (source, target) = (directory.join("source"), directory.join("audio.wav"));
+    let ready = header(&source)
+        .await?
+        .is_some_and(|audio| (audio.channels, audio.width, audio.rate) == (1, 2, 16000));
+    if ready {
+        tokio::fs::rename(&source, &target).await.map_err(other)?;
+    } else {
+        guard.progress("Aufnahme wird vorbereitet …").await?;
+        let binary =
+            std::env::var_os("LUMEN_FFMPEG_BIN").unwrap_or_else(|| "/usr/bin/ffmpeg".into());
+        let binary = std::fs::canonicalize(binary).map_err(|_| shown(UNREADABLE))?;
+        let started = Instant::now();
+        let (root, program) = (text(directory)?, text(&binary)?);
+        engine(
+            serde_json::json!({
+                "root": root,
+                "binary": program,
+                "argv": convert(&program, &text(&source)?, &text(&target)?, RECORDING.seconds + 1),
+                "env": {"HOME": root, "LANG": "C.UTF-8"},
+                "parent": std::process::id(),
+                "chdir": true,
+                "limits": {"memory": 2u64 << 30, "file": LARGEST, "cpu": 600},
+            }),
+            Stdio::null(),
+            guard,
+            || {
+                (started.elapsed() > Duration::from_secs(300))
+                    .then_some("Die Vorbereitung der Aufnahme hat das Zeitlimit erreicht.")
+            },
+            UNREADABLE,
+        )
+        .await?;
+        tokio::fs::remove_file(&source).await.map_err(other)?;
+    }
+    let audio = header(&target).await?.ok_or_else(|| shown(UNREADABLE))?;
+    if audio.frames > 16000 * RECORDING.seconds {
+        return Err(shown("Aufnahmen dürfen höchstens 15 Minuten lang sein."));
+    }
+    Ok(())
+}
+
+/// FFmpeg's arguments: only local files of the Audio Studio's formats, the first audio stream,
+/// no metadata, mono 16 kHz 16-bit PCM of at most `seconds`.
+fn convert(program: &str, source: &str, target: &str, seconds: u64) -> Vec<String> {
+    [
+        program,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "wav,mp3,ogg,flac,mov,matroska,webm",
+        "-threads",
+        "2",
+        "-i",
+        source,
+        "-map",
+        "0:a:0",
+        "-map_metadata",
+        "-1",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+        "-t",
+        &seconds.to_string(),
+        "-fflags",
+        "+bitexact",
+        "-f",
+        "wav",
+        target,
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 /// The bounds of one recognition: longest recording and run time in seconds, and whether

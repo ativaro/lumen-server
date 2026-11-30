@@ -4633,7 +4633,7 @@
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Transcribe one explicitly selected server WAV recording (maximum 32 MiB) in Lumen Audio Studio. Use the real selected file ID from Drive source read/search or lumen_media_list; source access is rechecked. Requires configured server recognition, never downloads a model, opens a microphone or sends audio to the cloud. Returns a queued job; do not poll while this model turn is running.",
+      "description": "Transcribe one explicitly selected server recording (WAV, MP3, OGG, FLAC, WebM or MP4 audio; at most 64 MiB and 15 minutes) in Lumen Audio Studio. The server converts it itself; no copy is stored in Drive. Use the real selected file ID from Drive source read/search or lumen_media_list; source access is rechecked. Requires configured server recognition, never downloads a model, opens a microphone or sends audio to the cloud. Returns a queued job; do not poll while this model turn is running.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

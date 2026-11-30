@@ -267,5 +267,19 @@ async (page, screenshot) => {
   await page.waitForFunction(() => document.querySelector("[data-note-layout]")?.dataset.noteLayout === "stacked");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Mobile layout overflows");
   if (screenshot) await screenshot("schmal-390");
+
+  // A note from the Audio Studio links back to its recording; "Link öffnen" follows a Lumen link here.
+  await page.setViewportSize({width: 1440, height: 900});
+  const record = "60000000-0000-4000-8000-000000000001", back = `?app=media&record=${record}`;
+  const heard = note("Küche: Angebote vergleichen", "", new Date().toISOString(), `Aus der Aufnahme [„Küche: Angebote vergleichen“](${back}) vom 30.11.2026\n\n[00:09](${back}&t=9) Brenner liegt bei 14.800 Euro.\n`);
+  notes.push(heard);
+  await page.goto(origin + "/?app=note&document=" + heard.id);
+  const mark = page.locator(".note-rich-text a", {hasText: "00:09"});
+  await mark.waitFor();
+  assert(await mark.getAttribute("href") === back + "&t=9", "The time mark lost its link to the recording");
+  assert(!await page.getByRole("button", {name: "Link öffnen", exact: true}).count(), "Link öffnen shown outside a link");
+  await mark.click();
+  await page.getByRole("button", {name: "Link öffnen", exact: true}).click();
+  await page.waitForURL(url => url.searchParams.get("app") === "media" && url.searchParams.get("record") === record);
   return {passed: true, apiMocked: true, frame: JSON.parse(frame), dialogs};
 }

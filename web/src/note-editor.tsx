@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { EditorState } from "@tiptap/pm/state";
-import { Bold, Italic, Underline, List, ListOrdered, ListTodo, Quote, Link, Table, Undo2, Redo2 } from "lucide-react";
+import { Bold, Italic, Underline, List, ListOrdered, ListTodo, Quote, Link, ExternalLink, Table, Undo2, Redo2 } from "lucide-react";
 import { tr, useLanguage } from "./i18n";
 import { NoteRichDocument, noteExtensions, splitNote } from "./note-rich-document";
 
@@ -79,6 +79,7 @@ export function NoteEditor({value, readOnly, onChange}: {
       {button("Aufgabe", <ListTodo size={18}/>, () => editor.chain().focus().toggleTaskList().run(), editor.isActive("taskList"))}
       {button("Zitat", <Quote size={18}/>, () => editor.chain().focus().toggleBlockquote().run(), editor.isActive("blockquote"))}
       {button("Link bearbeiten", <Link size={18}/>, () => setLink(editor.getAttributes("link").href ?? ""), editor.isActive("link"))}
+      {editor.isActive("link") && <button type="button" title={tr("Link öffnen")} aria-label={tr("Link öffnen")} onMouseDown={e => e.preventDefault()} onClick={() => openLink(editor.getAttributes("link").href ?? "")}><ExternalLink size={18}/></button>}
       {button("Tabelle", <Table size={18}/>, () => editor.chain().focus().insertTable({rows: 3, cols: 2, withHeaderRow: true}).run(), undefined, editor.isActive("table"))}
       <span className="note-toolbar-separator"/>
       {button("Rückgängig", <Undo2 size={18}/>, () => editor.chain().focus().undo().run(), undefined, !editor.can().undo())}
@@ -113,4 +114,11 @@ export function NoteEditor({value, readOnly, onChange}: {
     <EditorContent editor={editor}/>
     <p className="muted note-writing-hint">{readOnly ? tr("Diese Notiz ist schreibgeschützt.") : tr("Direkt schreiben · Text markieren und oben formatieren")}</p>
   </div>;
+}
+
+/** A Lumen link (`?app=…`, for example back to a recording) opens here; any other web or mail link in a new tab. */
+function openLink(href: string) {
+  const url = new URL(href, location.href);
+  if (url.origin === location.origin) location.assign(url.href);
+  else if (["https:", "http:", "mailto:"].includes(url.protocol)) window.open(url.href, "_blank", "noopener,noreferrer");
 }

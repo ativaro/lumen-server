@@ -314,7 +314,7 @@ function App() {
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
     >([]),
-    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;occurrence?:string } | null>(readAppRoute().jump);
+    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const taskListVisible = page === "tasks";
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
@@ -1113,6 +1113,7 @@ function App() {
               key={profile.user.id + ":" + referenceRevision}
               embedded={desktop || mobile}
               initialRecord={jump?.kind === "record" ? jump.id : undefined}
+              initialSeek={jump?.kind === "record" ? jump.offset : undefined}
               canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}

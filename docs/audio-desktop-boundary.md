@@ -130,9 +130,8 @@ behalten ihre technischen Namen.
 Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert.
 
 - Bibliothek: „Aufnehmen“ und „Hochladen“ stehen über der Liste. Eine Aufnahme ist eine Zeile:
-  „Aufnahme mit Text“, „Nur Ton, noch kein Text“ oder „Wird zu Text …“. Die 16-kHz-Kopie für die
-  Spracherkennung (`… – Spracherkennung <id>.wav`) bleibt eine Datei im Drive, ist aber keine Zeile
-  mehr; über ihren Namen findet die Seite den Auftrag zur Aufnahme.
+  „Aufnahme mit Text“, „Nur Ton, noch kein Text“ oder „Wird zu Text …“. Seit Runde 3 liest der
+  Auftrag die Aufnahme selbst (`media_file` ist die Aufnahme); die Seite findet ihn darüber.
 - Aufnahme: Titel direkt änderbar, Player in einer Zeile und beim Scrollen oben, darunter der Text.
   Die Reiter Text/Ergebnis/Quellen gibt es nur noch bei „Hörstücke & Radio“. Unter 700 px wechseln
   Liste und Aufnahme einander ab („Zur Liste“).
@@ -145,3 +144,24 @@ Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert
   (gefunden im echten Lauf auf Staging am 24.11.2026; die Testantworten verhalten sich seither wie der Server).
   Offen: die Aufnahme als Spalte von `audio_records`, dann entfällt das einzelne Lesen.
 - Prüfung: `web/tests/desktop-audio.browser.js`; ansehen ohne Anmeldung: `web/tests/audio-studio.html`.
+
+## Notiz, Projekt, Spracherkennung ohne Kopie (30.11.2026, Runde 3)
+
+- „Zu Text machen“ übergibt die Aufnahme selbst. Der Auftrag kopiert sie geprüft in seinen privaten
+  Arbeitsordner; Mono-WAV mit 16 kHz und 16 Bit nimmt die Erkennung direkt, alles andere (WAV, MP3, OGG,
+  FLAC, WebM, MP4 bis 64 MB) wandelt FFmpeg hinter `isolate` um (offline, nur dieser Ordner, nach
+  901 Sekunden abgeschnitten, damit eine zu lange Aufnahme erkennbar bleibt). Der Ordner verschwindet
+  mit dem Lauf. Früher legte die Seite eine Kopie `… – Spracherkennung <id>.wav` im Drive ab; solche
+  vorhandenen Kopien bleiben unverändert dort und erscheinen jetzt als eigene Aufnahme.
+- „Notiz anlegen“ (`POST /api/media/records/{id}/note`, Revision, `request_id`, optional `summary`,
+  `marks`, `collection`): eine neue Notiz in Notes mit dem ganzen Text oder mit Lumens Zusammenfassung
+  (Auftrag `meeting_summary`: Zusammenfassung, Beschlüsse, offene Punkte als Aufgabenliste). Die erste
+  Zeile verweist auf die Aufnahme (`?app=media&record=<id>`); Zeitmarken werden auf Wunsch Links zur
+  Stelle (`&t=<Sekunden>`), sonst entfallen sie. „Link öffnen“ in Notes folgt dem Verweis. Nur im Browser
+  oder auf Mobile mit Notes-Recht, nicht in der eigenen Desktop-App-Sitzung des Audio Studios.
+- „Zum Projekt“ ordnet die Tondatei über den vorhandenen Weg der Projektquellen zu
+  (`POST`/`DELETE /api/project-collections/{id}/links`, Art `file`); die Notiz kann im Dialog Material
+  desselben Wegs werden (Art `note`). `GET /api/media/records/{id}/links` nennt die Notizen, die auf die
+  Aufnahme verweisen, und die Projekte mit ihrer Tondatei, soweit die Person sie sehen darf (RLS).
+- Stimmen trennt die vorhandene Erkennung nicht (whisper.cpp kennt nur Stereo-Kanäle oder ein eigenes
+  englisches tdrz-Modell); dieser Teil ist nicht gebaut.

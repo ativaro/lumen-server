@@ -23,21 +23,33 @@ stellen.forEach(([start],index)=>{const end=stellen[index+1]?.[0]??seconds,pitch
 const text=stellen.map(([start,text])=>mark(start)+text).join('\n\n'),audio=name=>({name,mime:'audio/wav',size:wav.byteLength,sha256:'0'.repeat(64)});
 const file={id:'40000000-0000-4000-8000-000000000001',...audio('Küche Angebote.wav'),created:'2026-11-24T09:12:00Z'};
 let files=[file,{id:'41000000-0000-4000-8000-000000000001',...audio('Einkauf fürs Wochenende.wav'),created:'2026-11-23T17:40:00Z'},
- {id:'42000000-0000-4000-8000-000000000001',...audio('Planung Gartenhaus.wav'),created:'2026-11-22T11:05:00Z'},
- {id:'43000000-0000-4000-8000-000000000001',...audio('Planung Gartenhaus.wav – Spracherkennung 42000000.wav'),created:'2026-11-22T11:06:00Z'}];
+ {id:'42000000-0000-4000-8000-000000000001',...audio('Planung Gartenhaus.wav'),created:'2026-11-22T11:05:00Z'}];
+// Notes and projects as the server would answer; the note text itself is the server's to write.
+let notes=[],projects=[{id:'80000000-0000-4000-8000-000000000001',title:'Küche',revision:3,role:'manager',archived:false,material:[]},
+ {id:'81000000-0000-4000-8000-000000000001',title:'Garten (nur lesen)',revision:1,role:'reader',archived:false,material:[]}];
+const summary='## Zusammenfassung\n\nBrenner ist trotz höherem Preis vorn: Arbeitsplatte inklusive, sechs Wochen Lieferzeit.\n\n## Beschlüsse\n\n- Holzwerk Nord fällt wegen zehn Wochen Lieferzeit weg [01:05]\n\n## Offene Punkte\n\n- [ ] Bei Brenner fünf Prozent Nachlass bis Freitag erfragen [01:14]';
 let records=[{id:'60000000-0000-4000-8000-000000000001',title:'Küche: Angebote vergleichen',mode:'meeting',revision:1,archived:false,attachments:[],recording:file.id,text,updated:'2026-11-24T09:20:00Z'}];
 // A task is asked for a few times before it is finished, so the steps can be watched.
-let tasks=[{id:'20000000-0000-4000-8000-000000000001',title:'Aufnahme zu Text machen',prompt:'Aufnahme zu Text machen',kind:'transcription',state:'running',revision:1,media_file:files[3].id,created:'2026-11-22T11:06:00Z',asked:0,error:null,result:null,attachments:[]}];
+let tasks=[{id:'20000000-0000-4000-8000-000000000001',title:'Aufnahme zu Text machen',prompt:'Aufnahme zu Text machen',kind:'transcription',state:'running',revision:1,media_file:files[2].id,created:'2026-11-22T11:06:00Z',asked:0,error:null,result:null,attachments:[]}];
 const real=window.fetch.bind(window),json=init=>typeof init.body==='string'?JSON.parse(init.body):{};
 window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname,method=init.method||'GET',id=p.split('/')[4];
  if(!p.startsWith('/api/'))return real(input,init);
  if(p==='/api/media/library'){const name=url.searchParams.get('name');return Response.json(files.filter(row=>!name||row.name===name));}
- if(p==='/api/media/tasks')return Response.json(tasks.map(({result,asked,...row})=>row));
+ if(p==='/api/media/tasks')return Response.json(tasks.map(({result,asked,answer,...row})=>row));
  if(p==='/api/speech/status')return Response.json({ready:true});
  if(p==='/api/voice/status')return Response.json({ready:false,resources:false});
  if(p==='/api/media/processing')return Response.json({transcription:{ready:true,model:'small-q5_1',local:true},generation:{model:'local/default',provider:'local'},models:[]});
  if(p==='/api/media/records'){if(method==='POST'){const row={...json(init),revision:1,archived:false,updated:new Date().toISOString()};records=[row,...records];return Response.json(row);}
   return Response.json(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')).map(({id,title,mode,revision,archived,updated})=>({id,title,mode,revision,archived,updated})));}
+ if(p.startsWith('/api/media/records/')&&p.endsWith('/links'))return Response.json({notes:notes.filter(row=>row.record===id).map(({id,title})=>({id,title})),
+  projects:projects.filter(row=>row.material.some(m=>m.kind==='file'&&m.id===records.find(r=>r.id===id)?.recording)).map(({id,title,revision})=>({id,title,revision}))});
+ if(p.startsWith('/api/media/records/')&&p.endsWith('/note')){const body=json(init),row=records.find(row=>row.id===id),made=tasks.find(task=>task.id===body.summary);
+  const note={id:crypto.randomUUID(),record:id,title:row.title+(made?' – Zusammenfassung':''),request:body};notes=[note,...notes];return Response.json({id:note.id,title:note.title,revision:1,collection:body.collection});}
+ if(p==='/api/note-collections')return Response.json([{name:''},{name:'Wohnung'},{name:'Garten'}]);
+ if(p==='/api/project-collections')return Response.json({items:projects.map(({material,...row})=>row),next_offset:null});
+ if(p.startsWith('/api/project-collections/')&&p.endsWith('/links')){const body=json(init),row=projects.find(row=>row.id===p.split('/')[3]);
+  row.material=method==='DELETE'?row.material.filter(m=>m.id!==body.resource_id):[...row.material,{kind:body.kind,id:body.resource_id}];row.revision++;return Response.json({...row,material:undefined});}
+ if(p==='/api/media/script'){const row={id:crypto.randomUUID(),title:'Besprechung zusammenfassen',prompt:'Zusammenfassen',kind:'meeting_summary',state:'queued',revision:1,created:new Date().toISOString(),asked:0,error:null,result:null,attachments:[],answer:summary};tasks=[row,...tasks];return Response.json(row);}
  if(p.startsWith('/api/media/records/')){const row=records.find(row=>row.id===id);if(method!=='GET')Object.assign(row,json(init),{revision:row.revision+1});return Response.json(row);}
  if(p==='/api/files'){if(method==='GET')return Response.json(files.filter(row=>row.name===url.searchParams.get('name')));
   const row={id:crypto.randomUUID(),...audio(init.body.get('file').name),created:new Date().toISOString()};files=[row,...files];return Response.json(row);}
@@ -45,7 +57,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p.startsWith('/api/files/')&&p.endsWith('/content'))return new Response(wav.buffer.slice(0),{headers:{'Content-Type':'audio/wav'}});
  if(p==='/api/media/transcribe'){const row={...tasks[0],id:crypto.randomUUID(),state:'queued',media_file:json(init).file_id,created:new Date().toISOString(),asked:0};tasks=[row,...tasks];return Response.json(row);}
  if(p.startsWith('/api/tasks/')){const row=tasks.find(row=>row.id===p.split('/')[3]);if(p.split('/')[4])return Response.json(p.endsWith('/sources')?{items:[],unavailable:0}:[]);
-  row.asked++;Object.assign(row,row.asked<3?{state:'queued'}:row.asked<8?{state:'running'}:{state:'completed',result:text},{revision:row.asked+1});return Response.json(row);}
+  row.asked++;Object.assign(row,row.asked<3?{state:'queued'}:row.asked<8?{state:'running'}:{state:'completed',result:row.answer??text},{revision:row.asked+1});return Response.json(row);}
  return Response.json({detail:'Auf dieser Prüfseite gibt es das nicht.'},{status:404});
 };
 const record=records[0];

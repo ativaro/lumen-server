@@ -128,7 +128,11 @@ fn metadata(row: &Value) -> Value {
     crate::drive::public_row(SqlJson(Value::Object(value)))
 }
 
-async fn row(tx: &mut RequestTransaction, id: Uuid, write: bool) -> Result<Value, ApiError> {
+pub(crate) async fn row(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    write: bool,
+) -> Result<Value, ApiError> {
     let row: SqlJson<Value> = sqlx::query_scalar(if write {
         "SELECT to_jsonb(r) FROM audio_records r WHERE id=$1 FOR UPDATE"
     } else {
@@ -146,7 +150,11 @@ fn uuid(row: &Value, key: &str) -> Result<Uuid, ApiError> {
 }
 
 /// Verify the immutable payload of this exact record revision before returning its content.
-async fn load(tx: &mut RequestTransaction, value: &Value, origin: &str) -> Result<Value, ApiError> {
+pub(crate) async fn load(
+    tx: &mut RequestTransaction,
+    value: &Value,
+    origin: &str,
+) -> Result<Value, ApiError> {
     let id = uuid(value, "id")?;
     let revision = value["payload_revision"].as_i64().ok_or(INCOMPLETE)?;
     let expected = Uuid::new_v5(&id, format!("audio-record:{revision}").as_bytes());

@@ -64,6 +64,10 @@ def test_native_transcription_availability_type_foreign_and_changed_language(con
     assert configured.post("/api/tasks", headers=auth(owner), json={**request, "speech_language": "en"}).status_code == 409
     text = owner.post("/api/files", files={"file": ("text.txt", b"Not audio", "text/plain")}).json()
     assert configured.post("/api/tasks", headers=auth(owner), json=body(kind="transcription", media_file=text["id"])).status_code == 400
+    # Any Audio Studio format is admitted; the worker converts it.
+    sound = owner.post("/api/files", files={"file": ("recording.mp3", b"ID3 synthetic", "audio/mpeg")}).json()
+    admitted = configured.post("/api/tasks", headers=auth(owner), json=body(kind="transcription", media_file=sound["id"], speech_language="de"))
+    assert admitted.status_code == 200, admitted.text
 
 
 @pytest.mark.parametrize("kind", ["radio_script", "meeting_summary"])

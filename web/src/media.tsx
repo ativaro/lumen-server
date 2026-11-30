@@ -2,7 +2,6 @@ import { useEffect, useState, useRef } from "react";
 import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, FileText, ArrowRight, ArrowLeft, Check } from "lucide-react";
 import { api, csrf, states, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
-import { monoWav } from "./audio";
 import { Recorder } from "./recorder";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
@@ -12,6 +11,7 @@ import { AudioTranscript, audioSegments, type AudioClock } from "./audio-transcr
 import { AudioPlayer } from "./audio-player";
 import { AudioProcessing, type Processing } from "./media-processing";
 import { Answer } from "./answer";
+import { AudioLinks } from "./audio-links";
 import "./media.css";
 
 type Recording = { id: string; name: string; mime: string; size: number; created?:string };
@@ -19,10 +19,6 @@ type AudioRecord = {id:string;title:string;mode:"meeting"|"radio";revision:numbe
 const ended=(task:Task)=>["completed","failed","cancelled","interrupted"].includes(task.state);
 const stem=(name:string)=>name.replace(/\.[^.]+$/,"").slice(0,200);
 const day=(value?:string)=>value&&<time>{new Date(value).toLocaleDateString(locale(),{day:"2-digit",month:"2-digit"})}</time>;
-// Speech recognition reads a 16 kHz copy that transcribe() stores next to the recording. Its name ends with
-// the first eight characters of the recording's id; the library shows the recording, never the copy.
-const copyName=(file:Recording)=>file.name.slice(0,130)+" – Spracherkennung "+file.id.slice(0,8)+".wav";
-const copyOf=(name:string)=>/ – Spracherkennung ([0-9a-f]{8})\.wav$/.exec(name)?.[1];
 export function Media({
   canCreate,
   admin,
@@ -30,6 +26,7 @@ export function Media({
   openTask,
   embedded = false,
   initialRecord,
+  initialSeek,
 }: {
   canCreate: boolean;
   admin: boolean;
@@ -37,6 +34,8 @@ export function Media({
   openTask: (task: Task) => void;
   embedded?: boolean;
   initialRecord?: string;
+  /** Seconds into the recording, from a time mark in a note. */
+  initialSeek?: number;
 }) {
   const [tab, setTab] = useState("meeting"),
     [files, setFiles] = useState<Recording[]>([]),
@@ -62,7 +61,7 @@ export function Media({
   const visibleRecords = record && record.archived === trash && !records.some(row => row.id === record.id && row.revision >= record.revision) ? [record, ...records.filter(row => row.id !== record.id)] : records;
   const newId = useRef(crypto.randomUUID()), savedDraft = useRef(""), baseTitle = useRef("");
   // The task that turns the open recording into text, and whether its result is taken over without a further click.
-  const [fileJob, setFileJob] = useState(""), [adopt, setAdopt] = useState(""), [preparing, setPreparing] = useState(false);
+  const [fileJob, setFileJob] = useState(""), [adopt, setAdopt] = useState("");
   const recordRequest = useRef<AbortController | null>(null), requestedRecord = useRef<string | undefined>(undefined);
   useEffect(() => () => { recordRequest.current?.abort(); requestedRecord.current = undefined; }, []);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -71,7 +70,7 @@ export function Media({
   function showTask(task: Task) { setSelectedTask(task); setTaskReload(value=>value+1); setDetail("result"); }
   const [detail,setDetail]=useState("transcript"),[recordingOpen,setRecordingOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false);
   const [model,setModel]=useState(""),[processing,setProcessing]=useState<Processing|null>(null),[instruction,setInstruction]=useState("");
-  const [taskDetails,setTaskDetails]=useState(false),[taskReload,setTaskReload]=useState(0),[libraryQuery,setLibraryQuery]=useState(""),[seek,setSeek]=useState<{seconds:number}|null>(null),[clock,setClock]=useState<AudioClock>({position:0,duration:0,playing:false});
+  const [taskDetails,setTaskDetails]=useState(false),[taskReload,setTaskReload]=useState(0),[libraryQuery,setLibraryQuery]=useState(""),[seek,setSeek]=useState<{seconds:number;play?:boolean}|null>(null),[clock,setClock]=useState<AudioClock>({position:0,duration:0,playing:false});
   const recordingDialog=useRef<HTMLDialogElement>(null),[recordSaving,setRecordSaving]=useState(false);
   useEffect(()=>{if(!recordingOpen)return;const opener=document.activeElement;const dialog=recordingDialog.current;dialog?.showModal();return()=>{dialog?.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[recordingOpen]);
   async function uploadRecording(blob: Blob, name: string) {
@@ -246,6 +245,12 @@ export function Media({
       void run(() => loadRecord(initialRecord, false));
     }
   }, [initialRecord, busy]);
+  // A time mark in a note opens its place; playing waits for a click.
+  const placed = useRef(false);
+  useEffect(() => {
+    if (placed.current || initialSeek === undefined || !audio || record?.id !== initialRecord) return;
+    placed.current = true; setSeek({seconds: initialSeek, play: false});
+  }, [audio, record?.id]);
   async function saveRecord(taken?: {title: string; text: string}) {
     const payload = {title: taken?.title ?? recordTitle.trim(), mode: tab, text: taken?.text ?? text, attachments: attachments.map(({id,kind,revision,mode}) => ({id,kind,revision,mode})), recording: file?.id ?? null};
     const saved = await api<AudioRecord>(record ? "/media/records/" + record.id : "/media/records",
@@ -255,7 +260,7 @@ export function Media({
     setRecord(saved); setRecordTitle(saved.title); setText(saved.text); setAttachments(saved.attachments);
     await refresh();
   }
-  const jobOf=(value:Recording)=>jobs.find(task=>task.kind==="transcription"&&files.some(copy=>copy.id===task.media_file&&copyOf(copy.name)===value.id.slice(0,8)));
+  const jobOf=(value:Recording)=>jobs.find(task=>task.kind==="transcription"&&task.media_file===value.id);
   async function openFile(value: Recording) {
     const response = await fetch(contentPath(value.id));
     if (!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
@@ -268,24 +273,13 @@ export function Media({
     const job = jobOf(value);
     setSelectedTask(job ?? null); setFileJob(job?.id ?? ""); setAdopt(job && !ended(job) ? job.id : "");
   }
+  // The server reads the recording itself and converts it for the recognizer; nothing else is stored.
   async function transcribe(value: Recording, again = false) {
-    setPreparing(true);
-    try {
-    const response=await fetch(contentPath(value.id));
-    if(!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
-    const converted=await monoWav(await response.blob());
-    const name=copyName(value);
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await converted.arrayBuffer()))).map(v=>v.toString(16).padStart(2,"0")).join("");
-    const existing=await api((embedded?"/media/library?name=":"/files?name=")+encodeURIComponent(name));
-    let input=existing[0];
-    if(input&&input.sha256!==hash)throw Error(tr("Eine andere vorbereitete Aufnahme existiert bereits. Bitte in Drive prüfen."));
-    if(!input)input=await uploadRecording(converted,name);
     // A second try is a new task, not the answer to the first request.
     if(again)attempt.current={payload:"",key:""};
-    const task=await submit("/media/transcribe",{file_id:input.id}) as Task;
+    const task=await submit("/media/transcribe",{file_id:value.id}) as Task;
     setAdopt(task.id);setFileJob(task.id);showTask(task);
     await refresh();
-    } finally { setPreparing(false); }
   }
   // The finished text becomes the text of this recording and is saved with it.
   function takeText(task: Task) {
@@ -315,7 +309,7 @@ export function Media({
   const immutable=busy||recordingDirty||!canCreate||record?.archived===true;
   const meeting=tab==="meeting",opened=!!(file||record||text||attachments.length);
   const shownRecords=visibleRecords.filter(value=>value.mode===tab&&matches(value.title)),withText=new Set(visibleRecords.map(value=>value.recording));
-  const recordings=trash||!meeting?[]:files.filter(value=>!copyOf(value.name)&&!withText.has(value.id)&&matches(value.name));
+  const recordings=trash||!meeting?[]:files.filter(value=>!withText.has(value.id)&&matches(value.name));
   const textTask=meeting&&file&&!text&&selectedTask?.id===fileJob?selectedTask:null,textDone=textTask?.state==="completed",textFailed=!!textTask&&ended(textTask)&&!textDone;
   const meta=file?[file.created?new Date(file.created).toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"}):"",(file.size/1024**2).toLocaleString(locale(),{maximumFractionDigits:1})+" MB",tr("Der Ton liegt in deinem Lumen Drive.")].filter(Boolean).join(" · "):tr("Text ohne Ton");
   const transcript=<AudioTranscript key={record?.id||file?.id||newId.current} text={text} change={setText} disabled={immutable} label={meeting?"Text":"Quelltext"} editLabel={meeting?"Korrigieren":"Text bearbeiten"} hasAudio={!!audio} seek={seconds=>setSeek({seconds})} clock={clock}/>;
@@ -384,12 +378,15 @@ export function Media({
             <button className="secondary" disabled={immutable||!recordTitle.trim()||!dirty} onClick={()=>void run(saveRecord)}><Save size={16}/>{tr("Speichern")}</button></div>
           {meeting&&<small>{meta}</small>}</div>}
         {!meeting&&<button className="audio-processing-summary" onClick={()=>setSettingsOpen(true)}><span><span className={"audio-dot "+(ready?"ready":"")}/>{tr(ready?"Spracherkennung: lokal auf dem Server":"Spracherkennung einrichten")}</span><span>{tr("Text-KI")}: {model||processing?.generation.model||tr("Kontoeinstellung")}<SlidersHorizontal size={13}/></span></button>}
+        {meeting&&record&&!record.archived&&!embedded&&!!text.trim()&&<AudioLinks key={record.id} record={record} disabled={busy||dirty||!canCreate}
+          summary={selectedTask?.kind==="meeting_summary"&&selectedTask.state==="completed"&&selectedTask.result?selectedTask:undefined}
+          summarize={async()=>{const task=await submit("/media/script",{mode:"meeting",text,attachments,language,minutes,model:model||null}) as Task;await refresh();return task;}}/>}
         {audio&&<AudioPlayer src={audio} seek={seek} onClock={setClock}/>}
         {meeting?<>
-          {file&&(textTask||preparing)?<div className="audio-steps-panel">
+          {file&&textTask?<div className="audio-steps-panel">
             <ol className="audio-steps" aria-label={tr("Von der Aufnahme zum Text")}>
               <li data-step="done"><i><Check size={13}/></i>{tr("Ton gespeichert")}</li>
-              <li data-step={textDone?"done":textFailed?"failed":"on"} aria-current={textDone||textFailed?undefined:"step"}><i>{textDone?<Check size={13}/>:2}</i>{tr("Wird zu Text")}{!textDone&&<small>{tr(textTask?states[textTask.state]||textTask.state:"Wird vorbereitet …")}</small>}</li>
+              <li data-step={textDone?"done":textFailed?"failed":"on"} aria-current={textDone||textFailed?undefined:"step"}><i>{textDone?<Check size={13}/>:2}</i>{tr("Wird zu Text")}{!textDone&&<small>{tr(states[textTask.state]||textTask.state)}</small>}</li>
               <li data-step={textDone?"done":undefined}><i>{textDone?<Check size={13}/>:3}</i>{tr("Fertig")}</li>
             </ol>
             {!textDone&&!textFailed&&<p role="status" className="muted">{tr("Das läuft auf deinem Server. Du kannst weiterarbeiten oder die Seite schließen.")}</p>}

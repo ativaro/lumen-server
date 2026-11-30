@@ -102,8 +102,8 @@
 .audio-transport select{width:74px;margin:0;padding:8px;font-size:12px}
 .audio-transport button{flex-shrink:0;padding:9px;min-width:38px;min-height:38px}
 .panorama .audio-transport .audio-play{width:44px;height:44px;border-radius:50%;justify-content:center}
-.audio-record-dialog,.audio-processing-dialog{width:min(620px,calc(100vw - 32px));max-height:calc(100dvh - 48px);overflow-y:auto;padding:24px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 24px 80px #0005}
-.audio-record-dialog::backdrop,.audio-processing-dialog::backdrop{background:#0007}
+.audio-record-dialog,.audio-processing-dialog,.audio-note-dialog{width:min(620px,calc(100vw - 32px));max-height:calc(100dvh - 48px);overflow-y:auto;padding:24px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 24px 80px #0005}
+.audio-record-dialog::backdrop,.audio-processing-dialog::backdrop,.audio-note-dialog::backdrop{background:#0007}
 .audio-dialog-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
 .audio-dialog-heading h2{margin:6px 0 0;font-size:22px;font-weight:500}
 .audio-dialog-heading>button{flex-shrink:0;padding:8px}
@@ -151,3 +151,27 @@
 .audio-record-dialog .recorder-options{display:flex;align-items:flex-start;flex-direction:column;gap:16px}
 .audio-record-dialog .recorder-options label:has(input[type=checkbox]){display:flex;flex-direction:row;align-items:center;gap:10px;line-height:1.5;text-align:left}
 .audio-record-dialog .recorder-options input[type=checkbox]{width:16px;height:16px;flex:0 0 16px;margin:0;accent-color:var(--accent)}
+/* Notes and projects of a recording (Runde 3) */
+.audio-links{display:flex;flex-direction:column;gap:8px}
+.audio-linked{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0;font-size:12px;color:var(--muted)}
+.audio-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 10px;border:1px solid var(--line);border-radius:999px;color:var(--text);font-size:12px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audio-chip:hover,.audio-chip:focus-visible{border-color:var(--accent)}
+.audio-links>p{margin:0;font-size:13px}
+.audio-note-dialog form{display:flex;flex-direction:column;gap:16px;margin-top:16px}
+.audio-note-dialog fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;min-width:0}
+.audio-note-dialog legend{padding:0;margin-bottom:8px;font-size:15px;font-weight:500}
+.audio-note-dialog fieldset label{display:flex;flex-direction:row;align-items:flex-start;gap:10px;font-size:14px;line-height:1.5}
+.audio-note-dialog fieldset label>span{display:flex;flex-direction:column;gap:2px}
+.audio-note-dialog fieldset input{width:16px;height:16px;flex:0 0 16px;margin:3px 0 0;accent-color:var(--accent)}
+.audio-note-dialog fieldset small{display:block;font-size:12px;color:var(--muted)}
+.audio-note-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.audio-note-fields label{display:flex;flex-direction:column;gap:8px;font-size:13px;min-width:0}
+.audio-note-fields select{width:100%;margin:0}
+.audio-note-dialog p{margin:0;font-size:13px;line-height:1.6}
+.audio-note-dialog .audio-dialog-footer{gap:8px;margin-top:8px}
+.audio-project-list{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.audio-project-list button{display:flex;align-items:center;gap:10px;width:100%;text-align:left}
+.audio-project-list button>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audio-project-list button>small{font-size:12px;color:var(--muted)}
+.audio-project-list button[aria-pressed=true]{border-color:var(--accent)}
+@media(max-width:700px){.audio-note-fields{grid-template-columns:minmax(0,1fr)}.audio-note-dialog{padding:20px}}

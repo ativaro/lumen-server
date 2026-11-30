@@ -25,7 +25,7 @@ pub(crate) const AUDIO_MIMES: &[&str] = &[
     "audio/mp4",
     "audio/flac",
 ];
-const APP: ApiError = ApiError(
+pub(crate) const APP: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
 );

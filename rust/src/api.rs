@@ -2807,6 +2807,14 @@ pub fn router(database: Database) -> Router {
             "/api/media/records/{identity}/archive",
             axum::routing::patch(crate::audio_records::archive),
         )
+        .route(
+            "/api/media/records/{identity}/note",
+            axum::routing::post(crate::audio_note::note),
+        )
+        .route(
+            "/api/media/records/{identity}/links",
+            get(crate::audio_note::links).head(not_allowed),
+        )
         // audio: end.
         // devices: owner registry and paired-device self-service.
         .route(

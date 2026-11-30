@@ -50,13 +50,14 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const folder = page === "files" ? query.get("folder") : null;
   const record = page === "media" ? query.get("record") : null;
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
+  const mark = page === "media" ? query.get("t") : null, place = mark && /^\d{1,6}$/.test(mark) ? {offset: Number(mark)} : {};
   const note = page === "note" ? query.get("note") || query.get("document") : null;
   const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value.toLowerCase():null;};
   const inboxTask=inboxId("inbox_task"),contact=inboxId("contact"),draft=inboxId("draft"),mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
   const occurrence=query.get('occurrence'),selectedOccurrence=occurrence&&occurrence.length<=100&&/^\d{4}-\d\d-\d\d(?:T.*)?$/.test(occurrence)&&!Number.isNaN(Date.parse(occurrence))?occurrence:null;
-  return { page, jump: inboxTask?{id:inboxTask,kind:"inbox_task"}:memory?{id:memory,kind:"memory"}:contact?{id:contact,kind:"inbox_contact"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
+  return { page, jump: inboxTask?{id:inboxTask,kind:"inbox_task"}:memory?{id:memory,kind:"memory"}:contact?{id:contact,kind:"inbox_contact"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record",...place} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean, sourceLinks = true) {
@@ -81,7 +82,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     url.searchParams.delete("note");
     if(route.page === "note" && route.jump?.kind === "note") url.searchParams.set("note",route.jump.id);
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
-    url.searchParams.delete("record");
+    url.searchParams.delete("record"); url.searchParams.delete("t");
     if (route.page === "media" && route.jump?.kind === "record") url.searchParams.set("record", route.jump.id);
     for(const key of ["draft","mail","contact","calendar","event","occurrence"])url.searchParams.delete(key);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_draft")url.searchParams.set("draft",route.jump.id);

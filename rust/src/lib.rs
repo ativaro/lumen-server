@@ -5,6 +5,7 @@ pub mod access;
 pub mod api;
 mod audio;
 mod audio_media; // audio
+mod audio_note;
 mod audio_records;
 mod audio_setup;
 pub mod chart_init; // chart: the init container of the Helm chart

@@ -5,7 +5,7 @@ import { tr } from "./i18n";
 // Before the waveform is analysed, and for sound it cannot read, the bars are flat and still show the position.
 const flat:number[]=Array(64).fill(0);
 
-export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number}|null;onClock:(clock:{position:number;duration:number;playing:boolean})=>void}) {
+export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number;play?:boolean}|null;onClock:(clock:{position:number;duration:number;playing:boolean})=>void}) {
   const player=useRef<HTMLAudioElement>(null);
   const [duration,setDuration]=useState(0),[position,setPosition]=useState(0),[playing,setPlaying]=useState(false);
   const [peaks,setPeaks]=useState<number[]>([]),[error,setError]=useState(""),[muted,setMuted]=useState(false),[rate,setRate]=useState(1);
@@ -14,7 +14,7 @@ export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number
   // Only a Stelle chosen while this player is shown: one chosen in the recording opened before starts nothing here.
   const handled=useRef(seek);
   useEffect(()=>{if(!seek||seek===handled.current||!player.current)return;handled.current=seek;player.current.currentTime=Math.min(seek.seconds,duration||seek.seconds);
-    player.current.play().catch(()=>setError(tr('Die Wiedergabe konnte nicht gestartet werden.')));},[seek]);
+    if(seek.play!==false)player.current.play().catch(()=>setError(tr('Die Wiedergabe konnte nicht gestartet werden.')));},[seek]);
   useEffect(()=>onClock({position,duration,playing}),[position,duration,playing]);
   useEffect(()=>{
     if(!src.startsWith('blob:')||duration<=0||duration>900) return;

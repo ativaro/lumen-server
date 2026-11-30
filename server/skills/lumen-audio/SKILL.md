@@ -21,7 +21,8 @@ Use only the current allowed tool catalogue; loading this skill grants no access
 - Find actual server recordings with `lumen_media_list` or use the exact selected
   Drive file ID returned by its source reader/search. Never invent an ID,
   infer a local filesystem path or claim that an unselected recording was heard.
-- For a selected WAV, use `lumen_media_transcribe`. Recognition must already be
+- For a selected recording (WAV, MP3, OGG, FLAC, WebM or MP4 audio), use
+  `lumen_media_transcribe`; the server converts it itself and stores no copy. Recognition must already be
   configured on the server; the tool does not install anything or use cloud STT.
   If unavailable, use `lumen_app_diagnose` with `app="media"` to inspect the
   current prerequisites. Before a blanket refusal, inspect the selected source

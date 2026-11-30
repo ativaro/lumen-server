@@ -130,7 +130,7 @@ pub(crate) fn intent(producer: &str, value: Value) -> Result<Value, ApiError> {
                 return Err(invalid());
             }
             let instruction = if meeting {
-                "Fasse das ausgewählte Gespräch zusammen: Themen, ausdrücklich getroffene Entscheidungen und nächste Schritte. Erfinde keine Personen, Zuständigkeiten oder Fristen.".to_owned()
+                "Fasse die Aufnahme zusammen. Schreibe Markdown mit den Abschnitten „## Zusammenfassung“ (wenige Sätze), „## Beschlüsse“ (nur ausdrücklich getroffene Entscheidungen) und „## Offene Punkte“ als Aufgabenliste („- [ ] …“). Nenne bei Beschlüssen und offenen Punkten die Zeitmarke der Stelle im Text, etwa [03:12]. Lass einen Abschnitt weg, wenn es dazu nichts gibt. Erfinde keine Personen, Zuständigkeiten oder Fristen.".to_owned()
             } else {
                 format!(
                     "Erstelle ein natürlich sprechbares Hörskript für ungefähr {} Minuten aus den ausdrücklich ausgewählten Inhalten. Stelle nichts als eigene Recherche dar. Nenne die jeweiligen Quelltitel natürlich im Text.",

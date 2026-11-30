@@ -459,14 +459,14 @@ async fn submit_to(
                 "Die Aufnahme wurde inzwischen geändert oder entzogen.",
             ));
         }
-        if !matches!(
-            row.0["mime"].as_str(),
-            Some("audio/wav" | "audio/x-wav" | "audio/wave")
-        ) || row.0["size"].as_u64().is_none_or(|n| n > 32 * 1024 * 1024)
+        if !row.0["mime"]
+            .as_str()
+            .is_some_and(|mime| crate::audio_media::AUDIO_MIMES.contains(&mime))
+            || row.0["size"].as_u64().is_none_or(|n| n > 64 * 1024 * 1024)
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "Bitte eine WAV-Aufnahme mit höchstens 32 MB wählen.",
+                "Bitte eine Aufnahme mit höchstens 64 MB wählen.",
             ));
         }
         if !crate::media_catalog::speech_ready() {

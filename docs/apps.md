@@ -109,8 +109,9 @@ Gemeinsamer Einstieg mit zwei Tabs: Aufnahmen hochladen und bewusst abspielen,
 auf dem Server transkribieren, ausgewählte Texte/Notizen zusammenfassen oder in
 ein Hörskript umsetzen. Die lokale CPU-Erkennung verwendet whisper.cpp 1.9.4 und
 das separat installierbare, hashgeprüfte Whisper-small-Modell (190 MB).
-Maximal 15 Minuten/32 MB je Erkennung, WAV-Aufbereitung im Browser, begrenzter
-Offline-Prozess ohne Netzwerkzugriff. Die normalen Aufträge bieten Abbruch,
+Maximal 15 Minuten/64 MB je Erkennung. Der Server liest die Aufnahme selbst und wandelt
+WAV, MP3, OGG, FLAC, WebM und MP4 bei Bedarf mit FFmpeg in Mono 16 kHz um, im selben begrenzten
+Offline-Prozess ohne Netzwerkzugriff; im Drive entsteht keine Kopie. Die normalen Aufträge bieten Abbruch,
 Ergebnisdateien, Quoten und die Zugriffsrechte der verwendeten Quellen.
 MCP benötigt die passenden Aufgaben- und Artefaktrechte.
 
