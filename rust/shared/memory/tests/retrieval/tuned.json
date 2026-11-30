@@ -999,6 +999,56 @@
    "boundary": "alice",
    "allowed": true,
    "updated": 98.01
+  },
+  {
+   "id": "lehre-kfz-wechsel",
+   "title": "Bei Kfz-Versicherungswechseln die Kündigungsfrist im Vertrag prüfen.",
+   "text": "Bei Kfz-Versicherungswechseln die Kündigungsfrist im Vertrag prüfen. Aus dem Vorhaben „Kfz-Wechsel“, erreicht am 30.11.2026.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 10.5
+  },
+  {
+   "id": "lehre-handwerker",
+   "title": "Handwerkertermine schriftlich bestätigen lassen.",
+   "text": "Handwerkertermine schriftlich bestätigen lassen, sonst kommt niemand. Aus dem Vorhaben „Badsanierung“, beendet am 12.10.2026.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 30.5
+  },
+  {
+   "id": "stromzaehler",
+   "title": "Stromanbieterwechsel",
+   "text": "Beim Stromanbieterwechsel den Zählerstand am Umstellungstag fotografieren.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 50.5
+  },
+  {
+   "id": "steuerbescheid",
+   "title": "Steuerbescheide",
+   "text": "Steuerbescheide lege ich im Ordner Finanzamt ab und prüfe die Einspruchsfrist.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 70.5
+  },
+  {
+   "id": "reisekosten",
+   "title": "Reisekostenabrechnung",
+   "text": "Die Reisekostenabrechnung reiche ich bis zum fünften Werktag des Folgemonats ein.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 90.5
   }
  ],
  "queries": [
@@ -2147,6 +2197,62 @@
    "query": "What is the plate number of my car?",
    "expected": [],
    "category": "no-match"
+  },
+  {
+   "query": "Hausratversicherung wechseln",
+   "expected": [
+    "lehre-kfz-wechsel"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Worauf achte ich beim Wechsel einer Versicherung?",
+   "expected": [
+    "lehre-kfz-wechsel"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Termin mit dem Handwerker",
+   "expected": [
+    "lehre-handwerker"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Strom: Anbieter wechseln",
+   "expected": [
+    "stromzaehler"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Zählerstände ablesen",
+   "expected": [
+    "stromzaehler"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Bescheid vom Finanzamt",
+   "expected": [
+    "steuerbescheid"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Frist für den Einspruch",
+   "expected": [
+    "steuerbescheid"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Kosten der Dienstreise abrechnen",
+   "expected": [
+    "reisekosten"
+   ],
+   "category": "compound"
   }
  ]
 }

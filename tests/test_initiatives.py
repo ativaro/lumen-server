@@ -527,7 +527,7 @@ def test_an_answer_wakes_at_once_in_the_quiet_time_a_mail_waits_and_the_last_day
     assert work(initiative)["outcome"] == "expired" and runs(routine) == 2
 
 
-LESSONS = ["Bei Versicherungen zuerst die Kündigungsfrist im Vertrag lesen.",
+LESSONS = ["Bei Kfz-Versicherungswechseln die Kündigungsfrist im Vertrag prüfen.",
            "Angebote von Elbtal kommen meist nach zwei Tagen.",
            "Erst kündigen, wenn der neue Vertrag bestätigt ist."]
 BALANCE = {"lumen_initiative_read", "lumen_initiative_balance", "lumen_memory_list", "lumen_memory_read", "lumen_memory_propose"}
@@ -544,7 +544,7 @@ def writes(lines, lessons=()):
         seen["state"] = result(rpc(native, "tools/call", dict(name="lumen_initiative_read", arguments={}), 2))
         for i, lesson in enumerate(lessons):
             proposed = rpc(native, "tools/call", dict(name="lumen_memory_propose", arguments=dict(
-                title=lesson, body=lesson + " Aus dem Vorhaben „Kfz-Versicherung wechseln“.")), 3 + i).json()
+                title=lesson, body=lesson + " Aus dem Vorhaben „Kfz-Wechsel“, erreicht am 30.11.2026.")), 3 + i).json()
             assert not proposed.get("error") and not proposed["result"].get("isError"), proposed
         written = rpc(native, "tools/call", dict(name="lumen_initiative_balance", arguments=dict(lines=lines)), 9).json()
         assert not written.get("error") and not written["result"].get("isError"), written
@@ -668,11 +668,12 @@ def test_each_end_gets_a_bilanz_from_the_history_and_only_lessons_taken_over_are
     assert [(l["state"], bool(l["memory"])) for l in lessons] == [("applied", True), ("revoked", False), ("pending", False)]
     assert lessons[0]["memory"]["id"] == str(learned[0]["id"])
 
-    # B, ended by the person: its first run reads the lesson taken over through a tool, and only that one.
+    # B, ended by the person: its first run finds the lesson taken over with its own topic words, which share
+    # no whole word with it (a real run on 30.11.2026 missed it so), and only that one.
     _, b, routine_b = start(owner, user, project, title="Hausratversicherung wechseln")
 
     def read_b(native, mine):
-        mine["lessons"] = json.dumps(result(rpc(native, "tools/call", dict(name="lumen_memory_list", arguments=dict(query="Versicherungen Kündigungsfrist")), 2)), ensure_ascii=False)
+        mine["lessons"] = json.dumps(result(rpc(native, "tools/call", dict(name="lumen_memory_list", arguments=dict(query="Hausratversicherung wechseln")), 2)), ensure_ascii=False)
         return "Lehre zur Kündigungsfrist gelesen."
 
     script.extend([read_b, writes(["Von dir beendet; nichts gesendet."])])

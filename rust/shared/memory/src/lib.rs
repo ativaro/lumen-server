@@ -144,12 +144,30 @@ pub fn fingerprint(text: &str) -> String {
         .collect()
 }
 
+/// Characters of a word's start that must reappear in another word for the two to be related.
+const START: usize = 6;
+
+/// Every run of `START` characters in each word of a term (a term may join words by `-`, `.` or
+/// `/`), and whether the run is that word's start; none for a shorter word.
+fn runs(term: &str) -> impl Iterator<Item = (bool, &str)> {
+    term.split(['-', '.', '/']).flat_map(|word| {
+        let cuts: Vec<_> = word
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([word.len()])
+            .collect();
+        (START..cuts.len()).map(move |end| (end == START, &word[cuts[end - START]..cuts[end]]))
+    })
+}
+
 pub struct Candidate<K> {
     /// The caller's identity of the row (the server: id and revision): the last tie-breaker, ascending,
     /// and the key of its meaning score.
     pub key: K,
     updated: f64,
     counts: Vec<u32>,
+    /// Per query term: a word of the row is related to it (see `Ranking`).
+    related: Vec<bool>,
     title_terms: Vec<bool>,
     exact_title: bool,
     literal: bool,
@@ -160,21 +178,44 @@ pub struct Candidate<K> {
 }
 
 /// One search over the current rows a caller is allowed to use.
+///
+/// A row matches a query term with an equal word or with a related one: the first six characters
+/// of one reappear in the other. That joins the parts of compounds and of words joined by `-`, and
+/// inflections ("Hausratversicherung" and "Kfz-Versicherungswechsel", "wechseln" and "Wechsel"),
+/// without a word list. A related word counts once, by how rare the relation is among the rows; an
+/// equal word never counts less.
+// two words that share only their end ("Hausratversicherung", "Lebensversicherung") stay
+// unrelated, as do parts under six characters ("Strom"); splitting by the rows' vocabulary if needed.
 pub struct Ranking<K> {
     query: String,
     needle: Vec<String>,
+    /// The query terms by their start, and by each of their runs.
+    starts: HashMap<String, Vec<usize>>,
+    inner: HashMap<String, Vec<usize>>,
     pub rows: Vec<Candidate<K>>,
 }
 
 impl<K: Ord + Hash> Ranking<K> {
     /// The query counts with its first 6000 characters.
     pub fn new(query: &str) -> Self {
-        let needle = BTreeSet::from_iter(terms(&query.chars().take(6000).collect::<String>()))
-            .into_iter()
-            .collect();
+        let needle: Vec<_> =
+            BTreeSet::from_iter(terms(&query.chars().take(6000).collect::<String>()))
+                .into_iter()
+                .collect();
+        let (mut starts, mut inner) = (HashMap::<_, Vec<_>>::new(), HashMap::<_, Vec<_>>::new());
+        for (j, term) in needle.iter().enumerate() {
+            for (start, run) in runs(term) {
+                if start {
+                    starts.entry(run.to_owned()).or_default().push(j);
+                }
+                inner.entry(run.to_owned()).or_default().push(j);
+            }
+        }
         Self {
             query: query.trim_matches(unicode::whitespace).to_owned(),
             needle,
+            starts,
+            inner,
             rows: Vec::new(),
         }
     }
@@ -184,6 +225,16 @@ impl<K: Ord + Hash> Ranking<K> {
         let mut counts = HashMap::<String, u32>::new();
         for term in terms(&format!("{title} {text}")) {
             *counts.entry(term).or_default() += 1;
+        }
+        let mut related = vec![false; self.needle.len()];
+        for term in counts.keys() {
+            for (start, run) in runs(term) {
+                // A query word's start in this word, or this word's start in a query word.
+                let ends = self.inner.get(run).filter(|_| start);
+                for j in self.starts.get(run).into_iter().chain(ends).flatten() {
+                    related[*j] = true;
+                }
+            }
         }
         let title_terms: BTreeSet<_> = terms(title).into_iter().collect();
         let literal = unicode::search_fold(&self.query);
@@ -197,6 +248,7 @@ impl<K: Ord + Hash> Ranking<K> {
                 .iter()
                 .map(|t| counts.get(t).copied().unwrap_or(0))
                 .collect(),
+            related,
             title_terms: self
                 .needle
                 .iter()
@@ -212,10 +264,12 @@ impl<K: Ord + Hash> Ranking<K> {
     /// The rows to show, best first, as indices into `rows`. Rows whose folded, trimmed text equals
     /// an earlier one's are left out.
     ///
+    /// The word ranking scores a row by its equal and related words (see `Ranking`).
+    ///
     /// - `semantic`: meaning scores by key, fused by reciprocal rank with the word ranking, where
     ///   rows containing the trimmed query come first; a score outside 0.35..=1.00001 or not finite
     ///   counts as absent. A row with such a score stays only if it contains the query or at least
-    ///   two thirds of its terms; a row without a score (not indexed yet) keeps its word rank. `None` leaves the word ranking (the server passes `None` for no scores).
+    ///   two thirds of its terms, equal or related; a row without a score (not indexed yet) keeps its word rank. `None` leaves the word ranking (the server passes `None` for no scores).
     /// - `first`: rows placed before the ranking (the desktop's reserved preferences; the server: none).
     /// - `browse`: an empty query lists every row, newest first, with equal texts (the server);
     ///   otherwise an empty query yields only `first`.
@@ -236,12 +290,23 @@ impl<K: Ord + Hash> Ranking<K> {
             order.sort_by(|a, b| recent(*a, *b));
             return order;
         }
+        let hits = |row: &Candidate<K>| {
+            (0..self.needle.len())
+                .filter(|j| row.counts[*j] > 0 || row.related[*j])
+                .count()
+        };
+        let rarity = |rows: usize| (1.0 + (self.rows.len() + 1) as f64 / (rows + 1) as f64).ln();
+        // How rare a query term is among the rows: as an equal word, and as an equal or related one.
         let frequencies: Vec<_> = (0..self.needle.len())
-            .map(|i| self.rows.iter().filter(|r| r.counts[i] > 0).count())
+            .map(|j| {
+                let equal = self.rows.iter().filter(|r| r.counts[j] > 0).count();
+                let related = self.rows.iter().filter(|r| r.related[j]).count();
+                (rarity(equal), rarity(equal.max(related)))
+            })
             .collect();
         let mut scores = Vec::new();
         for (i, row) in self.rows.iter().enumerate() {
-            let matches = row.counts.iter().filter(|v| **v > 0).count();
+            let matches = hits(row);
             if matches == 0 {
                 continue;
             }
@@ -249,11 +314,16 @@ impl<K: Ord + Hash> Ranking<K> {
                 .counts
                 .iter()
                 .enumerate()
-                .filter(|(_, n)| **n > 0)
                 .map(|(j, n)| {
-                    (1.0 + (self.rows.len() + 1) as f64 / (frequencies[j] + 1) as f64).ln()
-                        * if row.title_terms[j] { 3.0 } else { 1.0 }
-                        * (1.0 + f64::from(*n).ln())
+                    if *n > 0 {
+                        frequencies[j].0
+                            * if row.title_terms[j] { 3.0 } else { 1.0 }
+                            * (1.0 + f64::from(*n).ln())
+                    } else if row.related[j] {
+                        frequencies[j].1
+                    } else {
+                        0.0
+                    }
                 })
                 .sum::<f64>()
                 * matches as f64
@@ -278,11 +348,10 @@ impl<K: Ord + Hash> Ranking<K> {
             // would bring it back. Rows without a score (not indexed yet) keep their word rank.
             scores.retain(|(i, _)| {
                 let row = &self.rows[*i];
-                let hits = row.counts.iter().filter(|n| **n > 0).count();
                 !semantic.contains_key(&row.key)
                     || meaning(*i).is_some()
                     || row.literal
-                    || hits * 3 >= self.needle.len() * 2
+                    || hits(row) * 3 >= self.needle.len() * 2
             });
             let mut combined: HashMap<usize, f64> = scores
                 .iter()
@@ -354,5 +423,49 @@ mod tests {
         let scores = HashMap::from([(1, 0.2), (2, 0.2), (4, 0.6)]);
         assert_eq!(ranking.ordered(Some(&scores), &[], true), [3, 0, 2]);
         assert_eq!(ranking.ordered(None, &[], true), [0, 2, 1]);
+    }
+
+    #[test]
+    fn related_words_join_compounds_hyphens_and_inflections() {
+        // A lesson and a later topic search, as on 30.11.2026: no equal word.
+        let lesson = "Bei Kfz-Versicherungswechseln die Kündigungsfrist im Vertrag prüfen.";
+        let mut ranking = Ranking::new("Hausratversicherung wechseln");
+        ranking.push(
+            1,
+            lesson,
+            &format!("{lesson} Aus dem Vorhaben „Kfz-Wechsel“."),
+            1.0,
+            false,
+        );
+        ranking.push(
+            2,
+            "Wechselgeld",
+            "Für den Markt liegt Wechselgeld in der Dose.",
+            2.0,
+            false,
+        );
+        ranking.push(
+            3,
+            "Hausrat",
+            "Die Hausratversicherung kostet 80 Euro.",
+            3.0,
+            false,
+        );
+        ranking.push(
+            4,
+            "Leben",
+            "Die Lebensversicherung läuft bis 2040.",
+            4.0,
+            false,
+        );
+        // Both terms related, then one equal, then one related; words sharing only an end not at all.
+        assert_eq!(ranking.ordered(None, &[], true), [0, 2, 1]);
+        // The meaning search scored the lesson below its range: two of two terms keep it.
+        let scores = HashMap::from([(1, 0.29), (2, 0.2), (3, 0.5), (4, 0.3)]);
+        assert_eq!(ranking.ordered(Some(&scores), &[], true), [2, 0]);
+        let mut ranking = Ranking::new("Version");
+        ranking.push(1, "Datenbank", "Die PostgreSQL-Version ist 17.", 1.0, false);
+        ranking.push(2, "Revision", "Die Revision ist im Mai.", 2.0, false);
+        assert_eq!(ranking.ordered(None, &[], true), [0]);
     }
 }

@@ -3,16 +3,16 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/memory",
-    "revision": "617f42cca977efbd6ad8e8fae0864669ce4030fb"
+    "revision": "65100e346f801b10a90ef5a459c2cd8220726c51"
   },
   "files": {
     "Cargo.toml": "c8f452097bf35268d646fb4d0f25e2f0441bbb77536c526ef40764d60cb5884c",
-    "README.md": "d835426fe3c3134c6f291b5ee927ee6646fd80ee2732b889426a3bed6c4a0e54",
-    "src/lib.rs": "06e7e7bb89d3b7ea6c747b754704da06267ae976897509d2d696f0e74407e161",
+    "README.md": "b1afb044637e8a4d239853cb477b6eff6daba2daf87b024b1426768faa32c32b",
+    "src/lib.rs": "21d10fb8abf0f49e7d7a3f3d83ba7be87bacebc7f547978d0da1f1781ce88a25",
     "src/unicode.rs": "e140574f5d98663a0473b70109dad4a3a69b07f7cc84ecb31979a51e40a06499",
     "src/unicode_data.rs": "c2e4d29f6486f30c5bcb996b9cc93647390581dc094a2a457912b89e747a2eaf",
-    "tests/retrieval/held-out.json": "4c611b9934012809a8e9632d019cb3af1e47ccc554f63cb9538adec8c7bfdb7d",
+    "tests/retrieval/held-out.json": "ab82ac06af201f34c580ef62aa18e0a030b420839ca0cbc06733b784634b6de4",
     "tests/retrieval/measure.rs": "af3c9d7e9aa8fe27322649003ebec1ceec99ba57127e7a9eec41eac1eda9b361",
-    "tests/retrieval/tuned.json": "bf51035d26ba806f321add5a5611a1c475e2b03d6167d3566274aa1f502e3abe"
+    "tests/retrieval/tuned.json": "e4e523da626740ad358f6a58d5e92d8afb15ef501ede62b23ffdabb973458bf1"
   }
 }

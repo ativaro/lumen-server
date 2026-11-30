@@ -999,6 +999,56 @@
    "boundary": "alice",
    "allowed": true,
    "updated": 27.47
+  },
+  {
+   "id": "lehre-flugbuchung",
+   "title": "Flugbuchungen erst nach der Hotelbestätigung abschließen.",
+   "text": "Flugbuchungen erst nach der Hotelbestätigung abschließen. Aus dem Vorhaben „Konferenzreise Wien“, erreicht am 14.9.2026.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 10.5
+  },
+  {
+   "id": "lehre-angebotsvergleich",
+   "title": "Beim Angebotsvergleich immer die Lieferkosten mitrechnen.",
+   "text": "Beim Angebotsvergleich immer die Lieferkosten mitrechnen. Aus dem Vorhaben „Waschmaschine ersetzen“, erreicht am 2.11.2026.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 30.5
+  },
+  {
+   "id": "garantie-kuehlschrank",
+   "title": "Kühlschrankgarantie",
+   "text": "Die Herstellergarantie für den Kühlschrank läuft bis März 2029; der Kaufbeleg liegt im Haushaltsordner.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 50.5
+  },
+  {
+   "id": "paketannahme",
+   "title": "Paketzustellung",
+   "text": "Paketzustellungen nimmt die Nachbarin im Erdgeschoss an, wenn niemand da ist.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 70.5
+  },
+  {
+   "id": "schornsteinfeger",
+   "title": "Schornsteinfegertermin",
+   "text": "Der Schornsteinfegertermin ist jedes Jahr im Oktober; die Heizungswartung lege ich in dieselbe Woche.",
+   "kind": "fact",
+   "revision": "1",
+   "boundary": "alice",
+   "allowed": true,
+   "updated": 90.5
   }
  ],
  "queries": [
@@ -2145,6 +2195,62 @@
    "query": "Wann läuft der Mietvertrag für mein Büro aus?",
    "expected": [],
    "category": "no-match"
+  },
+  {
+   "query": "Flug buchen",
+   "expected": [
+    "lehre-flugbuchung"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Wann buche ich Flüge und Hotel?",
+   "expected": [
+    "lehre-flugbuchung"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Angebote vergleichen",
+   "expected": [
+    "lehre-angebotsvergleich"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Kosten für die Lieferung",
+   "expected": [
+    "lehre-angebotsvergleich"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Garantie vom Hersteller für den Kühlschrank",
+   "expected": [
+    "garantie-kuehlschrank"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Wer nimmt meine Pakete an, wenn ich weg bin?",
+   "expected": [
+    "paketannahme"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Wann kommt der Schornsteinfeger?",
+   "expected": [
+    "schornsteinfeger"
+   ],
+   "category": "compound"
+  },
+  {
+   "query": "Heizung warten lassen",
+   "expected": [
+    "schornsteinfeger"
+   ],
+   "category": "compound"
   }
  ]
 }
