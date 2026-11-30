@@ -78,12 +78,13 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
     (soll,) = owner.get("/api/infrastructure").json()["desired"]
     assert (soll["state"], soll["name"], len(soll["points"])) == ("confirmed", "Linux-Server", 3) and soll["confirmed"]
 
-    def compare(config_reading, config_severity, clock_reading, clock_severity, n):
+    def compare(config_reading, config_severity, clock_reading, clock_severity, n, backup="Kein Zugriff auf den Zeitplan"):
         def act(task):
             native = task["_native"]
             value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=f"cat {config}"), n))
             return dict(recorded=value(call(native, "lumen_infrastructure_record", {"items": [
-                point(system, 1, config_severity, config_reading), point(system, 2, clock_severity, clock_reading)]}, n + 1)))
+                point(system, 1, config_severity, config_reading), point(system, 2, clock_severity, clock_reading),
+                point(system, 3, "unknown", backup)]}, n + 1)))
         return checked(monkeypatch, owner, system, act)
 
     # The first check that compares: the run reads the Soll with its points, a point that does not hold is a finding.
@@ -96,13 +97,17 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
     # Someone else changes the system: no plan of Lumen ran there. The deviation says so, and a point that holds again
     # but reads differently is a finding of the server's own.
     config.write_text("PasswordAuthentication yes\n")
-    compare("PasswordAuthentication yes", "important", "Abweichung 0 s", "ok", 50)
+    compare("PasswordAuthentication yes", "important", "Abweichung 0 s", "ok", 50, backup="sicherung.timer aktiv")
     found = compared(owner)
     deviation, change = found["Punkt 1"], found["Geändert, nicht von Lumen: Uhrzeit stimmt"]
     assert (deviation["desired"]["holds"], deviation["desired"]["changed_by"], deviation["desired"]["before"]) == ("no", "other", "PasswordAuthentication no")
     assert deviation["desired"]["before_at"] and deviation["severity"] == "important"
     assert (change["severity"], change["desired"]["holds"], change["desired"]["changed_by"]) == ("notice", "yes", "other")
-    assert "Vorher: „Abweichung 40 s“. Jetzt: „Abweichung 0 s“." in change["text"]
+    assert "Vorher: „Abweichung 40 s“. Jetzt: „Abweichung 0 s“." in change["text"] and "stimmt weiterhin" in change["text"]
+    # Lumen could not judge the point, but what it read changed: that is seen too.
+    unjudged = found["Geändert, nicht von Lumen: Sicherung läuft täglich"]
+    assert (unjudged["severity"], unjudged["desired"]["holds"], unjudged["desired"]["changed_by"]) == ("notice", "unknown", "other")
+    assert "ist nach Lumens Urteil unbekannt" in unjudged["text"]
     assert "Punkt 2" not in found or found["Punkt 2"]["desired"]["holds"] == "yes"
 
     # A plan of Lumen ran at the system since: a changed reading is then Lumen's, and nothing of the server's own follows.
@@ -111,12 +116,12 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
             SELECT %s,%s,%s,id,%s,repeat('a',64),'','touch x','touch x','Zurück auf das Soll.','completed',now(),now() FROM tasks WHERE id=(SELECT task_id FROM infrastructure_tasks WHERE system_id=%s ORDER BY task_id LIMIT 1)""",
                    (uuid4(), user["id"], system["id"], uuid4(), system["id"]))
     config.write_text("PasswordAuthentication no\n")
-    compare("PasswordAuthentication no", "ok", "Abweichung 0 s", "ok", 60)
+    compare("PasswordAuthentication no", "ok", "Abweichung 0 s", "ok", 60, backup="sicherung.timer aktiv")
     found = compared(owner)
     assert found["Punkt 1"]["desired"]["changed_by"] == "lumen" and not any(title.startswith("Geändert") for title in found)
     page = owner.get("/api/infrastructure").json()
     ist = {row["point"]: row for row in page["desired_results"]}
-    assert ist["Anmeldung nur mit Schlüssel"]["reading"] == "PasswordAuthentication no" and "Sicherung läuft täglich" not in ist
+    assert ist["Anmeldung nur mit Schlüssel"]["reading"] == "PasswordAuthentication no" and ist["Sicherung läuft täglich"]["holds"] == "unknown"
     assert stranger.get("/api/infrastructure").json()["desired_results"] == []
 
     # A Soll no longer holds when the owner removes it; what earlier checks read stays.

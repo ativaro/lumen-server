@@ -191,9 +191,10 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// What a finding with a point of a Soll became: its reading is kept, compared with the one of the
-/// last completed check of the system. When it changed while no plan of Lumen ran there, and the
-/// point still holds, the server records a finding of its own that says so; when it no longer
-/// holds, the finding of the point is the one that says so. `finding` is the run's finding.
+/// last completed check of the system, whatever the grade. When it changed while no plan of Lumen
+/// ran there, and the point is no deviation (it holds, or Lumen could not judge it), the server
+/// records a finding of its own that says so; when it does not hold, the finding of the point is the
+/// one that says so. `finding` is the run's finding.
 pub(crate) async fn compared(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -215,10 +216,9 @@ pub(crate) async fn compared(
         .bind(task)
         .fetch_optional(tx.connection())
         .await?;
+    // Whatever the grade, a reading is what the system showed: a different one is a change.
     let mut changed = None;
-    if let Some((before, held, at)) = &last
-        && holds != "unknown"
-        && held != "unknown"
+    if let Some((before, _, at)) = &last
         && !same(before, reading)
     {
         // A plan of Lumen that began to run at the system since then may have changed it.
@@ -233,11 +233,17 @@ pub(crate) async fn compared(
             if lumen { "lumen" } else { "other" },
         ));
     }
-    // The point still holds, but someone else changed it: a finding of the server's own.
+    // Someone else changed it, and the point is no deviation (it holds, or Lumen could not judge it):
+    // a finding of the server's own, so that the change is seen.
     let mut linked = finding;
     if let Some((before, _, "other")) = &changed
-        && holds == "yes"
+        && holds != "no"
     {
+        let stands = if holds == "yes" {
+            "stimmt weiterhin"
+        } else {
+            "ist nach Lumens Urteil unbekannt"
+        };
         linked = Uuid::new_v5(&finding, b"other");
         sqlx::query("INSERT INTO infrastructure_findings(id,user_id,system_id,task_id,kind,area,severity,title,body,sources,aspect) VALUES($1,lumen_uid(),$2,$3,'finding',$4,'notice',$5,$6,'[]',$7) ON CONFLICT(id) DO NOTHING")
             .bind(linked)
@@ -245,7 +251,7 @@ pub(crate) async fn compared(
             .bind(task)
             .bind(area)
             .bind(format!("Geändert, nicht von Lumen: {point}").chars().take(200).collect::<String>())
-            .bind(format!("Vorher: „{before}“. Jetzt: „{reading}“. Seit der letzten Prüfung lief an diesem System kein Plan von Lumen. Der Punkt des Solls „{}“ stimmt weiterhin.", given.name.trim()))
+            .bind(format!("Vorher: „{before}“. Jetzt: „{reading}“. Seit der letzten Prüfung lief an diesem System kein Plan von Lumen. Der Punkt des Solls „{}“ {stands}.", given.name.trim()))
             .bind(aspect)
             .execute(tx.connection())
             .await?;

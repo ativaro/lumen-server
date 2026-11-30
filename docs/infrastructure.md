@@ -1355,8 +1355,9 @@ System die letzten zehn).
 Prüfung ab (gleich bis auf Groß- und Kleinschreibung, Leerraum und einen Schlusspunkt) und begann
 seither an dem System kein Plan von Lumen zu laufen (`infrastructure_proposals.started`), hält der
 Server das fest: Stimmt der Punkt nicht, sagt der Befund des Punkts „geändert seit …, nicht von
-Lumen“ mit dem früheren Ist; stimmt er weiterhin, legt der Server einen eigenen Befund „Geändert,
-nicht von Lumen: <Punkt>“ (Hinweis) mit Vorher und Jetzt an. Lief seither ein Plan von Lumen, steht
+Lumen“ mit dem früheren Ist; stimmt er weiterhin oder konnte Lumen ihn nicht beurteilen (unbekannt,
+aber gelesen), legt der Server einen eigenen Befund „Geändert, nicht von Lumen: <Punkt>“ (Hinweis) mit
+Vorher und Jetzt an. Verglichen wird das gelesene Ist, gleich wie Lumen den Punkt eingestuft hat. Lief seither ein Plan von Lumen, steht
 „geändert von Lumen“ am Punkt, ohne eigenen Befund. Wer recht hat, entscheidet der Besitzer:
 **Beheben** geht wie bei jedem Befund nur als Plan mit Ja; war die Änderung gewollt, ändert er das
 Soll.
