@@ -25,12 +25,16 @@ async (page, screenshot) => {
     metric(1, "Platte belegt", "%", 93, {threshold: group, breach: {since: earlier, value: 93, threshold: 90, above: true, urgency: "important", task: id("7", 2)}}),
     metric(2, "Dienst nginx", "", 1, {command: "systemctl is-active nginx"}),
     metric(3, "Zertifikat", "Tage", 12.5, {command: "openssl x509 -enddate -noout -in /etc/ssl/web.pem", every: 60,
-      proposed: {id: id("6", 2), above: false, value: 14, urgency: "urgent", group: null, reason: "Läuft in 12 Tagen ab; die Erneuerung braucht laut Hersteller einen Arbeitstag."}})];
+      proposed: {id: id("6", 2), above: false, value: 14, urgency: "urgent", group: null, reason: "Läuft in 12 Tagen ab; die Erneuerung braucht laut Hersteller einen Arbeitstag."}}),
+    // Back within its Schwelle, still settling: it does not say „über der Schwelle“ any more.
+    metric(4, "Kontingent belegt", "%", 20, {command: "cat /srv/daten/belegt.txt", threshold: {...group, id: id("6", 3), value: 30, group: null},
+      breach: {since: earlier, value: 20, threshold: 30, above: true, urgency: "important", task: id("7", 3), under: now}})];
   const hour = 3600;
   const start = Math.floor(Date.now() / 1000 / hour) * hour - 167 * hour;
   const course = {[id("4", 1)]: Array.from({length: 168}, (_, i) => [start + i * hour, 70 + i * 0.13 + (i % 5) * 0.3, 69 + i * 0.13, 71 + i * 0.13]),
     [id("4", 2)]: Array.from({length: 168}, (_, i) => [start + i * hour, 1, 1, 1]),
-    [id("4", 3)]: Array.from({length: 7}, (_, i) => [start + i * 24 * hour, 19.5 - i, 19.5 - i, 19.5 - i])};
+    [id("4", 3)]: Array.from({length: 7}, (_, i) => [start + i * 24 * hour, 19.5 - i, 19.5 - i, 19.5 - i]),
+    [id("4", 4)]: Array.from({length: 24}, (_, i) => [start + 144 * hour + i * hour, i < 20 ? 40 : 20, i < 20 ? 40 : 20, i < 20 ? 40 : 20])};
   const thresholds = [{...group, system_id: null, metric: "Platte belegt", state: "set", reason: ""}, {...metrics[2].proposed, system_id: web1.id, metric: "Zertifikat", state: "proposed"}];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
@@ -76,6 +80,7 @@ async (page, screenshot) => {
   const needText = await needs.innerText();
   assert(needText.includes("Wichtig") && needText.includes("web-01") && needText.includes("93 %"), "The breach names system, value and Dringlichkeit: " + needText);
   assert(needText.includes("Lumen schlägt eine Schwelle vor: Zertifikat unter 14 Tage · Dringend"), "The proposed Schwelle stands there: " + needText);
+  assert(needText.includes("Kontingent belegt wieder innerhalb der Schwelle") && !needText.includes("Kontingent belegt über der Schwelle"), "A settling breach is back within: " + needText);
   await everyTheme("braucht-dich", false);
 
   // The system's page: each Messwert with its value, its course and what holds for it.
@@ -84,7 +89,7 @@ async (page, screenshot) => {
   await section.waitFor();
   await section.locator("svg.infra-spark polyline").first().waitFor();
   const items = section.locator(".infra-metrics > li");
-  assert(await items.count() === 3, "Three Messwerte");
+  assert(await items.count() === 4, "Four Messwerte");
   const first = await items.nth(0).innerText();
   for (const part of ["Platte belegt", "93 %", "über der Schwelle seit", "7 Tage:", "Schwelle: über 90 % · Wichtig · Gruppe „Webserver“"])
     assert(first.includes(part), "The Messwert says: " + part + "\n" + first);
@@ -93,6 +98,8 @@ async (page, screenshot) => {
   assert((await items.nth(0).locator("svg.infra-spark").getAttribute("aria-label")).startsWith("Verlauf Platte belegt"), "The course has a name for screen readers");
   const third = await items.nth(2).innerText();
   assert(third.includes("Lumen schlägt vor: unter 14 Tage · Dringend.") && third.includes("Erneuerung"), "Lumen's proposal with its reason: " + third);
+  const fourth = await items.nth(3).innerText();
+  assert(fourth.includes("wieder innerhalb der Schwelle seit") && !fourth.includes("über der Schwelle seit"), "Settling: back within, not beyond: " + fourth);
   await everyTheme("messwerte", false, section);
 
   // Taking over Lumen's proposal sets exactly it, for the system it was proposed for.

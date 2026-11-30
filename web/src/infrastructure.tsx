@@ -136,13 +136,17 @@ type Limit = { id: string; above: boolean; value: number; urgency: Urgency; grou
 type Point = [number, number, number, number];
 type Metric = { id: string; system_id: string; name: string; unit: string; command: string; every: number;
   last: { at: string; value?: number | null; error?: string; misses?: number } | null;
-  breach: { since: string; value: number | null; threshold: number; above: boolean; urgency: Urgency; task: string | null } | null;
+  // `under`: back within its Schwelle since then; the breach settles after 15 minutes there.
+  breach: { since: string; value: number | null; threshold: number; above: boolean; urgency: Urgency; task: string | null; under?: string | null } | null;
   threshold: Limit | null; proposed: (Limit & { reason: string }) | null; hours?: Point[] | null };
 type Threshold = Omit<Limit, "group"> & { system_id: string | null; group: string | null; metric: string; state: "proposed" | "set"; reason: string };
 const urgencies: [Urgency, string, string][] = [["notice", "Hinweis", "In der täglichen Zusammenfassung."], ["important", "Wichtig", "Zeitnah, so wie das System seine Befunde meldet."],
   ["urgent", "Dringend", "Sofort, auch wenn das System nur die Zusammenfassung will. Deine Ruhezeit gilt weiter."]];
 const urgencyWord = (urgency: Urgency) => urgencies.find(([id]) => id === urgency)![1];
 const number = (value: number) => value.toLocaleString(locale(), { maximumFractionDigits: 2 });
+// What a breach says: beyond the Schwelle since when, or back within it and settling.
+const breachSaid = (breach: NonNullable<Metric["breach"]>) => `${tr(breach.under ? "wieder innerhalb der Schwelle" : breach.value === null ? "ohne Wert"
+  : breach.above ? "über der Schwelle" : "unter der Schwelle")} ${tr("seit")} ${when(breach.under ?? breach.since)}`;
 const limitSaid = (limit: Pick<Limit, "above" | "value" | "urgency">, unit: string) => `${tr(limit.above ? "über" : "unter")} ${number(limit.value)} ${unit} · ${tr(urgencyWord(limit.urgency))}`;
 // A ready-made task a draft can start from: Lumen finds the lines for each chosen system, the owner approves them.
 type Template = { id: string; name: string; goal: string; changes: boolean; every: keyof typeof rhythms | "" };
@@ -329,7 +333,7 @@ function Metrics({ system, rows, systems, busy, reload, run }: { system: System;
         return <li key={row.id}><div className="infra-metric">
           <div className="infra-metric-head"><strong>{row.name}</strong>
             <span className="infra-metric-value">{value === null || value === undefined ? "–" : `${number(value)} ${row.unit}`}</span>
-            {row.breach ? <Status kind={row.breach.urgency === "notice" ? "warn" : "bad"}>{tr(row.breach.value === null ? "ohne Wert" : row.breach.above ? "über der Schwelle" : "unter der Schwelle")} {tr("seit")} {when(row.breach.since)}</Status>
+            {row.breach ? <Status kind={row.breach.urgency === "notice" || row.breach.under ? "warn" : "bad"}>{breachSaid(row.breach)}</Status>
               : row.last?.error ? <Status kind="warn">{tr("nicht gelesen")}</Status> : row.last ? <Status kind="ok">{tr("gelesen")} {when(row.last.at)}</Status> : <Status kind="info">{tr("wird gleich gelesen")}</Status>}</div>
           <Spark metric={row} points={points} limit={limit?.value}/>
           <p className="muted infra-meta">{values.length > 1 && `${tr("7 Tage")}: ${number(Math.min(...values))} – ${number(Math.max(...values))} ${row.unit} · `}
@@ -580,8 +584,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
         {waitingOnce.map(proposalRow)}
         {breached.map(row => <li key={row.id}><button className="infra-row" onClick={() => openSystem(row.system_id)}>
           <Status kind={row.breach!.urgency === "notice" ? "warn" : "bad"}>{tr(urgencyWord(row.breach!.urgency))}</Status>
-          <div><strong>{row.name} {tr(row.breach!.value === null ? "ohne Wert" : row.breach!.above ? "über der Schwelle" : "unter der Schwelle")}</strong>
-            <small>{[system(row.system_id)?.name, row.last?.value === null || row.last?.value === undefined ? "" : `${number(row.last.value)} ${row.unit}`, `${tr("seit")} ${when(row.breach!.since)}`].filter(Boolean).join(" · ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
+          <div><strong>{row.name} {tr(row.breach!.under ? "wieder innerhalb der Schwelle" : row.breach!.value === null ? "ohne Wert" : row.breach!.above ? "über der Schwelle" : "unter der Schwelle")}</strong>
+            <small>{[system(row.system_id)?.name, row.last?.value === null || row.last?.value === undefined ? "" : `${number(row.last.value)} ${row.unit}`, `${tr("seit")} ${when(row.breach!.under ?? row.breach!.since)}`].filter(Boolean).join(" · ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
         {suggested.map(row => <li key={row.proposed!.id}><button className="infra-row" onClick={() => openSystem(row.system_id)}>
           <Status kind="info">{tr("Schwelle")}</Status>
           <div><strong>{tr("Lumen schlägt eine Schwelle vor")}: {row.name} {limitSaid(row.proposed!, row.unit)}</strong>
