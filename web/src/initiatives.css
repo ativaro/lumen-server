@@ -79,3 +79,13 @@
 .lpi-senders form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
 .lpi-senders label{display:grid;gap:4px;min-width:0;margin:0;font-size:12px;color:var(--muted)}
 .lpi-senders input{box-sizing:border-box;width:100%;height:36px;min-height:36px;min-width:0;padding:6px 10px;font-size:14px}
+/* Vorhaben, Schritt 4: the Bilanz at its end and the lessons it proposes for the Gedächtnis. */
+.lpi-banner[data-tone=ok]{border-left-color:var(--accent)}
+.lpi-banner ul{margin:0;padding-left:18px;display:grid;gap:4px}.lpi-banner li{line-height:22px;overflow-wrap:anywhere}
+.lpi-banner details summary{cursor:pointer;color:var(--muted);font-size:12px}.lpi-banner details ul{margin-top:4px;color:var(--muted);font-size:12px}
+.lpi-banner>p:last-child{margin-top:4px}.lpi-banner .lpi-button{justify-self:start}
+.lpi-box{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--radius);min-width:0}
+.lpi-box h3{margin:0;font-size:14px;font-weight:600}.lpi-box>p{margin:0}
+.lpi-box .lpi-line{margin:0;min-height:44px}.lpi-box .lpi-line>span:first-child{overflow-wrap:anywhere;line-height:22px}
+.lpi-row{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}.lpi-row .lpi-small{display:inline-flex;align-items:center;gap:4px}
+@media(max-width:650px){.lpi-box .lpi-line{grid-template-columns:minmax(0,1fr)}}

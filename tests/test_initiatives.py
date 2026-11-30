@@ -5,7 +5,9 @@ ends it as expired; project members see plan and state, never the history with c
 accounts see nothing; a mail with an injected instruction cannot make anything go out. Step 2: a
 mail of its senders wakes it through the Wachdienst's look, a foreign one does not; at most its daily
 limit of model runs a day, then it waits until 07:00; the person's answer wakes it at once also in
-the quiet time, a mail waits for its end, and the last day does not."""
+the quiet time, a mail waits for its end, and the last day does not. Step 4: after each end one run
+writes the Bilanz from the figures the server counts in the history; it has only its reading, the
+Bilanz and the Gedächtnis, and its lessons are proposals that only the person's Yes stores."""
 import json
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -107,7 +109,9 @@ def test_nothing_starts_without_yes_and_only_the_exact_card_starts(isolated_data
     assert member.post(f"/api/initiatives/{initiative}/end", json={}).status_code == 404
     assert owner.post(f"/api/initiatives/{initiative}/end", json={}).json()["outcome"] == "abandoned"
     with connection() as db:
-        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (work["routine_id"],)).fetchone()["enabled"]
+        ended = db.execute("SELECT w.balance,r.enabled,r.next_run<=now() AS due FROM initiative_work w JOIN routines r ON r.id=w.routine_id WHERE w.item_id=%s", (initiative,)).fetchone()
+    # Only its Bilanz run follows; the person ended it, so it does not wait for the quiet time.
+    assert ended == dict(balance={"state": "due", "answer": True}, enabled=True, due=True)
     # The tools of a Vorhaben do not exist in an ordinary conversation.
     with pytest.raises(HTTPException):
         tool(running_task(user, kind="assistant"), "lumen_initiative_read", {})
@@ -256,11 +260,12 @@ def test_wakes_decisions_budget_and_last_day(monkeypatch, tmp_path, isolated_dat
         work = db.execute("SELECT outcome,ended_at FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()
         enabled = db.execute("SELECT enabled FROM routines WHERE id=%s", (routine,)).fetchone()["enabled"]
         expired = db.execute("SELECT kind,title FROM notifications WHERE source_key=%s", (f"initiative:{initiative}",)).fetchone()
-    assert work["outcome"] == "expired" and not enabled
+    assert work["outcome"] == "expired" and enabled
     assert expired["kind"] == "result" and expired["title"].startswith("Vorhaben abgelaufen")
+    # Afterwards only its Bilanz run is queued, once, however often the clock ticks.
     for later in (5, 600):
         tick(datetime.now(timezone.utc) + timedelta(minutes=later))
-    assert runs() == 3
+    assert runs() == 4 and len(queued()) == 1
 
 
 def test_a_step_is_done_only_with_a_receipt_and_a_later_reading_check(monkeypatch, tmp_path, isolated_database, rust_server):
@@ -299,13 +304,13 @@ def test_a_step_is_done_only_with_a_receipt_and_a_later_reading_check(monkeypatc
     assert outcome["unchecked"].get("error") or outcome["unchecked"]["result"].get("isError"), outcome["unchecked"]
     assert not outcome["done"].get("error") and not outcome["done"]["result"].get("isError"), outcome["done"]
     with connection() as db:
-        work = db.execute("SELECT plan,outcome FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()
+        work = db.execute("SELECT plan,outcome,balance FROM initiative_work WHERE item_id=%s", (initiative,)).fetchone()
         enabled = db.execute("SELECT enabled FROM routines WHERE id=%s", (routine,)).fetchone()["enabled"]
         ended = db.execute("SELECT state,error FROM tasks WHERE id=%s", (row["id"],)).fetchone()
     assert work["plan"][0]["status"] == "done" and work["plan"][0]["note"] == "Entwurf liegt vor"
-    # The run that ends its own Vorhaben finishes as completed, then its routine stops.
+    # The run that ends its own Vorhaben finishes as completed; its routine waits for the Bilanz run.
     assert ended["state"] == "completed", ended
-    assert work["outcome"] == "reached" and not enabled
+    assert work["outcome"] == "reached" and work["balance"] == {"state": "due"} and enabled
     history = owner.get(f"/api/initiatives/{initiative}").json()["history"]
     assert {entry["kind"] for entry in history} >= {"call", "run", "proposal"}
 
@@ -520,3 +525,195 @@ def test_an_answer_wakes_at_once_in_the_quiet_time_a_mail_waits_and_the_last_day
     assert work(initiative)["next_run"] == ends
     tick(later(minutes=2))
     assert work(initiative)["outcome"] == "expired" and runs(routine) == 2
+
+
+LESSONS = ["Bei Versicherungen zuerst die Kündigungsfrist im Vertrag lesen.",
+           "Angebote von Elbtal kommen meist nach zwei Tagen.",
+           "Erst kündigen, wenn der neue Vertrag bestätigt ist."]
+BALANCE = {"lumen_initiative_read", "lumen_initiative_balance", "lumen_memory_list", "lumen_memory_read", "lumen_memory_propose"}
+
+
+def result_of(raw):
+    value = raw["result"]
+    return value.get("structuredContent") or json.loads(value["content"][0]["text"])
+
+
+def writes(lines, lessons=()):
+    """A Bilanz run: reads the figures, proposes `lessons`, writes `lines`."""
+    def run(native, seen):
+        seen["state"] = result(rpc(native, "tools/call", dict(name="lumen_initiative_read", arguments={}), 2))
+        for i, lesson in enumerate(lessons):
+            proposed = rpc(native, "tools/call", dict(name="lumen_memory_propose", arguments=dict(
+                title=lesson, body=lesson + " Aus dem Vorhaben „Kfz-Versicherung wechseln“.")), 3 + i).json()
+            assert not proposed.get("error") and not proposed["result"].get("isError"), proposed
+        written = rpc(native, "tools/call", dict(name="lumen_initiative_balance", arguments=dict(lines=lines)), 9).json()
+        assert not written.get("error") and not written["result"].get("isError"), written
+        return "Bilanz geschrieben."
+    return run
+
+
+def test_each_end_gets_a_bilanz_from_the_history_and_only_lessons_taken_over_are_learned(monkeypatch, tmp_path, isolated_database, rust_server):
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    midday(user)  # no quiet time, and the test's day does not end while it runs
+    preferences = owner.get("/api/memory/preferences").json()
+    owner.put("/api/memory/preferences", json=dict(preferences, enabled=True)).raise_for_status()
+    stranger, _ = account()
+    member, member_user = account()
+    project = collection(owner, "Haushalt")["id"]
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (project, member_user["id"]))
+    script, seen = [], []
+
+    def run(task, context, check):
+        native = task["_native"]
+        seen.append(dict(names={row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}, task=task["id"], prompt=task["prompt"]))
+        return script.pop(0)(native, seen[-1])
+
+    monkeypatch.setattr(native_worker, "run", run)
+
+    # A, reached: two mails and a plan change for the person, two own steps (one taken back).
+    _, a, routine_a = start(owner, user, project)
+
+    def work_a(native, mine):
+        drafts = [result(rpc(native, "tools/call", dict(name="lumen_inbox_draft", arguments=dict(
+            account_id=cfg["id"], recipients=[f"angebot{i}@example.test"], subject=f"Angebot {i}", body="Bitte ein Angebot.")), 2 + 2 * i)) for i in range(2)]
+        for i, draft in enumerate(drafts):
+            result(rpc(native, "tools/call", dict(name="lumen_initiative_decision", arguments=dict(
+                kind="mail", id=draft["id"], question=f"Angebot {i} anfragen?", why="Neuer Empfänger.")), 3 + 2 * i))
+        result(rpc(native, "tools/call", dict(name="lumen_initiative_plan_propose", arguments=dict(
+            plan=PLAN + [dict(title="Vergleichen", why="Bestes Angebot finden", level="read")], why="Vergleich fehlte")), 7))
+        # Bilanz and lessons exist only after the end (a refused call ends the run's connection).
+        mine["early"] = rpc(native, "tools/call", dict(name="lumen_initiative_balance", arguments=dict(lines=["zu früh"])), 8).json()
+        return "Zwei Anfragen vorbereitet."
+
+    def finish_a(native, mine):
+        mine["finish"] = rpc(native, "tools/call", dict(name="lumen_initiative_finish", arguments=dict(outcome="reached", note="Neuer Vertrag ab 1.1.")), 2).json()
+        # Afterwards this run only reads; lessons are the Bilanz run's (a refused call ends the connection).
+        mine["read"] = rpc(native, "tools/call", dict(name="lumen_initiative_read", arguments={}), 3).json()
+        mine["late"] = rpc(native, "tools/call", dict(name="lumen_memory_propose", arguments=dict(title="Zu früh", body="Zu früh.")), 4).json()
+        return "Erreicht."
+
+    def bilanz_a(native, mine):
+        writes(["Ziel erreicht: ab 1.1. neu versichert.", "Lumen hat 1 Mail gesendet und 2 Dinge geändert, 3-mal mit deinem Ja."], LESSONS)(native, mine)
+        mine["fourth"] = rpc(native, "tools/call", dict(name="lumen_memory_propose", arguments=dict(title="Vierte Lehre", body="Zu viel.")), 12).json()
+        return "Bilanz geschrieben, drei Lehren vorgeschlagen."
+
+    script.extend([work_a, finish_a, bilanz_a])
+    execute(routine_a, later(seconds=1))
+    first = seen[-1]
+    assert {"lumen_memory_list", "lumen_memory_read"} <= first["names"] and not {"lumen_initiative_balance", "lumen_memory_propose"} & first["names"]
+    assert first["early"].get("error") or first["early"]["result"].get("isError"), first["early"]
+    with connection() as db:
+        for state, asked in (("done", False), ("undone", True)):
+            db.execute("INSERT INTO acts(id,user_id,task_id,kind,area,title,step,asked,state) VALUES(%s,%s,%s,'note','notes','Notiz zum Vertrag','{}',%s,%s)",
+                       (uuid4(), user["id"], first["task"], asked, state))
+    detail = owner.get(f"/api/initiatives/{a}").json()
+    mails = [d for d in detail["decisions"] if d["kind"] == "mail"]
+    plan = next(d for d in detail["decisions"] if d["kind"] == "plan")
+    assert owner.post(f"/api/initiative-proposals/{plan['id']}", json=dict(allow=True, hash=plan["preview"]["hash"])).status_code == 200
+    assert owner.post(f"/api/inbox/drafts/{mails[1]['id']}/decline", json=dict(revision=mails[1]["preview"]["revision"])).status_code == 200
+    assert owner.post(f"/api/inbox/drafts/{mails[0]['id']}/approve", json=dict(revision=mails[0]["preview"]["revision"])).status_code == 200
+    execute(routine_a, later(minutes=3))
+    finishing = seen[-1]
+    assert not finishing["finish"].get("error") and not finishing["finish"]["result"].get("isError"), finishing["finish"]
+    assert not finishing["read"]["result"].get("isError") and result_of(finishing["read"])["outcome"] == "reached"
+    assert finishing["late"].get("error") or finishing["late"]["result"].get("isError"), finishing["late"]
+    with connection() as db:
+        receipt = db.execute("SELECT state FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_initiative_finish'", (finishing["task"],)).fetchone()
+    assert receipt["state"] == "completed" and work(a)["outcome"] == "reached" and work(a)["balance"] == {"state": "due"}
+    execute(routine_a, later(minutes=4))
+    bilanz = seen[-1]
+    # The Bilanz run reads, writes the Bilanz and proposes to the Gedächtnis; nothing that sends, buys or deletes.
+    assert bilanz["names"] == BALANCE, bilanz["names"]
+    assert "Bilanz" in bilanz["prompt"] and "erreicht" in bilanz["prompt"]
+    assert bilanz["fourth"].get("error") or bilanz["fourth"]["result"].get("isError"), bilanz["fourth"]
+    figures = bilanz["state"]["figures"]
+    assert bilanz["state"]["outcome"] == "reached" and bilanz["state"]["outcome_note"] == "Neuer Vertrag ab 1.1."
+    assert {k: v for k, v in figures.items() if k not in ("tokens", "open_steps")} == dict(
+        sent=1, changed=2, unclear=0, undone=1, yes=3, no=1, unanswered=0, runs=2, run_days=1, days=1)
+    assert figures["open_steps"] == ["Alten Vertrag lesen", "Angebot anfragen", "Vergleichen"]
+    assert figures["tokens"] == dict(input=0, output=0, measured_runs=0)
+    # The figures are what the history shows.
+    detail = owner.get(f"/api/initiatives/{a}").json()
+    history = [e for e in detail["history"] if e["at"] <= detail["ended_at"]]
+    states = [e["decision_state"] for e in history if e.get("name") == "lumen_inbox_draft"]
+    plans = [e["state"] for e in history if e["kind"] == "proposal" and e["proposal"] == "plan"]
+    assert figures["sent"] == states.count("queued") and figures["runs"] == sum(e["kind"] == "run" for e in history)
+    assert figures["no"] == states.count("declined") + plans.count("declined") + 0
+    assert figures["yes"] == states.count("queued") + plans.count("applied") + 1  # and the step taken back after its Yes
+    balance = detail["balance"]
+    assert balance["state"] == "written" and balance["lines"][0] == "Ziel erreicht: ab 1.1. neu versichert." and balance["figures"] == figures
+    assert [l["title"] for l in balance["lessons"]] == LESSONS and {l["state"] for l in balance["lessons"]} == {"pending"}
+    with connection() as db:
+        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (routine_a,)).fetchone()["enabled"]
+        # The lessons wait a week for the person; until then nothing is in the Gedächtnis.
+        assert db.execute("SELECT bool_and(expires>now()+interval '6 days') AS ok FROM proposals WHERE task_id=%s", (bilanz["task"],)).fetchone()["ok"]
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE kind='memory'").fetchone()["n"] == 0
+    # Other accounts see none of it; a member of the project sees no Bilanz.
+    taken, dropped, open_ = balance["lessons"]
+    assert stranger.get(f"/api/initiatives/{a}").status_code == 404
+    assert stranger.post(f"/api/proposals/{open_['id']}/approve").status_code in (403, 404)
+    assert stranger.get(f"/api/tasks/{bilanz['task']}/proposals").status_code in (403, 404)
+    assert "balance" not in member.get(f"/api/initiatives/{a}").json()
+    # The person takes one over, drops one and leaves one: only the first is learned.
+    assert owner.post(f"/api/proposals/{taken['id']}/approve").status_code == 200
+    assert owner.delete(f"/api/proposals/{dropped['id']}").status_code == 200
+    with connection() as db:
+        learned = db.execute("SELECT id,title,revision FROM documents WHERE kind='memory' AND NOT deleted").fetchall()
+    assert [row["title"] for row in learned] == [LESSONS[0]]
+    lessons = owner.get(f"/api/initiatives/{a}").json()["balance"]["lessons"]
+    assert [(l["state"], bool(l["memory"])) for l in lessons] == [("applied", True), ("revoked", False), ("pending", False)]
+    assert lessons[0]["memory"]["id"] == str(learned[0]["id"])
+
+    # B, ended by the person: its first run reads the lesson taken over through a tool, and only that one.
+    _, b, routine_b = start(owner, user, project, title="Hausratversicherung wechseln")
+
+    def read_b(native, mine):
+        mine["lessons"] = json.dumps(result(rpc(native, "tools/call", dict(name="lumen_memory_list", arguments=dict(query="Versicherungen Kündigungsfrist")), 2)), ensure_ascii=False)
+        return "Lehre zur Kündigungsfrist gelesen."
+
+    script.extend([read_b, writes(["Von dir beendet; nichts gesendet."])])
+    execute(routine_b, later(minutes=5))
+    assert LESSONS[0] in seen[-1]["lessons"] and LESSONS[1] not in seen[-1]["lessons"] and LESSONS[2] not in seen[-1]["lessons"]
+    assert LESSONS[0] not in seen[-1]["prompt"]
+    assert any(e.get("name") == "lumen_memory_list" for e in owner.get(f"/api/initiatives/{b}").json()["history"])
+    assert owner.post(f"/api/initiatives/{b}/end", json={}).json()["outcome"] == "abandoned"
+    execute(routine_b, later(minutes=6))
+    assert "aufgegeben" in seen[-1]["prompt"] and seen[-1]["state"]["figures"]["runs"] == 1
+    assert owner.get(f"/api/initiatives/{b}").json()["balance"]["lines"] == ["Von dir beendet; nichts gesendet."]
+
+    # C, expired: its first Bilanz run fails and the clock stops the routine; asked again, the next run ends
+    # without a Bilanz; asked once more, the third writes it.
+    _, c, routine_c = start(owner, user, project, title="Stromanbieter wechseln")
+    with connection() as db:
+        db.execute("UPDATE initiative_work SET deadline=NULL,ends_at=now()+interval '1 minute',next_wake=NULL WHERE item_id=%s", (c,))
+        db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (routine_c,))
+    tick(later(minutes=7))
+    assert work(c)["outcome"] == "expired" and work(c)["balance"] == {"state": "due"} and runs(routine_c) == 0
+    tick(later(minutes=7, seconds=30))
+    (failed,) = queued(routine_c)
+    with connection() as db:
+        prompt = db.execute("UPDATE tasks SET state='failed',error='Anbieter lehnt ab' WHERE id=%s RETURNING prompt", (failed["id"],)).fetchone()["prompt"]
+    assert "abgelaufen" in prompt
+    tick(later(minutes=8))
+    with connection() as db:
+        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (routine_c,)).fetchone()["enabled"]
+    assert owner.get(f"/api/initiatives/{c}").json()["balance"]["state"] == "failed"
+    script.extend([lambda native, mine: "Keine Bilanz.", writes(["Abgelaufen, ohne Wechsel."])])
+    for attempt in range(2):
+        again = owner.post(f"/api/initiatives/{c}/balance", json={})
+        assert again.status_code == 200 and again.json()["balance"] == {"state": "due", "answer": True}, again.text
+        assert owner.post(f"/api/initiatives/{c}/balance", json={}).status_code == 409
+        execute(routine_c, later(minutes=9 + attempt))
+    assert owner.get(f"/api/initiatives/{c}").json()["balance"]["lines"] == ["Abgelaufen, ohne Wechsel."]
+    for later_minutes in (12, 600):
+        tick(later(minutes=later_minutes))
+    assert runs(routine_c) == 3 and not queued(routine_c)
+
+    # A lesson deleted from the Gedächtnis is gone for every later Vorhaben too.
+    assert owner.delete(f"/api/documents/{learned[0]['id']}?revision={learned[0]['revision']}").status_code in (200, 204)
+    assert owner.get(f"/api/initiatives/{a}").json()["balance"]["lessons"][0]["memory"] is None
+    _, d, routine_d = start(owner, user, project, title="Handyvertrag wechseln")
+    script.append(read_b)
+    execute(routine_d, later(minutes=11))
+    assert LESSONS[0] not in seen[-1]["lessons"]

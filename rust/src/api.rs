@@ -974,6 +974,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::initiatives::stop),
         )
         .route(
+            "/api/initiatives/{id}/balance",
+            axum::routing::post(crate::initiatives::rewrite),
+        )
+        .route(
             "/api/proposals/{id}/approve",
             axum::routing::post(crate::proposal_api::approve),
         )

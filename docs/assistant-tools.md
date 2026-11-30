@@ -101,7 +101,7 @@ limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller'
 own failed runs only, the reason as the app shows it (`error`) and
 `provider_refused`, never the provider's words.
 
-Vorhaben, an denen Lumen arbeitet (`rust/src/initiatives.rs`, Migrationen 226 und 234, skill
+Vorhaben, an denen Lumen arbeitet (`rust/src/initiatives.rs`, Migrationen 226, 234 und 244, skill
 `lumen-initiative`): `lumen_initiative_propose` stores a proposal for an initiative of a project
 (new or existing, always in a project) with goal, deadline, last day, plan, what Lumen may do and
 an estimate; the conversation shows it as a card and only the person's Yes to the hash it showed
@@ -127,6 +127,21 @@ Yes; a step is done (`lumen_initiative_step_done`) only with the receipt of its 
 reading receipt from the same Vorhaben. Each run counts in the KI-Budget. Like every prepared routine (Morgenüberblick, Wachdienst) it gets no memory recall into its context: whatever it reads, it reads with a tool, so it is a receipt in the history. The history is the tool
 receipts of its runs and its decided proposals; project members see plan and state, only the person
 Lumen works for sees the history.
+
+Bilanz und Lernen (Schritt 4): after each end (reached through `lumen_initiative_finish`, expired at
+the last day, ended by the person) the routine starts exactly one more run, under the same holds as
+its work (quiet time unless the person ended it, daily limit, KI-Budget). That run has only
+`lumen_initiative_read` (now with `figures`: what the history counts up to the end – mails on their
+way after a Yes, own steps and appointments carried out, unclear results, steps taken back, Yes, No
+and unanswered decisions, runs on how many of its days, measured tokens, open plan steps),
+`lumen_initiative_balance` (3–6 sentences by the model, stored with the figures in
+`initiative_work.balance`), `lumen_memory_list`/`lumen_memory_read` and `lumen_memory_propose` for at
+most three lessons. A lesson is an ordinary memory proposal of that run, kept a week for the
+person's answer: „Übernehmen“ applies it as a confirmed memory (visible and deletable in the
+Gedächtnis), „Nicht merken“ revokes it, and without an answer nothing is learned. Later Vorhaben read
+lessons only with `lumen_memory_list` (a receipt in their history). If the Bilanz run ends without a
+Bilanz, the owner asks once more (`POST /api/initiatives/{id}/balance`). Only the owner sees Bilanz
+and lessons; „Als Notiz ablegen“ makes a note of it in Notes.
 
 `lumen_news_since` (`rust/src/news.rs`) tells what changed for the caller since a moment and
 what is due today, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,

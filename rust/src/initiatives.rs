@@ -5,7 +5,9 @@
 //! Inbox path carries out exactly on Yes, without a model run. A Vorhaben starts and changes its
 //! plan only on the person's Yes to a stored proposal whose hash they saw. How Lumen works on it
 //! is the skill `lumen-initiative`, not code. Its history is the existing tool receipts of its
-//! runs and the proposals decided for it; nothing is stored twice.
+//! runs and the proposals decided for it; nothing is stored twice. When it ends, one more run writes
+//! its Bilanz from the figures the server counts in that history, and may propose a few lessons as
+//! ordinary memory proposals: nothing is learned without the person's Yes.
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
@@ -29,13 +31,19 @@ pub(crate) const TEMPLATE: &str = "initiative";
 /// The tools an initiative run has (`routines::template_tools`): its own tools, reading tools, the two preparations that
 /// become decisions and its small own steps (`lumen_act`, within the person's levels). Nothing else exists in such a run;
 /// there is no tool that sends or pays.
-pub(crate) const TOOLS: [&str; 34] = [
+pub(crate) const TOOLS: [&str; 38] = [
     "lumen_initiative_read",
     "lumen_initiative_plan_propose",
     "lumen_initiative_step_done",
     "lumen_initiative_wait",
     "lumen_initiative_finish",
     "lumen_initiative_decision",
+    // Only in the run that writes the Bilanz of an ended Vorhaben (`BALANCE`, `permits`).
+    "lumen_initiative_balance",
+    "lumen_memory_propose",
+    // Lessons of earlier Vorhaben the person took over, read like any memory.
+    "lumen_memory_list",
+    "lumen_memory_read",
     // Small own steps within the levels the person set (`acts`), the same way as the Wachdienst.
     "lumen_act",
     "lumen_wait",
@@ -68,14 +76,26 @@ pub(crate) const TOOLS: [&str; 34] = [
     "lumen_web_read",
 ];
 /// The tools that exist only in a run of a Vorhaben.
-pub(crate) const OWN: [&str; 6] = [
+pub(crate) const OWN: [&str; 7] = [
     "lumen_initiative_read",
     "lumen_initiative_plan_propose",
     "lumen_initiative_step_done",
     "lumen_initiative_wait",
     "lumen_initiative_finish",
     "lumen_initiative_decision",
+    "lumen_initiative_balance",
 ];
+/// The tools of the run that writes the Bilanz of an ended Vorhaben: its state with the figures,
+/// the Bilanz, and the Gedächtnis, where a lesson stays a proposal until the person's Yes.
+pub(crate) const BALANCE: [&str; 5] = [
+    "lumen_initiative_read",
+    "lumen_initiative_balance",
+    "lumen_memory_list",
+    "lumen_memory_read",
+    "lumen_memory_propose",
+];
+/// Lessons one Bilanz may propose.
+const LESSONS: i64 = 3;
 /// After a Yes to a mail, Lumen looks again once it had time to go out.
 const AFTER_ANSWER: i64 = 120;
 /// History entries a run reads back.
@@ -299,11 +319,65 @@ async fn running(call: &mut ToolCall) -> Result<Value, ApiError> {
     let task = call.task_id().ok_or(NOT_HERE)?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(w)||jsonb_build_object('title',i.title,'goal',i.goal,'project_title',c.title,'task',$1::uuid) FROM tasks t JOIN routines r ON r.id=t.routine_id AND r.template='initiative' JOIN initiative_work w ON w.routine_id=r.id JOIN project_items i ON i.id=w.item_id JOIN project_collections c ON c.id=w.project_id WHERE t.id=$1 FOR UPDATE OF w")
         .bind(task).fetch_optional(call.request.connection()).await?;
-    let row = row.ok_or(NOT_HERE)?.0;
+    Ok(row.ok_or(NOT_HERE)?.0)
+}
+
+/// The Vorhaben of a run while it is open: an ended one only writes its Bilanz.
+async fn open(call: &mut ToolCall) -> Result<Value, ApiError> {
+    let row = running(call).await?;
     if row["outcome"] != "" {
         return Err(ENDED);
     }
     Ok(row)
+}
+
+/// Which tools a run of a Vorhaben has (`tool_dispatch`, before each call): while it is open its work
+/// tools; once it has ended only reading, and its Bilanz run (`balance.task`) also writes the Bilanz
+/// and proposes lessons.
+pub(crate) async fn permits(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    name: &str,
+) -> Result<(), ApiError> {
+    let phase: Option<(bool, bool)> = sqlx::query_as("SELECT w.outcome<>'',coalesce(w.balance->>'task'=t.id::text,false) FROM tasks t JOIN initiative_work w ON w.routine_id=t.routine_id WHERE t.id=$1")
+        .bind(task).fetch_optional(tx.connection()).await?;
+    let (ended, bilanz) = phase.unwrap_or_default();
+    if matches!(name, "lumen_initiative_balance" | "lumen_memory_propose") && !bilanz {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Bilanz und Lehren schreibt nur der Lauf nach dem Ende des Vorhabens.",
+        ));
+    }
+    if ended && !BALANCE.contains(&name) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Vorhaben ist beendet. Lumen liest nur noch und schreibt seine Bilanz.",
+        ));
+    }
+    Ok(())
+}
+
+/// A Bilanz run proposes at most `LESSONS` lessons (`memory_tool::propose`), counted under the lock
+/// the proposal writer takes for its task, so parallel calls cannot pass it.
+pub(crate) async fn lesson_room(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
+    if run_of(tx, task).await?.is_none() {
+        return Ok(());
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("proposal-task:{task}"))
+        .execute(tx.connection())
+        .await?;
+    let proposed: i64 = sqlx::query_scalar("SELECT count(*) FROM proposals WHERE task_id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    if proposed >= LESSONS {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Höchstens drei Lehren je Bilanz.",
+        ));
+    }
+    Ok(())
 }
 
 fn item(row: &Value) -> Result<Uuid, ApiError> {
@@ -332,9 +406,18 @@ pub(crate) async fn execute(
         "lumen_initiative_read" => {
             let row = running(call).await?;
             let mut value = read(&mut call.request, &row, true, db).await?;
-            value["mail"] = mail_since_last_run(&mut call.request, &row).await?;
+            if row["outcome"] == "" {
+                value["mail"] = mail_since_last_run(&mut call.request, &row).await?;
+            } else {
+                // The Bilanz run: how it ended and what the history counts.
+                value["outcome_note"] = row["outcome_note"].clone();
+                value["started"] = row["created"].clone();
+                value["ended_at"] = row["ended_at"].clone();
+                value["figures"] = figures(&mut call.request, &row).await?;
+            }
             Ok(value)
         }
+        "lumen_initiative_balance" => balance(call).await,
         "lumen_initiative_plan_propose" => plan_propose(call, operation.ok_or_else(invalid)?).await,
         "lumen_initiative_step_done" => step_done(call).await,
         "lumen_initiative_wait" => wait(call).await,
@@ -448,7 +531,7 @@ struct PlanPropose {
 async fn plan_propose(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
     let input: PlanPropose =
         serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let row = running(call).await?;
+    let row = open(call).await?;
     let task = call.task_id().ok_or_else(invalid)?;
     let steps = plan(input.plan)?;
     let why = text(&input.why, 1000)?;
@@ -487,7 +570,7 @@ struct Decision {
 /// `lumen_initiative_decision`: a prepared mail or appointment becomes the person's decision.
 async fn decision(call: &mut ToolCall) -> Result<Value, ApiError> {
     let input: Decision = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let row = running(call).await?;
+    let row = open(call).await?;
     let question = text(&input.question, 300)?;
     if question.is_empty() {
         return Err(invalid());
@@ -626,7 +709,7 @@ struct StepDone {
 /// a later reading call that checked the result, both from this Vorhaben's runs.
 async fn step_done(call: &mut ToolCall) -> Result<Value, ApiError> {
     let input: StepDone = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let row = running(call).await?;
+    let row = open(call).await?;
     let mut steps = row["plan"].as_array().cloned().unwrap_or_default();
     let index = input
         .step
@@ -681,7 +764,7 @@ struct Wait {
 /// senders it names are added to those whose mail wakes it earlier.
 async fn wait(call: &mut ToolCall) -> Result<Value, ApiError> {
     let input: Wait = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let row = running(call).await?;
+    let row = open(call).await?;
     let until = moment(&input.until)?;
     let ends = moment(row["ends_at"].as_str().ok_or_else(invalid)?)?;
     let what = text(&input.waiting_for, 300)?;
@@ -707,30 +790,39 @@ struct Finish {
     note: String,
 }
 
-/// `lumen_initiative_finish`: reached or abandoned; the routine stops.
+/// `lumen_initiative_finish`: reached or abandoned. The routine keeps its revision until this run is
+/// done; then its Bilanz run follows (`closing`).
 async fn finish(call: &mut ToolCall) -> Result<Value, ApiError> {
     let input: Finish = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     if !matches!(input.outcome.as_str(), "reached" | "abandoned") {
         return Err(invalid());
     }
-    let row = running(call).await?;
+    let row = open(call).await?;
     let note = text(&input.note, 1000)?;
-    // The run that ends its Vorhaben finishes as completed: the routine keeps its revision until
-    // the run is done (`closed`), it only gets no further wake.
-    record(&mut call.request, &row, &input.outcome, &note).await?;
-    sqlx::query("UPDATE routines SET next_run=NULL WHERE id=$1")
+    record(&mut call.request, &row, &input.outcome, &note, false).await?;
+    sqlx::query("UPDATE routines SET next_run=now() WHERE id=$1")
         .bind(routine_of(&row)?)
         .execute(call.request.connection())
         .await?;
     Ok(json!({"outcome":input.outcome}))
 }
 
-/// After a completed run of an ended Vorhaben (`taskexec`): its routine stops.
-pub(crate) async fn closed(tx: &mut RequestTransaction, routine: &Value) -> Result<(), ApiError> {
+/// After a completed run (`taskexec`): once the Bilanz of an ended Vorhaben is no longer due, its
+/// routine stops. The lessons of a Bilanz wait a week for the person's answer.
+pub(crate) async fn closed(
+    tx: &mut RequestTransaction,
+    routine: &Value,
+    task: Uuid,
+) -> Result<(), ApiError> {
     if routine["template"] != TEMPLATE {
         return Ok(());
     }
-    sqlx::query("UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1::text::uuid AND EXISTS(SELECT 1 FROM initiative_work WHERE routine_id=$1::text::uuid AND outcome<>'')")
+    sqlx::query("UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1::text::uuid AND EXISTS(SELECT 1 FROM initiative_work WHERE routine_id=$1::text::uuid AND outcome<>'' AND balance->>'state' IS DISTINCT FROM 'due')")
+        .bind(routine["id"].as_str().ok_or_else(invalid)?)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("UPDATE proposals SET expires=greatest(expires,now()+interval '7 days') WHERE task_id=$1 AND state='pending' AND EXISTS(SELECT 1 FROM initiative_work WHERE routine_id=$2::text::uuid AND balance->>'task'=$1::text)")
+        .bind(task)
         .bind(routine["id"].as_str().ok_or_else(invalid)?)
         .execute(tx.connection())
         .await?;
@@ -744,27 +836,36 @@ fn routine_of(row: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
+/// The end of a Vorhaben; its Bilanz is due. `answer`: the person ended it (then the Bilanz does
+/// not wait for the quiet time).
 async fn record(
     tx: &mut RequestTransaction,
     row: &Value,
     outcome: &str,
     note: &str,
+    answer: bool,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE initiative_work SET outcome=$2,outcome_note=$3,ended_at=now(),next_wake=NULL,waiting_for='',waiting_until=NULL,updated=now() WHERE item_id=$1 AND outcome=''")
-        .bind(item(row)?).bind(outcome).bind(note).execute(tx.connection()).await?;
+    let due = if answer {
+        json!({"state":"due","answer":true})
+    } else {
+        json!({"state":"due"})
+    };
+    sqlx::query("UPDATE initiative_work SET outcome=$2,outcome_note=$3,ended_at=now(),next_wake=NULL,waiting_for='',waiting_until=NULL,balance=$4,updated=now() WHERE item_id=$1 AND outcome=''")
+        .bind(item(row)?).bind(outcome).bind(note).bind(SqlJson(&due)).execute(tx.connection()).await?;
     Ok(())
 }
 
-/// The last day or the person ends the Vorhaben: the routine stops at once, a run still going
-/// is stopped with it.
+/// The last day or the person ends the Vorhaben: a run still going is stopped at once (new
+/// revision); then only its Bilanz run follows (`closing`).
 async fn end(
     tx: &mut RequestTransaction,
     row: &Value,
     outcome: &str,
     note: &str,
+    answer: bool,
 ) -> Result<(), ApiError> {
-    record(tx, row, outcome, note).await?;
-    sqlx::query("UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1")
+    record(tx, row, outcome, note, answer).await?;
+    sqlx::query("UPDATE routines SET next_run=now(),revision=revision+1 WHERE id=$1")
         .bind(routine_of(row)?)
         .execute(tx.connection())
         .await?;
@@ -993,7 +1094,7 @@ pub(crate) async fn due(
         .ok_or_else(invalid)?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(w)||jsonb_build_object('title',i.title) FROM initiative_work w JOIN project_items i ON i.id=w.item_id WHERE w.routine_id=$1 FOR UPDATE OF w")
         .bind(id).fetch_optional(tx.connection()).await?;
-    let Some(row) = row.map(|r| r.0).filter(|r| r["outcome"] == "") else {
+    let Some(row) = row.map(|r| r.0) else {
         sqlx::query(
             "UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1",
         )
@@ -1002,11 +1103,14 @@ pub(crate) async fn due(
         .await?;
         return Ok(0);
     };
+    if row["outcome"] != "" {
+        return closing(tx, routine, &row, now).await;
+    }
     let ends = moment(row["ends_at"].as_str().ok_or_else(invalid)?)?;
     let wake = row["next_wake"].as_str().map(moment).transpose()?;
     match due_action(now, wake, ends) {
         Due::Expire => {
-            end(tx, &row, "expired", "").await?;
+            end(tx, &row, "expired", "", false).await?;
             let title = format!(
                 "Vorhaben abgelaufen: {}",
                 row["title"].as_str().unwrap_or_default()
@@ -1072,6 +1176,176 @@ pub(crate) async fn due(
             Ok(usize::from(task.is_some()))
         }
     }
+}
+
+/// An ended Vorhaben: exactly one run writes its Bilanz, under the holds of its work (the quiet time
+/// unless the person ended it or asked again, the daily limit, the KI-Budget), after the run that
+/// ended it or that the end stopped. With no Bilanz due and no run going, its routine stops.
+async fn closing(
+    tx: &mut RequestTransaction,
+    routine: &Value,
+    row: &Value,
+    now: Timestamp,
+) -> Result<usize, ApiError> {
+    let id = routine_of(row)?;
+    // A run still going (the one that ended it, one the end stopped, or the Bilanz run) is awaited.
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))")
+        .bind(id).fetch_one(tx.connection()).await?;
+    if active {
+        return Ok(0);
+    }
+    if row["balance"]["state"] != "due" {
+        sqlx::query(
+            "UPDATE routines SET enabled=false,next_run=NULL,revision=revision+1 WHERE id=$1",
+        )
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+        return Ok(0);
+    }
+    let mut wait = if row["balance"]["answer"] == true {
+        None
+    } else {
+        notification_delivery::after_quiet(tx, now).await?
+    };
+    if wait.is_none() {
+        let prefs = notification_delivery::settings(tx).await?;
+        let (zone, start) = crate::day_watch::day(&prefs, now)?;
+        let today: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM tasks WHERE routine_id=$1 AND created>=$2::text::timestamptz",
+        )
+        .bind(id)
+        .bind(start.to_string())
+        .fetch_one(tx.connection())
+        .await?;
+        if today >= row["daily_limit"].as_i64().ok_or_else(invalid)? {
+            wait = Some(morning(&zone, now)?);
+        }
+    }
+    if let Some(at) = wait {
+        sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
+            .bind(id)
+            .bind(at.to_string())
+            .execute(tx.connection())
+            .await?;
+        return Ok(0);
+    }
+    // Over the KI-Budget the Bilanz stays due and is looked at again with the next tick.
+    if !crate::automation_policy::admitted(tx, routine, now).await? {
+        return Ok(0);
+    }
+    let origin = crate::automation_policy::origin(&[], tx.session.id, id).map_err(|_| invalid())?;
+    let how = match row["outcome"].as_str() {
+        Some("reached") => "erreicht",
+        Some("expired") => "abgelaufen (Enddatum erreicht)",
+        _ => "aufgegeben",
+    };
+    let input = format!(
+        "\n\nDas Vorhaben ist beendet: {how}. Schreibe jetzt seine Bilanz (siehe „Am Ende: die Bilanz“)."
+    );
+    let task =
+        crate::routine_jobs::publish(tx, routine, &format!("{id}:balance:{now}"), &origin, &input)
+            .await?;
+    let Some(task) = task else {
+        return Ok(0);
+    };
+    sqlx::query("UPDATE initiative_work SET balance=jsonb_build_object('state','writing','task',$2::text),updated=now() WHERE item_id=$1")
+        .bind(item(row)?).bind(task).execute(tx.connection()).await?;
+    // The clock looks again: once the run is over without a Bilanz (failed), the routine stops.
+    sqlx::query("UPDATE routines SET next_run=now() WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    Ok(1)
+}
+
+/// What the history of an ended Vorhaben counts for its Bilanz: of the decisions and own steps its
+/// runs prepared, as they stand now, the mails on their way after the person's Yes, own steps and
+/// appointments that changed something, results that stayed unclear, steps the person took back, how
+/// often they said Yes and No and what they left unanswered; its model runs up to the end on how many
+/// of its days, their measured tokens, and the plan steps still open.
+async fn figures(tx: &mut RequestTransaction, row: &Value) -> Result<Value, ApiError> {
+    let prefs = notification_delivery::settings(tx).await?;
+    let (zone, _) = crate::day_watch::day(&prefs, Timestamp::now())?;
+    let counted: SqlJson<Value> = sqlx::query_scalar(FIGURES)
+        .bind(item(row)?)
+        .bind(zone.iana_name().unwrap_or("UTC"))
+        .fetch_one(tx.connection())
+        .await?;
+    let mut value = counted.0;
+    value["open_steps"] = json!(
+        row["plan"]
+            .as_array()
+            .map(|steps| steps
+                .iter()
+                .filter(|s| s["status"] != "done")
+                .map(|s| s["title"].clone())
+                .collect::<Vec<_>>())
+            .unwrap_or_default()
+    );
+    Ok(value)
+}
+
+/// `figures`: decisions are the preparations of its runs (mail drafts and calendar proposals by the
+/// call that made them), its own steps (`acts`) and its plan proposals; tokens are the measured
+/// engine sessions of its runs (output including reasoning).
+const FIGURES: &str = "WITH w AS (SELECT routine_id,item_id,created,ended_at FROM initiative_work WHERE item_id=$1),
+t AS (SELECT t.id,t.created,t.engine_session FROM tasks t JOIN w ON t.routine_id=w.routine_id WHERE t.actor_id=lumen_uid() AND t.created<=w.ended_at),
+c AS (SELECT c.id,c.name FROM assistant_tool_calls c JOIN t ON t.id=c.task_id WHERE c.name IN ('lumen_inbox_draft','lumen_inbox_calendar_propose')),
+m AS (SELECT d.state FROM mail_drafts d JOIN c ON c.id=d.id AND c.name='lumen_inbox_draft'),
+k AS (SELECT p.state FROM calendar_proposals p JOIN c ON c.id=p.id AND c.name='lumen_inbox_calendar_propose'),
+a AS (SELECT a.state,a.asked FROM acts a JOIN t ON t.id=a.task_id),
+p AS (SELECT p.state FROM initiative_proposals p JOIN w ON p.item_id=w.item_id WHERE p.kind='plan'),
+u AS (SELECT x.input,x.output+x.reasoning AS output FROM token_usage x JOIN t ON x.session=t.engine_session WHERE x.measured)
+SELECT jsonb_build_object(
+ 'sent',(SELECT count(*) FROM m WHERE state IN ('queued','scheduled','sending','accepted')),
+ 'changed',(SELECT count(*) FROM k WHERE state='accepted')+(SELECT count(*) FROM a WHERE state IN ('done','undoing','undone','undo_failed')),
+ 'unclear',(SELECT count(*) FROM m WHERE state='uncertain')+(SELECT count(*) FROM k WHERE state IN ('uncertain','conflict'))+(SELECT count(*) FROM a WHERE state='uncertain'),
+ 'undone',(SELECT count(*) FROM a WHERE state='undone'),
+ 'yes',(SELECT count(*) FROM m WHERE state NOT IN ('pending','declined'))+(SELECT count(*) FROM k WHERE state NOT IN ('pending','declined'))+(SELECT count(*) FROM a WHERE asked AND state NOT IN ('proposed','declined'))+(SELECT count(*) FROM p WHERE state='applied'),
+ 'no',(SELECT count(*) FROM m WHERE state='declined')+(SELECT count(*) FROM k WHERE state='declined')+(SELECT count(*) FROM a WHERE asked AND state='declined')+(SELECT count(*) FROM p WHERE state='declined'),
+ 'unanswered',(SELECT count(*) FROM m WHERE state='pending')+(SELECT count(*) FROM k WHERE state='pending')+(SELECT count(*) FROM a WHERE state='proposed')+(SELECT count(*) FROM p WHERE state='pending'),
+ 'runs',(SELECT count(*) FROM t),
+ 'run_days',(SELECT count(DISTINCT (created AT TIME ZONE $2)::date) FROM t),
+ 'days',(SELECT (ended_at AT TIME ZONE $2)::date-(created AT TIME ZONE $2)::date+1 FROM w),
+ 'tokens',jsonb_build_object('input',(SELECT coalesce(sum(input),0) FROM u),'output',(SELECT coalesce(sum(output),0) FROM u),
+  'measured_runs',(SELECT count(*) FROM t WHERE EXISTS(SELECT 1 FROM token_usage x WHERE x.session=t.engine_session AND x.measured))))";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Balance {
+    lines: Vec<String>,
+}
+
+/// `lumen_initiative_balance`: the Bilanz of the ended Vorhaben in a few short sentences, written in
+/// its Bilanz run (again in the same run replaces it). The server keeps the figures it was written
+/// from next to it.
+async fn balance(call: &mut ToolCall) -> Result<Value, ApiError> {
+    let input: Balance = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    if input.lines.is_empty() || input.lines.len() > 8 {
+        return Err(invalid());
+    }
+    let lines = input
+        .lines
+        .iter()
+        .map(|line| text(line, 400).and_then(|l| if l.is_empty() { Err(invalid()) } else { Ok(l) }))
+        .collect::<Result<Vec<_>, _>>()?;
+    let row = running(call).await?;
+    let task = call.task_id().ok_or(NOT_HERE)?;
+    if row["outcome"] == "" || row["balance"]["task"] != json!(task.to_string()) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Bilanz schreibt der Lauf nach dem Ende des Vorhabens.",
+        ));
+    }
+    let figures = figures(&mut call.request, &row).await?;
+    let value = json!({"state":"written","task":task,"lines":lines,"figures":figures,"at":iso(Timestamp::now())});
+    sqlx::query("UPDATE initiative_work SET balance=$2,updated=now() WHERE item_id=$1")
+        .bind(item(&row)?)
+        .bind(SqlJson(&value))
+        .execute(call.request.connection())
+        .await?;
+    Ok(json!({"state":"written"}))
 }
 
 /// The daily limit of a Vorhaben (model runs since the start of the day in the zone of Lumen
@@ -1256,9 +1530,37 @@ pub(crate) async fn detail(
                 .fetch_one(tx.connection())
                 .await?
         );
+        value["balance"] = balance_view(&mut tx, &row).await?;
     }
     tx.commit().await?;
     Ok(Json(value))
+}
+
+/// The Bilanz as its owner sees it: written (lines and figures) with its lessons and what became of
+/// each (still a proposal, in the Gedächtnis, not taken over, deleted again), being written, or
+/// failed when its run ended without one.
+async fn balance_view(tx: &mut RequestTransaction, row: &Value) -> Result<Value, ApiError> {
+    let mut value = row["balance"].clone();
+    let Some(task) = value["task"].as_str().and_then(|v| v.parse::<Uuid>().ok()) else {
+        return Ok(value);
+    };
+    let state: Option<String> = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+        .bind(task)
+        .fetch_optional(tx.connection())
+        .await?;
+    if value["state"] == "writing"
+        && !matches!(
+            state.as_deref(),
+            Some("queued" | "running" | "waiting_approval")
+        )
+    {
+        value["state"] = json!("failed");
+    }
+    let lessons: SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'title',p.title,'body',p.body,'state',p.state,'expired',p.expires<=clock_timestamp(),'memory',(SELECT jsonb_build_object('id',d.id,'revision',d.revision) FROM documents d WHERE d.id=p.document_id AND d.kind='memory' AND NOT d.deleted)) ORDER BY p.created,p.id),'[]') FROM proposals p WHERE p.task_id=$1 AND p.operation='remember'")
+        .bind(task).fetch_one(tx.connection()).await?;
+    value["lessons"] = lessons.0;
+    value["memory_enabled"] = json!(crate::memory_preferences::load(tx).await?["enabled"] == true);
+    Ok(value)
 }
 
 /// `GET /api/tasks/{task}/initiative-proposals`: the proposal cards of a conversation.
@@ -1512,7 +1814,7 @@ pub(crate) async fn stop(
     if row["outcome"] != "" {
         return Err(ENDED);
     }
-    end(&mut tx, &row, "abandoned", "Von dir beendet.").await?;
+    end(&mut tx, &row, "abandoned", "Von dir beendet.", true).await?;
     crate::project_collections::changed(
         &mut tx,
         row["project_id"]
@@ -1524,6 +1826,45 @@ pub(crate) async fn stop(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"outcome":"abandoned"})))
+}
+
+/// `POST /api/initiatives/{id}/balance`: the owner asks once more for the Bilanz of an ended
+/// Vorhaben whose Bilanz run ended without one.
+pub(crate) async fn rewrite(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, _value, _slot) = crate::notes::input(
+        &db,
+        request,
+        1024,
+        Some(Scope::Area("projects")),
+        "projects",
+    )
+    .await?;
+    let mut tx = begin(&db, &headers, &Method::POST).await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(w) FROM initiative_work w WHERE item_id=$1 AND user_id=lumen_uid() FOR UPDATE")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let row = row.ok_or(GONE)?.0;
+    if row["outcome"] == "" || balance_view(&mut tx, &row).await?["state"] != "failed" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Bilanz ist geschrieben oder Lumen schreibt sie gerade.",
+        ));
+    }
+    sqlx::query(
+        "UPDATE initiative_work SET balance='{\"state\":\"due\",\"answer\":true}',updated=now() WHERE item_id=$1",
+    )
+    .bind(id)
+    .execute(tx.connection())
+    .await?;
+    sqlx::query("UPDATE routines SET enabled=true,next_run=now() WHERE id=$1")
+        .bind(routine_of(&row)?)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    detail(State(db), Path(id), headers).await
 }
 
 #[cfg(test)]

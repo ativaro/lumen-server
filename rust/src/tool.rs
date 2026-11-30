@@ -331,7 +331,8 @@ pub(crate) async fn execute_with(
         | "lumen_initiative_step_done"
         | "lumen_initiative_wait"
         | "lumen_initiative_finish"
-        | "lumen_initiative_decision" => {
+        | "lumen_initiative_decision"
+        | "lumen_initiative_balance" => {
             crate::initiatives::execute(database, &mut call, operation).await?
         }
         "lumen_act" => {

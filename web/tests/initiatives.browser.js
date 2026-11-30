@@ -1,7 +1,9 @@
 // Vorhaben (web/src/initiatives.tsx): the view inside a project with plan, decision preview, history
 // and limits; a member sees plan and state but not the history; the proposal card in a conversation
 // sends its Yes with the hash it showed; the person changes the senders whose mail wakes it and its
-// daily limit, and a held wake shows „Tagesgrenze erreicht“. Synthetic loopback fixture, no backend.
+// daily limit, and a held wake shows „Tagesgrenze erreicht“. At the end the Bilanz shows Lumen's lines
+// and the figures from the history, goes to Notes, and only „Übernehmen“ learns a lesson; a lesson in
+// the Gedächtnis can be deleted. Synthetic loopback fixture, no backend.
 async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
@@ -13,10 +15,16 @@ async page => {
   const plan=[{title:'Alten Vertrag lesen',why:'Beitrag und Kündigungsfrist kennen',level:'read',status:'done',note:'684 € im Jahr, Kündigung bis 15.12.',check:'x'},
     {title:'Drei Angebote einholen',why:'Ein Vergleich braucht Angebote',level:'confirm',status:'open'},
     {title:'Angebote vergleichen',why:'Bestes Angebot finden',level:'read',status:'open'}];
-  let mine=true,held=false,heldRuns=3,senders=['f.brandt@hafenstadt-mobil.example','elbtal-assekuranz.example'],limit=4;
+  let mine=true,held=false,ended=false,heldRuns=3,senders=['f.brandt@hafenstadt-mobil.example','elbtal-assekuranz.example'],limit=4;
+  const lessons=[{id:'l1',title:'Bei Versicherungen zuerst die Kündigungsfrist im Vertrag lesen und als Frist setzen.',body:'',state:'pending',expired:false,memory:null},
+    {id:'l2',title:'Bei Versicherungen reichen zwei Angebote; nicht lange auf einen Anbieter warten.',body:'',state:'pending',expired:false,memory:null},
+    {id:'l3',title:'Angebote von Elbtal kommen meist nach zwei Tagen.',body:'',state:'applied',expired:false,memory:{id:'m3',revision:1}}];
+  const balance=()=>({state:'written',lines:['Ab 1.1.2027 bei Elbtal Assekuranz: 512 € statt 684 € im Jahr, 172 € weniger.','Die Kündigung bei Nordwind ist bestätigt.','Lumen hat 3 Dinge gesendet oder geändert, 2-mal mit deinem Ja, eines davon hast du zurückgenommen.','7 Modellläufe an 3 von 10 Tagen, etwa 41 200 Token.'],
+    figures:{sent:1,changed:2,unclear:0,undone:1,yes:2,no:1,unanswered:0,runs:7,run_days:3,days:10,tokens:{input:36000,output:5200,measured_runs:7},open_steps:[]},at:day(0),lessons,memory_enabled:true});
   const detail=()=>({id:I,project_id:P,title:'Kfz-Versicherung wechseln',goal:'Ab 1.1. günstiger versichert, gleiche Leistung',project:'Haushalt & Verträge',deadline:day(16),deadline_note:'Kündigung bei Nordwind',ends_at:day(30),
-    plan,plan_revision:1,allowed:'Lesen in Mail, Drive und Web; Mails und Termine nur mit deinem Ja.',waiting_for:'Angebot bei Hafenstadt Mobil anfragen?',outcome:'',estimate:'etwa 6 Modellläufe',created:day(-1),mine,
-    ...(mine?{next_wake:held?day(0.6):null,decisions:held?[]:[{kind:'mail',id:D,question:'Angebot bei Hafenstadt Mobil anfragen?',preview:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027',body:'Guten Tag Frau Brandt,\n\nbitte schicken Sie mir ein Angebot für eine Kfz-Versicherung ab 1.1.2027.\n\nFreundliche Grüße',state:'pending',revision:2,expires:day(1),account:'ich@example.test'}}],
+    plan,plan_revision:1,allowed:'Lesen in Mail, Drive und Web; Mails und Termine nur mit deinem Ja.',waiting_for:'Angebot bei Hafenstadt Mobil anfragen?',outcome:ended?'reached':'',outcome_note:ended?'Neuer Vertrag ab 1.1.2027, Kündigung bestätigt.':'',ended_at:ended?day(0):null,estimate:'etwa 6 Modellläufe',created:day(-1),mine,
+    ...(mine&&ended?{balance:balance()}:{}),
+    ...(mine?{next_wake:held?day(0.6):null,decisions:held||ended?[]:[{kind:'mail',id:D,question:'Angebot bei Hafenstadt Mobil anfragen?',preview:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027',body:'Guten Tag Frau Brandt,\n\nbitte schicken Sie mir ein Angebot für eine Kfz-Versicherung ab 1.1.2027.\n\nFreundliche Grüße',state:'pending',revision:2,expires:day(1),account:'ich@example.test'}}],
       history:[...(held?[{at:day(-0.005),kind:'wake',wake:'limit',id:'w2',runs:heldRuns,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}]:[]),
         {at:day(-0.008),kind:'wake',wake:'mail',id:'w1',from:['f.brandt@hafenstadt-mobil.example']},
         {at:day(-0.01),kind:'call',name:'lumen_inbox_draft',state:'completed',id:D,arguments:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027'},decision_state:'pending'},
@@ -35,6 +43,14 @@ async page => {
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method(),send=json=>route.fulfill({json});
     if(method==='POST'&&(path.startsWith('/api/inbox/drafts/')||path.startsWith('/api/initiative-proposals/'))){writes.push([path,request.postDataJSON()]);if(path.startsWith('/api/initiative-proposals/'))card.state='applied';return send({state:'ok'});}
     if(method==='PUT'&&path===`/api/initiatives/${I}`){const body=request.postDataJSON();writes.push([path,body]);if(body.senders)senders=body.senders;if(body.daily_limit)limit=body.daily_limit;return send(detail());}
+    if(method!=='GET'&&(path.startsWith('/api/proposals/')||path.startsWith('/api/documents'))){
+      writes.push([method+' '+path+url.search,method==='POST'?request.postDataJSON():null]);
+      const lesson=lessons.find(l=>path.includes('/'+l.id)),kept=lessons.find(l=>l.memory&&path.includes('/'+l.memory.id));
+      if(lesson&&path.endsWith('/approve'))Object.assign(lesson,{state:'applied',memory:{id:'m-'+lesson.id,revision:1}});
+      else if(lesson)lesson.state='revoked';
+      if(kept)kept.memory=null;
+      return send({id:'n1'});
+    }
     if(method!=='GET')return send({});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
@@ -42,7 +58,7 @@ async page => {
     if(path===`/api/project-collections/${P}`)return send({project,links:[],next_offset:null});
     if(path===`/api/project-collections/${P}/question-sources`)return send({project,items:[],next_offset:null});
     if(path===`/api/project-collections/${P}/conversations`)return send({items:[],next_offset:null});
-    if(path===`/api/project-collections/${P}/initiatives`)return send({items:[{id:I,title:'Kfz-Versicherung wechseln',goal:'',work:{deadline:day(16),ends_at:day(30),outcome:'',waiting_for:'x',done:1,steps:3,decisions:1,mine}},{id:'i2',title:'Keller entrümpeln',goal:'Bis März leer',work:null}]});
+    if(path===`/api/project-collections/${P}/initiatives`)return send({items:[{id:I,title:'Kfz-Versicherung wechseln',goal:'',work:{deadline:day(16),ends_at:day(30),outcome:ended?'reached':'',waiting_for:'x',done:1,steps:3,decisions:ended?0:1,mine}},{id:'i2',title:'Keller entrümpeln',goal:'Bis März leer',work:null}]});
     if(path===`/api/initiatives/${I}`)return send(detail());
     if(path===`/api/tasks/${T}/initiative-proposals`)return send([card]);
     if(path===`/api/tasks/${T}/proposals`)return send([]);
@@ -128,6 +144,43 @@ async page => {
   await today.getByRole('button',{name:'Ja, senden'}).click();
   await page.waitForTimeout(200);
   assert(writes.filter(([p,b])=>p===`/api/inbox/drafts/${D}/approve`&&b.revision===2).length===2,'Yes under Heute did not approve the exact draft');
+  // The end: Lumen's Bilanz with the figures from the history, and its lessons for the Gedächtnis.
+  ended=true;
+  await page.addInitScript(()=>{window.confirm=()=>true;});
+  await page.goto(`${origin}/?app=projects&project=${P}&initiative=${I}`);
+  const bilanz=view.getByRole('region',{name:'Bilanz'});
+  await bilanz.waitFor();
+  assert((await bilanz.innerText()).includes('Erreicht · Bilanz')&&(await bilanz.innerText()).includes('Die Kündigung bei Nordwind ist bestätigt.'),'Bilanz: '+await bilanz.innerText());
+  await bilanz.getByText('Zahlen aus dem Verlauf').click();
+  assert((await bilanz.innerText()).includes('1 gesendet, 2 geändert, 1 zurückgenommen.')&&/7 Modellläufe an 3 von 10 Tagen, 41\D?200 Token\./.test(await bilanz.innerText()),'Figures: '+await bilanz.innerText());
+  assert(!(await view.locator('.lpi-decision').count())&&!(await view.getByRole('button',{name:'Vorhaben beenden …'}).count()),'An ended Vorhaben still asks or can be ended');
+  const learn=view.getByRole('region',{name:'Vorschläge fürs Gedächtnis'});
+  assert((await learn.innerText()).includes('Gespeichert wird nur, was du übernimmst.'),'Lessons without their rule');
+  await learn.getByRole('button',{name:'Übernehmen'}).first().click();
+  await page.waitForTimeout(300);
+  assert(writes.at(-1)[0]==='POST /api/proposals/l1/approve','Übernehmen did not approve the lesson: '+JSON.stringify(writes.at(-1)));
+  await learn.getByRole('button',{name:'Nicht merken'}).click();
+  await page.waitForTimeout(300);
+  assert(writes.at(-1)[0]==='DELETE /api/proposals/l2','Nicht merken did not revoke the lesson: '+JSON.stringify(writes.at(-1)));
+  assert((await learn.innerText()).includes('Nicht gemerkt'),'Revoked lesson not shown as not kept');
+  await learn.getByRole('button',{name:'Aus dem Gedächtnis löschen: Angebote von Elbtal kommen meist nach zwei Tagen.'}).click();
+  await page.waitForTimeout(300);
+  assert(writes.at(-1)[0]==='DELETE /api/documents/m3?revision=1'&&(await learn.innerText()).includes('Aus dem Gedächtnis gelöscht'),'Deleting from the Gedächtnis: '+JSON.stringify(writes.at(-1)));
+  await bilanz.getByRole('button',{name:'Als Notiz ablegen'}).click();
+  await page.waitForTimeout(300);
+  const [, note]=writes.find(([p])=>p==='POST /api/documents')||[];
+  assert(note&&note.kind==='note'&&note.title==='Bilanz: Kfz-Versicherung wechseln'&&note.body.includes('- Die Kündigung bei Nordwind ist bestätigt.')&&/- 7 Modellläufe an 3 von 10 Tagen, 41\D?200 Token\./.test(note.body),'Note: '+JSON.stringify(note));
+  assert((await bilanz.innerText()).includes('In Notes abgelegt.'),'Note not confirmed');
+  // A member sees the outcome, not the Bilanz.
+  mine=false;
+  await page.goto(`${origin}/?app=projects&project=${P}&initiative=${I}`);
+  await view.waitFor();
+  await page.waitForTimeout(300);
+  assert(!(await view.getByRole('region',{name:'Bilanz'}).count()),'A member sees the Bilanz');
+  mine=true;
+  for(const width of [1440,390]){await page.setViewportSize({width,height:844});await page.goto(`${origin}/?app=projects&project=${P}&initiative=${I}`);await view.getByRole('region',{name:'Bilanz'}).waitFor();
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow at '+width);}
+  ended=false;
   for(const width of [390]){await page.setViewportSize({width,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow at '+width);}
   assert(!errors.length,errors.join('\n'));
   return {writes:writes.length};

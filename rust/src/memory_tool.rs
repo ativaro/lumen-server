@@ -79,6 +79,7 @@ pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
     let args: Change = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     target(call, args.id).await?;
     let task = call.task_id().ok_or_else(invalid)?;
+    crate::initiatives::lesson_room(&mut call.request, task).await?;
     crate::memory_proposals::create(
         &mut call.request,
         task,

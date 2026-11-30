@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, Check, Clock, Minus, Plus, Target, X } from "lucide-react";
+import { CalendarClock, Check, Clock, Minus, NotebookPen, Plus, Target, X } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
 import type { Notice } from "./notifications";
@@ -20,8 +20,13 @@ type Detail = {
   plan: Step[]; plan_revision: number; allowed: string; waiting_for: string; waiting_until?: string | null; next_wake?: string | null; outcome: string; outcome_note?: string;
   estimate?: string; created: string; ended_at?: string | null; mine: boolean; owner_name?: string; decisions?: Decision[]; history?: Entry[];
   runs?: { total: number; today: number }; budget?: { remaining?: number; limit?: number; daily_limit?: number };
-  senders?: string[]; daily_limit?: number; held?: Held | null; watch?: boolean;
+  senders?: string[]; daily_limit?: number; held?: Held | null; watch?: boolean; balance?: Balance;
 };
+/** What the history counts up to the end of a Vorhaben (server), for its Bilanz. */
+type Figures = { sent: number; changed: number; unclear: number; undone: number; yes: number; no: number; unanswered: number; runs: number; run_days: number; days: number; tokens: { input: number; output: number; measured_runs: number }; open_steps: string[] };
+/** A lesson of the Bilanz: a memory proposal until the person takes it over (then `memory` while it is in the Gedächtnis). */
+type Lesson = { id: string; title: string; body: string; state: "pending" | "applied" | "revoked"; expired: boolean; memory: { id: string; revision: number } | null };
+type Balance = { state?: "due" | "writing" | "written" | "failed"; lines?: string[]; figures?: Figures; at?: string; lessons?: Lesson[]; memory_enabled?: boolean };
 type Listed = { id: string; title: string; goal: string; work: null | { deadline: string | null; ends_at: string; outcome: string; waiting_for: string; done: number; steps: number; decisions: number; mine: boolean } };
 type StartProposal = {
   id: string; state: string; hash: string; valid: boolean; project_id: string; project_title: string; existing_title: string | null; item_id: string;
@@ -131,6 +136,7 @@ function describe(entry: Entry) {
     lumen_inbox_attachment_read: "Anhang gelesen.", lumen_files_read: "Datei gelesen.", lumen_files_search: "Dateien durchsucht.", lumen_drive_search: "Drive durchsucht.",
     lumen_notes_read: "Notiz gelesen.", lumen_notes_search: "Notizen durchsucht.", lumen_web_search: "Im Web gesucht.", lumen_web_read: "Webseite gelesen.",
     lumen_project_read: "Projekt gelesen.", lumen_inbox_calendar_search: "Kalender gelesen.", lumen_initiative_decision: "Gefragt.", lumen_initiative_plan_propose: "Planänderung vorgeschlagen.",
+    lumen_initiative_balance: "Bilanz geschrieben.", lumen_memory_list: "Gedächtnis durchsucht.", lumen_memory_read: "Erinnerung gelesen.",
   };
   let text = tr(names[entry.name ?? ""] ?? entry.name ?? "");
   if (entry.name === "lumen_inbox_draft") text = tr("Mail vorbereitet an") + " " + ((a.recipients as string[]) ?? []).join(", ") + ": „" + s(a.subject) + "“ · " + tr(entry.decision_state === "accepted" ? "gesendet" : entry.decision_state === "queued" || entry.decision_state === "sending" ? "wird gesendet" : entry.decision_state === "declined" ? "abgelehnt" : "wartet auf dein Ja") + ".";
@@ -138,8 +144,58 @@ function describe(entry: Entry) {
   if (entry.name === "lumen_initiative_wait") text = tr("Wartet auf") + " " + s(a.for) + " " + tr("bis") + " " + day(s(a.until), true) + ".";
   if (entry.name === "lumen_initiative_step_done") text = tr("Schritt") + " " + String(a.step) + " " + tr("erledigt") + ": " + s(a.note);
   if (entry.name === "lumen_initiative_finish") text = tr(a.outcome === "reached" ? "Erreicht" : "Aufgegeben") + ": " + s(a.note);
+  if (entry.name === "lumen_memory_propose") text = tr("Lehre vorgeschlagen") + ": „" + s(a.title) + "“";
   if (entry.state === "failed") text += " " + tr("(abgelehnt)") + (entry.error ? " " + entry.error : "");
   return [tr("Lumen"), text];
+}
+
+/** The figures of a Bilanz as sentences: what Lumen did, the person's answers, the cost. */
+function counted(f: Figures) {
+  const n = (v: number) => v.toLocaleString(locale());
+  return [
+    `${n(f.sent)} ${tr("gesendet")}, ${n(f.changed)} ${tr("geändert")}${f.unclear ? `, ${n(f.unclear)} ${tr("unklar")}` : ""}, ${n(f.undone)} ${tr("zurückgenommen")}.`,
+    `${n(f.yes)}× ${tr("dein Ja")}, ${n(f.no)}× ${tr("dein Nein")}${f.unanswered ? `, ${n(f.unanswered)} ${tr("unbeantwortet")}` : ""}.`,
+    `${n(f.runs)} ${tr("Modellläufe an")} ${n(f.run_days)} ${tr("von")} ${n(f.days)} ${tr("Tagen")}${f.tokens.measured_runs ? `, ${n(f.tokens.input + f.tokens.output)} ${tr("Token")}` : ""}.`,
+    ...(f.open_steps.length ? [`${tr("Offen")}: ${f.open_steps.join(", ")}.`] : []),
+  ];
+}
+
+/** The end of a Vorhaben: Lumen's Bilanz with the figures it was written from, and the lessons it proposes for the Gedächtnis. */
+function Bilanz({ data, busy, act }: { data: Detail; busy: boolean; act: (work: () => Promise<unknown>) => Promise<boolean> }) {
+  const [noted, setNoted] = useState(false);
+  const b = data.balance ?? {};
+  if (!data.outcome || !b.state) return null;
+  const title = tr(OUTCOME[data.outcome]) + " · " + tr("Bilanz");
+  if (b.state !== "written") return <section className="lpi-banner" aria-label={tr("Bilanz")}><h3>{title}</h3>
+    {b.state === "failed" ? <><p>{tr("Lumen konnte die Bilanz nicht schreiben. Plan und Verlauf sind vollständig.")}</p>
+      <button className="lpi-button" disabled={busy} onClick={() => void act(() => api(`/initiatives/${data.id}/balance`, {}))}>{tr("Bilanz erneut schreiben lassen")}</button></>
+      : <p>{tr("Lumen schreibt die Bilanz. Das braucht einen Modelllauf.")}</p>}</section>;
+  const lines = b.lines ?? [], lessons = b.lessons ?? [], figures = b.figures ? counted(b.figures) : [];
+  const note = () => act(async () => {
+    const body = [`${tr(OUTCOME[data.outcome])} ${day(data.ended_at)} · ${tr("Ziel")}: ${data.goal}`, "", ...lines.map(l => "- " + l), "", tr("Zahlen aus dem Verlauf") + ":", ...figures.map(l => "- " + l)].join("\n");
+    await api("/documents", { kind: "note", title: tr("Bilanz") + ": " + data.title, body });
+    setNoted(true);
+  });
+  const lesson = (l: Lesson) => l.state === "pending" && !l.expired
+    ? <span className="lpi-row"><button className="lpi-button" disabled={busy} onClick={() => void act(() => api(`/proposals/${l.id}/approve`, {}))}>{tr("Übernehmen")}</button>
+        <button className="lpi-button" disabled={busy} onClick={() => void act(() => api(`/proposals/${l.id}`, undefined, "DELETE"))}>{tr("Nicht merken")}</button></span>
+    : l.state === "applied" && l.memory ? <span className="lpi-row"><span className="lpi-small"><Check size={13}/> {tr("Im Gedächtnis")}</span>
+        <button className="lpi-button" disabled={busy} aria-label={tr("Aus dem Gedächtnis löschen") + ": " + l.title} onClick={() => { if (confirm(tr("Diese Lehre aus dem Gedächtnis löschen?"))) void act(() => api(`/documents/${l.memory!.id}?revision=${l.memory!.revision}`, undefined, "DELETE")); }}>{tr("Löschen")}</button></span>
+    : <span className="lpi-small">{tr(l.state === "applied" ? "Aus dem Gedächtnis gelöscht" : "Nicht gemerkt")}</span>;
+  return <>
+    <section className="lpi-banner" data-tone={data.outcome === "reached" ? "ok" : undefined} aria-label={tr("Bilanz")}>
+      <h3>{title}</h3>
+      <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+      {!!figures.length && <details><summary>{tr("Zahlen aus dem Verlauf")}</summary><ul>{figures.map((line, i) => <li key={i}>{line}</li>)}</ul></details>}
+      <p>{noted ? <span className="lpi-small"><Check size={13}/> {tr("In Notes abgelegt.")}</span>
+        : <button className="lpi-button" disabled={busy} onClick={() => void note()}><NotebookPen size={15}/>{tr("Als Notiz ablegen")}</button>}</p>
+    </section>
+    {(lessons.length > 0 || b.memory_enabled === false) && <section className="lpi-box" aria-label={tr("Vorschläge fürs Gedächtnis")}>
+      <h3>{tr("Was Lumen daraus lernen möchte")}</h3>
+      <p className="lpi-small">{tr(lessons.length ? "Vorschläge fürs Gedächtnis. Gespeichert wird nur, was du übernimmst. Übernommene Lehren liest Lumen in späteren Vorhaben über das Gedächtnis." : "Das Gedächtnis ist ausgeschaltet. Lumen schlägt deshalb keine Lehren vor.")}</p>
+      {lessons.map(l => <div className="lpi-line" key={l.id}><span>{l.title}</span>{lesson(l)}</div>)}
+    </section>}
+  </>;
 }
 
 function View({ id }: { id: string }) {
@@ -170,7 +226,7 @@ function View({ id }: { id: string }) {
   const [label, tone] = status(data);
   const senders = data.senders ?? [], limit = data.daily_limit ?? 4, editable = data.mine && !data.outcome;
   const decisions = data.decisions ?? [];
-  const next = data.plan.findIndex(s => s.status !== "done");
+  const next = data.outcome ? -1 : data.plan.findIndex(s => s.status !== "done");
   return <article className="lpi-view" aria-label={tr("Vorhaben")}>
     <header className="lpi-head"><p className="lpi-path">{tr("Projekte")} · {data.project} · {tr("Vorhaben")}</p><h2>{data.title} <span className="lpi-chip" data-tone={tone}>{label}</span></h2></header>
     <p className="lpi-meta"><span><Target size={15}/>{data.goal || tr("Ohne Ziel")}</span>{data.deadline && <span><CalendarClock size={15}/>{data.deadline_note || tr("Frist")} · {day(data.deadline)}</span>}<span><Clock size={15}/>{tr("spätestens bis")} {day(data.ends_at)}</span></p>
@@ -180,6 +236,7 @@ function View({ id }: { id: string }) {
       <div>
         {data.held && !data.outcome && <section className="lpi-banner" aria-label={tr("Tagesgrenze")}><h3><Clock size={15}/>{tr("Tagesgrenze erreicht")}</h3>
           <p>{data.held.runs > limit ? tr("Heute hat dieses Vorhaben schon") + " " + data.held.runs + " " + tr("Modellläufe gebraucht, eingestellt sind höchstens") + " " + limit + "." : tr("Heute hat dieses Vorhaben") + " " + data.held.runs + " " + tr("von") + " " + limit + " " + tr("Modellläufen gebraucht.")} {tr("Weiter am")} {day(data.held.until, true)}: „{held(data.held)}“.{data.held.reason === "mail" ? " " + tr("Die Mail ist da und geht nicht verloren.") : ""}</p></section>}
+        {data.mine && <Bilanz data={data} busy={busy} act={act}/>}
         {decisions.map(d => <DecisionCard key={d.id} decision={d} busy={busy} decide={allow => decide(d, allow)}/>)}
         <Plan steps={data.plan.map((s, i) => i === next && s.status !== "done" ? { ...s, status: "next" } : s)}/>
       </div>
@@ -190,7 +247,7 @@ function View({ id }: { id: string }) {
         </>}
         {data.runs && <><h3>{tr("Modellläufe heute")}</h3><div className="lpi-meter" role="img" aria-label={`${data.runs.today} ${tr("von")} ${limit}`}><i style={{ width: `${Math.min(100, data.runs.today / limit * 100)}%` }}/></div>
           <p className="lpi-small">{data.runs.today} {tr(data.runs.today > limit ? "Modellläufe, eingestellt sind höchstens" : "von höchstens")} {limit}. {tr("Insgesamt")} {data.runs.total}. {tr("Ausführen nach deinem Ja braucht keinen Modelllauf.")}</p></>}
-        {data.mine && !data.outcome && <button disabled={busy} onClick={() => { if (confirm(tr("Vorhaben beenden? Lumen arbeitet dann nicht weiter daran; Plan und Verlauf bleiben."))) void act(() => api(`/initiatives/${id}/end`, {})); }}>{tr("Vorhaben beenden …")}</button>}
+        {data.mine && !data.outcome && <button disabled={busy} onClick={() => { if (confirm(tr("Vorhaben beenden? Lumen arbeitet dann nicht weiter daran; Plan und Verlauf bleiben. Du bekommst eine kurze Bilanz."))) void act(() => api(`/initiatives/${id}/end`, {})); }}>{tr("Vorhaben beenden …")}</button>}
       </aside>
     </div>}
     {tab === "history" && (data.history ? <section className="lpi-history" aria-label={tr("Verlauf")}>
@@ -225,6 +282,7 @@ function View({ id }: { id: string }) {
       {data.runs && <p>{tr("Bisher")}: {data.runs.total} {tr("Modellläufe")}.{typeof data.budget?.remaining === "number" ? " " + tr("Im KI-Budget noch") + " " + data.budget.remaining + "." : ""} <a className="lpi-button" href="/?app=settings&section=ai">{tr("KI-Budget in den Einstellungen ansehen")}</a></p>}
       <h3>{tr("Ende")}</h3>
       <p>{tr("Erreicht, wenn das Ziel erfüllt und nachgeprüft ist. Aufgegeben, wenn du es beendest. Abgelaufen am")} {day(data.ends_at)} {tr("Ein Vorhaben ohne Ende gibt es nicht.")}</p>
+      <p>{tr("Danach schreibt Lumen in einem Modelllauf eine kurze Bilanz und schlägt höchstens drei Lehren fürs Gedächtnis vor. Gespeichert wird nur, was du übernimmst.")}</p>
       <h3>{tr("Projekt")}</h3>
       <p>{tr("Mitglieder des Projekts sehen Plan und Stand, aber nicht den Verlauf mit deinen Mails und Dokumenten.")}</p>
     </section>}

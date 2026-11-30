@@ -1008,7 +1008,7 @@ impl Body {
             return Ok(false);
         }
         if let Some(routine) = &routine {
-            crate::initiatives::closed(&mut tx, routine)
+            crate::initiatives::closed(&mut tx, routine, self.id)
                 .await
                 .map_err(hidden)?;
         }
