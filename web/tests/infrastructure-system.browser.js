@@ -341,7 +341,18 @@ async (page, screenshot) => {
   const known = await view.locator(".infra-lead").filter({hasText: "Erkannt"}).innerText();
   assert(known === "Erkannt: Konsole OS 4.3. Noch liest keine freigegebene Aufgabe den Zustand; was fehlt, sagt die letzte Prüfung."
     && !(await view.getByRole("button", {name: "Produkt nennen"}).count()), "A recognised web system: " + known);
-  await shot("web-erkannt");
+  await view.locator(".infra-lead").filter({hasText: "Erkannt"}).scrollIntoViewIfNeeded();
+  const themed = await page.evaluate(() => document.documentElement.dataset.theme);
+  for (const theme of ["glass", "graphite", "atelier", "midnight"]) {
+    await page.evaluate(name => { document.documentElement.dataset.theme = name; }, theme);
+    await shot("web-erkannt-" + theme);
+  }
+  await page.evaluate(name => { if (name) document.documentElement.dataset.theme = name; else delete document.documentElement.dataset.theme; }, themed);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator(".infra-side").getByRole("button", {name: "Schließen"}).click();
+  await view.locator(".infra-lead").filter({hasText: "Erkannt"}).scrollIntoViewIfNeeded();
+  await shot("web-erkannt-schmal");
+  await page.setViewportSize({width: 1440, height: 900});
   await view.getByRole("button", {name: "Einstellungen"}).click();
   const web = await view.locator(".infra-pane").innerText();
   assert(web.includes("Dienstzugang „Lesekonto fw-01“") && web.includes("AB:AB:AB") && web.includes("In den Dienstzugängen ändern"), "A web system's access: " + web);
@@ -362,8 +373,9 @@ async (page, screenshot) => {
 
   // Narrow: the tabs stack, the settings' areas wrap, nothing is cut off sideways.
   await page.setViewportSize({width: 390, height: 844});
-  // The Lumen column is a sheet there; it is open since „Beheben“ asked Lumen.
-  await page.locator(".infra-side").getByRole("button", {name: "Schließen"}).click();
+  // The Lumen column is a sheet there; it may be open since „Beheben“ asked Lumen.
+  const closing = page.locator(".infra-side").getByRole("button", {name: "Schließen"});
+  if (await closing.isVisible()) await closing.click();
   await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
   await view.getByRole("button", {name: "pve-01", exact: true}).click();
   await view.getByRole("heading", {name: "pve-01"}).waitFor();
