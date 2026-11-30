@@ -102,6 +102,7 @@ mod infrastructure_desired;
 mod infrastructure_guides;
 mod infrastructure_incidents;
 mod infrastructure_metrics;
+mod infrastructure_outposts;
 mod infrastructure_probe;
 mod infrastructure_settings;
 mod infrastructure_shares;

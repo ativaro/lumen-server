@@ -1,0 +1,28 @@
+[package]
+name = "lumen-outpost"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license-file = "../../LICENSE"
+publish = false
+description = "Lumen's Außenposten: the program in another network that reaches systems there for the server, and the job format and checks it shares with lumen-backend"
+
+# A program of its own with its own Cargo.lock, like lumen-code-agent: built static for Linux on x86_64 and
+# aarch64 (musl, rust-lld) and given to the person as one file. lumen-backend uses only the library
+# (`default-features = false`): the hash a yes is bound to, the job and its check.
+[features]
+default = ["program"]
+program = ["dep:reqwest", "dep:rustls", "dep:tokio"]
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.1"
+# The same HTTP client, rustls and ring provider as lumen-backend.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json"], optional = true }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+tokio = { version = "=1.54.1", features = ["macros", "rt", "process", "time", "io-util"], optional = true }
+
+[[bin]]
+name = "lumen-outpost"
+required-features = ["program"]

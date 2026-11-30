@@ -83,7 +83,7 @@ type Reader = { way: Way; own: boolean; at?: string; user?: string; uid?: number
 // What the server read of an SSH account before it becomes a Lesezugang; the person decides on it.
 type Account = { uid: number; groups: string[] };
 const accountSaid = (account: Account) => `${tr("Benutzer-ID")} ${account.uid}. ${tr("Das Konto gehört zu den Unix-Gruppen")} ${account.groups.join(", ")}.`;
-type System = { id: string; name: string; kind: string; location: string; connection_id: string | null; tools_seen: string | null;
+type System = { id: string; name: string; kind: string; location: string; outpost_id?: string | null; connection_id: string | null; tools_seen: string | null;
   product: string; standard: Record<Aspect, string>; states: Partial<States>; access_check: Check | null;
   reading: number; changing: number; connection?: Connection; service?: Connection; via: Way; ssh: Reach | null;
   // `old`: entered before the one collection; it has no note and no tasks there and is entered again.
@@ -166,7 +166,7 @@ type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connection
   // The Soll with the latest Ist of each point at each system, and the Herstellermeldungen that fit a system now.
   desired: Desired[]; desired_results: Ist[]; advisories: Advisory[]; wishes: Wish[];
   // The Dauerfreigaben, live ones first, and the groups whose Störfälle wake the owner.
-  standing: Standing[]; wake_groups: string[]; bestand: Bestand; stopped_name: string };
+  standing: Standing[]; wake_groups: string[]; bestand: Bestand; stopped_name: string; outposts?: Outpost[] };
 // The owner's yes in advance for many runs of one task, given in the browser for exactly the content read, within fixed limits.
 type Standing = { id: string; guide: string; note_id: string; systems: string[]; content: Record<string, string>; incident: boolean; days: number[];
   from: number; to: number; most: number; until: string; granted: string; granted_name: string; resting: string | null; resting_detail: string;
@@ -671,7 +671,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     // The Soll and the Herstellermeldung shown in their dialogs.
     [soll, setSoll] = useState(""), [notice, setNotice] = useState(""), [wish, setWish] = useState(""),
     // The task whose Dauerfreigabe is shown or given.
-    [standingFor, setStandingFor] = useState("");
+    [standingFor, setStandingFor] = useState(""),
+    // A system to enter at this Außenposten.
+    [entering, setEntering] = useState<Outpost | null>(null);
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef<Round["kind"] | "">("");
   // The Bestand comes from the address when the app opens (before its first load below); leaving the app returns to one's own.
   useEffect(() => { owner = new URLSearchParams(location.search).get("owner") ?? ""; return () => { owner = ""; }; }, []);
@@ -980,7 +982,8 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       content = <div className="infra-page">
         <div><nav className="infra-crumb" aria-label={tr("Pfad")}><button className="infra-inline" onClick={() => setOpened("")}>{tr("Bestand")}</button><span aria-hidden="true">›</span><span>{shown.name}</span></nav>
           <div className="infra-headline"><div><h2 className="infra-title">{shown.name}</h2>
-            <p className="muted">{[tr(kinds[shown.kind] ?? shown.kind), shown.location, shown.product].filter(Boolean).join(" · ")} <Operation thing={itself}/></p>
+            <p className="muted">{[tr(kinds[shown.kind] ?? shown.kind), shown.location, shown.product,
+              shown.outpost_id && `${tr("erreicht über den Außenposten")} „${(state.outposts ?? []).find(row => row.id === shown.outpost_id)?.name ?? ""}“`].filter(Boolean).join(" · ")} <Operation thing={itself}/></p>
             {shown.groups.length > 0 && <p className="infra-links infra-meta"><span className="muted">{tr(shown.groups.length === 1 ? "Gruppe" : "Gruppen")}:</span>
               {shown.groups.map(name => <button key={name} type="button" className="infra-inline" onClick={() => { go("inventory"); setArea(""); setGroup(name); }}>{name}</button>)}</p>}
             {shown.reader && <p className="muted infra-meta">{tr(shown.reader.way === "ssh" ? "Lesezugang: Lumen liest dieses System ohne einzelne Freigabe. Was das Konto darüber hinaus ändern kann, begrenzt nur das Konto selbst."
@@ -1186,6 +1189,8 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         : <p className="muted">{tr("Noch kein Soll. Lumen schlägt eines vor, wenn es ein System prüft.")}</p>}
       <h2>{tr("Wer den Bestand mitbetreut")}</h2>
       <People bestand={bestand} busy={busy} run={run} reload={load} open={openBestand}/>
+      <h2>{tr("Außenposten")}</h2>
+      <Outposts rows={state.outposts ?? []} systems={systems} busy={busy} run={run} reload={load} enter={setEntering}/>
     </section>
     <section><h2>{tr("Zugriffswege")}</h2>
       {systems.length ? <table className="infra-table"><thead><tr><th>{tr("System")}</th><th>{tr("Lesen")}</th><th>{tr("Ändern")}</th></tr></thead>
@@ -1252,6 +1257,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         </form>}
       </aside>
     </div>
+    {entering && <EnterAtOutpost outpost={entering} intro={state.intro} close={id => { setEntering(null); if (id) openSystem(id); void load(); }}/>}
     {adding && <AddSystem state={state} canCreate={canCreate} task={task} reload={load}
       adopt={(next, asked) => { setTask(next); setPrompt(""); setAsked(asked); }}
       close={id => { setAdding(false); if (id) openSystem(id); void load(); }}/>}
@@ -1300,6 +1306,79 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     {drafting && <DraftGuide systems={guided} chosen={drafting} templates={state.templates} close={() => setDrafting(null)}
       start={(purpose, on, template) => { setDrafting(null); void start("draft", purpose, undefined, on, template); }}/>}
   </div>;
+}
+
+type Outpost = { id: string; name: string; public_key: string; version: string; created: string; created_name: string; seen: string | null; connected: boolean;
+  revoked: string | null; revoked_name: string; systems: string[] };
+type Made = { id: string; name: string; token: string; config: { server: string; id: string } };
+
+/** The Außenposten of the Bestand: each with whether it is connected, its SSH key for the systems at its site and the systems it reaches.
+ * Whoever manages the Bestand adds one (its token and outpost.json are shown once), enters a system at it, or revokes it. */
+function Outposts({ rows, systems, busy, run, reload, enter }: { rows: Outpost[]; systems: System[]; busy: boolean; run: (fn: () => Promise<unknown>) => Promise<void>;
+  reload: () => Promise<unknown>; enter: (outpost: Outpost) => void }) {
+  const [name, setName] = useState(""), [made, setMade] = useState<Made | null>(null);
+  const copy = (text: string) => void navigator.clipboard?.writeText(text);
+  return <>
+    <p className="muted">{tr("Ein Außenposten ist ein kleines Lumen-Programm an einem anderen Standort. Es baut die Verbindung von innen auf; dort muss kein Port geöffnet werden. Lumen erreicht darüber die Systeme dort mit denselben Zeilen und Grenzen: lesen mit freigegebener Aufgabe, ändern nur mit Ja. Der Außenposten prüft selbst, dass eine ändernde Zeile zu dem Plan gehört, zu dem jemand Ja gesagt hat.")}</p>
+    {rows.length ? <ul className="infra-rows">{rows.map(row => <li key={row.id} className="infra-row infra-person infra-outpost"><div>
+      <strong>{row.name}</strong>
+      <small>{row.revoked ? `${tr("widerrufen von")} ${row.revoked_name} ${when(row.revoked)}` : row.connected ? `${tr("verbunden")} · ${tr("zuletzt gemeldet")} ${when(row.seen!)}`
+        : row.seen ? `${tr("nicht verbunden")} · ${tr("zuletzt gemeldet")} ${when(row.seen)}` : tr("noch nie verbunden")}
+        {row.systems.length > 0 && ` · ${row.systems.map(id => systems.find(item => item.id === id)?.name).filter(Boolean).join(", ")}`}</small>
+      {row.public_key && !row.revoked && <code className="infra-cmd">{row.public_key}</code>}</div>
+      {!row.revoked && <div className="infra-bar">
+        {row.public_key && <button className="secondary" onClick={() => copy(row.public_key)}>{tr("Schlüssel kopieren")}</button>}
+        <button data-need="owner" className="secondary" disabled={busy || !row.public_key} onClick={() => enter(row)}>{tr("System eintragen …")}</button>
+        <button data-need="manage" className="secondary" disabled={busy} onClick={() => void run(async () => {
+          if (!confirm(tr("Außenposten widerrufen? Der Server nimmt ihn sofort nicht mehr an; er beendet sich. Die Systeme dort sind danach nicht mehr erreichbar."))) return;
+          await api("/infrastructure/outposts/" + row.id, undefined, "DELETE"); await reload(); })}>{tr("Widerrufen")}</button></div>}
+    </li>)}</ul> : <p className="muted">{tr("Noch kein Außenposten. Alle Systeme sind direkt erreichbar.")}</p>}
+    {made && <div className="infra-card" role="status">
+      <p><strong>{tr("Nur jetzt sichtbar.")}</strong> {tr("Lege am Standort einen Ordner an, nur für das Konto des Programms lesbar, mit diesen zwei Dateien. Dann starte")} <code>lumen-outpost &lt;Ordner&gt;</code>.</p>
+      <p className="muted">outpost.json</p><code className="infra-cmd">{JSON.stringify(made.config)}</code>
+      <p className="muted">token</p><code className="infra-cmd">{made.token}</code>
+      <div className="infra-bar"><button className="secondary" onClick={() => copy(JSON.stringify(made.config))}>{tr("outpost.json kopieren")}</button>
+        <button className="secondary" onClick={() => copy(made.token)}>{tr("token kopieren")}</button>
+        <button className="primary" onClick={() => setMade(null)}>{tr("Fertig")}</button></div></div>}
+    <form data-need="manage" className="infra-bar infra-share" onSubmit={e => { e.preventDefault(); if (name.trim()) void run(async () => {
+      setMade(await api<Made>("/infrastructure/outposts", { name: name.trim() })); setName(""); await reload(); }); }}>
+      <input aria-label={tr("Name des Standorts")} placeholder={tr("Name des Standorts, z. B. Werk Nord")} maxLength={80} required value={name} onChange={e => setName(e.target.value)}/>
+      <button className="primary" disabled={busy}>{tr("Außenposten anlegen")}</button></form>
+  </>;
+}
+
+/** A system at an Außenposten, entered by the person the Bestand belongs to: where it is (as the outpost reaches it), the host key the outpost
+ * read there to compare, the outpost's key to enter at the account, and a first connection through the outpost. Lumen then reads it like any system. */
+function EnterAtOutpost({ outpost, intro, close }: { outpost: Outpost; intro: Intro; close: (id?: string) => void }) {
+  const [name, setName] = useState(""), [kind, setKind] = useState("server"), [host, setHost] = useState(""), [port, setPort] = useState("22"),
+    [user, setUser] = useState(""), [shown, setShown] = useState<{ host_key: string; fingerprint: string } | null>(null), [working, setWorking] = useState(false), [error, setError] = useState(""),
+    // The account can only read: Lumen then reads through it without approved lines, after the server checked it through the outpost.
+    [reader, setReader] = useState(false);
+  const act = async (fn: () => Promise<void>) => { setWorking(true); setError(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setWorking(false); } };
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-outpost-title" onClose={() => close()}>
+    <form onSubmit={e => { e.preventDefault(); void act(async () => {
+      if (!shown) { setShown(await api(`/infrastructure/outposts/${outpost.id}/scan`, { hostname: host.trim(), port: Number(port) })); return; }
+      const saved = await api<{ id: string }>("/infrastructure/systems", { outpost: { id: outpost.id, hostname: host.trim(), port: Number(port), user: user.trim(), host_key: shown.host_key },
+        ...(reader ? { reader: true } : { intro: intro.hash }), name: name.trim(), kind, location: outpost.name });
+      close(saved.id); }); }}>
+      <h2 id="infra-outpost-title">{tr("System am Außenposten")} „{outpost.name}“</h2>
+      <label>{tr("Name")}<input required maxLength={80} value={name} onChange={e => setName(e.target.value)}/></label>
+      <label>{tr("Art")}<select value={kind} onChange={e => setKind(e.target.value)}>{Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{tr(label)}</option>)}</select></label>
+      <label>{tr("Adresse, wie der Außenposten sie erreicht")}<input required maxLength={253} value={host} disabled={!!shown} onChange={e => setHost(e.target.value)}/></label>
+      <label>{tr("Port")}<input required inputMode="numeric" value={port} disabled={!!shown} onChange={e => setPort(e.target.value)}/></label>
+      <label>{tr("SSH-Benutzer")}<input required maxLength={64} value={user} onChange={e => setUser(e.target.value)}/></label>
+      <label className="infra-check"><input type="checkbox" checked={reader} onChange={e => setReader(e.target.checked)}/>{tr("Das Konto kann nur lesen (Lesezugang)")}</label>
+      {shown && <>
+        <p>{tr("Der Außenposten hat dort diesen Host-Schlüssel gelesen. Vergleiche ihn mit dem am System (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub):")}</p>
+        <code className="infra-cmd">{shown.fingerprint}</code>
+        <p>{tr("Trage beim SSH-Benutzer am System diesen öffentlichen Schlüssel des Außenpostens ein (~/.ssh/authorized_keys):")}</p>
+        <code className="infra-cmd">{outpost.public_key}</code></>}
+      {error && <p className="error" role="alert">{error}</p>}
+      <footer><button type="button" className="secondary" onClick={() => close()}>{tr("Abbrechen")}</button>
+        <button className="primary" disabled={working}>{tr(shown ? "Stimmt überein, eingetragen – verbinden" : "Host-Schlüssel lesen")}</button></footer>
+    </form></dialog>;
 }
 
 /** Who looks after the Bestand besides the person it belongs to, each with one role. Whoever manages it adds people by the

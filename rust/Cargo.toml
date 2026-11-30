@@ -25,6 +25,8 @@ fernet = { version = "=0.2.2", default-features = false, features = ["rustcrypto
 lumen-isolate = { path = "isolate" }
 # code-agent: the project transfer format shared with the program that runs on SSH build machines.
 lumen-code-agent = { path = "code-agent", default-features = false }
+# outpost: the job format, its check and the hash a yes is bound to, shared with the program that runs at an Außenposten.
+lumen-outpost = { path = "outpost", default-features = false }
 rustix = { version = "=1.1.6", features = ["fs", "process", "system", "time"] }
 object_store = { version = "=0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 tokio-stream = "=0.1.19"

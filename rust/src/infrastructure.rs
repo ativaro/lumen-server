@@ -129,6 +129,20 @@ struct System {
     /// approved line. There is then no first task to approve.
     #[serde(default)]
     reader: bool,
+    /// A system at an Außenposten: where the outpost reaches it and the host key it read there,
+    /// which the person compared.
+    #[serde(default)]
+    outpost: Option<AtOutpost>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AtOutpost {
+    id: Uuid,
+    hostname: String,
+    port: u16,
+    user: String,
+    host_key: String,
 }
 
 #[derive(Deserialize)]
@@ -867,6 +881,10 @@ pub(crate) async fn instruction(
             if !own.is_empty() {
                 system["desired"] = json!(own);
             }
+            // Reached through an Außenposten in another network: its name.
+            if row["outpost"].is_string() {
+                system["outpost"] = row["outpost"].clone();
+            }
             system
         })
         .collect();
@@ -923,7 +941,7 @@ fn settle(part: &mut Value, systems: &[Value]) {
     part["states"] = Value::Object(states);
 }
 
-const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'groups',groups,'operation',operation,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'note_id',note_id,'old',collection<>'Infrastruktur','locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'standard',standard,'product',product,'access_check',access_check,'notify',notify,'wake',wake,'reader',reader,'without_asking',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'guide',a.guide,'line',a.line,'object_id',a.object_id,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=a.object_id),'granted',a.granted,'last',(SELECT max(p.created) FROM infrastructure_proposals p WHERE p.allowance_id=a.id),'resting',coalesce((SELECT p.state IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted ORDER BY p.created DESC LIMIT 1),false)) ORDER BY a.granted,a.id),'[]'::jsonb) FROM infrastructure_allowances a WHERE a.system_id=infrastructure_systems.id),'states',(SELECT coalesce(jsonb_object_agg(s.aspect,jsonb_build_object('grade',s.grade,'summary',s.summary,'readings',s.readings,'at',s.created)),'{}'::jsonb) FROM infrastructure_states s WHERE s.system_id=infrastructure_systems.id AND s.object_id IS NULL),'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
+const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'outpost_id',outpost_id,'outpost',(SELECT o.name FROM infrastructure_outposts o WHERE o.id=infrastructure_systems.outpost_id),'groups',groups,'operation',operation,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'note_id',note_id,'old',collection<>'Infrastruktur','locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'standard',standard,'product',product,'access_check',access_check,'notify',notify,'wake',wake,'reader',reader,'without_asking',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'guide',a.guide,'line',a.line,'object_id',a.object_id,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=a.object_id),'granted',a.granted,'last',(SELECT max(p.created) FROM infrastructure_proposals p WHERE p.allowance_id=a.id),'resting',coalesce((SELECT p.state IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted ORDER BY p.created DESC LIMIT 1),false)) ORDER BY a.granted,a.id),'[]'::jsonb) FROM infrastructure_allowances a WHERE a.system_id=infrastructure_systems.id),'states',(SELECT coalesce(jsonb_object_agg(s.aspect,jsonb_build_object('grade',s.grade,'summary',s.summary,'readings',s.readings,'at',s.created)),'{}'::jsonb) FROM infrastructure_states s WHERE s.system_id=infrastructure_systems.id AND s.object_id IS NULL),'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
 
 /// The systems with the notes of their collections: profile, guides and their approvals.
 async fn systems(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
@@ -1026,6 +1044,7 @@ pub(crate) async fn page(
     changes::expire(&mut tx).await?;
     let mut value = state(&mut tx).await?;
     value["bestand"] = crate::infrastructure_shares::page(&mut tx, &person).await?;
+    value["outposts"] = crate::infrastructure_outposts::listed(&mut tx).await?;
     let connections = crate::mcp_connections::metadata(&mut tx).await?;
     let mut free = vec![];
     for connection in &connections {
@@ -1389,6 +1408,7 @@ pub(crate) async fn add(
         || usize::from(body.connection_id.is_some())
             + usize::from(body.ssh.is_some())
             + usize::from(body.service_id.is_some())
+            + usize::from(body.outpost.is_some())
             != 1
         || body
             .ssh
@@ -1442,6 +1462,8 @@ pub(crate) async fn add(
     let mut intro = None;
     // The Lesezugang, if the access is one.
     let mut reader = None;
+    // At an Außenposten: how it reaches the system, kept as the system's SSH way.
+    let mut outposted: Option<Value> = None;
     let ssh = if let Some(ssh) = &body.ssh {
         guides::person(&tx)?;
         // A Lesezugang reads without tasks; any other SSH system starts with the first task.
@@ -1575,6 +1597,54 @@ pub(crate) async fn add(
             intro = Some((text, guides::Way::Api));
         }
         None
+    } else if let Some(at) = &body.outpost {
+        guides::person(&tx)?;
+        // A Lesezugang reads without tasks; any other system starts with the first task.
+        if !body.reader {
+            let text = guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES);
+            if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
+                return Err(INTRO_CHANGED);
+            }
+            intro = Some((text, guides::Way::Ssh));
+        }
+        let key = crate::infrastructure_outposts::usable(&mut tx, at.id).await?;
+        crate::coderun::targets::address(
+            &json!({"hostname":at.hostname,"port":at.port,"user":at.user}),
+        )
+        .map_err(|_| invalid())?;
+        let host_key = crate::coderun::targets::host_key(&at.host_key).ok_or_else(invalid)?;
+        let reach = json!({"outpost":at.id,"hostname":at.hostname,"port":at.port,"user":at.user,
+            "host_key":host_key,"fingerprint":crate::coderun::targets::fingerprint(&host_key),"public_key":key});
+        // A Lesezugang at the outpost, checked through it as over SSH directly.
+        if body.reader {
+            let owner = tx.session.id;
+            let account = match crate::infrastructure_settings::read_only_at(owner, &reach).await {
+                Ok(Ok(account)) => account,
+                Ok(Err(text)) => {
+                    return Err(crate::api::carried(
+                        StatusCode::CONFLICT,
+                        &format!(
+                            "{text} Wähle ein Konto, das nur lesen kann, oder trage das System ohne Lesezugang ein."
+                        ),
+                        "Das Konto ist kein Lesezugang.",
+                    ));
+                }
+                Err(text) => {
+                    return Err(crate::api::carried(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("{text} Lumen konnte nicht prüfen, ob das Konto nur lesen kann."),
+                        "Das System ist nicht erreichbar.",
+                    ));
+                }
+            };
+            let mut held = reach.clone();
+            held["uid"] = json!(account.uid);
+            held["groups"] = json!(account.groups);
+            held["at"] = json!(Timestamp::now().to_string());
+            reader = Some(held);
+        }
+        outposted = Some(reach);
+        None
     } else {
         let known = crate::mcp_connections::metadata(&mut tx).await?;
         if !known
@@ -1592,7 +1662,12 @@ pub(crate) async fn add(
     let profile = format!(
         "## Steckbrief\n\n- Name: {name}\n- Art: {kind}\n- Standort: {}\n- Zugriff: {}\n\nNoch nicht eingelesen. Was Lumen über das System herausfindet, schlägt es hier als Änderung vor.\n\n## Änderungsprotokoll\n\nWas auf deine Zustimmung hin an diesem System ausgeführt wurde, trägt Lumen Server hier ein. Ausgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
         if location.is_empty() { "–" } else { location },
-        match (ssh.is_some(), body.service_id.is_some(), body.reader) {
+        match (
+            ssh.is_some() || outposted.is_some(),
+            body.service_id.is_some(),
+            body.reader
+        ) {
+            _ if outposted.is_some() => "SSH über Außenposten",
             (true, _, true) => "SSH, Lesezugang",
             (true, _, false) => "SSH",
             (_, true, true) => "Web-Schnittstelle, Lesezugang",
@@ -1602,7 +1677,7 @@ pub(crate) async fn add(
     );
     // The system's note in the app's collection: the one with its name, made if it is not there.
     let (own, _) = note(&mut tx, guides::COLLECTION, name, &profile, false).await?;
-    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin,note_id,reader) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
+    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin,note_id,reader,outpost_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(id)
         .bind(body.connection_id)
         .bind(body.service_id)
@@ -1613,7 +1688,7 @@ pub(crate) async fn add(
                 reach["group"] = json!(location);
             }
             SqlJson(reach)
-        }))
+        }).or(outposted.map(SqlJson)))
         .bind(guides::COLLECTION)
         .bind(name)
         .bind(&body.kind)
@@ -1622,6 +1697,7 @@ pub(crate) async fn add(
         .bind(&body.pin)
         .bind(own)
         .bind(reader.map(SqlJson))
+        .bind(body.outpost.as_ref().map(|at| at.id))
         .execute(tx.connection())
         .await?;
     if let Some((text, way)) = intro {

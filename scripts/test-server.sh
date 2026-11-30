@@ -95,7 +95,7 @@ cleanup() {
 
 # The crates with their own lock file; rust/photo-ai only with its dlib source.
 crates() {
-  echo rust/Cargo.toml rust/shared/document-core/Cargo.toml rust/code-agent/Cargo.toml updater/Cargo.toml
+  echo rust/Cargo.toml rust/shared/document-core/Cargo.toml rust/code-agent/Cargo.toml rust/outpost/Cargo.toml updater/Cargo.toml
   [ -z "${LUMEN_DLIB_SOURCE:-}" ] || echo rust/photo-ai/Cargo.toml
 }
 

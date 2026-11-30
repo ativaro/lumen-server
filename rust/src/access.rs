@@ -380,6 +380,8 @@ impl RequestTransaction {
     }
 }
 
+static PROCESS: std::sync::OnceLock<Database> = std::sync::OnceLock::new();
+
 #[derive(Clone)]
 pub struct Database {
     pool: PgPool,
@@ -642,12 +644,40 @@ impl Database {
                 row.try_get::<bool, _>(0)
             }))
             .connect_with(options).await?;
-        Ok(Self {
+        let database = Self {
             pool,
             origin: origin.to_owned(),
             storage_url: url.to_owned(),
             upload_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
-        })
+        };
+        let _ = PROCESS.set(database.clone());
+        Ok(database)
+    }
+
+    /// The database of this process, for the job mailbox of an Außenposten: a run reaches it after
+    /// its own transaction ended. Set once when the process connects.
+    // one handle per process; pass the Database with a ToolCall if more code needs one.
+    pub(crate) fn process() -> Option<Database> {
+        PROCESS.get().cloned()
+    }
+
+    /// An Außenposten that asks for jobs or answers one, with its token as bearer only: the
+    /// transaction then acts for the person it belongs to. A revoked outpost or a disabled
+    /// person is refused like a wrong token.
+    pub(crate) async fn infrastructure_outpost(
+        &self,
+        outpost: Uuid,
+        token: &str,
+    ) -> Result<RequestTransaction, Error> {
+        let mut tx = self.transaction().await?;
+        let row = sqlx::query("SELECT o.user_id,o.token_hash FROM infrastructure_outposts o JOIN users u ON u.id=o.user_id WHERE o.id=$1 AND o.revoked IS NULL AND u.active")
+            .bind(outpost).fetch_optional(&mut *tx).await?.ok_or(Error::InvalidDeviceToken)?;
+        let hash: String = row.try_get("token_hash")?;
+        if !bool::from(hash.as_bytes().ct_eq(digest(token).as_bytes())) {
+            return Err(Error::InvalidDeviceToken);
+        }
+        tx.commit().await?;
+        self.mcp_actor(row.try_get("user_id")?).await
     }
 
     /// Checks the live session on every request and holds revocation fences until

@@ -714,6 +714,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_settings::secret),
         )
         .route(
+            "/api/infrastructure/outposts",
+            axum::routing::post(crate::infrastructure_outposts::create),
+        )
+        .route(
+            "/api/infrastructure/outposts/{id}",
+            axum::routing::delete(crate::infrastructure_outposts::revoke),
+        )
+        .route(
+            "/api/infrastructure/outposts/{id}/scan",
+            axum::routing::post(crate::infrastructure_outposts::scan),
+        )
+        .route(
+            "/api/infrastructure-outposts/{id}/next",
+            axum::routing::post(crate::infrastructure_outposts::next),
+        )
+        .route(
+            "/api/infrastructure-outposts/{id}/done",
+            axum::routing::post(crate::infrastructure_outposts::done),
+        )
+        .route(
             "/api/day-watch",
             get(crate::day_watch::read)
                 .put(crate::day_watch::change)

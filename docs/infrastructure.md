@@ -1570,6 +1570,59 @@ in ihr Budget; das eigene Gespräch mit Lumen und der eigene Morgenüberblick re
 geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
 die App zeigt ihren Inhalt. Eine Vertretung mit Weckruf (Block 2e) ist noch keine Rolle.
 
+## Außenposten
+
+Seit Block 2g (Stufe `infra-block2g2-20261130`) erreicht Lumen Systeme in einem anderen Netz über einen
+**Außenposten** (`infrastructure_outposts.rs`, Migration `247_infrastructure_outposts.sql`, Programm
+`rust/outpost`, `lumen-outpost`). Ein System steht entweder **direkt** oder **am Außenposten X**
+(`infrastructure_systems.outpost_id`).
+
+**Programm.** `lumen-outpost <Ordner>` ist ein einzelnes, statisch gebautes Programm (Linux x86_64 und
+aarch64) mit kurzer Anleitung (`rust/outpost/README.md`). Es baut von sich aus eine ausgehende
+HTTPS-Verbindung zum Server auf und fragt nach Aufträgen (`POST /api/infrastructure-outposts/{id}/next`,
+höchstens 25 Sekunden Warten, dann neu), mit seinem Schlüssel als Bearer (wie der Ereignisschlüssel: nur
+einmal gezeigt, nur der Hash gespeichert). Es beantwortet jeden Auftrag mit `…/done`. Am Standort wird
+kein Port geöffnet. Gespeichert sind nur seine eigenen Schlüssel: `token` und sein SSH-Schlüssel
+`id_ed25519`, den es beim ersten Start selbst erzeugt. Dessen öffentliche Hälfte meldet es bei der
+ersten Verbindung; ein später anderer Schlüssel wird abgelehnt. Das hält nur ein zweites Programm mit
+demselben Token auf, das sich anders meldet: Anmelden tut allein der Token (die öffentliche Hälfte ist
+kein Geheimnis). Es fragt immer nur ein Programm je Außenposten zugleich; höchstens 32 Abfragen warten
+gleichzeitig. Einen Außenposten anlegen (und damit einen Token bekommen) kann nur die Person des Bestands.
+
+**Gleiche Zeilen und Grenzen.** Der Server entscheidet wie für jedes System: lesen mit einer freigegebenen
+lesenden Zeile oder einem Lesezugang, ändern nur als Schritt eines Plans mit Ja (auch „Ohne Rückfrage“
+und Dauerfreigabe gelten wie direkt). Erst dann bekommt der Außenposten die Zeile, den festgehaltenen
+Host-Schlüssel und bei einer ändernden Zeile den Plan mit seinem Hash. Der Außenposten prüft selbst
+(`lumen_outpost::admissible`, dieselbe Funktion `plan_hash` wie der Server): eine ändernde Zeile nur
+zusammen mit dem Plan, dessen Hash zu genau diesen Schritten an genau diesem System passt, und nur wenn
+die Zeile dort als ändernd steht; sonst sendet er nichts („refused“). Das fängt Fehler des Servers ab;
+gegen einen kompromittierten Server schützt es nicht, denn Plan und Zeile kommen beide vom Server. Er
+erreicht das System mit seinem eigenen SSH-Schlüssel; kein Zugang des Servers verlässt den Server.
+
+**Warteschlange.** Aufträge liegen in `infrastructure_outpost_jobs` zwischen dem Prozess, der sie schickt
+(API oder Worker), und der Abfrage des Außenpostens; sie tragen nie einen Zugang. Ein Auftrag wird nur
+binnen 30 Sekunden genommen, sonst nie mehr: Der Außenposten ist dann „nicht verbunden“ und nichts wurde
+gesendet. Antwortet er nicht rechtzeitig, ist der Ausgang unklar (wie bei SSH direkt). Der Aufruf, der
+wartet, löscht seinen Auftrag; was liegen bleibt, geht beim nächsten Auftrag (wartend nach 30 Sekunden,
+sonst nach 20 Minuten). Höchstens 20 Aufträge warten je Außenposten.
+
+**Widerrufen.** Unter Regeln → Außenposten (`DELETE /api/infrastructure/outposts/{id}`): Der Server
+nimmt den Schlüssel ab sofort nicht mehr an (401), wartende Aufträge enden ungesendet, das Programm
+beendet sich mit Code 3. Ein Befehl, der gerade läuft, wird nicht abgebrochen; sein Ergebnis nimmt der
+Server nicht mehr an (Ausgang unklar). Ein widerrufener Außenposten wird nie wieder angenommen.
+
+**Eintragen.** Am Außenposten unter Regeln → Außenposten → „System eintragen …“ (nur die Person des
+Bestands): Adresse, wie der Außenposten sie erreicht, Port und SSH-Benutzer. Der Außenposten liest den
+Host-Schlüssel (`POST /api/infrastructure/outposts/{id}/scan`); die Person vergleicht ihn und trägt den
+öffentlichen Schlüssel des Außenpostens beim Benutzer ein. Die Freigaben der Serververwaltung für
+SSH-Ziele gelten für direkte Systeme; ein System am Außenposten erreicht nur der Außenposten.
+
+Ein Lesezugang am Außenposten wird beim Eintragen über den Außenposten geprüft wie direkt (nicht root,
+kein sudo oder doas ohne Passwort) und vor jedem Lauf erneut. Restgrenzen: Systeme über die
+Web-Schnittstelle am Außenposten kommen noch nicht (eingetragen wird ein SSH-System); ein anderer Zugang
+eines Systems am Außenposten heißt: den Schlüssel des Außenpostens beim Benutzer eintragen oder das System
+neu eintragen.
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
@@ -1836,6 +1889,15 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Vorschlag; „Betrifft mich nicht“ bleibt; die nächste Prüfung ohne die Meldung löst die Zuordnung.
   Rust: `infrastructure_desired::tests` (Ist-Vergleich, Punkte), `infrastructure_advisories::tests`
   (eine Version als Ganzes). Browser: `web/tests/infrastructure-desired.browser.js`.
+- Block 2g (Außenposten), `tests/test_infrastructure_outposts.py`: das echte Programm `lumen-outpost` hinter einer
+  TLS-Weiterleitung vor der Test-API; falscher Schlüssel → Programm endet mit 3; erste Verbindung meldet den
+  SSH-Schlüssel; System am Außenposten eintragen (Host-Schlüssel über den Außenposten gelesen); lesende Zeile über den
+  Außenposten; Plan mit Ja ausgeführt; ändernde Zeile mit gefälschtem Hash oder ohne Plan vom Außenposten abgelehnt,
+  nichts geändert; im Ordner nur `outpost.json`, `token`, `id_ed25519(.pub)`; widerrufen → Programm endet mit 3, Lesen
+  abgelehnt („widerrufen“). `test_outposts_belong_to_their_bestand_and_take_no_token_twice`: nur der Hash des
+  Schlüssels gespeichert, fremder Bestand sieht/widerruft nichts, ohne/falscher Bearer 401, anderer SSH-Schlüssel 403,
+  widerrufen 401. Rust: `lumen_outpost::tests` (Plan-Hash wie bisher, ändernde Zeile nur mit passendem Plan,
+  Scan ohne Zeile), `infrastructure_outposts::tests`.
 
 - Block 2g, `tests/test_infrastructure_shares.py`: ohne Teilen 404 für jede Anfrage mit fremder Kennung;
   Teilen nur an ein aktives Konto, nicht an die Person selbst; „lesen“ sieht die Systeme, nicht die

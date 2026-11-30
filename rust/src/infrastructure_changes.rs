@@ -181,20 +181,7 @@ struct Yeses {
 /// for a restore point or a line of the way back, that role, in this order. A plan that differs in
 /// anything has another hash.
 pub(crate) fn plan_hash(system: &Value, steps: &[Value]) -> String {
-    let lines: Vec<Value> = steps
-        .iter()
-        // Stored, a line of the way back carries `back`; as the page lists it, the role `back`.
-        .map(|step| {
-            if step["role"] == "before" {
-                json!([step["kind"], step["line"], "before"])
-            } else if step["back"] == true || step["role"] == "back" {
-                json!([step["kind"], step["line"], "back"])
-            } else {
-                json!([step["kind"], step["line"]])
-            }
-        })
-        .collect();
-    guides::hash("plan", &json!([system, lines]).to_string())
+    lumen_outpost::plan_hash(system, steps)
 }
 
 /// A step of a proposal as the guard found it at the yes.
@@ -1396,7 +1383,10 @@ async fn recheck(
     {
         return Err(MOVED);
     }
-    let reach = guides::reach(tx, &checked[0].resolved, own).await?;
+    // An Außenposten gets the plan the yes is for with each of its changing lines.
+    let reach = guides::reach(tx, &checked[0].resolved, own)
+        .await?
+        .planned(&row["system_id"], steps);
     Ok((checked, reach))
 }
 

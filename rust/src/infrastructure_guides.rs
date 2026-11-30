@@ -18,7 +18,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -118,6 +117,16 @@ const READS: ApiError = refused(
 );
 const VALUES: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Platzhalterwert fehlt, ist überzählig oder enthält unerlaubte Zeichen. Erlaubt sind bis zu 64 Buchstaben, Ziffern, Punkt, Doppelpunkt und Bindestrich, beginnend mit Buchstabe oder Ziffer.",
+);
+const OUTPOST: ApiError = refused(
+    "Leitplanke Infrastruktur: Der Außenposten dieses Systems ist widerrufen. Nichts wurde ausgeführt.",
+);
+const OUTPOST_REFUSED: ApiError = refused(
+    "Leitplanke Infrastruktur: Der Außenposten hat die Zeile abgelehnt, weil sie nicht zum Plan mit Ja passt. Nichts wurde ausgeführt.",
+);
+const OUTPOST_DENIED: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Das System hat den Schlüssel des Außenpostens abgelehnt. Sein öffentlicher Schlüssel muss beim SSH-Benutzer des Systems eingetragen sein. Nichts wurde ausgeführt.",
 );
 const HOST_KEY: ApiError = refused(
     "Leitplanke Infrastruktur: Der Host-Schlüssel des Systems ist nicht mehr der beim Erfassen festgehaltene. Nichts wurde ausgeführt. Der Besitzer muss das System prüfen und neu erfassen.",
@@ -645,8 +654,7 @@ fn filled(command: &str, values: &Map<String, Value>, way: Way, reads: bool) -> 
 
 /// What an approval is bound to: the title and the text, unambiguously joined.
 pub(crate) fn hash(title: &str, body: &str) -> String {
-    let digest = Sha256::digest(format!("{}:{title}{body}", title.chars().count()));
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    lumen_outpost::hash(title, body)
 }
 
 /// The notes of the app's collection as the app and Lumen see them, per system: its own note
@@ -884,6 +892,8 @@ struct Run {
 
 /// A line of an approved guide, checked for one system: where it goes and what exactly is sent.
 pub(crate) struct Resolved {
+    /// The system the line goes to.
+    pub system: Uuid,
     pub name: String,
     pub way: Way,
     pub level: String,
@@ -938,6 +948,7 @@ pub(crate) async fn resolve(
     let line = filled(command, values, way, reads).ok_or(VALUES)?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Resolved {
+        system,
         name: text(&found["name"])?,
         way,
         level: text(&found["level"])?,
@@ -1008,6 +1019,7 @@ pub(crate) async fn unlisted(
     let line = filled(command, values, way, reads).ok_or(VALUES)?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Resolved {
+        system,
         name: text(&found["name"])?,
         way,
         level: text(&found["level"])?,
@@ -1026,6 +1038,9 @@ pub(crate) fn only_reader(system: &Value) -> bool {
     let reader = &system["reader"];
     reader.is_object()
         && (reader["access"].is_string() && reader["access"] == system["ssh"]["access"]
+            || reader["outpost"].is_string()
+                && reader["outpost"] == system["ssh"]["outpost"]
+                && reader["user"] == system["ssh"]["user"]
             || reader["service_id"].is_string() && reader["service_id"] == system["service_id"])
 }
 
@@ -1087,7 +1102,7 @@ async fn reader(
         }
     }
     let reach = &found["reader"];
-    let (way, ssh, service) = if reach["access"].is_string() {
+    let (way, ssh, service) = if reach["access"].is_string() || reach["outpost"].is_string() {
         (Way::Ssh, Some(reach.clone()), None)
     } else {
         let service = reach["service_id"].as_str().and_then(|id| id.parse().ok());
@@ -1097,6 +1112,7 @@ async fn reader(
         free(command, values, way).ok_or(if way == Way::Api { FREE_API } else { FREE_SSH })?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Some(Resolved {
+        system,
         name: text(&found["name"])?,
         way,
         level: text(&found["level"])?,
@@ -1135,18 +1151,20 @@ pub(crate) async fn recheck(
     system: Uuid,
     reader: &Value,
 ) -> Result<Option<ApiError>, ApiError> {
-    let Some((access, host, port)) = unasked(reader, task)? else {
+    let Some(reader) = unasked(reader, task)? else {
         return Ok(None);
     };
-    let asked =
-        crate::infrastructure_settings::read_only(tx.session.id, &access, &host, port).await;
-    kept(tx, task, system, &access, asked).await
+    let asked = reader.ask(tx.session.id).await;
+    kept(tx, task, system, reader.access(), asked).await
 }
 
-/// The account, host and port of an SSH Lesezugang this run has not asked yet.
-fn unasked(reader: &Value, task: Uuid) -> Result<Option<(String, String, u16)>, ApiError> {
+/// The SSH Lesezugang of a system, if this run has not asked it yet.
+fn unasked(reader: &Value, task: Uuid) -> Result<Option<Unasked>, ApiError> {
     if reader["task"] == json!(task) {
         return Ok(None);
+    }
+    if reader["outpost"].is_string() {
+        return Ok(Some(Unasked::Outpost(reader.clone())));
     }
     let port = reader["port"]
         .as_u64()
@@ -1155,15 +1173,48 @@ fn unasked(reader: &Value, task: Uuid) -> Result<Option<(String, String, u16)>, 
         .as_str()
         .zip(reader["hostname"].as_str())
         .ok_or_else(invalid)?;
-    Ok(Some((
+    Ok(Some(Unasked::Direct(
         access.to_owned(),
         host.to_owned(),
         port.ok_or_else(invalid)?,
     )))
 }
 
+/// An SSH Lesezugang a run has not asked yet: the account at the host, or the way to the system
+/// through an Außenposten.
+#[derive(PartialEq)]
+enum Unasked {
+    Direct(String, String, u16),
+    Outpost(Value),
+}
+
+impl Unasked {
+    /// Asks the system what the Lesezugang may do there. No transaction is needed for it.
+    async fn ask(
+        &self,
+        owner: Uuid,
+    ) -> Result<Result<crate::infrastructure_settings::Account, String>, String> {
+        match self {
+            Self::Direct(access, host, port) => {
+                crate::infrastructure_settings::read_only(owner, access, host, *port).await
+            }
+            Self::Outpost(reach) => {
+                crate::infrastructure_settings::read_only_at(owner, reach).await
+            }
+        }
+    }
+
+    fn access(&self) -> &str {
+        match self {
+            Self::Direct(access, ..) => access,
+            Self::Outpost(_) => "",
+        }
+    }
+}
+
 /// Keeps what the Lesezugang `access` answered when it was asked: the run that passed, or the
-/// Lesezugang dropped and the refusal.
+/// Lesezugang dropped and the refusal. At an Außenposten `access` is empty: the same lines go
+/// through it, and it has no access of its own to drop.
 async fn kept(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -1348,6 +1399,51 @@ pub(crate) enum Reach {
     /// The decrypted service access, and the fingerprint of the certificate held fast for this
     /// system. The access never leaves this process and is never logged.
     Api(Value, Option<String>),
+    /// A system at an Außenposten: the outpost reaches it with its own key.
+    Outpost(Box<Outposted>),
+}
+
+#[derive(Clone)]
+pub(crate) struct Outposted {
+    outpost: Uuid,
+    system: Uuid,
+    host: String,
+    port: u16,
+    user: String,
+    host_key: String,
+    /// The plan a yes was given for, sent with each of its changing lines.
+    plan: Option<lumen_outpost::Plan>,
+}
+
+impl Reach {
+    /// The plan a yes was given for (`steps` as stored): an Außenposten gets it with each changing
+    /// line and checks the line against it. Nothing changes for any other way.
+    pub(crate) fn planned(self, system: &Value, steps: &[Value]) -> Reach {
+        match self {
+            Reach::Outpost(mut at) => {
+                // Only what the hash is made of.
+                let steps: Vec<Value> = steps
+                    .iter()
+                    .map(|step| {
+                        let mut kept = json!({"kind":step["kind"],"line":step["line"]});
+                        if step["role"] == "before" || step["role"] == "back" {
+                            kept["role"] = step["role"].clone();
+                        }
+                        if step["back"] == true {
+                            kept["back"] = json!(true);
+                        }
+                        kept
+                    })
+                    .collect();
+                at.plan = Some(lumen_outpost::Plan {
+                    hash: lumen_outpost::plan_hash(system, &steps),
+                    steps,
+                });
+                Reach::Outpost(at)
+            }
+            other => other,
+        }
+    }
 }
 
 /// The target is one the administration still approves, asked at every execution. A web
@@ -1377,6 +1473,27 @@ pub(crate) async fn reach(
         .as_u64()
         .and_then(|port| u16::try_from(port).ok());
     let (host, port) = ssh["hostname"].as_str().zip(port).ok_or_else(invalid)?;
+    // At an Außenposten: only it reaches the system, as long as it is not revoked.
+    if let Some(outpost) = ssh["outpost"].as_str() {
+        let outpost: Uuid = outpost.parse().map_err(|_| invalid())?;
+        let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_outposts WHERE id=$1 AND user_id=lumen_uid() AND revoked IS NULL)")
+            .bind(outpost)
+            .fetch_one(tx.connection())
+            .await?;
+        if !live {
+            return Err(OUTPOST);
+        }
+        let text = |name: &str| ssh[name].as_str().map(str::to_owned).ok_or_else(invalid);
+        return Ok(Reach::Outpost(Box::new(Outposted {
+            outpost,
+            system: resolved.system,
+            host: host.to_owned(),
+            port,
+            user: text("user")?,
+            host_key: text("host_key")?,
+            plan: None,
+        })));
+    }
     if !crate::infrastructure::ssh_permitted(tx, host, port).await? {
         return Err(TARGET);
     }
@@ -1484,6 +1601,58 @@ pub(crate) async fn send(
                 },
             }
         }
+        Reach::Outpost(at) => {
+            let job = lumen_outpost::Job {
+                id: Uuid::new_v4().to_string(),
+                system: at.system.to_string(),
+                host: at.host,
+                port: at.port,
+                user: at.user,
+                host_key: at.host_key,
+                line: line.to_owned(),
+                kind: if whole { "changes" } else { "reads" }.into(),
+                plan: if whole { at.plan } else { None },
+                seconds,
+                whole,
+            };
+            match crate::infrastructure_outposts::send(owner, at.outpost, job).await {
+                Ok(answer) => match answer.failure.as_deref() {
+                    None => Outcome {
+                        sent: true,
+                        ended: answer.exit_code,
+                        output: answer.output,
+                        truncated: answer.truncated,
+                        failure: None,
+                    },
+                    Some("refused") => unsent(OUTPOST_REFUSED),
+                    Some("host_key") => unsent(HOST_KEY),
+                    Some("denied") => unsent(OUTPOST_DENIED),
+                    Some("slow") => Outcome {
+                        sent: true,
+                        output: answer.output,
+                        truncated: answer.truncated,
+                        ..unsent(ApiError(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            "Der Befehl hat das Zeitlimit überschritten und wurde abgebrochen.",
+                        ))
+                    },
+                    // SSH at the outpost ended on its own: not connected, or broken off.
+                    Some(_) => Outcome {
+                        sent: whole && answer.sent,
+                        ..unsent(UNREACHABLE)
+                    },
+                },
+                // Not taken: nothing went out.
+                Err(error) if error.1 == crate::infrastructure_outposts::NOT_CONNECTED.1 => {
+                    unsent(error)
+                }
+                // Taken, without an answer in time: a line may have run.
+                Err(error) => Outcome {
+                    sent: true,
+                    ..unsent(error)
+                },
+            }
+        }
         Reach::Ssh {
             access: identity,
             host,
@@ -1577,10 +1746,7 @@ pub(crate) async fn run(
         _ => Ok(None),
     };
     if let Some(reader) = unasked(&resolved)? {
-        let asked = async {
-            let (access, host, port) = &reader;
-            Ok(crate::infrastructure_settings::read_only(owner, access, host, *port).await)
-        };
+        let asked = async { Ok(reader.ask(owner).await) };
         let (again, asked) = crate::tool::unlocked(db, call, proof, asked).await?;
         call = again;
         call.workflow(db).await?;
@@ -1588,7 +1754,7 @@ pub(crate) async fn run(
         if unasked(&resolved)?.as_ref() != Some(&reader) {
             return Err(READER_MOVED);
         }
-        let kept = kept(&mut call.request, task, body.system_id, &reader.0, asked).await?;
+        let kept = kept(&mut call.request, task, body.system_id, reader.access(), asked).await?;
         if let Some(failure) = kept {
             call.finish().await?;
             return Err(failure);

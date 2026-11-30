@@ -142,7 +142,7 @@ pub(crate) fn arguments(target: &Value) -> Vec<String> {
 }
 
 /// Where an SSH connection goes: a host name or address without URL, the port and the account.
-pub(super) fn address(target: &Value) -> Outcome<()> {
+pub(crate) fn address(target: &Value) -> Outcome<()> {
     let text = |name: &str| target[name].as_str();
     if !text("hostname").is_some_and(|host| {
         matches(
@@ -183,7 +183,7 @@ fn field<'a>(blob: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// The canonical `type base64` form of an independently checked host key.
-pub(super) fn host_key(text: &str) -> Option<String> {
+pub(crate) fn host_key(text: &str) -> Option<String> {
     let mut words = text.split_ascii_whitespace();
     let (kind, encoded) = (words.next()?, words.next()?);
     let blob = STANDARD.decode(encoded).ok()?;
@@ -214,7 +214,7 @@ pub(super) fn host_key(text: &str) -> Option<String> {
 }
 
 /// The SHA256 fingerprint of a canonical host key, as `ssh-keygen -l` prints it.
-pub(super) fn fingerprint(host_key: &str) -> String {
+pub(crate) fn fingerprint(host_key: &str) -> String {
     let blob = STANDARD
         .decode(host_key.split(' ').nth(1).unwrap_or_default())
         .unwrap_or_default();

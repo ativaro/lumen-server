@@ -1,4 +1,5 @@
-// Lumen Infrastructure, block 2g, against synthetic responses: who looks after a Bestand under Regeln (roles, „bekommt Mitteilungen“,
+// Lumen Infrastructure, block 2g, against synthetic responses: Außenposten under Regeln (connected, its key, a new one shown once,
+// a system entered at it, revoked), and who looks after a Bestand under Regeln (roles, „bekommt Mitteilungen“,
 // sharing by address), what is shared with one, and a shared Bestand opened with „lesen“ (no yes offered, the Not-Aus only on) and with
 // „mit Ja ändern“ (the yes goes to the owner's Bestand and the Verlauf names the person). All four themes, 1440 and 390 px.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
@@ -25,7 +26,11 @@ async (page, screenshot) => {
     metrics: [], thresholds: [], rounds: [], incidents: [], events: []};
   let people = [{id: ali, name: "Ali Demir", email: "ali@example.test", role: "read", notify: true, added_name: "Infra QA", added: at(600)}];
   let role = "read", decided = false;
-  const own = () => ({...base, systems: [mine], proposals: [], bestand: {owner: {id: me, name: "Infra QA"}, me, own: true, role: "owner", people,
+  const station = {id: id("6", 1), name: "Werk Nord", public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv6dq1F0Cd0rVb2b8Gm9fQe1u2Z9mBDpWdQe3xJx3sZ lumen-outpost",
+    version: "0.1.0", created: at(300), created_name: "Infra QA", seen: at(0.2), connected: true, revoked: null, revoked_name: "", systems: [mine.id]};
+  let outposts = [station];
+  mine.outpost_id = station.id;
+  const own = () => ({...base, outposts, systems: [mine], proposals: [], bestand: {owner: {id: me, name: "Infra QA"}, me, own: true, role: "owner", people,
     shared: [{owner_id: ada, name: "Ada Owner", role}]}});
   const shared = () => ({...base, systems: [hers], proposals: [decided ? {...pending, state: "completed", decided_name: "Infra QA", decided: at(0), finished: at(0)} : pending],
     bestand: {owner: {id: ada, name: "Ada Owner"}, me, own: false, role, people: [{id: me, name: "Infra QA", email: "qa@example.test", role, notify: true, added_name: "Ada Owner", added: at(900)},
@@ -44,6 +49,16 @@ async (page, screenshot) => {
       return send({id: id("3", 9), name: "Bo Bauer", role: input.role, notify: input.notify});
     }
     if (path === `/infrastructure/proposals/${pending.id}/approve` && owner === ada && role !== "read") { decided = true; return send({id: pending.id, state: "executing"}); }
+    if (path === `/infrastructure/outposts/${station.id}/scan` && method === "POST")
+      return send({host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeySynthetic", fingerprint: "SHA256:SyntheticHostKeyOfWerk01"});
+    if (path === "/infrastructure/outposts" && method === "POST") {
+      outposts = [...outposts, {...station, id: id("6", 2), name: input.name, public_key: "", seen: null, connected: false, systems: []}];
+      return send({id: id("6", 2), name: input.name, token: "T".repeat(43), config: {server: origin, id: id("6", 2)}});
+    }
+    if (path === `/infrastructure/outposts/${id("6", 2)}` && method === "DELETE") {
+      outposts = outposts.map(row => row.id === id("6", 2) ? {...row, revoked: at(0), revoked_name: "Infra QA", connected: false} : row);
+      return send({ok: true});
+    }
     return route.fulfill({status: 403, json: {detail: "No other fixture data"}});
   });
   const view = page.locator(".infra-view");
@@ -82,6 +97,35 @@ async (page, screenshot) => {
   const made = calls.find(row => row.path === "/infrastructure/shares");
   assert(JSON.stringify(made.input) === JSON.stringify({email: "bo@example.test", role: "change", notify: false}) && made.owner === "", "Shared: " + JSON.stringify(made));
   await everyTheme("mitbetreuen", section.getByRole("heading", {name: "Wer den Bestand mitbetreut"}));
+
+  // Außenposten: connected, with its key; the system it reaches names it; a new one shows its token and outpost.json once; revoked.
+  const outpostSection = view.locator("section").filter({has: page.getByRole("heading", {name: "Außenposten", exact: true})});
+  await outpostSection.getByText("Werk Nord").first().waitFor();
+  const listed = await outpostSection.innerText();
+  assert(listed.includes("verbunden") && listed.includes("nas-01") && listed.includes("ssh-ed25519 AAAAC3"), "The outpost: " + listed);
+  // A system at it: where the outpost reaches it, the host key it read there to compare, the outpost's key to enter.
+  await outpostSection.locator("li").filter({hasText: "Werk Nord"}).getByRole("button", {name: "System eintragen …"}).click();
+  const enter = page.locator("dialog.infra-dialog");
+  await enter.getByRole("heading", {name: "System am Außenposten „Werk Nord“"}).waitFor();
+  await enter.getByRole("textbox", {name: "Name"}).fill("werk-01");
+  await enter.getByRole("textbox", {name: "Adresse, wie der Außenposten sie erreicht"}).fill("10.20.40.12");
+  await enter.getByRole("textbox", {name: "SSH-Benutzer"}).fill("lumen");
+  await enter.getByRole("button", {name: "Host-Schlüssel lesen"}).click();
+  await enter.getByText("SHA256:SyntheticHostKeyOfWerk01").waitFor();
+  assert((await enter.innerText()).includes(station.public_key), "The outpost's key to enter is shown");
+  await everyTheme("aussenposten-system", null);
+  await enter.getByRole("button", {name: "Abbrechen"}).click();
+  await outpostSection.getByRole("textbox", {name: "Name des Standorts"}).fill("Lager Süd");
+  await outpostSection.getByRole("button", {name: "Außenposten anlegen"}).click();
+  await outpostSection.getByText("Nur jetzt sichtbar.").waitFor();
+  const shownOnce = await outpostSection.innerText();
+  assert(shownOnce.includes("T".repeat(43)) && shownOnce.includes(`"id":"${id("6", 2)}"`), "Token and outpost.json once: " + shownOnce);
+  await everyTheme("aussenposten", outpostSection.getByRole("heading", {name: "Außenposten", exact: true}));
+  await outpostSection.getByRole("button", {name: "Fertig"}).click();
+  page.once("dialog", dialog => dialog.accept());
+  await outpostSection.locator("li").filter({hasText: "Lager Süd"}).getByRole("button", {name: "Widerrufen"}).click();
+  await outpostSection.getByText("widerrufen von Infra QA").waitFor();
+  assert(calls.some(row => row.method === "DELETE" && row.path === `/infrastructure/outposts/${id("6", 2)}`), "Revoked on the server");
 
   // The shared Bestand with „lesen“: whose it is and what one may do; no yes, no check, the Not-Aus only to switch on.
   await page.goto(origin + `/?app=infrastructure&owner=${ada}`);

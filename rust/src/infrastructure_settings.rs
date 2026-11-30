@@ -31,6 +31,10 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
+const AT_OUTPOST: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Dieses System erreicht sein Außenposten mit dessen eigenem Schlüssel. Ein anderer Zugang heißt: den Schlüssel des Außenpostens beim Benutzer eintragen oder das System neu am Außenposten eintragen.",
+);
 const NO_SYSTEM: ApiError = ApiError(StatusCode::NOT_FOUND, "System nicht gefunden.");
 const LOCKED: ApiError = ApiError(
     StatusCode::CONFLICT,
@@ -392,6 +396,56 @@ pub(crate) async fn read_only(
     Ok(judged(&answers))
 }
 
+/// `read_only` for an account at an Außenposten (`reach` as the system keeps it): the same lines,
+/// sent by the outpost.
+pub(crate) async fn read_only_at(
+    owner: Uuid,
+    reach: &Value,
+) -> Result<Result<Account, String>, String> {
+    let unreached = || "Das System ist über den Außenposten nicht erreichbar.".to_owned();
+    let outpost: Uuid = reach["outpost"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(unreached)?;
+    let text = |name: &str| {
+        reach[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(unreached)
+    };
+    let port = reach["port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .ok_or_else(unreached)?;
+    let mut answers = vec![];
+    for command in READ_ONLY {
+        let job = lumen_outpost::Job {
+            id: Uuid::new_v4().to_string(),
+            system: Uuid::nil().to_string(),
+            host: text("hostname")?,
+            port,
+            user: text("user")?,
+            host_key: text("host_key")?,
+            line: command.into(),
+            kind: "reads".into(),
+            plan: None,
+            seconds: 15,
+            whole: false,
+        };
+        let answer = crate::infrastructure_outposts::send(owner, outpost, job)
+            .await
+            .map_err(|error| error.1.to_owned())?;
+        answers.push(match answer.failure.as_deref() {
+            None => (answer.exit_code, answer.output),
+            Some("host_key") => return Err("Das System zeigt einen anderen Host-Schlüssel als den festgehaltenen. Lumen führt nichts aus.".into()),
+            Some("denied") => return Err("Das System hat den Schlüssel des Außenpostens abgelehnt.".into()),
+            Some("slow") => return Err("Das System hat nicht rechtzeitig geantwortet.".into()),
+            _ => return Err(unreached()),
+        });
+    }
+    Ok(judged(&answers))
+}
+
 /// A refusal of a Lesezugang over SSH, in the server's words.
 fn not_reader(reached: Result<Result<Account, String>, String>) -> Result<Account, ApiError> {
     match reached {
@@ -517,6 +571,9 @@ pub(crate) async fn access(
         StatusCode::CONFLICT,
         "Dieses System wird über eine MCP-Verbindung erreicht; sie wird unter Einstellungen → Dienstzugänge verwaltet.",
     ))?;
+    if ssh["outpost"].is_string() {
+        return Err(AT_OUTPOST);
+    }
     if system.locked {
         return Err(LOCKED);
     }
@@ -934,6 +991,13 @@ pub(crate) async fn reader(
     let system = found(&mut tx, id).await?;
     if system.locked {
         return Err(LOCKED);
+    }
+    if system
+        .ssh
+        .as_ref()
+        .is_some_and(|ssh| ssh["outpost"].is_string())
+    {
+        return Err(AT_OUTPOST);
     }
     if system.reader.is_some() {
         return Err(ApiError(

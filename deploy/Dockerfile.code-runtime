@@ -19,6 +19,8 @@ COPY server/migrations ./server/migrations
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/code-agent/Cargo.toml \
         --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl && \
+    cargo build --release --locked --manifest-path rust/outpost/Cargo.toml \
+        --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl && \
     mkdir /rust-notices && \
     cp -r "$(rustc --print sysroot)/share/doc/rust/licenses" /rust-notices/ && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
@@ -56,6 +58,10 @@ COPY --from=runtime-build /build/rust/target/release/lumen-backend /usr/local/bi
 # `code-ssh-command` uploads the matching one to a build machine (LUMEN_CODE_AGENT_DIR, this default).
 COPY --from=runtime-build /build/rust/code-agent/target/x86_64-unknown-linux-musl/release/lumen-code-agent /usr/local/lib/lumen/code-agent/x86_64/
 COPY --from=runtime-build /build/rust/code-agent/target/aarch64-unknown-linux-musl/release/lumen-code-agent /usr/local/lib/lumen/code-agent/aarch64/
+# lumen-outpost: the program of an Außenposten, one static file per architecture with its short guide.
+COPY --from=runtime-build /build/rust/outpost/target/x86_64-unknown-linux-musl/release/lumen-outpost /usr/local/lib/lumen/outpost/x86_64/
+COPY --from=runtime-build /build/rust/outpost/target/aarch64-unknown-linux-musl/release/lumen-outpost /usr/local/lib/lumen/outpost/aarch64/
+COPY rust/outpost/README.md /usr/local/lib/lumen/outpost/
 # The engine's shell is the same program under another name.
 RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell
 COPY server/skills/lumen-code /runner/skills/lumen-code

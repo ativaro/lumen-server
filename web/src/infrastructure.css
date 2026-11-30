@@ -351,6 +351,10 @@ a.infra-row:hover { background: var(--soft); }
 :is(.infra-person, .infra-share) label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 :is(.infra-person, .infra-share) input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 .infra-share input[type="email"] { flex: 1 1 220px; min-width: 0; }
+/* An Außenposten: what it is and its key above, what one can do with it below. */
+.infra-row.infra-outpost { flex-direction: column; align-items: stretch; }
+.infra-outpost .infra-cmd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.infra-share input:not([type]) { flex: 1 1 220px; min-width: 0; }
 .infra-scroll { overflow-x: auto; }
 @media (max-width: 760px) {
   .infra-state-tabs { grid-template-columns: minmax(0, 1fr); }
