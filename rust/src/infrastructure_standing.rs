@@ -492,8 +492,9 @@ pub(crate) async fn grant(
         if row["expired"] != true && current(&notes, &row) {
             return Err(LIVE);
         }
-        sqlx::query("UPDATE infrastructure_standing SET revoked=now() WHERE id=$1::text::uuid")
+        sqlx::query("UPDATE infrastructure_standing SET revoked=now(),revoked_name=left($2,200) WHERE id=$1::text::uuid")
             .bind(row["id"].as_str())
+            .bind(&person.name)
             .execute(tx.connection())
             .await?;
     }
@@ -534,7 +535,8 @@ pub(crate) async fn grant(
 }
 
 /// `POST /api/infrastructure/standing/{id}/resume`: the person takes up a Dauerfreigabe that rests
-/// after a run that did not end well, while its task has the content it was given for.
+/// after a run that did not end well, while its task has the content it was given for. Who takes it
+/// up vouches for it from then on (`granted_by`; `granted_name` stays who gave it first).
 pub(crate) async fn resume(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -573,10 +575,11 @@ pub(crate) async fn resume(
             .to_string(),
         )
     };
-    sqlx::query("UPDATE infrastructure_standing SET resting=NULL,resting_detail='',resumed=now(),resumed_name=left($2,200),next_start=coalesce($3::text::timestamptz,next_start) WHERE id=$1")
+    sqlx::query("UPDATE infrastructure_standing SET resting=NULL,resting_detail='',resumed=now(),resumed_name=left($2,200),granted_by=$4,next_start=coalesce($3::text::timestamptz,next_start) WHERE id=$1")
         .bind(id)
         .bind(&person.name)
         .bind(next)
+        .bind(person.id)
         .execute(tx.connection())
         .await?;
     tx.commit().await?;

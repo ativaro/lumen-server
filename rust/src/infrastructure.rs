@@ -1043,6 +1043,10 @@ pub(crate) async fn page(
     // What time settled since the last look is written down before it is shown.
     changes::expire(&mut tx).await?;
     let mut value = state(&mut tx).await?;
+    // A Wunsch quotes a mail of the owner and names its sender: shown to who decides it, not to „lesen“.
+    if person.role == "read" {
+        value["wishes"] = json!([]);
+    }
     value["bestand"] = crate::infrastructure_shares::page(&mut tx, &person).await?;
     value["outposts"] = crate::infrastructure_outposts::listed(&mut tx).await?;
     let connections = crate::mcp_connections::metadata(&mut tx).await?;

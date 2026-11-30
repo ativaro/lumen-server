@@ -1533,7 +1533,13 @@ Person, mit weiteren aktiven Lumen-Konten teilen (`infrastructure_shares.rs`, Mi
 
 Eine Dauerfreigabe ist ein Ja im Voraus für viele Läufe und damit eine Regel des Bestands wie „Ohne
 Rückfrage“: Ein einzelnes Ja gibt „mit Ja ändern“, eine Dauerfreigabe nur „verwalten“. Anhalten kann
-jede Rolle, mit dem Not-Aus, der vorgeht.
+jede Rolle, mit dem Not-Aus, der vorgeht. Ein Ja im Voraus überlebt die Rolle nicht: Verwaltet jemand
+den Bestand nicht mehr (Rolle geändert, entfernt oder selbst gegangen), ruhen die Dauerfreigaben, die
+diese Person erteilt oder wieder aufgenommen hat, bis jemand mit „verwalten“ sie wieder aufnimmt, und
+was sie „Ohne Rückfrage“ erlaubt hat, ist zurückgenommen (`infrastructure_shares::withdraw`).
+
+Wünsche zeigt die App erst ab „mit Ja ändern“: Ein Wunsch zitiert eine Mail der Person des Bestands
+und nennt den Absender.
 
 Systeme eintragen und entfernen bleibt bei der Person, der der Bestand gehört. Es ist das Muster der
 Projekt- und Vault-Mitglieder (eine Tabelle mit Rollen, eine Rollenfunktion mit `SECURITY DEFINER`,
@@ -1577,8 +1583,11 @@ in ihr Budget; das eigene Gespräch mit Lumen und der eigene Morgenüberblick re
 geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
 die App zeigt ihren Inhalt. „Weckt dich“ (Block 2e) weckt nur die Person des Bestands; wer
 mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine Vertretung mit
-Weckruf ist noch keine Rolle. Eine Dauerfreigabe gilt weiter, wenn die Person, die sie erteilt hat,
-den Bestand nicht mehr mitbetreut; widerrufen kann sie, wer verwaltet.
+Weckruf ist noch keine Rolle. Wird das Konto einer Person gesperrt, die den Bestand mit „verwalten“
+mitbetreut, gelten ihre Dauerfreigaben und ihr „Ohne Rückfrage“ weiter, bis jemand sie aus dem Bestand
+entfernt. Wer ein Soll bestätigt, eine Herstellermeldung beiseitelegt, einen Wunsch entscheidet oder
+„Weckt dich“ schaltet, wird nicht festgehalten. Den Not-Aus schaltet „mit Ja ändern“ wieder aus; danach
+laufen Dauerfreigaben in ihren Fenstern weiter.
 
 ## Außenposten
 
@@ -1925,7 +1934,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   `test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_who_may_change`:
   Dauerfreigabe erteilen, wieder aufnehmen und widerrufen mit „lesen“ und „mit Ja ändern“ 403, mit
   „verwalten“ trägt sie den Namen (`granted_by`, `revoked_name`); „Weckt dich“ nur mit „verwalten“;
-  Soll, Herstellermeldung und Wunsch mit „lesen“ sichtbar und 403, mit „mit Ja ändern“ entschieden.
+  Soll und Herstellermeldung mit „lesen“ sichtbar und 403, mit „mit Ja ändern“ entschieden; ein Wunsch
+  für „lesen“ nicht sichtbar; verliert jemand „verwalten“, ruht die Dauerfreigabe und „Ohne Rückfrage“
+  ist zurückgenommen.
   Rust: `infrastructure_shares::tests`, `a_mitteilung_says_how_it_went_out`.
 - Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
   Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite

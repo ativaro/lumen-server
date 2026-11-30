@@ -103,7 +103,20 @@ pub(crate) async fn enter(
         owner: None,
         role: "owner",
     };
-    let Some(owner) = named(uri)?.filter(|owner| *owner != me.id) else {
+    let named = named(uri)?;
+    if named == Some(me.id) {
+        // One's own Bestand named outright. A transaction that already entered someone's Bestand acts
+        // as that person from then on and must not be taken for them here: `enter` is called once.
+        let entered: bool = sqlx::query_scalar(
+            "SELECT coalesce(current_setting('lumen.infrastructure_member',true),'')<>''",
+        )
+        .fetch_one(tx.connection())
+        .await?;
+        if entered {
+            return Err(invalid());
+        }
+    }
+    let Some(owner) = named.filter(|owner| *owner != me.id) else {
         return Ok(me);
     };
     let role: Option<String> = sqlx::query_scalar("SELECT lumen_infrastructure_role($1)")
@@ -124,6 +137,10 @@ pub(crate) async fn enter(
         });
     }
     act_as(tx, owner).await?;
+    sqlx::query("SELECT set_config('lumen.infrastructure_member',$1,true)")
+        .bind(me.id.to_string())
+        .execute(tx.connection())
+        .await?;
     // Administering the server is the caller's own right, never one of the Bestand.
     tx.session.admin = false;
     Ok(Person {
@@ -248,10 +265,30 @@ pub(crate) async fn share(
         .bind(&person.name)
         .execute(tx.connection())
         .await?;
+    if body.role != "manage" {
+        withdraw(&mut tx, user).await?;
+    }
     tx.commit().await?;
     Ok(Json(
         json!({"id":user,"name":found["name"],"role":body.role,"notify":body.notify}),
     ))
+}
+
+/// A yes in advance does not outlive the role it was given with: when someone no longer manages the
+/// Bestand, the Dauerfreigaben they gave (or took up again) rest until someone who manages takes
+/// them up, their rounds end, and what they allowed „Ohne Rückfrage“ is withdrawn.
+async fn withdraw(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
+    sqlx::query("WITH rested AS (UPDATE infrastructure_standing SET resting=now(),resting_detail='Wer sie erteilt hat, verwaltet den Bestand nicht mehr' WHERE user_id=lumen_uid() AND granted_by=$1 AND revoked IS NULL AND resting IS NULL RETURNING id) UPDATE infrastructure_rounds SET ended=now() WHERE standing_id IN (SELECT id FROM rested) AND ended IS NULL")
+        .bind(user)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query(
+        "DELETE FROM infrastructure_allowances WHERE user_id=lumen_uid() AND granted_by=$1",
+    )
+    .bind(user)
+    .execute(tx.connection())
+    .await?;
+    Ok(())
 }
 
 /// `DELETE /api/infrastructure/shares/{user}`: someone no longer shares the Bestand, removed by
@@ -284,6 +321,7 @@ pub(crate) async fn unshare(
             "Diese Person betreut den Bestand nicht mit.",
         ));
     }
+    withdraw(&mut tx, user).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
