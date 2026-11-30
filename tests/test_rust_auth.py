@@ -22,6 +22,24 @@ def browser(server, token, csrf):
     return {"Cookie": "lumen_session=" + token, "X-Lumen-CSRF": csrf, **ORIGIN}
 
 
+def refused_code(secret):
+    """A six-digit code that no step the server can check during the request gives: the steps -1, 0
+    and +1 around now and the next one, should the step change while the request runs."""
+    import time
+    import pyotp
+
+    near = {pyotp.TOTP(secret).at(time.time(), counter_offset=offset) for offset in (-1, 0, 1, 2)}
+    return next(code for code in ("000000", "111111", "222222", "333333", "444444") if code not in near)
+
+
+def matching_steps(secret, code, before):
+    """For an unexpected 200: the steps, relative to the step at `before`, whose code this is. Empty
+    means that no window can have matched: a server fault, not a coincidence."""
+    import pyotp
+
+    return [offset for offset in (-1, 0, 1, 2) if pyotp.TOTP(secret).at(before, counter_offset=offset) == code]
+
+
 def test_existing_sessions_stay_valid_and_revocation_is_immediate(rust_server):
     migrate()
     user = create_user(uuid.uuid4().hex + "@test.invalid", "Old", PHRASE)
@@ -121,14 +139,16 @@ def test_only_failed_sign_ins_count_and_a_lock_lasts_its_window(rust_server):
         token, csrf = new_session(db, user["id"])
     headers = browser(rust_server, token, csrf)
     secret = rust_server.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).json()["secret"]
-    activated = rust_server.post("/api/security/totp/activate", json={"password": PHRASE, "code": pyotp.TOTP(secret).now()}, headers=headers)
+    code = pyotp.TOTP(secret).now()
+    activated = rust_server.post("/api/security/totp/activate", json={"password": PHRASE, "code": code}, headers=headers)
     assert activated.status_code == 200
     other = "127.35.0.%d" % (uuid.uuid4().int % 200 + 2)
     with peer(rust_server, other) as client:
-        bad = "000000" if pyotp.TOTP(secret).now() != "000000" else "111111"
-        assert client.post("/api/auth/login", json={**right, "code": bad}, headers=ORIGIN).status_code == 401
+        assert client.post("/api/auth/login", json={**right, "code": refused_code(secret)}, headers=ORIGIN).status_code == 401
         assert attempts(other, email) == 1
         # The code used for activation cannot be replayed; a recovery code completes the sign-in.
+        assert client.post("/api/auth/login", json={**right, "code": code}, headers=ORIGIN).status_code == 401
+        assert attempts(other, email) == 2
         assert client.post("/api/auth/login", json={**right, "code": activated.json()["recovery_codes"][0]}, headers=ORIGIN).status_code == 200
         assert attempts(other, email) is None
 
@@ -162,7 +182,7 @@ def test_second_factor_formats_stay_compatible_with_python_values(rust_server):
         token, csrf = new_session(db, user["id"])
     with peer(rust_server, address) as client:
         headers = browser(rust_server, token, csrf)
-        assert client.get("/api/security", headers=headers).json() == {"two_factor": False}
+        assert client.get("/api/security", headers=headers).json() == {"two_factor": False, "log": []}
         assert client.post("/api/security/totp/start", json={"password": "wrong"}, headers=headers).json() == {"detail": "Passwort stimmt nicht."}
         start = client.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).json()
         secret = start["secret"]
@@ -174,11 +194,11 @@ def test_second_factor_formats_stay_compatible_with_python_values(rust_server):
             assert db.execute("SELECT attempts FROM login_limits WHERE key=%s", (key,)).fetchone()["attempts"] == 2
         # The native writer uses the Python Fernet key derivation; Python reads the pending secret back.
         assert cipher().decrypt(stored.encode()).decode() == secret
-        assert client.post("/api/security/totp/activate", json={"password": PHRASE, "code": "000000" if pyotp.TOTP(secret).now() != "000000" else "111111"}, headers=headers).status_code == 400
+        assert client.post("/api/security/totp/activate", json={"password": PHRASE, "code": refused_code(secret)}, headers=headers).status_code == 400
         codes = client.post("/api/security/totp/activate", json={"password": PHRASE, "code": pyotp.TOTP(secret).now()}, headers=headers).json()["recovery_codes"]
         assert len(codes) == 8 and all(re.fullmatch(r"[0-9A-F]{24}", code) for code in codes)
         assert client.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).status_code == 409
-        assert client.get("/api/security", headers=headers).json() == {"two_factor": True}
+        assert client.get("/api/security", headers=headers).json()["two_factor"] is True
     with connection() as db:
         row = db.execute("SELECT totp_cipher,totp_counter FROM users WHERE id=%s", (user["id"],)).fetchone()
         hashes = {r["code_hash"] for r in db.execute("SELECT code_hash FROM recovery_codes WHERE user_id=%s", (user["id"],)).fetchall()}
@@ -285,3 +305,96 @@ def test_without_trusted_gateway_every_forwarded_header_is_ignored(monkeypatch, 
             assert response.status_code == 401
     assert attempts(address, email) == 2 and attempts("198.51.100.23", email) is None
     assert (tmp_path / "rust.log").read_text().count("warning: FORWARDED_ALLOW_IPS is not one proxy IP address") == 1
+
+
+def test_a_code_wrong_in_every_window_is_refused_400_times_with_fresh_secrets(rust_server):
+    import time
+
+    migrate()
+    user = create_user(uuid.uuid4().hex + "@test.invalid", "Window", PHRASE)
+    with connection() as db:
+        # A cheap hash of the same phrase keeps 800 password checks quick; the server reads its parameters.
+        cheap = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(PHRASE)
+        db.execute("UPDATE users SET password_hash=%s WHERE id=%s", (cheap, user["id"]))
+        token, csrf = new_session(db, user["id"])
+    headers, secrets = browser(rust_server, token, csrf), set()
+    for n in range(400):
+        # Each round its own peer: start and activate count against the budget of peer and account.
+        with peer(rust_server, "127.36.%d.%d" % (n // 200, n % 200 + 2)) as client:
+            secret = client.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).json()["secret"]
+            code, before = refused_code(secret), time.time()
+            status = client.post("/api/security/totp/activate", json={"password": PHRASE, "code": code}, headers=headers).status_code
+            assert status == 400, "round %d: answer %d; steps relative to the request whose code it is: %s" % (n, status, matching_steps(secret, code, before))
+        secrets.add(secret)
+    assert len(secrets) == 400
+    with connection() as db:
+        rows = db.execute("SELECT event,accepted,matched_window FROM second_factor_log WHERE user_id=%s", (user["id"],)).fetchall()
+    assert rows == [{"event": "activate", "accepted": False, "matched_window": None}] * 400
+
+
+def test_second_factor_log_holds_result_and_window_never_a_code(rust_server):
+    import json
+    import time
+
+    import psycopg
+    import pyotp
+    import pytest
+
+    migrate()
+    email = uuid.uuid4().hex + "@test.invalid"
+    user = create_user(email, "Log", PHRASE)
+    other = create_user(uuid.uuid4().hex + "@test.invalid", "Other", PHRASE)
+    admin = create_user(uuid.uuid4().hex + "@test.invalid", "Admin", PHRASE, admin=True)
+    with connection() as db:
+        token, csrf = new_session(db, user["id"])
+        other_token, other_csrf = new_session(db, other["id"])
+    headers, login = browser(rust_server, token, csrf), {"email": email, "password": PHRASE}
+    with peer(rust_server, "127.37.0.%d" % (uuid.uuid4().int % 200 + 2)) as client:
+        secret = client.post("/api/security/totp/start", json={"password": PHRASE}, headers=headers).json()["secret"]
+        totp = pyotp.TOTP(secret)
+        assert client.post("/api/security/totp/activate", json={"password": PHRASE, "code": refused_code(secret)}, headers=headers).status_code == 400
+        if time.time() % 30 > 20:
+            time.sleep(30.5 - time.time() % 30)  # the steps below then stay within one server step
+        ahead = totp.at(time.time(), counter_offset=1)
+        activated = client.post("/api/security/totp/activate", json={"password": PHRASE, "code": ahead}, headers=headers)
+        assert activated.status_code == 200
+        codes = activated.json()["recovery_codes"]
+        # The used step is the matched one: the next step's code that set up the factor does not sign in again.
+        assert client.post("/api/auth/login", json={**login, "code": ahead}, headers=ORIGIN).status_code == 401
+        with connection() as db:
+            assert db.execute("SELECT totp_counter FROM users WHERE id=%s", (user["id"],)).fetchone()["totp_counter"] == int(time.time()) // 30 + 1
+            db.execute("UPDATE users SET totp_counter=-1 WHERE id=%s", (user["id"],))
+        behind = totp.at(time.time(), counter_offset=-1)
+        assert client.post("/api/auth/login", json={**login, "code": behind}, headers=ORIGIN).status_code == 200
+        # The same code again in its window is refused (replay at sign-in); so is a used recovery code.
+        assert client.post("/api/auth/login", json={**login, "code": behind}, headers=ORIGIN).status_code == 401
+        assert client.post("/api/auth/login", json={**login, "code": codes[0]}, headers=ORIGIN).status_code == 200
+        assert client.post("/api/auth/login", json={**login, "code": codes[0]}, headers=ORIGIN).status_code == 401
+        # A first step without a code is no check and leaves no row.
+        assert client.post("/api/auth/login", json=login, headers=ORIGIN).status_code == 401
+        state = client.get("/api/security", headers=headers).json()
+        recover = {"email": email, "code": codes[1], "password": "a recovered long phrase"}
+        assert client.post("/api/auth/recover", json=recover, headers=ORIGIN).json() == {"ok": True}
+    expected = [("activate", False, None), ("activate", True, 1), ("sign_in", False, None), ("sign_in", True, -1),
+                ("sign_in", False, None), ("recovery_code", True, None), ("recovery_code", False, None)]
+    assert state["two_factor"] is True
+    assert [(entry["event"], entry["accepted"], entry["window"]) for entry in reversed(state["log"])] == expected
+    assert all(set(entry) == {"at", "event", "accepted", "window"} for entry in state["log"])
+    with connection() as db:
+        columns = [row["column_name"] for row in db.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='second_factor_log' ORDER BY ordinal_position").fetchall()]
+        rows = db.execute("SELECT * FROM second_factor_log WHERE user_id=%s ORDER BY created,id", (user["id"],)).fetchall()
+    # Account, time, event, result and window: no column can hold a code or a secret, and none does.
+    assert columns == ["id", "user_id", "created", "event", "accepted", "matched_window"]
+    assert [(row["event"], row["accepted"], row["matched_window"]) for row in rows] == expected + [("disable", True, None)]
+    stored = json.dumps(rows, default=str)
+    assert secret not in stored and not any(code in stored for code in codes)
+    # Row level security: the own account and administrators read the rows, another account does not,
+    # and the app role cannot write them.
+    count = "SELECT count(*) AS n FROM second_factor_log WHERE user_id=%s"
+    for reader, seen in ((user, 8), (other, 0), (admin, 8)):
+        with connection(reader["id"]) as db:
+            assert db.execute(count, (user["id"],)).fetchone()["n"] == seen
+    with connection(user["id"]) as db, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        db.execute("INSERT INTO second_factor_log(user_id,event,accepted) VALUES (%s,'activate',false)", (user["id"],))
+    assert rust_server.get("/api/security", headers=browser(rust_server, other_token, other_csrf)).json() == {"two_factor": False, "log": []}

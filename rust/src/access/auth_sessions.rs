@@ -368,6 +368,32 @@ pub(super) fn totp(key: &[u8], counter: i64) -> String {
     format!("{:06}", code % 1_000_000)
 }
 
+/// The step of the window `now-1, now, now+1` above `used` whose code this is, in that order.
+pub(super) fn matched(key: &[u8], code: &str, now: i64, used: i64) -> Option<i64> {
+    [now - 1, now, now + 1]
+        .into_iter()
+        .find(|step| *step > used && bool::from(totp(key, *step).as_bytes().ct_eq(code.as_bytes())))
+}
+
+/// One row of the second factor log (migration 236): account, event, result and, for an accepted one-time
+/// code, the matched step relative to the server's. Never the code or the secret.
+pub(super) async fn note(
+    tx: &mut Transaction<'static, Postgres>,
+    user: Uuid,
+    event: &str,
+    accepted: bool,
+    window: Option<i64>,
+) -> Result<(), ApiError> {
+    sqlx::query("WITH old AS (DELETE FROM second_factor_log WHERE created<now()-interval '90 days') INSERT INTO second_factor_log(user_id,event,accepted,matched_window) VALUES ($1,$2,$3,$4)")
+        .bind(user)
+        .bind(event)
+        .bind(accepted)
+        .bind(window.map(|offset| offset as i16))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn second_factor(
     tx: &mut Transaction<'static, Postgres>,
     user: Uuid,
@@ -378,7 +404,8 @@ async fn second_factor(
     let Some(cipher) = cipher else {
         return Ok(true);
     };
-    if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+    let otp = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+    if otp {
         let secret = crate::file_storage::decrypt_secret(&cipher)?;
         let key = std::str::from_utf8(&secret)
             .ok()
@@ -389,19 +416,24 @@ async fn second_factor(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |value| value.as_secs() as i64)
             / 30;
-        for candidate in [now - 1, now, now + 1] {
-            if candidate > used
-                && bool::from(totp(&key, candidate).as_bytes().ct_eq(code.as_bytes()))
-            {
-                let updated = sqlx::query(
-                    "UPDATE users SET totp_counter=$1 WHERE id=$2 AND totp_counter<$1 RETURNING id",
-                )
-                .bind(candidate)
-                .bind(user)
-                .fetch_optional(&mut **tx)
-                .await?;
-                return Ok(updated.is_some());
-            }
+        if let Some(candidate) = matched(&key, code, now, used) {
+            let updated = sqlx::query(
+                "UPDATE users SET totp_counter=$1 WHERE id=$2 AND totp_counter<$1 RETURNING id",
+            )
+            .bind(candidate)
+            .bind(user)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let accepted = updated.is_some();
+            note(
+                tx,
+                user,
+                "sign_in",
+                accepted,
+                accepted.then_some(candidate - now),
+            )
+            .await?;
+            return Ok(accepted);
         }
     }
     let row = sqlx::query(
@@ -411,6 +443,15 @@ async fn second_factor(
     .bind(digest(&code.trim().to_uppercase()))
     .fetch_optional(&mut **tx)
     .await?;
+    // An empty code is the first step of a sign-in that then asks for the second factor: not a check.
+    if !code.is_empty() {
+        let event = if otp && row.is_none() {
+            "sign_in"
+        } else {
+            "recovery_code"
+        };
+        note(tx, user, event, row.is_some(), None).await?;
+    }
     Ok(row.is_some())
 }
 
@@ -447,6 +488,8 @@ pub(super) async fn sign_in(
     )
     .await?
     {
+        // Keeps only the log row: a refused check changed nothing else.
+        tx.commit().await?;
         return Err(ApiError(
             StatusCode::UNAUTHORIZED,
             "Zweiten Faktor oder Wiederherstellungscode prüfen.",
@@ -781,6 +824,30 @@ mod tests {
         assert_eq!(base32("GEZDGNBVGY3TQOJQ").unwrap(), b"1234567890");
         assert_eq!(base32("gezdgnbvgy3tqojq").unwrap(), b"1234567890");
         assert!(base32("1").is_none());
+    }
+
+    #[test]
+    fn a_wrong_code_matches_no_window_and_a_used_step_never_again() {
+        // 400 fresh secrets: a code wrong for all three steps is refused, each step's own code
+        // matches that step, and no step at or below the used one matches again (replay).
+        let mut key = [0u8; 20];
+        for round in 0..400 {
+            SystemRandom::new().fill(&mut key).unwrap();
+            let now = 59_000_000 + round;
+            let near: Vec<String> = (-1..=1).map(|offset| totp(&key, now + offset)).collect();
+            if near[0] == near[1] || near[1] == near[2] || near[0] == near[2] {
+                continue; // one in about 330,000: two steps share a code
+            }
+            let wrong = ["000000", "111111", "222222", "333333"]
+                .into_iter()
+                .find(|code| !near.iter().any(|value| value == code))
+                .unwrap();
+            assert_eq!(matched(&key, wrong, now, i64::MIN), None);
+            for (offset, code) in (-1..=1).zip(&near) {
+                assert_eq!(matched(&key, code, now, i64::MIN), Some(now + offset));
+                assert_eq!(matched(&key, code, now, now + offset), None);
+            }
+        }
     }
 
     #[test]

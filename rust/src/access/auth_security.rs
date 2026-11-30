@@ -1,6 +1,6 @@
 //! Second factor setup and recovery; stored secrets, counters and code hashes keep their formats.
 use super::auth_sessions::{
-    Mobile, anonymous, base32, limit, object, peer, reply, text, totp, user,
+    Mobile, anonymous, base32, limit, matched, note, object, peer, reply, text, user,
 };
 use super::{Database, Error, digest};
 use crate::api::ApiError;
@@ -12,7 +12,6 @@ use axum::{
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -96,8 +95,17 @@ pub(crate) async fn state(
         .bind(id)
         .fetch_one(tx.connection())
         .await?;
+    // The latest 50 second factor checks of this account, newest first.
+    let log: serde_json::Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('at',created,'event',event,'accepted',accepted,'window',matched_window) ORDER BY created DESC,id DESC),'[]') FROM (SELECT * FROM second_factor_log WHERE user_id=$1 ORDER BY created DESC,id DESC LIMIT 50) latest")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
     tx.commit().await?;
-    Ok(reply(StatusCode::OK, json!({"two_factor":active}), None))
+    Ok(reply(
+        StatusCode::OK,
+        json!({"two_factor":active,"log":log}),
+        None,
+    ))
 }
 
 pub(crate) async fn start(
@@ -177,19 +185,22 @@ pub(crate) async fn activate(
         .map(Zeroizing::new)
         .ok_or_else(|| ApiError::from(Error::Database))?;
     let now = step();
-    if ![now - 1, now, now + 1]
-        .iter()
-        .any(|candidate| bool::from(totp(&key, *candidate).as_bytes().ct_eq(code.as_bytes())))
-    {
+    let Some(found) = matched(&key, &code, now, i64::MIN) else {
+        // Keeps only the log row: nothing else changed in this transaction.
+        note(&mut tx, id, "activate", false, None).await?;
+        tx.commit().await?;
         return Err(ApiError(StatusCode::BAD_REQUEST, "Der Code stimmt nicht."));
-    }
+    };
+    // The used step is the matched one, at least the current: a code of the next step that set up
+    // the second factor cannot sign in a second time (sign-in only takes steps above the counter).
     sqlx::query(
         "UPDATE users SET totp_cipher=totp_pending,totp_pending=NULL,totp_counter=$1 WHERE id=$2",
     )
-    .bind(now)
+    .bind(found.max(now))
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    note(&mut tx, id, "activate", true, Some(found - now)).await?;
     // secrets.token_hex(12).upper(): 24 hex digits, stored as their SHA-256 hex digest.
     let mut codes = Vec::with_capacity(8);
     for _ in 0..8 {
@@ -247,6 +258,9 @@ pub(crate) async fn recover(
     ] {
         sqlx::query(statement).bind(id).execute(&mut *tx).await?;
     }
+    // Only the accepted case: logging a refusal would write for known addresses only and so tell
+    // an anonymous caller by its timing which address has an account.
+    note(&mut tx, id, "disable", true, None).await?;
     tx.commit().await?;
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
