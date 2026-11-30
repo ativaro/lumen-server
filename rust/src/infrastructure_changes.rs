@@ -1501,7 +1501,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Act) -> Result<Planned, ApiErr
     let shown = |text: &Value| text.as_str().map(|text| text.replace("<name>", &name));
     let mut after = step("reads", read, &named, &checked);
     let itself = action != "create" && part.is_none();
-    after["verify"] = json!({"part":part,"running":shown(&check["running"]),"stopped":shown(&check["stopped"]),
+    after["verify"] = json!({"part":part,"running":shown(&check["running"]),"stopped":shown(&check["stopped"]).unwrap_or_default(),
         "missing":shown(&check["missing"]),"expected":expected,"kind":kind,"name":name,"itself":itself});
     steps.push(after);
     if action == "revert" && !body.before.is_empty() {
@@ -1780,6 +1780,12 @@ async fn execute(
                 json!({"state":"skipped","detail":"Nicht nötig: Die Nachprüfung ist bestanden."}),
             )
             .await?;
+            continue;
+        }
+        // Once the way back is due, only its lines are sent: the checks between the step that did
+        // not end well and the way back would read a change that never happened.
+        if back && !step.back {
+            mark(db, owner, id, index, json!({"state":"skipped"})).await?;
             continue;
         }
         if index > 0 || later {

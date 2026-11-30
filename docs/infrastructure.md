@@ -563,9 +563,10 @@ Klick („Ausführen“, „Endgültig löschen“, „Anlegen“), die Aktion, 
 Controller sind Bausteine wie eine VM: Ihre Zeilen stehen im Abschnitt des Systems, das sie trägt,
 unter ihrer Art. Ein Gerät oder Host, der etwas an sich selbst tut (ein Switch startet neu, ein Host
 fährt herunter), hat in seiner eigenen Aufgabe „Steuern“ Zeilen der Art `System`
-(``- ändert: `…<name>…` · Aktion: Neu starten · Art: System``, ebenso Starten, Stoppen, und die
-lesende Zeile „Betrieb lesen“ mit `läuft`/`gestoppt`); `<name>` ist der Name des Systems
-(`infrastructure_guides::ITSELF`, `own_actions`). Die Seite liefert sie je System als `actions`, den
+(``- ändert: `reboot` · Aktion: Neu starten · Art: System``, ebenso Starten, Stoppen, und die
+lesende Zeile „Betrieb lesen“ mit `läuft`, wahlweise `gestoppt`: ein gestopptes System antwortet
+nicht); `<name>` steht für den Namen des Systems und darf fehlen, weil sich ein Gerät meist ohne
+seinen Namen neu startet (`infrastructure_guides::ITSELF`, `own_actions`). Die Seite liefert sie je System als `actions`, den
 gelesenen Betrieb als `operation` (Migration 230). `POST /api/infrastructure/actions` mit
 `system_id` und `action` (`start`, `stop`, `restart`; nicht mit `object_id`, `kind`, `name` oder
 `before`) zeigt bzw. führt aus wie an einem Baustein; `/actions/series` nimmt je Teil `object_id`

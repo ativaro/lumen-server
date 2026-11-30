@@ -2182,7 +2182,8 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
         "eins": ["Webserver", "Patch Dienstag"], "zwei": ["Webserver", "Patch Dienstag"], "drei": ["Webserver", "Patch Dienstag"], "vier": ["Datenbank"]}
     change = f"test -e {place}/erster && touch {place}/zweiter || touch {place}/erster"
     text = (f"Zweck: Wartung.\n\n- liest: `test -d {place}`\n- ändert: `touch {place}/punkt`\n- ändert: `{change}`\n"
-            f"- liest: `test ! -e {place}/zweiter`\n- ändert: `rm -f {place}/zweiter`\n")
+            f"- liest: `test ! -e {place}/zweiter`\n- ändert: `rm -f {place}/zweiter`\n"
+            f"- ändert: `test ! -e {place}/erster && touch {place}/dritter`\n- liest: `test -e {place}/dritter`\n- ändert: `touch {place}/zurueck`\n")
     steer = (f"Zweck: Steuern.\n\n- ändert: `echo Betrieb: läuft > {place}/<name>.betrieb` · Aktion: Neu starten · Art: System\n"
              f"- ändert: `echo Betrieb: gestoppt > {place}/<name>.betrieb` · Aktion: Stoppen · Art: System\n"
              f"- liest: `cat {place}/<name>.betrieb` · Aktion: Betrieb lesen · Art: System · läuft: `Betrieb: läuft` · gestoppt: `Betrieb: gestoppt`\n")
@@ -2197,6 +2198,9 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
             owner.post(f"/api/infrastructure/systems/{row['id']}/level", json={"level": "confirm"}).raise_for_status()
     steps = [dict(command=f"test -d {place}"), dict(command=f"touch {place}/punkt", role="before"), dict(command=change),
              dict(command=f"test ! -e {place}/zweiter"), dict(command=f"rm -f {place}/zweiter", role="back")]
+    # At one system: the change itself fails; its check afterwards is not sent, the way back is.
+    failing = [dict(command=f"test -d {place}"), dict(command=f"test ! -e {place}/erster && touch {place}/dritter"),
+               dict(command=f"test -e {place}/dritter"), dict(command=f"touch {place}/zurueck", role="back")]
     plan = lambda on, lines=steps, **more: dict(reason="Synthetic reason.", systems=[ids[name] for name in on], steps=lines, **more)  # noqa: E731
     seen = {}
 
@@ -2211,6 +2215,7 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
         seen["alone"] = propose(plan(["eins"]))
         seen["both"] = propose(dict(plan(["eins", "zwei"]), system_id=ids["drei"]))
         seen["plan"] = value(propose(plan(["eins", "zwei", "drei"])))
+        seen["failing"] = value(propose(dict(reason="Synthetic reason.", system_id=ids["eins"], steps=failing)))
         check()
         return "Vorgeschlagen."
 
@@ -2239,6 +2244,11 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
     assert [s["state"] for s in zwei["steps"]] == ["completed", "completed", "completed", "failed", "completed"], zwei
     assert (drei["state"], drei["detail"]) == ("expired", "Nicht ausgeführt: Ein System davor endete nicht gut.")
     assert sorted(path.name for path in place.iterdir()) == ["erster", "punkt"]
+    assert approve(owner, seen["failing"]["id"]).status_code == 200
+    failed = settled(owner, seen["failing"]["id"], 40)
+    assert failed["state"] == "failed" and failed["detail"].endswith("Rückweg: zurückgenommen."), failed
+    assert [s["state"] for s in failed["steps"]] == ["completed", "failed", "skipped", "completed"], failed
+    assert sorted(path.name for path in place.iterdir()) == ["erster", "punkt", "zurueck"]
     # The system itself: „Neu starten“ and „Stoppen“ by its lines of kind „System“, checked afterwards.
     page = {row["name"]: row for row in owner.get("/api/infrastructure").json()["systems"]}
     assert page["eins"]["actions"] == ["stop", "restart"] and page["eins"]["operation"] == "unknown"

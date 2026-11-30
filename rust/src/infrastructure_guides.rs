@@ -220,9 +220,11 @@ pub(crate) fn placeholders(command: &str) -> Vec<String> {
 /// and may say what it contains when the part is not there: ``· fehlt: `…` ``.
 /// Such a line has the placeholder `<name>`: the server fills in the part's name. The lines for a
 /// restore point also have `<punkt>`, its name; the line „Bereitstellen“ may have up to six more,
-/// which the owner fills in. No other line has another placeholder.
+/// which the owner fills in. No other line has another placeholder. A line of kind „System“ acts
+/// on the system itself and may leave out `<name>` (a device restarts itself without its name),
+/// and its line „Betrieb lesen“ the stopped text: a stopped system does not answer.
 fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 5], &'static str> {
-    const UNCLEAR: &str = "Eine Zeile für eine Aktion ist nicht lesbar. Schreibe „- ändert: `Befehl mit <name>` · Aktion: Starten · Art: VM“ (ebenso Stoppen, Neu starten, Löschen; Sicherungspunkt anlegen und Auf Sicherungspunkt zurücksetzen mit <name> und <punkt>; Bereitstellen in der Aufgabe „Bereitstellen“) oder „- liest: `Befehl mit <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `Text` · gestoppt: `Text`“, wahlweise mit „· fehlt: `Text`“.";
+    const UNCLEAR: &str = "Eine Zeile für eine Aktion ist nicht lesbar. Schreibe „- ändert: `Befehl mit <name>` · Aktion: Starten · Art: VM“ (ebenso Stoppen, Neu starten, Löschen; Sicherungspunkt anlegen und Auf Sicherungspunkt zurücksetzen mit <name> und <punkt>; Bereitstellen in der Aufgabe „Bereitstellen“) oder „- liest: `Befehl mit <name>` · Aktion: Betrieb lesen · Art: VM · läuft: `Text` · gestoppt: `Text`“, wahlweise mit „· fehlt: `Text`“. Bei Art: System darf <name> fehlen und beim Betrieb lesen „gestoppt“.";
     let mut found: [Option<String>; 5] = Default::default();
     if tail.is_empty() {
         return Ok(found);
@@ -259,21 +261,29 @@ fn labels(kind: &str, command: &str, tail: &str) -> Result<[Option<String>; 5], 
         found[at] = Some(value.to_owned());
     }
     let reads = found[0].as_deref() == Some("status");
+    let itself = found[1].as_deref() == Some(ITSELF);
     let names = placeholders(command);
     let has = |name: &str| names.iter().any(|known| known == name);
-    let named = has("name")
-        && match found[0].as_deref() {
-            Some("snapshot" | "revert") => has("punkt") && names.len() == 2,
-            Some("create") => names.len() <= 7,
-            _ => names.len() == 1,
-        };
+    let unnamed = itself
+        && names.is_empty()
+        && matches!(
+            found[0].as_deref(),
+            Some("start" | "stop" | "restart" | "status")
+        );
+    let named = unnamed
+        || has("name")
+            && match found[0].as_deref() {
+                Some("snapshot" | "revert") => has("punkt") && names.len() == 2,
+                Some("create") => names.len() <= 7,
+                _ => names.len() == 1,
+            };
     let sound = found[0].is_some()
         && found[1]
             .as_ref()
             .is_some_and(|part| part.chars().count() <= 40)
         && reads == (kind == "reads")
         && reads == found[2].is_some()
-        && reads == found[3].is_some()
+        && (reads == found[3].is_some() || reads && itself)
         && (!reads || found[2] != found[3])
         && (found[4].is_none() || reads && found[4] != found[2] && found[4] != found[3])
         && named;
@@ -290,8 +300,11 @@ pub(crate) fn operation(
     missing: Option<&str>,
 ) -> &'static str {
     // A text that is part of the other one (active, inactive) counts only where the other is not.
+    // Without a stopped text (a system itself) only the running text is looked for.
     let shows = |text: &str, other: &str| {
-        if other.contains(text) {
+        if text.is_empty() {
+            false
+        } else if other.contains(text) {
             output.replace(other, "").contains(text)
         } else {
             output.contains(text)
@@ -2042,6 +2055,29 @@ mod tests {
         assert_eq!(operation("inactive", "active", "inactive", None), "stopped");
         assert_eq!(operation("active", "active", "inactive", None), "running");
         assert_eq!(operation("", "active", "inactive", None), "unknown");
+
+        // The system itself: a device restarts itself without its name, and a stopped one does
+        // not answer, so its reading line may leave out the stopped text; a part's may not.
+        let own = parse("Zweck: x\n- ändert: `reboot` · Aktion: Neu starten · Art: System\n- liest: `uptime` · Aktion: Betrieb lesen · Art: System · läuft: `up`", Way::Ssh).unwrap();
+        assert_eq!(
+            (
+                own.commands[1].running.as_deref(),
+                own.commands[1].stopped.as_deref()
+            ),
+            (Some("up"), None)
+        );
+        for unclear in [
+            "- ändert: `reboot` · Aktion: Löschen · Art: System",
+            "- ändert: `reboot` · Aktion: Neu starten · Art: VM",
+            "- liest: `uptime` · Aktion: Betrieb lesen · Art: VM · läuft: `up`",
+        ] {
+            assert!(
+                parse(&format!("Zweck: x\n{unclear}"), Way::Ssh).is_err(),
+                "{unclear}"
+            );
+        }
+        assert_eq!(operation(" 01:00 up 3 days", "up", "", None), "running");
+        assert_eq!(operation("booting", "up", "", None), "unknown");
 
         // The actions of a part come from the approved task „Steuern“ of its system, for its kind.
         let note = |state: &str| json!({"name":STEER,"state":state,"commands":guide.commands});
