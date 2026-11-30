@@ -26,9 +26,10 @@ use uuid::Uuid;
 
 /// The Lumen tools of an infrastructure run; nothing else of Lumen is reachable from it. The
 /// Notes tools work only inside the collections of the systems (`guides::note_scope`).
-pub(crate) const TOOLS: [&str; 15] = [
+pub(crate) const TOOLS: [&str; 16] = [
     "lumen_infrastructure_read",
     "lumen_infrastructure_measure",
+    "lumen_infrastructure_desired",
     "lumen_infrastructure_incident",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
@@ -44,9 +45,10 @@ pub(crate) const TOOLS: [&str; 15] = [
     "lumen_conversation_read",
 ];
 /// The tools that record into the app or reach a system exist only inside an infrastructure run.
-pub(crate) const RECORDING: [&str; 7] = [
+pub(crate) const RECORDING: [&str; 8] = [
     "lumen_infrastructure_inventory",
     "lumen_infrastructure_measure",
+    "lumen_infrastructure_desired",
     "lumen_infrastructure_incident",
     "lumen_infrastructure_record",
     "lumen_infrastructure_plan",
@@ -77,7 +79,7 @@ fn check_text(name: &str, reader: bool) -> String {
         )
     };
     format!(
-        "Zustandsprüfung nur des Systems „{name}“, an keinem anderen System. Ziel: ein aktuelles Urteil über das System. Danach sind Stabilität, Performance und Sicherheit nach seinem Maßstab eingestuft und mit ihren Messwerten und Befunden festgehalten, aus dem heute gelesenen Zustand, {how}. Was das System auflistet, ist neu im Bestand festgehalten, bei einer Quelle vollständig. Was die aktuelle Doku des Herstellers zu neuen Versionen, Sicherheitsmeldungen und auslaufender Pflege sagt, ist berücksichtigt, und eingelesene Fakten sind festgehalten. Sag am Ende kurz, was du gefunden hast{end}."
+        "Zustandsprüfung nur des Systems „{name}“, an keinem anderen System. Ziel: ein aktuelles Urteil über das System. Danach sind Stabilität, Performance und Sicherheit nach seinem Maßstab eingestuft und mit ihren Messwerten und Befunden festgehalten, aus dem heute gelesenen Zustand, {how}. Was das System auflistet, ist neu im Bestand festgehalten, bei einer Quelle vollständig. Was die aktuelle Doku des Herstellers zu neuen Versionen, Sicherheitsmeldungen und auslaufender Pflege sagt, ist berücksichtigt, jede Herstellermeldung, die zur gelesenen Version passt, ist festgehalten, und eingelesene Fakten sind festgehalten. Hat das System ein bestätigtes Soll, ist jeder seiner Punkte mit dem gelesenen Ist verglichen und festgehalten. Sag am Ende kurz, was du gefunden hast{end}."
     )
 }
 /// The request of patching one system: how its state is read (`reader`: over its Lesezugang).
@@ -197,6 +199,9 @@ struct Start {
     /// `check`: every system of this group, at the moment the check starts.
     #[serde(default)]
     group: Option<String>,
+    /// `advisory`: the Herstellermeldung whose update a round prepares at the systems it fits.
+    #[serde(default)]
+    advisory: Option<Uuid>,
     idempotency_key: Uuid,
 }
 
@@ -457,6 +462,12 @@ struct Record {
     due: Option<String>,
     #[serde(default)]
     sources: Vec<Source>,
+    /// A finding about a point of a confirmed Soll of the system, with the Ist as read.
+    #[serde(default)]
+    desired: Option<crate::infrastructure_desired::Point>,
+    /// `advisory`: a vendor's notice that fits the version read at the system.
+    #[serde(default)]
+    advisory: Option<crate::infrastructure_advisories::Notice>,
 }
 
 /// What `lumen_infrastructure_record` takes: one or several entries.
@@ -827,6 +838,8 @@ pub(crate) async fn instruction(
     if !run(tx, task).await? {
         return Ok(None);
     }
+    // The Soll of each system, confirmed and proposed, its points in order.
+    let desired = crate::infrastructure_desired::of_systems(tx).await?;
     let systems: Vec<Value> = rows(tx, SYSTEMS)
         .await?
         .into_iter()
@@ -841,6 +854,14 @@ pub(crate) async fn instruction(
             }
             if let Some(connection) = row["connection_id"].as_str() {
                 system["tools"] = json!(crate::tool_remote::alias(connection));
+            }
+            let own: Vec<Value> = desired
+                .iter()
+                .filter(|soll| soll["system_id"] == row["id"])
+                .map(|soll| json!({"name":soll["name"],"state":soll["state"],"points":soll["points"]}))
+                .collect();
+            if !own.is_empty() {
+                system["desired"] = json!(own);
             }
             system
         })
@@ -934,7 +955,7 @@ async fn systems(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
 async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let systems = systems(tx).await?;
     // A finding holds until the next completed check of its system (or of all systems).
-    let findings = rows(tx, concat!("SELECT jsonb_build_object('id',f.id,'kind',f.kind,'area',f.area,'aspect',f.aspect,'severity',f.severity,'title',f.title,'text',f.body,'due',f.due,'system_id',f.system_id,'object_id',f.object_id,'sources',f.sources,'created',f.created) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.created>=", baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.created,f.id LIMIT 1000")).await?;
+    let findings = rows(tx, concat!("SELECT jsonb_build_object('id',f.id,'kind',f.kind,'area',f.area,'aspect',f.aspect,'severity',f.severity,'title',f.title,'text',f.body,'due',f.due,'system_id',f.system_id,'object_id',f.object_id,'sources',f.sources,'created',f.created,'desired',(SELECT jsonb_build_object('name',r.desired,'point',r.point,'holds',r.holds,'reading',r.reading,'before',r.before,'before_at',r.before_at,'changed_by',r.changed_by) FROM infrastructure_desired_results r WHERE r.finding_id=f.id LIMIT 1)) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.created>=", baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.created,f.id LIMIT 1000")).await?;
     let plans = rows(tx, "SELECT jsonb_build_object('id',id,'area',area,'title',title,'summary',summary,'duration',duration,'risk',risk,'rollback',rollback,'steps',steps,'system_id',system_id,'sources',sources,'created',created) FROM infrastructure_plans WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 50").await?;
     let last = rows(tx, "SELECT jsonb_build_object('task_id',t.id,'state',t.state,'started',t.created,'refused',t.engine_trace->'provider'->>'state'='refused','checked',(SELECT max(d.updated) FROM infrastructure_tasks j JOIN tasks d ON d.id=j.task_id WHERE j.user_id=lumen_uid() AND j.kind='check' AND d.state='completed')) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND i.kind='check' ORDER BY t.created DESC LIMIT 1").await?;
     // The rounds over several systems that go on: the run each is at, how far it is.
@@ -954,6 +975,9 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let measured = crate::infrastructure_metrics::listed(tx, None).await?;
     // The latest Störfälle in short, and which systems may send events.
     let incidents = crate::infrastructure_incidents::listed(tx).await?;
+    // The Soll with the latest Ist of its points, and the Herstellermeldungen that fit a system.
+    let desired = crate::infrastructure_desired::listed(tx).await?;
+    let advisories = crate::infrastructure_advisories::listed(tx).await?;
     // The inventory as numbers: how many parts of which kind each system lists, and how many of
     // them are not in order. The parts themselves are the page's (`page`).
     let inventory = rows(tx, "SELECT jsonb_build_object('system_id',o.system_id,'area',o.area,'role',o.role,'kind',o.kind,'count',count(*),'not_ok',count(*) FILTER (WHERE EXISTS(SELECT 1 FROM infrastructure_states s WHERE s.object_id=o.id AND s.grade IN ('notice','important')))) FROM infrastructure_objects o WHERE o.user_id=lumen_uid() GROUP BY o.system_id,o.area,o.role,o.kind ORDER BY o.area,o.kind,o.system_id").await?;
@@ -968,7 +992,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
         json!({"access":"read_only","systems":systems,"findings":findings,"plans":plans,"last_check":last.into_iter().next(),
             "rounds":going,"proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
             "metrics":measured["metrics"],"thresholds":measured["thresholds"],
-            "incidents":incidents["incidents"],"events":incidents["events"]}),
+            "incidents":incidents["incidents"],"events":incidents["events"],
+            "desired":desired["desired"],"desired_results":desired["results"],"advisories":advisories}),
     )
 }
 
@@ -2036,7 +2061,7 @@ impl Kind {
 /// systems within its time. The first begins now; its task is returned.
 async fn round(
     tx: &mut RequestTransaction,
-    (kind, group, guide): (Kind, Option<&str>, Option<&str>),
+    (kind, group, guide, advisory): (Kind, Option<&str>, Option<&str>, Option<Uuid>),
     systems: Vec<Uuid>,
     key: String,
     origin: &str,
@@ -2061,9 +2086,17 @@ async fn round(
         .await?;
         return first.ok_or(NO_SYSTEM);
     }
+    // The round of a Herstellermeldung keeps it for each of its runs.
+    if let Some(advisory) = advisory {
+        sqlx::query("INSERT INTO infrastructure_advisory_rounds(round_id,advisory_id,user_id) VALUES($1,$2,lumen_uid())")
+            .bind(id)
+            .bind(advisory)
+            .execute(tx.connection())
+            .await?;
+    }
     let first = part(
         tx,
-        (kind, guide.unwrap_or_default(), true),
+        (kind, guide.unwrap_or_default(), true, advisory),
         systems[0],
         key,
         origin,
@@ -2082,7 +2115,7 @@ async fn round(
 /// guide no longer runs there (`locked`: whether a locked system may still run it).
 async fn part(
     tx: &mut RequestTransaction,
-    (kind, guide, locked): (Kind, &str, bool),
+    (kind, guide, locked, advisory): (Kind, &str, bool, Option<Uuid>),
     system: Uuid,
     key: String,
     origin: &str,
@@ -2094,10 +2127,19 @@ async fn part(
     let Some((name, reader)) = found else {
         return Ok(None);
     };
-    let text = match kind {
-        Kind::Check => check_text(&name, reader),
-        Kind::Patch => patch_text(&name, reader),
-        Kind::Guide => match guide_text(tx, guide, system, locked).await? {
+    let text = match (kind, advisory) {
+        (Kind::Check, _) => check_text(&name, reader),
+        // The update a Herstellermeldung names; a system it no longer fits is passed over.
+        (Kind::Patch, Some(advisory)) => {
+            match crate::infrastructure_advisories::request(tx, advisory, system, &name, reader)
+                .await?
+            {
+                Some(text) => text,
+                None => return Ok(None),
+            }
+        }
+        (Kind::Patch, None) => patch_text(&name, reader),
+        (Kind::Guide, _) => match guide_text(tx, guide, system, locked).await? {
             Some(text) => text,
             None => return Ok(None),
         },
@@ -2198,7 +2240,20 @@ async fn advance(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<
     let guide = guide.unwrap_or_default();
     let task = if let Some(&next) = waiting.first() {
         let key = format!("{prefix}:{id}:{}", tasks.len());
-        let task = part(tx, (kind, &guide, schedule.is_none()), next, key, origin).await?;
+        let advisory: Option<Uuid> = sqlx::query_scalar(
+            "SELECT advisory_id FROM infrastructure_advisory_rounds WHERE round_id=$1",
+        )
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+        let task = part(
+            tx,
+            (kind, &guide, schedule.is_none(), advisory),
+            next,
+            key,
+            origin,
+        )
+        .await?;
         sqlx::query("UPDATE infrastructure_rounds SET systems=systems[2:],tasks=tasks||CASE WHEN $2::uuid IS NULL THEN '{}'::uuid[] ELSE ARRAY[$2::uuid] END WHERE id=$1")
             .bind(id)
             .bind(task)
@@ -2328,7 +2383,9 @@ pub(crate) async fn start(
     };
     let prompt = template.map_or(prompt, |row| row.name);
     let valid = match body.kind.as_str() {
-        "check" | "inventory" | "patch" | "fix" => body.parent_id.is_none() && prompt.is_empty(),
+        "check" | "inventory" | "patch" | "fix" | "advisory" => {
+            body.parent_id.is_none() && prompt.is_empty()
+        }
         // `prompt` may name vendor and product, if the person knows them.
         "learn" => body.parent_id.is_none() && plain(prompt, 120, false) && !prompt.contains('\n'),
         "ask" => (1..=6000).contains(&prompt.chars().count()),
@@ -2354,6 +2411,7 @@ pub(crate) async fn start(
         _ => false,
     };
     if body.about.is_some() != (body.kind == "key")
+        || body.advisory.is_some() != (body.kind == "advisory")
         || body.group.is_some() && (body.kind != "check" || body.system_id.is_some())
     {
         return Err(invalid());
@@ -2437,17 +2495,20 @@ pub(crate) async fn start(
         sqlx::query(concat!("DELETE FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND (f.created<", baseline!(), " OR EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state IN ('failed','cancelled','interrupted')))"))
             .execute(tx.connection())
             .await?;
+        crate::infrastructure_advisories::settle(&mut tx).await?;
     }
-    // A check of a group or of all systems, patching and a guide on the chosen systems: a run for
-    // each system, the first now.
-    if check && body.system_id.is_none() || matches!(body.kind.as_str(), "patch" | "guide") {
+    // A check of a group or of all systems, patching, the update a Herstellermeldung names and a
+    // guide on the chosen systems: a run for each system, the first now.
+    if check && body.system_id.is_none()
+        || matches!(body.kind.as_str(), "patch" | "guide" | "advisory")
+    {
         let group = body.group.as_deref().map(str::trim);
         let (kind, systems) = match body.kind.as_str() {
             "check" => (Kind::Check, sqlx::query_scalar("SELECT id FROM infrastructure_systems WHERE user_id=lumen_uid() AND ($1::text IS NULL OR lower($1)=ANY(SELECT lower(g) FROM unnest(groups) g)) ORDER BY created,id")
                 .bind(group)
                 .fetch_all(tx.connection())
                 .await?),
-            "patch" => {
+            "patch" | "advisory" => {
                 let going: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_rounds WHERE user_id=lumen_uid() AND kind='patch' AND ended IS NULL AND id<>$1)")
                     .bind(round_id(&tx, &key))
                     .fetch_one(tx.connection())
@@ -2455,14 +2516,23 @@ pub(crate) async fn start(
                 if going {
                     return Err(ApiError(StatusCode::CONFLICT, "Lumen patcht bereits."));
                 }
-                (Kind::Patch, sqlx::query_scalar("SELECT id FROM infrastructure_systems WHERE user_id=lumen_uid() AND level='confirm' ORDER BY created,id")
-                    .fetch_all(tx.connection())
-                    .await?)
+                let systems = match body.advisory {
+                    Some(advisory) => crate::infrastructure_advisories::changeable(&mut tx, advisory).await?,
+                    None => sqlx::query_scalar("SELECT id FROM infrastructure_systems WHERE user_id=lumen_uid() AND level='confirm' ORDER BY created,id")
+                        .fetch_all(tx.connection())
+                        .await?,
+                };
+                (Kind::Patch, systems)
             }
             _ => (Kind::Guide, runnable(&mut tx, prompt, &body.systems).await?),
         };
         if systems.is_empty() {
-            return Err(if kind == Kind::Patch {
+            return Err(if body.advisory.is_some() {
+                ApiError(
+                    StatusCode::CONFLICT,
+                    "Kein System, zu dem die Herstellermeldung passt, steht auf „mit Ja ändern“.",
+                )
+            } else if kind == Kind::Patch {
                 ApiError(
                     StatusCode::CONFLICT,
                     "Kein System steht auf „mit Ja ändern“.",
@@ -2472,7 +2542,14 @@ pub(crate) async fn start(
             });
         }
         let guide = (kind == Kind::Guide).then_some(prompt);
-        let id = round(&mut tx, (kind, group, guide), systems, key, db.origin()).await?;
+        let id = round(
+            &mut tx,
+            (kind, group, guide, body.advisory),
+            systems,
+            key,
+            db.origin(),
+        )
+        .await?;
         let task =
             crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full)
                 .await?;
@@ -2730,6 +2807,50 @@ async fn record(
     body: Record,
 ) -> Result<Value, ApiError> {
     const FULL: ApiError = ApiError(StatusCode::CONFLICT, "Zu viele Einträge. Fasse zusammen.");
+    // A vendor's notice for one system: its one page, read in this conversation, and the version
+    // read at the system; one entry per page, whichever systems it fits.
+    if body.kind == "advisory" {
+        let (Some(system), Some(notice)) = (body.system_id, &body.advisory) else {
+            return Err(invalid());
+        };
+        if !notice.valid()
+            || !plain(&body.title, 200, true)
+            || !plain(&body.text, 4000, false)
+            || body.sources.len() != 1
+            || body.aspect.is_some()
+            || body.part.is_some()
+            || body.grade.is_some()
+            || !body.readings.is_empty()
+            || !body.summary.is_empty()
+            || body.due.is_some()
+            || body.desired.is_some()
+            || body.system_kind.is_some()
+            || body.system_product.is_some()
+        {
+            return Err(invalid());
+        }
+        owned(tx, Some(system)).await?;
+        let sources = sources(tx, task, body.sources).await?;
+        let advisory = crate::infrastructure_advisories::record(
+            tx,
+            task,
+            system,
+            (&body.title, &body.text, &body.severity),
+            notice,
+            &sources[0],
+        )
+        .await?;
+        return Ok(json!(advisory));
+    }
+    if body.advisory.is_some()
+        || body.desired.is_some()
+            && (body.kind != "finding"
+                || body.system_id.is_none()
+                || body.part.is_some()
+                || !body.desired.as_ref().is_some_and(|point| point.valid()))
+    {
+        return Err(invalid());
+    }
     let aspect = body.aspect.as_deref();
     let judged =
         aspect.is_some_and(|aspect| crate::infrastructure_settings::ASPECTS.contains(&aspect));
@@ -2857,10 +2978,29 @@ async fn record(
     if count >= 400 {
         return Err(FULL);
     }
+    // The point of the Soll a finding is about: the run names it by the Soll's name and its number.
+    let point = match (&body.desired, body.system_id) {
+        (Some(given), Some(system)) => {
+            Some(crate::infrastructure_desired::point(tx, system, given).await?)
+        }
+        _ => None,
+    };
     sqlx::query("INSERT INTO infrastructure_findings(id,user_id,system_id,task_id,kind,area,severity,title,body,sources,due,aspect,object_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12) ON CONFLICT(id) DO NOTHING")
         .bind(id).bind(body.system_id).bind(task).bind(&body.kind).bind(&body.area).bind(&body.severity)
         .bind(body.title.trim()).bind(&body.text).bind(SqlJson(sources)).bind(&body.due).bind(aspect).bind(object)
         .execute(tx.connection()).await?;
+    if let (Some(point), Some(given), Some(system)) = (point, &body.desired, body.system_id) {
+        crate::infrastructure_desired::compared(
+            tx,
+            task,
+            system,
+            id,
+            (&point, given),
+            &body.severity,
+            (&body.area, aspect),
+        )
+        .await?;
+    }
     Ok(json!(id))
 }
 
@@ -2890,6 +3030,9 @@ pub(crate) async fn tool(
     }
     if call.name == "lumen_infrastructure_incident" {
         return crate::infrastructure_incidents::tool(call, operation).await;
+    }
+    if call.name == "lumen_infrastructure_desired" {
+        return crate::infrastructure_desired::tool(call).await;
     }
     if call.name == "lumen_infrastructure_read" {
         crate::code_source::fields(&call.arguments, &["search", "metrics", "incident"])?;

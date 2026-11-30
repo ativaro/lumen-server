@@ -4271,13 +4271,68 @@
         ]
       }
     },
+    "lumen_infrastructure_desired": {
+      "capability": "services",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "native": true,
+      "description": "Propose a Soll in the Infrastructure app: what is to hold for every system of a kind (kind: virtualization, storage, firewall, switch, server or cloud) or of a group the user named (group), point by point. Only inside a conversation of that app. name is the Soll's name in the user's words (such as „Linux-Server“); points are 1 to 20 short sentences, each one thing a reading line can check (such as „Anmeldung nur mit Schlüssel“ or „SSH nur aus dem Verwaltungsnetz“), each once, from the vendor's hardening guidance you read and what the systems' role needs; reason says in one or two sentences why. A proposal for the same kind or group replaces your earlier one. It holds only once the user confirms it in the app, perhaps changed; until then no check compares with it, and you never say it holds.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "type": "object",
+        "title": "lumen_infrastructure_desiredInput",
+        "required": [
+          "name",
+          "points"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "virtualization",
+              "storage",
+              "firewall",
+              "switch",
+              "server",
+              "cloud"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "points": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "default": ""
+          }
+        }
+      }
+    },
     "lumen_infrastructure_record": {
       "capability": "services",
       "private": true,
       "writes": true,
       "external": false,
       "native": true,
-      "description": "Record what you established about the systems of the Infrastructure app, up to 60 entries in items: record everything about one system in one call, its three states with their findings and its facts. Only inside a conversation of that app. Each entry: kind \"state\" is a system's state for one aspect (stability, performance or security): its grade by the system's standard (ok, notice, important or unknown), one short sentence in summary and up to eight readings it rests on (label, value as read, percent where a share of a whole is meant); with part, the state of a part beneath the system (its name as the inventory holds it; never security, which a part does not have through its system). Recording a state again replaces it. kind \"finding\" is something you established and judged: it belongs to exactly one aspect, its severity is ok (checked and in order), notice, important or unknown; with part it is about that part. kind \"fact\" is something you read without a judgement (devices, versions, capacity, certificates). Findings and facts have an area, a title and a text. Give the system_id when it concerns one system. sources are only pages read with lumen_web_read in this conversation; the server adds when each was read and refuses a page that was not read. Text is shown to the user as plain text. With system_kind you say once what the system turned out to be (virtualization, storage, firewall, switch, server or cloud) and with system_product its vendor and product; both need the system_id, and system_kind replaces the kind the user chose as a first guess. due is the day (YYYY-MM-DD) on which what you record ends, such as the end of support for a version.",
+      "description": "Record what you established about the systems of the Infrastructure app, up to 60 entries in items: record everything about one system in one call, its three states with their findings and its facts. Only inside a conversation of that app. Each entry: kind \"state\" is a system's state for one aspect (stability, performance or security): its grade by the system's standard (ok, notice, important or unknown), one short sentence in summary and up to eight readings it rests on (label, value as read, percent where a share of a whole is meant); with part, the state of a part beneath the system (its name as the inventory holds it; never security, which a part does not have through its system). Recording a state again replaces it. kind \"finding\" is something you established and judged: it belongs to exactly one aspect, its severity is ok (checked and in order), notice, important or unknown; with part it is about that part. kind \"fact\" is something you read without a judgement (devices, versions, capacity, certificates). Findings and facts have an area, a title and a text. Give the system_id when it concerns one system. sources are only pages read with lumen_web_read in this conversation; the server adds when each was read and refuses a page that was not read. Text is shown to the user as plain text. With system_kind you say once what the system turned out to be (virtualization, storage, firewall, switch, server or cloud) and with system_product its vendor and product; both need the system_id, and system_kind replaces the kind the user chose as a first guess. due is the day (YYYY-MM-DD) on which what you record ends, such as the end of support for a version. A finding about a point of a confirmed Soll of the system carries desired: the Soll's name, the point's number as listed with the system (from 1) and reading, the Ist exactly as the system shows it, short and written the same way each time; severity ok when the point holds, notice or important when it does not, unknown when it could not be read. The server keeps the reading and tells the user when it changed since the last check while no plan of Lumen ran at the system. kind \"advisory\" is a vendor's security notice that fits the version you read at the system: system_id, title, text, severity notice or important, advisory with version (exactly as read at that system in this conversation; the server refuses one it does not find in what you read there), affects (the versions the vendor names) and fixed (the version that fixes it, or empty), and the vendor's page as its one source. One entry per page: a second system joins it.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object",
@@ -4301,7 +4356,8 @@
                   "enum": [
                     "finding",
                     "fact",
-                    "state"
+                    "state",
+                    "advisory"
                   ],
                   "type": "string"
                 },
@@ -4385,7 +4441,7 @@
                   ],
                   "type": "string",
                   "default": "info",
-                  "description": "A fact keeps info; a finding is ok, notice, important or unknown."
+                  "description": "A fact keeps info; a finding is ok, notice, important or unknown; an advisory is notice or important."
                 },
                 "title": {
                   "type": "string",
@@ -4444,6 +4500,57 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 120
+                },
+                "desired": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "point",
+                    "reading"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60
+                    },
+                    "point": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 20
+                    },
+                    "reading": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    }
+                  }
+                },
+                "advisory": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "version",
+                    "affects"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "affects": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "fixed": {
+                      "type": "string",
+                      "maxLength": 80,
+                      "default": ""
+                    }
+                  }
                 }
               }
             }

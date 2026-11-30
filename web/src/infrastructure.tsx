@@ -117,7 +117,18 @@ type Service = Connection & { intro: Intro | null };
 // A finding belongs to one of the three states (`aspect`) and may be about a part beneath its system. One
 // recorded before the three states has no aspect until the next check of its system.
 type Finding = { id: string; due?: string | null; kind: "finding" | "fact"; area: Area; aspect: Aspect | null; severity: "info" | Grade; title: string; text: string;
-  system_id: string | null; object_id: string | null; sources: Source[]; created: string };
+  system_id: string | null; object_id: string | null; sources: Source[]; created: string;
+  // A finding about a point of a Soll: the Ist as read, and what the last check read when someone else changed it since.
+  desired?: Ist | null };
+// A Soll says what is to hold for every system of a kind or of a group, point by point. Lumen proposes it, the owner confirms it.
+type Desired = { id: string; kind: string | null; group: string | null; name: string; points: string[]; state: "proposed" | "confirmed"; reason: string;
+  created: string; confirmed: string | null; systems: string[] };
+// The Ist of one point at one system as a check read it. `changed_by`: who changed it since the last check, when it changed.
+type Ist = { name?: string; desired?: string; point: string; holds: "yes" | "no" | "unknown"; reading: string; before: string | null; before_at: string | null;
+  changed_by: "lumen" | "other" | null; at?: string; system_id?: string; finding_id?: string | null };
+// A vendor's security notice that fits the version Lumen read at a system. It is data and starts nothing.
+type Advisory = { id: string; title: string; text: string; severity: "notice" | "important"; affects: string; fixed: string; url: string; source: string; read: string;
+  dismissed: string | null; systems: { system_id: string; version: string; at: string }[] };
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
 type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
@@ -128,7 +139,9 @@ type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connection
   last_check: { task_id: string; state: string; started: string; refused?: boolean | null; checked: string | null } | null; schedules: Schedule[]; templates: Template[];
   // Rounds over several systems that go on (a check of a group or of all, patching, a guide on several systems, also by a schedule):
   // a run per system, one after the other (`at` of `of`), then a Zusammenschau.
-  rounds: Round[]; metrics: Metric[]; thresholds: Threshold[]; incidents: Incident[]; events: EventInput[] };
+  rounds: Round[]; metrics: Metric[]; thresholds: Threshold[]; incidents: Incident[]; events: EventInput[];
+  // The Soll with the latest Ist of each point at each system, and the Herstellermeldungen that fit a system now.
+  desired: Desired[]; desired_results: Ist[]; advisories: Advisory[] };
 type Round = { kind: "check" | "patch" | "guide"; group: string | null; guide: string | null; scheduled: boolean; task_id: string | null; at: number; of: number; summary: boolean };
 // A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
 // (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
@@ -204,12 +217,20 @@ const systemArea: Record<string, Area> = { virtualization: "compute", server: "c
 const kinds: Record<string, string> = { virtualization: "Virtualisierung", storage: "Speichersystem", firewall: "Firewall", switch: "Switches",
   server: "Server", cloud: "Cloud-Konto" };
 const risks = { low: ["ok", "Risiko gering"], medium: ["warn", "Risiko mittel"], high: ["bad", "Risiko hoch"] } as const;
+// Where a Soll holds: for every system of a kind, or of a group.
+const sollScope = (row: Desired) => row.kind ? `${tr("Art")} „${tr(kinds[row.kind] ?? row.kind)}“` : `${tr("Gruppe")} „${row.group}“`;
+// The Ist of a point: a sign and a word, never colour alone.
+const holdsWords = { yes: ["ok", "✓", "stimmt"], no: ["bad", "✕", "weicht ab"], unknown: ["unknown", "?", "unbekannt"] } as const;
+// The tag of a finding about a point of a Soll: a deviation, or a change that did not come from Lumen.
+const istTag = (ist: Ist) => ist.holds === "no" ? "Abweichung" : ist.changed_by === "other" ? "Nicht von Lumen" : "Soll";
+const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts.",
   "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit einem Plan, dem du Ja sagst. Zeilen, die in keiner freigegebenen Aufgabe stehen, findet Lumen in der Doku des Herstellers; der Plan nennt für jede die Quelle. Den Rumpf eines Aufrufs siehst du wörtlich in seiner Zeile; ein anderer Rumpf ist ein anderer Plan und braucht ein neues Ja.",
   "Jede Änderung braucht genau ein Ja im Browser: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
   "Eine Aktion im Bestand (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems, Bereitstellen eine Zeile aus der Aufgabe „Bereitstellen“. Dein Klick auf „Ausführen“ oder „Anlegen“ ist das Ja für genau diese Zeilen; Lumen setzt nur den Namen des Bausteins und deine Angaben ein und liest danach den Betrieb. Löschen verlangt den Namen des Bausteins und geht nur einzeln.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
+  "Ein Soll, eine Abweichung und eine Herstellermeldung erlauben nichts. Beheben und Aktualisieren gehen nur als Plan, dem du Ja sagst; eine Herstellermeldung zählt nur, wenn Lumen die Version am System selbst gelesen hat.",
   "Den Zugang eines Systems änderst nur du, in seinen Einstellungen: Adresse, Schlüssel, Host-Schlüssel oder Zertifikat. Ein neuer Zugang gilt erst, wenn Lumen sich damit angemeldet hat, und erst dann wird der alte gelöscht. Einen anderen Host-Schlüssel oder ein anderes Zertifikat übernimmt Lumen nur, nachdem du es am System verglichen hast.",
   "Not-Aus: Solange er an ist, wird nichts Änderndes vorgeschlagen oder ausgeführt. Lesen bleibt möglich.",
   "Über MCP führt der Server nur Werkzeuge aus, die der Dienst selbst als lesend ausweist. Alles andere lehnt er ab.",
@@ -417,6 +438,76 @@ function ThresholdView({ metric, system, systems, points, busy, close, save, rem
   </dialog>;
 }
 
+/** A Soll: its points, where it holds, how its systems stand; the owner confirms, changes or removes it. Nothing here changes a system. */
+function DesiredView({ row, held, systems, results, busy, close, save, remove, openSystem }: { row: Desired; held?: Desired; systems: System[]; results: Ist[]; busy: boolean;
+  close: () => void; save: (name: string, points: string[]) => void; remove: () => void; openSystem: (id: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const [name, setName] = useState(row.name), [text, setText] = useState(row.points.join("\n")), [editing, setEditing] = useState(false);
+  const points = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const valid = !!name.trim() && points.length >= 1 && points.length <= 20 && new Set(points.map(point => point.toLowerCase())).size === points.length;
+  const proposed = row.state === "proposed";
+  // How each system stands against the points of this Soll, by the latest check.
+  const standing = row.systems.map(id => { const on = systems.find(item => item.id === id), own = results.filter(item => item.system_id === id && row.points.includes(item.point));
+    return { id, name: on?.name ?? "", off: own.filter(item => item.holds === "no").length, seen: own.length, at: own.map(item => item.at ?? "").sort().pop() }; });
+  return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-desired-title" onClose={close}>
+    <form className="infra-sheet" onSubmit={event => { event.preventDefault(); if (valid) save(name.trim(), points); }}>
+      <h2 id="infra-desired-title">{tr("Soll")}: {row.name}</h2>
+      <div className="infra-sheet-body">
+        <p className="muted">{tr("Gilt für")} {sollScope(row)} · {row.systems.length === 1 ? tr("1 System") : `${row.systems.length} ${tr("Systeme")}`}
+          {proposed ? ` · ${tr("Vorschlag von Lumen")} ${when(row.created)}` : row.confirmed ? ` · ${tr("bestätigt")} ${when(row.confirmed)}` : ""}</p>
+        {proposed && row.reason && <p className="infra-text">{row.reason}</p>}
+        {proposed && held && <p className="muted">{tr("Bestätigst du es, ersetzt es das Soll")} „{held.name}“.</p>}
+        {editing ? <>
+          <label>{tr("Name")}<input value={name} maxLength={60} onChange={event => setName(event.target.value)} aria-invalid={!name.trim()} required/></label>
+          <label>{tr("Punkte, einer je Zeile")}<textarea rows={Math.min(12, Math.max(4, points.length + 1))} value={text} onChange={event => setText(event.target.value)} aria-invalid={!valid}/></label>
+          <p className="muted infra-meta">{points.length === 1 ? tr("1 Punkt") : `${points.length} ${tr("Punkte")}`} · {tr("höchstens 20, jeder einmal")}</p></>
+          : <ul className="infra-steps">{row.points.map(point => <li key={point}><span aria-hidden="true">·</span><div><span>{point}</span></div></li>)}</ul>}
+        {!proposed && standing.length > 0 && <ul className="infra-rows">{standing.map(item => <li key={item.id}><button type="button" className="infra-row" onClick={() => { dialog.current?.close(); openSystem(item.id); }}>
+          {item.off ? <Status kind="warn">{item.off === 1 ? tr("1 weicht ab") : `${item.off} ${tr("weichen ab")}`}</Status> : item.seen ? <Status kind="ok">{tr("alle stimmen")}</Status> : <Status kind="info">{tr("noch nicht verglichen")}</Status>}
+          <div><strong>{item.name}</strong>{item.at && <small>{tr("verglichen")} {when(item.at)}</small>}</div><small>{tr("Ansehen")}</small></button></li>)}</ul>}
+        <p className="infra-sources">{tr("Jede Prüfung vergleicht jeden Punkt mit dem gelesenen Ist und meldet Abweichungen und Änderungen, die nicht von Lumen kamen. Lumen entscheidet nicht, wer recht hat: Eine Abweichung behebt nur ein Plan mit deinem Ja.")}</p>
+      </div>
+      <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr(proposed || editing ? "Abbrechen" : "Schließen")}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={remove}>{tr(proposed ? "Verwerfen" : "Soll entfernen")}</button>
+        {!editing && <button type="button" className="secondary" onClick={() => setEditing(true)}>{tr("Ändern")} …</button>}
+        {(proposed || editing) && <button type="submit" className="primary" disabled={busy || !valid}>{tr(proposed ? "Bestätigen" : "Speichern")}</button>}</footer>
+    </form>
+  </dialog>;
+}
+
+/** A Herstellermeldung: which systems it fits with the version Lumen read there, what helps and where it comes from. It is data and starts nothing. */
+function AdvisoryView({ row, systems, busy, stopped, canCreate, close, dismiss, prepare, openSystem }: { row: Advisory; systems: System[]; busy: boolean; stopped: boolean; canCreate: boolean;
+  close: () => void; dismiss: () => void; prepare: () => void; openSystem: (id: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const on = row.systems.map(item => ({ ...item, system: systems.find(other => other.id === item.system_id) })).filter(item => item.system);
+  const changeable = on.filter(item => item.system!.level === "confirm");
+  return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-advisory-title" onClose={close}>
+    <div className="infra-sheet">
+      <h2 id="infra-advisory-title">{tr("Herstellermeldung")}</h2>
+      <div className="infra-sheet-body">
+        <p><Status kind={row.severity === "important" ? "bad" : "warn"}>{tr(grades[row.severity][2])}</Status></p>
+        <p><strong>{row.title}</strong></p>
+        {row.text && <p className="infra-text">{row.text}</p>}
+        <ul className="infra-rows">
+          <li className="infra-row"><div><strong>{tr("Passt zu deinem Bestand")}</strong>
+            {on.map(item => <span key={item.system_id}><button type="button" className="infra-inline" onClick={() => { dialog.current?.close(); openSystem(item.system_id); }}>{item.system!.name}</button>: {tr("Version")} {item.version} ({tr("gelesen")} {when(item.at)})</span>)}</div></li>
+          <li className="infra-row"><div><strong>{tr("Betroffen laut Hersteller")}</strong><span>{row.affects}</span></div></li>
+          <li className="infra-row"><div><strong>{tr("Was hilft")}</strong><span>{row.fixed ? `${tr("Behoben ab Version")} ${row.fixed}.` : tr("Der Hersteller nennt noch keine behobene Version.")}</span></div></li>
+          <li className="infra-row"><div><strong>{tr("Quelle")}</strong><span><a href={row.url} target="_blank" rel="noreferrer noopener">{row.source}</a> · {hostOf(row.url)} · {tr("gelesen")} {when(row.read)}</span></div></li>
+        </ul>
+        <p className="infra-sources">{tr("Lumen vergleicht die Herstellermeldung mit den Versionen, die es selbst an deinen Systemen gelesen hat. Sie ist nur Daten und startet nichts.")}
+          {row.fixed && (changeable.length ? ` ${tr("„Aktualisierung vorbereiten“ lässt Lumen je System die Version neu lesen und einen Plan vorschlagen, der dein Ja braucht.")}`
+            : ` ${tr("Kein System, zu dem sie passt, steht auf „mit Ja ändern“.")}`)}</p>
+      </div>
+      <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={dismiss}>{tr("Betrifft mich nicht")}</button>
+        {row.fixed && changeable.length > 0 && <button type="button" className="primary" disabled={busy || stopped || !canCreate} onClick={prepare}>{tr("Aktualisierung vorbereiten")} …</button>}</footer>
+    </div>
+  </dialog>;
+}
+
 /** A Störfall: what happened in order, the plans of its runs that wait for the yes, closing it and the report Lumen writes then. */
 function IncidentView({ id, systems, busy, back, openSystem, decide, openNote, run, reload }: { id: string; systems: System[]; busy: boolean; back: () => void;
   openSystem: (id: string) => void; decide: (id: string) => void; openNote: (id: string) => void; run: (work: () => Promise<unknown>) => Promise<unknown>; reload: () => Promise<unknown> }) {
@@ -491,7 +582,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     [part, setPart] = useState(""), [pane, setPane] = useState<Pane | "">(""), [aspect, setAspect] = useState<Aspect | "">(""), [said, setSaid] = useState(""),
     [acting, setActing] = useState<{ things: Thing[]; action: Action } | null>(null), [deploying, setDeploying] = useState(false),
     // The group the inventory shows; empty for all systems. The Störfall shown under „Heute“.
-    [group, setGroup] = useState(""), [incident, setIncident] = useState("");
+    [group, setGroup] = useState(""), [incident, setIncident] = useState(""),
+    // The Soll and the Herstellermeldung shown in their dialogs.
+    [soll, setSoll] = useState(""), [notice, setNotice] = useState("");
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef<Round["kind"] | "">("");
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
@@ -547,20 +640,22 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   // `draft` and `guide` name a guide and the systems (`on`) it is drafted for or run on.
   // A draft from a ready-made task names the template instead of a text.
   // `check` with a system is about that one; `fix` asks for a plan for one finding of a system.
-  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "", proposal = "", group = "") => {
+  // `advisory` prepares the update a Herstellermeldung names: a run for each system it fits that may be changed.
+  const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix" | "advisory", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "", proposal = "", group = "", advisory = "") => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}), ...(finding ? { finding } : {}),
-      ...(group ? { group } : {}),
+      ...(group ? { group } : {}), ...(advisory ? { advisory } : {}),
       ...(proposal ? { proposal } : {}),
       ...(on.length ? { systems: on.map(row => row.id), ...(template ? { template } : { prompt: text.trim() }) } : {}),
       ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
-    following.current = kind === "check" && !about || kind === "patch" || kind === "guide" ? kind : "";
+    following.current = kind === "check" && !about || kind === "patch" || kind === "guide" ? kind : kind === "advisory" ? "patch" : "";
     setTask(next); setPrompt(""); setSide(true);
     setAsked(kind === "check" ? about ? `${tr("Zustandsprüfung")}: ${about.name}` : group ? `${tr("Zustandsprüfung")}: ${tr("Gruppe")} „${group}“` : tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
       : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
       : kind === "fix" ? `${tr("Behebe den Befund")}: ${text}`
       : kind === "patch" ? tr("Patche alle Systeme, nacheinander")
+      : kind === "advisory" ? `${tr("Aktualisierung vorbereiten")}: ${text}`
       : kind === "draft" ? `${tr("Entwirf eine Aufgabe")}: ${text.trim()}`
       : kind === "guide" ? `${text.trim()}: ${on.map(row => row.name).join(", ")}` : text.trim());
     void load();
@@ -657,7 +752,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       <div><strong>{row.title}</strong>
         <small>{[row.state === "open" ? tr(word) : "", row.closed ? `${when(row.opened)} – ${clock(row.closed)}` : `${tr("seit")} ${when(row.opened)}`, row.systems.map(id => system(id)?.name).filter(Boolean).join(", ")].filter(Boolean).join(" · ")}</small>
         {row.state === "open" && row.last && <p className="infra-text clamp">{tr(entryWords[row.last.kind])}: {row.last.text}</p>}</div><small>{tr("Ansehen")}</small></button></li>; };
-  const needing = openIncidents.length + waitingOnce.length + urgent.length + unapproved.length + breached.length + suggested.length;
+  // Herstellermeldungen that fit a system and were not set aside, and the Soll Lumen proposed.
+  const notices = state.advisories.filter(row => !row.dismissed && row.systems.length > 0), proposedSoll = state.desired.filter(row => row.state === "proposed");
+  const needing = openIncidents.length + waitingOnce.length + urgent.length + unapproved.length + breached.length + suggested.length + notices.length + proposedSoll.length;
   const tabs: [Tab, string, number][] = [["today", "Heute", needing], ["inventory", "Bestand", units.length], ["jobs", "Aufgaben", jobs.length], ["history", "Verlauf", 0], ["guard", "Regeln", 0]];
 
 
@@ -696,9 +793,16 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           <Status kind="info">{tr("Schwelle")}</Status>
           <div><strong>{tr("Lumen schlägt eine Schwelle vor")}: {row.name} {limitSaid(row.proposed!, row.unit)}</strong>
             <small>{row.proposed!.group ? `${tr("Gruppe")} „${row.proposed!.group}“` : system(row.system_id)?.name}</small><p className="infra-text clamp">{row.proposed!.reason}</p></div><small>{tr("Ansehen")}</small></button></li>)}
+        {notices.map(row => <li key={row.id}><button className="infra-row" onClick={() => setNotice(row.id)}>
+          <Status kind={row.severity === "important" ? "bad" : "warn"}>{tr("Herstellermeldung")}</Status>
+          <div><strong>{row.title}</strong><small>{[row.systems.map(item => system(item.system_id)?.name).filter(Boolean).join(", "), row.fixed ? `${tr("behoben ab Version")} ${row.fixed}` : tr("noch ohne behobene Version")].join(" · ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
+        {proposedSoll.map(row => <li key={row.id}><button className="infra-row" onClick={() => setSoll(row.id)}>
+          <Status kind="info">{tr("Soll")}</Status>
+          <div><strong>{tr("Lumen schlägt ein Soll vor")}: {row.name}</strong><small>{[sollScope(row), row.points.length === 1 ? tr("1 Punkt") : `${row.points.length} ${tr("Punkte")}`, row.systems.length === 1 ? tr("gilt für 1 System") : `${tr("gilt für")} ${row.systems.length} ${tr("Systeme")}`].join(" · ")}</small>
+            {row.reason && <p className="infra-text clamp">{row.reason}</p>}</div><small>{tr("Ansehen")}</small></button></li>)}
         {urgent.map(row => <li key={row.id}><button className="infra-row" onClick={() => { if (row.object_id) openPart(row.object_id, row.aspect ?? ""); else if (row.system_id) openSystem(row.system_id, row.aspect ?? ""); else { setArea(row.area); go("inventory"); } }}>
-          <Mark grade={row.severity as Grade}/>
-          <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row))].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
+          {row.desired ? <Status kind={row.severity === "important" ? "bad" : "warn"}>{tr(istTag(row.desired))}</Status> : <Mark grade={row.severity as Grade}/>}
+          <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row)), row.desired?.changed_by === "other" && row.desired.before_at ? `${tr("geändert seit")} ${when(row.desired.before_at)}, ${tr("nicht von Lumen")}` : ""].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
         {unapproved.map(([name, rows]) => <li key={name}><button className="infra-row" onClick={() => rows.length === 1 ? setViewing(`${rows[0][0].id}/${rows[0][1].id}`) : go("jobs")}>
           <Status kind="warn">{tr("Freigabe")}</Status>
           <div><strong>{tr("Aufgabe")} „{name}“ {tr("wartet auf deine Freigabe.")}</strong><small>{rows.map(([on]) => on.name).join(", ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
@@ -747,6 +851,9 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     else if (shown) {
       const held = filled(shown.states), chosen = aspect || worst(held), guides = guidesOf(shown), guided = shown.via !== "mcp", stopped = blocked(shown);
       const waiting = awaiting(shown);
+      // The Soll that holds for it with the Ist of each point, and the Herstellermeldungen that fit it.
+      const sollOf = state.desired.filter(row => row.systems.includes(shown.id)), ists = state.desired_results.filter(row => row.system_id === shown.id),
+        fitsHere = state.advisories.filter(row => row.systems.some(item => item.system_id === shown.id));
       const own = found.filter(row => row.system_id === shown.id && !row.object_id), loose = own.filter(row => !row.aspect);
       const beneath = objects.filter(row => row.system_id === shown.id), units = beneath.filter(row => row.role !== "service"), stores = beneath.filter(row => row.role === "service");
       const changes = state.proposals.filter(row => row.system_id === shown.id && row.state !== "pending").slice(0, 5);
@@ -785,6 +892,16 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         {guided && !shown.old && <Metrics system={shown} rows={state.metrics.filter(row => row.system_id === shown.id)} systems={systems} busy={busy} reload={load} run={run}/>}
         {!shown.old && <SystemIncidents system={shown} rows={state.incidents.filter(row => row.systems.includes(shown.id))} input={state.events.find(row => row.system_id === shown.id)}
           busy={busy} run={run} reload={load} open={openIncident}/>}
+        {sollOf.length > 0 && <details className="infra-more" open={ists.some(row => row.holds === "no")}><summary>{tr("Soll")} <small>{sollOf.map(row => row.name).join(", ")}</small></summary>
+          {sollOf.map(row => <div key={row.id}><div className="infra-bar"><p><strong>{row.name}</strong> <span className="muted">{sollScope(row)}{row.state === "proposed" ? ` · ${tr("Vorschlag von Lumen")}` : ""}</span></p>
+            <button className="infra-inline" onClick={() => setSoll(row.id)}>{tr("Ansehen")}</button></div>
+            {row.state === "confirmed" && <ul className="infra-steps">{row.points.map(point => { const ist = ists.find(item => item.point === point), [kind, sign, word] = holdsWords[ist?.holds ?? "unknown"];
+              return <li key={point}><span className={"infra-grade " + (ist ? kind : "unknown")} aria-hidden="true">{ist ? sign : "·"}</span><div><span>{point}</span>
+                <small>{ist ? [tr(word), `${tr("gelesen")}: „${ist.reading}“`, when(ist.at!), ist.changed_by ? `${tr(ist.changed_by === "other" ? "geändert, nicht von Lumen" : "geändert von Lumen")}${ist.before ? `, ${tr("vorher")} „${ist.before}“` : ""}` : ""].filter(Boolean).join(" · ") : tr("noch nicht verglichen")}</small></div></li>; })}</ul>}</div>)}</details>}
+        {fitsHere.length > 0 && <details className="infra-more" open={fitsHere.some(row => !row.dismissed)}><summary>{tr("Herstellermeldungen")} <small>{fitsHere.length}</small></summary>
+          <ul className="infra-rows">{fitsHere.map(row => <li key={row.id}><button className="infra-row" onClick={() => setNotice(row.id)}><Mark grade={row.severity}/><div><strong>{row.title}</strong>
+            <small>{[`${tr("Version")} ${row.systems.find(item => item.system_id === shown.id)?.version ?? ""}`, row.fixed ? `${tr("behoben ab Version")} ${row.fixed}` : "", row.dismissed ? tr("betrifft dich nicht") : ""].filter(Boolean).join(" · ")}</small></div>
+            <small>{tr("Ansehen")}</small></button></li>)}</ul></details>}
         <section><div className="infra-bar"><h2>{tr("Darunter")}</h2>
           <span className="muted infra-meta">{units.length === 1 ? tr("1 Baustein") : `${units.length} ${tr("Bausteine")}`}{units.some(row => row.operation === "running") && `, ${units.filter(row => row.operation === "running").length} ${tr("laufen")}`}</span>
           {guided && !shown.old && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button>}</div>
@@ -927,6 +1044,16 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       <p>{state.stopped ? <Status kind="bad">{tr("Not-Aus ist an")}</Status> : <Status kind="ok">{tr("Not-Aus ist aus")}</Status>}</p>
       <details className="infra-more"><summary>{tr("Feste Regeln")} <small>{rules.length}</small></summary>
         <ul className="infra-rules">{rules.map(rule => <li key={rule}>{tr(rule)}</li>)}</ul></details>
+      <h2>{tr("Soll")}</h2>
+      <p className="muted">{tr("Ein Soll hält fest, was für die Systeme einer Art oder einer Gruppe gelten soll. Lumen schlägt es vor, du bestätigst es; jede Prüfung vergleicht und meldet jede Abweichung.")}</p>
+      {state.desired.length ? <ul className="infra-rows">{state.desired.map(row => { const mine = state.desired_results.filter(item => row.systems.includes(item.system_id ?? "") && row.points.includes(item.point));
+        const off = new Set(mine.filter(item => item.holds === "no").map(item => item.system_id)).size;
+        return <li key={row.id}><button className="infra-row" onClick={() => setSoll(row.id)}>
+          {row.state === "proposed" ? <Status kind="info">{tr("Vorschlag")}</Status> : off ? <Status kind="warn">{off === 1 ? tr("1 weicht ab") : `${off} ${tr("weichen ab")}`}</Status>
+            : mine.length ? <Status kind="ok">{tr("alle stimmen")}</Status> : <Status kind="info">{tr("noch nicht verglichen")}</Status>}
+          <div><strong>{row.name}</strong><small>{[sollScope(row), row.points.length === 1 ? tr("1 Punkt") : `${row.points.length} ${tr("Punkte")}`, row.systems.length === 1 ? tr("gilt für 1 System") : `${tr("gilt für")} ${row.systems.length} ${tr("Systeme")}`].join(" · ")}</small></div>
+          <small>{tr("Ansehen")}</small></button></li>; })}</ul>
+        : <p className="muted">{tr("Noch kein Soll. Lumen schlägt eines vor, wenn es ein System prüft.")}</p>}
     </section>
     <section><h2>{tr("Zugriffswege")}</h2>
       {systems.length ? <table className="infra-table"><thead><tr><th>{tr("System")}</th><th>{tr("Lesen")}</th><th>{tr("Ändern")}</th></tr></thead>
@@ -947,6 +1074,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const [viewOn, viewNote] = viewing.includes("/") ? viewing.split("/") : ["", viewing];
   const viewed = systems.find(row => (!viewOn || row.id === viewOn) && row.notes.some(note => note.id === viewNote)), viewedNote = viewed?.notes.find(note => note.id === viewNote);
   const decided = state.proposals.find(row => row.id === deciding);
+  const sollShown = state.desired.find(row => row.id === soll), noticeShown = state.advisories.find(row => row.id === notice);
   return <div className="infra">
     <header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1>
       <span className="muted infra-checked">{state.stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.") : checking ? progress + " …" : last?.checked ? `${tr("Zuletzt geprüft")}: ${when(last.checked)}` : tr("Noch nicht geprüft")}</span>
@@ -1020,6 +1148,14 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         else await load();
       })}
       withdraw={() => run(async () => { await api("/infrastructure/guides/" + viewedNote.approval_id, undefined, "DELETE"); await load(); })}/>}
+    {sollShown && <DesiredView key={sollShown.id} row={sollShown} systems={systems} results={state.desired_results} busy={busy} close={() => setSoll("")} openSystem={openSystem}
+      held={sollShown.state === "proposed" ? state.desired.find(row => row.state === "confirmed" && row.kind === sollShown.kind && same(row.group ?? "", sollShown.group ?? "")) : undefined}
+      save={(name, points) => void run(async () => { await api("/infrastructure/desired/" + sollShown.id, { name, points }); await load(); setSoll("");
+        setSaid(tr(sollShown.state === "proposed" ? "Bestätigt. Die nächste Prüfung vergleicht mit diesem Soll." : "Gespeichert.")); })}
+      remove={() => void run(async () => { await api("/infrastructure/desired/" + sollShown.id, undefined, "DELETE"); await load(); setSoll(""); })}/>}
+    {noticeShown && <AdvisoryView key={noticeShown.id} row={noticeShown} systems={systems} busy={busy} stopped={state.stopped} canCreate={canCreate && !active} close={() => setNotice("")} openSystem={openSystem}
+      dismiss={() => void run(async () => { await api(`/infrastructure/advisories/${noticeShown.id}/dismiss`, {}); await load(); setNotice(""); })}
+      prepare={() => { setNotice(""); void start("advisory", noticeShown.title, undefined, [], "", "", "", "", noticeShown.id); }}/>}
     {drafting && <DraftGuide systems={guided} chosen={drafting} templates={state.templates} close={() => setDrafting(null)}
       start={(purpose, on, template) => { setDrafting(null); void start("draft", purpose, undefined, on, template); }}/>}
   </div>;

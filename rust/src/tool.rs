@@ -362,6 +362,7 @@ pub(crate) async fn execute_with(
         | "lumen_infrastructure_inventory"
         | "lumen_infrastructure_measure"
         | "lumen_infrastructure_incident"
+        | "lumen_infrastructure_desired"
         | "lumen_infrastructure_propose" => {
             crate::infrastructure::tool(database, &mut call, operation).await?
         }

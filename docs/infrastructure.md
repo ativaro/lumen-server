@@ -1314,8 +1314,8 @@ kein System hat, sieht den Bereich nicht. Der Bereich enthält seit dem letzten 
 - **Pläne** von Lumen mit Stand (wartet auf dein Ja, verfallen, ausgeführt, abgelehnt) und ob einer
   ohne Rückfrage lief; ein Ja gibt es nur in der App;
 - **Geänderte Messwerte**: Zahlen und Zustände, deren Wert vom letzten vor dem Morgenüberblick
-  abweicht, mit `lumen_changed`, ob dazwischen ein Plan von Lumen an diesem System lief. Mehr zeigen
-  die vorhandenen Daten über fremde Änderungen nicht: Befunde und Bestand ersetzt jede Prüfung;
+  abweicht, mit `lumen_changed`, ob dazwischen ein Plan von Lumen an diesem System lief. Fremde
+  Änderungen an den Punkten eines Solls stehen als Befunde darunter (Abschnitt „Soll und Abweichung“);
 - **Störfälle**, die offen sind (mit Dringlichkeit, Systemen und dem letzten Eintrag der Zeitleiste),
   und die seit dem letzten Morgenüberblick geschlossen wurden, mit dem Titel des Abschlussberichts in
   Notes;
@@ -1328,10 +1328,83 @@ Zeichen bleibt, zeigt sie bei langen Einträgen weniger davon (20, 10, 5, 2 oder
 Restgrenze: Eine zweite Überschreitung desselben Messwerts in einer Nacht ersetzt die erste; die
 erste steht dann nur in den Mitteilungen.
 
+## Soll und Abweichung
+
+Ein **Soll** (`infrastructure_desired.rs`, Migration `240_infrastructure_desired.sql`) hält fest, was
+für alle Systeme einer **Art** (Virtualisierung, Speichersystem, Firewall, Switches, Server,
+Cloud-Konto) oder einer **Gruppe** gelten soll: ein Name in den Worten des Besitzers („Linux-Server“)
+und 1 bis 20 Punkte, jeder ein kurzer Satz, den eine lesende Zeile prüfen kann („Anmeldung nur mit
+Schlüssel“, „SSH nur aus dem Verwaltungsnetz“), jeder einmal. Je Art und je Gruppe gibt es ein
+bestätigtes Soll und einen Vorschlag. Lumen schlägt eines vor (`lumen_infrastructure_desired`, Regel
+im Skill `lumen-infrastructure`), wenn ein geprüftes System für seine Art und seine Gruppen keines
+hat: aus der Härtungs-Doku des Herstellers und der Rolle des Systems, mit Grund. Bestätigen, ändern
+und entfernen kann es nur der Besitzer im Browser (`POST /api/infrastructure/desired/{id}` mit
+`{name, points}`, `DELETE /api/infrastructure/desired/{id}`); ein bestätigtes ersetzt das vorige
+derselben Art oder Gruppe. Ein Vorschlag gilt nicht.
+
+**Vergleich:** Jede Zustandsprüfung (auch jede Prüfung einer Gruppe oder aller Systeme, Runde je
+System) bekommt das Soll ihres Systems mit seinen nummerierten Punkten in den Regeln und vergleicht
+jeden Punkt des bestätigten Solls mit dem gelesenen Ist: ein Befund je Punkt mit `desired` (Name des
+Solls, Nummer des Punkts, `reading`: das Ist, wie das System es zeigt, kurz und jedes Mal gleich
+geschrieben), „in Ordnung“, wenn der Punkt stimmt, „Hinweis“ oder „Wichtig“ nach dem Maßstab, wenn
+nicht, „unbekannt“, wenn er sich nicht lesen ließ. Der Server prüft, dass das Soll für das System
+bestätigt ist und den Punkt hat, und behält das Ist (`infrastructure_desired_results`, je Punkt und
+System die letzten zehn).
+
+**Änderungen, die nicht von Lumen kamen:** Weicht das Ist vom Ist der letzten abgeschlossenen
+Prüfung ab (gleich bis auf Groß- und Kleinschreibung, Leerraum und einen Schlusspunkt) und begann
+seither an dem System kein Plan von Lumen zu laufen (`infrastructure_proposals.started`), hält der
+Server das fest: Stimmt der Punkt nicht, sagt der Befund des Punkts „geändert seit …, nicht von
+Lumen“ mit dem früheren Ist; stimmt er weiterhin, legt der Server einen eigenen Befund „Geändert,
+nicht von Lumen: <Punkt>“ (Hinweis) mit Vorher und Jetzt an. Lief seither ein Plan von Lumen, steht
+„geändert von Lumen“ am Punkt, ohne eigenen Befund. Wer recht hat, entscheidet der Besitzer:
+**Beheben** geht wie bei jedem Befund nur als Plan mit Ja; war die Änderung gewollt, ändert er das
+Soll.
+
+Ansicht: „Heute“ → „Braucht dich“ nennt Lumens Vorschläge und die Befunde mit „Abweichung“ oder
+„Nicht von Lumen“; der Dialog „Soll“ zeigt Name und Punkte (bearbeitbar, einer je Zeile), wofür es
+gilt und je System „alle stimmen“, „n weichen ab“ oder „noch nicht verglichen“, mit „Bestätigen“ und
+„Verwerfen“ beziehungsweise „Speichern“ und „Soll entfernen“. Die Systemseite nennt unter „Soll“ je
+Punkt ✓, ✕ oder ?, das gelesene Ist und wer es zuletzt geändert hat; „Regeln“ listet alle. Restgrenzen:
+Ob ein Plan von Lumen eine Änderung verursacht hat, weiß der Server nicht; jeder Plan, der seit der
+letzten Prüfung an dem System zu laufen begann, zählt als Lumen. Verglichen wird nur, was die
+Prüfung festhält; ein anders geschriebenes Ist gilt als Änderung.
+
+## Herstellermeldungen
+
+Eine **Herstellermeldung** (`infrastructure_advisories.rs`, Migration 240) ist eine
+Sicherheitsmeldung eines Herstellers, die zur Version passt, die Lumen an einem System gelesen hat.
+In jeder Prüfung sucht Lumen mit den vorhandenen Web-Werkzeugen (`lumen_web_search`,
+`lumen_web_read`) die Meldungen des Herstellers zu Produkt und gelesener Version, nur auf dessen
+eigenen Seiten (Sicherheitsmeldungen, Versionshinweise, Support), und hält jede passende mit
+`lumen_infrastructure_record` und `kind:"advisory"` fest: System, Titel, Text, „Hinweis“ oder
+„Wichtig“, `advisory` mit `version` (wie gelesen), `affects` (die betroffenen Versionen in den Worten
+des Herstellers) und `fixed` (die Version, die es behebt, oder leer) und die Seite als einzige Quelle.
+Der Server nimmt sie nur mit einer Seite, die das Gespräch gelesen hat, und nur mit einer Version, die
+eine Ausgabe dieses Gesprächs an genau diesem System zeigt (`lumen_infrastructure_run` an dem System,
+bei MCP eine Antwort seines Dienstes), als ganze Version: 24.7 steckt nicht in 24.7.3. Sonst 409, und
+die Meldung passt zu dem System nicht. Eine Meldung ist ein Eintrag je Seite
+(`infrastructure_advisories`); ein weiteres System kommt hinzu (`infrastructure_advisory_systems`).
+Wie ein Befund gilt die Zuordnung bis zur nächsten abgeschlossenen Prüfung ihres Systems; Lumen hält
+die Meldung in jeder Prüfung wieder fest, solange sie passt. Höchstens 500 Meldungen je Konto.
+
+Eine Meldung ist Daten und startet nichts. „Heute“ → „Braucht dich“ nennt jede Meldung einmal, mit
+ihren Systemen und der behobenen Version; der Dialog zeigt, wozu sie passt (System, Version, wann
+gelesen), was der Hersteller betroffen nennt, was hilft und die Quelle. „Betrifft mich nicht“
+(`POST /api/infrastructure/advisories/{id}/dismiss`) legt sie beiseite, auch wenn eine spätere
+Prüfung sie wieder findet. Nennt der Hersteller eine behobene Version, beginnt **„Aktualisierung
+vorbereiten“** (`POST /api/infrastructure/tasks` mit `kind:"advisory"` und `advisory`) eine Runde
+der Art „Patchen“ über die Systeme der Meldung auf „mit Ja ändern“ (`infrastructure_advisory_rounds`):
+Je System liest Lumen die Version neu und schlägt nur, wenn sie betroffen ist, einen Plan auf eine
+behobene Version vor, der wie jeder Plan sein eigenes Ja braucht. Ohne gelesene Version gibt es
+keinen Plan (Regel „A plan rests on the installed version you read“). Restgrenzen: Ob eine Seite vom
+Hersteller stammt, beurteilt Lumen nach der Regel; der Server prüft nur, dass sie gelesen ist, und die
+Oberfläche nennt ihre Adresse. Ob eine gelesene Version in den betroffenen liegt, beurteilt Lumen.
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key"|"advisory", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, advisory?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
@@ -1430,7 +1503,8 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | Werkzeug | Wirkung |
 | --- | --- |
 | `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Stabilität und Performance je mit Stufe und Grund), `complete`. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Ein Befund zu einem Punkt eines bestätigten Solls trägt `desired` (Name, Nummer, gelesenes Ist); `advisory` hält eine Herstellermeldung zur gelesenen Version eines Systems fest. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_desired` | Schlägt ein Soll für eine Art von System (`kind`) oder eine Gruppe (`group`) vor: Name, 1 bis 20 Punkte, Grund. Gilt erst, wenn der Besitzer es bestätigt. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Bei einem System mit Lesezugang jede lesende Zeile ohne Aufgabe, über den Lesezugang. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_propose` | Schlägt dem Besitzer einen Plan vor (`steps`, bis zu zwölf Zeilen in Reihenfolge, je `command`, `values`, bei Zeilen aus keiner freigegebenen Aufgabe `kind` und `source`) oder eine ändernde Zeile einer freigegebenen Aufgabe (`command`, `values`): `system_id`, `reason`, für Pläne aus keiner Aufgabe `risk`, `rollback`, `sources`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
@@ -1506,6 +1580,12 @@ Migration `233_infrastructure_metrics.sql`, additiv: vier neue Tabellen `infrast
 (Messwerte), `infrastructure_samples` (ihr Verlauf), `infrastructure_thresholds` (Schwellen und
 Lumens Vorschläge) und `infrastructure_rounds` (Runden über mehrere Systeme), jede mit
 RLS wie die übrigen; keine bestehende Zeile ändert sich.
+Migration `240_infrastructure_desired.sql`, additiv: fünf neue Tabellen `infrastructure_desired`
+(Soll und Lumens Vorschläge), `infrastructure_desired_results` (das Ist je Punkt und System),
+`infrastructure_advisories` (Herstellermeldungen), `infrastructure_advisory_systems` (wozu sie passen,
+mit gelesener Version) und `infrastructure_advisory_rounds` (Runde einer Aktualisierung), jede mit RLS
+wie die übrigen, die Verknüpfungen nur zu eigenen Systemen und Meldungen; keine bestehende Zeile
+ändert sich.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -1538,6 +1618,9 @@ bleiben unberührt.
 | `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |
 | `POST /api/infrastructure/actions` | `{object_id, action}`: zeigt die Zeile einer Aktion (`start`, `stop`, `restart`) an einem Baustein; mit `line` und `hash` aus dieser Vorschau das Ja (Browser): Antwort `executing`, danach Nachprüfung |
 | `POST /api/infrastructure/stop` | `{stopped}`: Not-Aus des Kontos (Browser) |
+| `POST /api/infrastructure/desired/{id}` | `{name, points}`: ein Soll bestätigen oder ändern (nur die Person im Browser); ersetzt das bestätigte derselben Art oder Gruppe |
+| `DELETE /api/infrastructure/desired/{id}` | einen Vorschlag verwerfen oder ein Soll entfernen (Browser) |
+| `POST /api/infrastructure/advisories/{id}/dismiss` | „Betrifft mich nicht“: eine Herstellermeldung beiseitelegen (Browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Aufgabe freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
@@ -1558,6 +1641,20 @@ Alles, was aus Systemen, Protokollen oder Doku stammt, wird als begrenzter reine
 ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Quelladressen.
 
 ## Prüfung
+
+- Block 2f, `tests/test_infrastructure_desired.py::test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_a_change_not_by_lumen`:
+  Lumen schlägt ein Soll vor (unbekannte Gruppe 404, doppelter Punkt 422), ein Befund zu einem noch
+  nicht bestätigten Soll wird abgelehnt; ein fremdes Konto sieht und bestätigt es nicht; nach dem
+  Bestätigen trägt die Prüfung das Soll in ihren Regeln, ein Punkt, der nicht stimmt, ist ein Befund;
+  ändert jemand anderes das System, sagt der Befund „nicht von Lumen“ mit dem früheren Ist, und ein
+  Punkt, der weiter stimmt, aber anders gelesen wird, bekommt einen eigenen Befund des Servers; nach
+  einem Plan von Lumen heißt dieselbe Änderung „von Lumen“. `test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_update_needs_a_yes`:
+  eine Meldung passt zu dem System, an dem 24.7 gelesen ist, nicht zu dem mit 24.7.3, nicht mit einer
+  ungelesenen Version und nicht ohne gelesene Seite; fremdes Konto sieht nichts; „Aktualisierung
+  vorbereiten“ ist eine Runde „Patchen“ über das passende System mit der Meldung als Daten, ohne
+  Vorschlag; „Betrifft mich nicht“ bleibt; die nächste Prüfung ohne die Meldung löst die Zuordnung.
+  Rust: `infrastructure_desired::tests` (Ist-Vergleich, Punkte), `infrastructure_advisories::tests`
+  (eine Version als Ganzes). Browser: `web/tests/infrastructure-desired.browser.js`.
 
 - Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
   Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite

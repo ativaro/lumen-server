@@ -644,6 +644,15 @@ pub fn router(database: Database) -> Router {
             get(crate::infrastructure_incidents::get),
         )
         .route(
+            "/api/infrastructure/desired/{id}",
+            axum::routing::post(crate::infrastructure_desired::confirm)
+                .delete(crate::infrastructure_desired::remove),
+        )
+        .route(
+            "/api/infrastructure/advisories/{id}/dismiss",
+            axum::routing::post(crate::infrastructure_advisories::dismiss),
+        )
+        .route(
             "/api/infrastructure/incidents/{id}/close",
             axum::routing::post(crate::infrastructure_incidents::close),
         )

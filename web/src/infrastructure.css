@@ -255,6 +255,9 @@ a.infra-row:hover { background: var(--soft); }
 .infra-grade.warn, .infra-warn { color: var(--warning); }
 .infra-grade.bad { color: var(--danger); }
 .infra-grade.unknown { color: var(--muted); }
+/* The Ist of a point of a Soll: its sign carries the colour of its grade. */
+.infra-steps li > .infra-grade.ok { color: var(--success); }
+.infra-steps li > .infra-grade.bad { color: var(--danger); }
 .infra-row small.infra-warn, .infra-table small.infra-warn { color: var(--warning); }
 /* The pages of the inventory: a system, a part beneath it or a system's settings, in one column. */
 .infra-page { display: flex; flex-direction: column; gap: 24px; padding-bottom: 32px; }
