@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import native_worker
+from accounts import no_quiet
 from database import connection
 from test_auth import account
 from test_rust_mobile_push import run_native
@@ -9,6 +10,7 @@ from test_rust_mobile_push import run_native
 
 def setup_reminders(push=False):
     owner, user = account()
+    no_quiet(user)  # the default quiet time (22–8) would hold every reminder when the test runs at night
     prefs = owner.get("/api/inbox/preferences").json()
     assert (
         owner.put(

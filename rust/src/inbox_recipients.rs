@@ -32,7 +32,7 @@ fn name(raw: &str) -> String {
         .take(200)
         .collect()
 }
-fn addresses(raw: &str) -> Vec<(String, String)> {
+pub(crate) fn addresses(raw: &str) -> Vec<(String, String)> {
     let raw = format!("To: {}\r\n\r\n", raw.replace(['\r', '\n'], " "));
     let Some(parsed) = mail_parser::MessageParser::new().parse(raw.as_bytes()) else {
         return vec![];

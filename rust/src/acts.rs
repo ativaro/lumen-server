@@ -775,6 +775,10 @@ pub(crate) async fn decide(
         )
         .await?;
         seen(&db, &headers, id).await?;
+        // The answer wakes a Vorhaben whose run proposed the step, once the step ran.
+        let mut tx = begin(&db, &headers, &method).await?;
+        crate::initiatives::act_answered(&mut tx, &row).await?;
+        tx.commit().await?;
         return Ok(Json(public(value)));
     } else {
         sqlx::query("UPDATE acts SET state='executing' WHERE id=$1")
@@ -784,6 +788,7 @@ pub(crate) async fn decide(
         perform(&db, &mut tx, id).await?
     };
     read(&mut tx, id).await?;
+    crate::initiatives::act_answered(&mut tx, &row).await?;
     tx.commit().await?;
     Ok(Json(public(result)))
 }

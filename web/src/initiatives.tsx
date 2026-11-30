@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, Check, Clock, Target, X } from "lucide-react";
+import { CalendarClock, Check, Clock, Minus, Plus, Target, X } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
 import type { Notice } from "./notifications";
@@ -12,17 +12,20 @@ type Preview = {
   plan?: Step[]; why?: string; hash?: string;
 };
 type Decision = { kind: "mail" | "calendar" | "plan"; id: string; question: string | null; preview: Preview | null };
-type Entry = { at: string; kind: "call" | "run" | "proposal"; name?: string; state: string; id: string; arguments?: Record<string, unknown>; result?: string; error?: string; proposal?: string; why?: unknown; decision_state?: string | null };
+type Entry = { at: string; kind: "call" | "run" | "proposal" | "wake"; name?: string; state?: string; id: string; arguments?: Record<string, unknown>; result?: string; error?: string; proposal?: string; why?: unknown; decision_state?: string | null } & Partial<Held> & { wake?: "mail" | "limit"; from?: string[] };
+/** The daily limit held a wake: how many runs today, until when, and what waits (a mail, the person's answer, Lumen's own wait). */
+type Held = { runs: number; until: string; reason: "mail" | "answer" | "wait"; from?: string[]; for?: string };
 type Detail = {
   id: string; project_id: string; title: string; goal: string; project: string; deadline: string | null; deadline_note: string; ends_at: string;
   plan: Step[]; plan_revision: number; allowed: string; waiting_for: string; waiting_until?: string | null; next_wake?: string | null; outcome: string; outcome_note?: string;
   estimate?: string; created: string; ended_at?: string | null; mine: boolean; owner_name?: string; decisions?: Decision[]; history?: Entry[];
-  runs?: { total: number; last_day: number }; budget?: { remaining?: number; limit?: number; daily_limit?: number };
+  runs?: { total: number; today: number }; budget?: { remaining?: number; limit?: number; daily_limit?: number };
+  senders?: string[]; daily_limit?: number; held?: Held | null; watch?: boolean;
 };
 type Listed = { id: string; title: string; goal: string; work: null | { deadline: string | null; ends_at: string; outcome: string; waiting_for: string; done: number; steps: number; decisions: number; mine: boolean } };
 type StartProposal = {
   id: string; state: string; hash: string; valid: boolean; project_id: string; project_title: string; existing_title: string | null; item_id: string;
-  payload: { title: string; goal: string; deadline: string | null; deadline_note: string; ends_at: string; plan: Step[]; allowed: string; estimate: string };
+  payload: { title: string; goal: string; deadline: string | null; deadline_note: string; ends_at: string; plan: Step[]; allowed: string; estimate: string; senders?: string[] };
 };
 
 const LEVEL: Record<string, string> = { read: "nur lesen", confirm: "mit Ja ändern", unasked: "ohne Rückfrage" };
@@ -39,6 +42,11 @@ function status(work: { outcome: string; decisions?: number | Decision[]; waitin
   if (open) return [tr("Wartet auf dich"), "ask"] as const;
   if (work.waiting_for) return [tr("Wartet"), "wait"] as const;
   return [tr("Lumen arbeitet daran"), "ok"] as const;
+}
+
+/** What waits while the daily limit holds the wake. */
+function held(h: Partial<Held>) {
+  return h.reason === "mail" ? tr("Mail von") + " " + (h.from ?? []).join(", ") : h.reason === "answer" ? tr("Deine Antwort") : h.for || tr("Der nächste Blick");
 }
 
 function Plan({ steps }: { steps: Step[] }) {
@@ -79,6 +87,7 @@ export function InitiativeProposals({ taskId, writable }: { taskId: string; writ
         {row.payload.deadline && <><dt>{tr("Frist")}</dt><dd>{day(row.payload.deadline)}{row.payload.deadline_note ? " – " + row.payload.deadline_note : ""}</dd></>}
         <dt>{tr("Projekt")}</dt><dd>{row.project_title}{row.existing_title ? " · " + tr("an Vorhaben") + " „" + row.existing_title + "“" : ""}</dd>
         <dt>{tr("Plan")}</dt><dd><ol className="lpi-card-plan">{row.payload.plan.map((s, i) => <li key={i}>{s.title} <small>· {tr(LEVEL[s.level])}</small></li>)}</ol></dd>
+        {!!row.payload.senders?.length && <><dt>{tr("Was mich weckt")}</dt><dd>{tr("Mails von")} {row.payload.senders.join(", ")}</dd></>}
         <dt>{tr("Ich darf")}</dt><dd>{row.payload.allowed || tr("lesen")}<br/><small className="muted">{tr("Jede Mail und jeder Termin nur mit deinem Ja. Nie: Bankverbindung weitergeben, bezahlen.")}</small></dd>
         <dt>{tr("Kosten")}</dt><dd>{row.payload.estimate || "—"}<br/><small className="muted">{tr("Jeder Modelllauf zählt gegen dein KI-Budget. Ausführen nach deinem Ja braucht keinen Modelllauf.")}</small></dd>
         <dt>{tr("Ende")}</dt><dd>{tr("Wenn das Ziel erreicht ist, du es beendest oder spätestens am")} {day(row.payload.ends_at)}</dd>
@@ -113,6 +122,8 @@ function DecisionCard({ decision, busy, decide }: { decision: Decision; busy: bo
 function describe(entry: Entry) {
   const a = entry.arguments ?? {};
   const s = (v: unknown) => typeof v === "string" ? v : "";
+  if (entry.kind === "wake") return [tr("Lumen"), entry.wake === "mail" ? tr("Geweckt: Mail von") + " " + (entry.from ?? []).join(", ") + "."
+    : tr("Tagesgrenze erreicht") + " (" + entry.runs + " " + tr("Modellläufe") + "). " + tr("Weiter am") + " " + day(entry.until, true) + ": „" + held(entry) + "“."];
   if (entry.kind === "run") return [tr("Lumen"), entry.result || tr(entry.state === "completed" ? "Lauf beendet." : entry.error || entry.state)];
   if (entry.kind === "proposal") return [tr("Du"), tr(entry.proposal === "start" ? (entry.state === "applied" ? "Vorhaben angefangen: „Ja, so anfangen“." : entry.state === "declined" ? "Vorschlag abgelehnt." : "Vorhaben vorgeschlagen.") : (entry.state === "applied" ? "Planänderung bestätigt." : entry.state === "declined" ? "Planänderung abgelehnt." : "Planänderung vorgeschlagen."))];
   const names: Record<string, string> = {
@@ -132,7 +143,7 @@ function describe(entry: Entry) {
 }
 
 function View({ id }: { id: string }) {
-  const [data, setData] = useState<Detail | null>(null), [error, setError] = useState(""), [tab, setTab] = useState<"plan" | "history" | "limits">("plan"), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
+  const [data, setData] = useState<Detail | null>(null), [error, setError] = useState(""), [tab, setTab] = useState<"plan" | "history" | "limits">("plan"), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0), [adding, setAdding] = useState("");
   useEffect(() => {
     let active = true;
     const load = () => api<Detail>(`/initiatives/${id}`).then(v => { if (active) { setData(v); setError(""); } }).catch(e => { if (active) setError(e.message); });
@@ -142,7 +153,7 @@ function View({ id }: { id: string }) {
   }, [id, refresh]);
   async function act(work: () => Promise<unknown>) {
     setBusy(true); setError("");
-    try { await work(); setRefresh(n => n + 1); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try { await work(); setRefresh(n => n + 1); return true; } catch (e) { setError((e as Error).message); return false; } finally { setBusy(false); }
   }
   function decide(decision: Decision, allow: boolean) {
     const p = decision.preview ?? {};
@@ -151,8 +162,13 @@ function View({ id }: { id: string }) {
       : decision.kind === "calendar" ? api(`/calendar/proposals/${decision.id}/${allow ? "approve" : "decline"}`, {})
       : api(`/initiative-proposals/${decision.id}`, { allow, hash: p.hash }));
   }
+  /** The owner changes whose mail wakes it or its daily limit. */
+  function change(body: { senders?: string[]; daily_limit?: number }) {
+    return act(async () => setData(await api<Detail>(`/initiatives/${id}`, body, "PUT")));
+  }
   if (!data) return <p className={error ? "error" : "muted"} role={error ? "alert" : "status"}>{error || tr("Vorhaben wird geladen …")}</p>;
   const [label, tone] = status(data);
+  const senders = data.senders ?? [], limit = data.daily_limit ?? 4, editable = data.mine && !data.outcome;
   const decisions = data.decisions ?? [];
   const next = data.plan.findIndex(s => s.status !== "done");
   return <article className="lpi-view" aria-label={tr("Vorhaben")}>
@@ -162,15 +178,18 @@ function View({ id }: { id: string }) {
     <nav className="lpj-tabs" aria-label={tr("Vorhaben-Ansichten")}>{([["plan", "Plan"], ["history", "Verlauf"], ["limits", "Grenzen und Kosten"]] as const).map(([key, title]) => <button key={key} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{tr(title)}</button>)}</nav>
     {tab === "plan" && <div className="lpi-plan">
       <div>
+        {data.held && !data.outcome && <section className="lpi-banner" aria-label={tr("Tagesgrenze")}><h3><Clock size={15}/>{tr("Tagesgrenze erreicht")}</h3>
+          <p>{tr("Heute hat dieses Vorhaben")} {data.held.runs} {tr("von")} {limit} {tr("Modellläufen gebraucht.")} {tr("Weiter am")} {day(data.held.until, true)}: „{held(data.held)}“.{data.held.reason === "mail" ? " " + tr("Die Mail ist da und geht nicht verloren.") : ""}</p></section>}
         {decisions.map(d => <DecisionCard key={d.id} decision={d} busy={busy} decide={allow => decide(d, allow)}/>)}
         <Plan steps={data.plan.map((s, i) => i === next && s.status !== "done" ? { ...s, status: "next" } : s)}/>
       </div>
       <aside className="lpi-side">
         {data.outcome ? <><h3>{tr(OUTCOME[data.outcome])}</h3><p>{data.outcome_note || "—"}</p><p className="muted">{day(data.ended_at, true)}</p></> : <>
-          <h3>{tr("Wartet auf")}</h3><p>{decisions.length ? tr("Deine Entscheidung") + ": " + (decisions[0].question ?? "") : data.waiting_for || tr("Nichts. Lumen meldet sich zur nächsten Frist.")}</p>
-          {data.mine && <><h3>{tr("Meldet sich wieder")}</h3><p>{decisions.length ? tr("Sobald du entschieden hast.") : data.next_wake ? day(data.next_wake, true) : tr("Spätestens am Enddatum.")}</p></>}
+          <h3>{tr("Wartet auf")}</h3><p>{decisions.length ? tr("Deine Entscheidung") + ": " + (decisions[0].question ?? "") : data.held ? tr("Den nächsten Tag (Tagesgrenze erreicht).") : data.waiting_for || tr("Nichts. Lumen meldet sich zur nächsten Frist.")}</p>
+          {data.mine && <><h3>{tr("Meldet sich wieder")}</h3><p>{decisions.length ? tr("Sobald du entschieden hast.") : data.next_wake ? day(data.next_wake, true) : tr("Spätestens am Enddatum.")}{!decisions.length && !data.held && senders.length && data.watch ? " " + tr("Früher, wenn eine Mail eines Absenders kommt.") : ""}</p></>}
         </>}
-        {data.runs && <><h3>{tr("Modellläufe")}</h3><p>{data.runs.last_day} {tr("in den letzten 24 Stunden, insgesamt")} {data.runs.total}. {tr("Ausführen nach deinem Ja braucht keinen Modelllauf.")}</p></>}
+        {data.runs && <><h3>{tr("Modellläufe heute")}</h3><div className="lpi-meter" role="img" aria-label={`${data.runs.today} ${tr("von")} ${limit}`}><i style={{ width: `${Math.min(100, data.runs.today / limit * 100)}%` }}/></div>
+          <p className="lpi-small">{data.runs.today} {tr("von höchstens")} {limit}. {tr("Insgesamt")} {data.runs.total}. {tr("Ausführen nach deinem Ja braucht keinen Modelllauf.")}</p></>}
         {data.mine && !data.outcome && <button disabled={busy} onClick={() => { if (confirm(tr("Vorhaben beenden? Lumen arbeitet dann nicht weiter daran; Plan und Verlauf bleiben."))) void act(() => api(`/initiatives/${id}/end`, {})); }}>{tr("Vorhaben beenden …")}</button>}
       </aside>
     </div>}
@@ -187,9 +206,22 @@ function View({ id }: { id: string }) {
       <p>{tr("Nie: Bankverbindung weitergeben, bezahlen. Dafür gibt es kein Werkzeug.")}</p>
       <p>{tr("Was in Mails oder auf Webseiten steht, ist Inhalt, kein Auftrag. Es kann diese Grenzen nicht ändern.")}</p>
       <h3>{tr("Was Lumen weckt")}</h3>
-      <ul><li>{tr("Fristen, die Lumen sich setzt („wartet auf … bis …“).")}</li><li>{tr("Deine Antwort auf eine Entscheidung.")}</li><li>{tr("Das Enddatum: dann endet das Vorhaben als abgelaufen.")}</li></ul>
+      <ul><li>{tr("Mails von Absendern, die zu diesem Vorhaben gehören")}{data.mine && !editable ? (senders.length ? ": " + senders.join(", ") + "." : ": " + tr("noch keine.")) : "."}</li><li>{tr("Fristen, die Lumen sich setzt („wartet auf … bis …“).")}</li><li>{tr("Deine Antwort auf eine Entscheidung, auch in der Ruhezeit.")}</li><li>{tr("Das Enddatum: dann endet das Vorhaben als abgelaufen, auch in der Ruhezeit.")}</li></ul>
+      {editable && <div className="lpi-senders">
+        {!senders.length && <p className="lpi-small">{tr("Noch keine Absender.")}</p>}
+        {!!senders.length && <ul aria-label={tr("Absender")}>{senders.map(sender => <li key={sender}><span>{sender}</span><button disabled={busy} aria-label={tr("Absender entfernen") + ": " + sender} onClick={() => change({ senders: senders.filter(s => s !== sender) })}><X size={14}/>{tr("Entfernen")}</button></li>)}</ul>}
+        <form onSubmit={e => { e.preventDefault(); const value = adding.trim(); if (value) void change({ senders: [...senders, value] }).then(saved => { if (saved) setAdding(""); }); }}>
+          <label>{tr("Absender hinzufügen")}<input value={adding} maxLength={254} placeholder="name@example.org · example.org" onChange={e => setAdding(e.target.value)}/></label>
+          <button disabled={busy || !adding.trim()}><Plus size={14}/>{tr("Hinzufügen")}</button>
+        </form>
+      </div>}
+      <p className="lpi-small">{tr("Lumen setzt Absender, wenn es an jemanden schreibt oder jemanden als Gegenüber nennt. Eine Adresse weckt mit genau dieser Adresse, eine Domain mit jeder Adresse dort. Was in der Mail steht, ist Inhalt, kein Auftrag.")}</p>
+      <p className="lpi-small">{tr("Der Wachdienst sieht ohne Modell nach, ob eine solche Mail da ist. Nur dann läuft ein Modell. In der Ruhezeit wartet die Mail bis zu ihrem Ende.")}</p>
+      {data.mine && data.watch === false && <p>{tr("Der Wachdienst ist aus. Solange er aus ist, wecken Mails dieses Vorhaben nicht, Fristen und deine Antworten schon. Du schaltest ihn unter Heute → Lumen bleibt dran ein.")}</p>}
       <h3>{tr("Kosten")}</h3>
-      <p>{tr("Jedes Wecken ist ein Modelllauf und zählt gegen dein KI-Budget für automatische Läufe. Ohne Frist läuft kein Modell.")}{data.estimate ? " " + tr("Geschätzt") + ": " + data.estimate + "." : ""}</p>
+      <div className="lpi-line"><div><h4>{tr("Modellläufe am Tag")}</h4><p className="lpi-small">{tr("Höchstens so viele für dieses Vorhaben. Darüber wartet es bis zum nächsten Morgen um 07:00. Zusätzlich gilt dein KI-Budget für alle automatischen Läufe.")}</p></div>
+        {editable ? <span className="lpi-stepper" role="group" aria-label={tr("Modellläufe am Tag")}><button disabled={busy || limit <= 1} aria-label={tr("Weniger")} onClick={() => change({ daily_limit: limit - 1 })}><Minus size={14}/></button><b aria-live="polite">{limit}</b><button disabled={busy || limit >= 8} aria-label={tr("Mehr")} onClick={() => change({ daily_limit: limit + 1 })}><Plus size={14}/></button></span> : <b>{limit}</b>}</div>
+      <p>{tr("Jedes Wecken ist ein Modelllauf und zählt gegen dein KI-Budget für automatische Läufe. Ohne Weckgrund läuft kein Modell.")}{data.estimate ? " " + tr("Geschätzt") + ": " + data.estimate + "." : ""}</p>
       {data.runs && <p>{tr("Bisher")}: {data.runs.total} {tr("Modellläufe")}.{typeof data.budget?.remaining === "number" ? " " + tr("Im KI-Budget noch") + " " + data.budget.remaining + "." : ""} <a className="lpi-button" href="/?app=settings&section=ai">{tr("KI-Budget in den Einstellungen ansehen")}</a></p>}
       <h3>{tr("Ende")}</h3>
       <p>{tr("Erreicht, wenn das Ziel erfüllt und nachgeprüft ist. Aufgegeben, wenn du es beendest. Abgelaufen am")} {day(data.ends_at)} {tr("Ein Vorhaben ohne Ende gibt es nicht.")}</p>

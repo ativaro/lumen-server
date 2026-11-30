@@ -27,7 +27,8 @@ lesen“ fehlen sie.
 
 Im Vorhaben trägt jeder Planschritt eine der drei Stufen; die Karte, zu der die Person Ja sagt,
 zeigt sie. Ein Schritt im Lauf eines Vorhabens nennt seinen Planschritt (`plan_step`), und es gilt
-die strengere Stufe von Planschritt und Bereich. Ohne Planschritt wartet er auf ein Ja.
+die strengere Stufe von Planschritt und Bereich. Ohne Planschritt wartet er auf ein Ja. Ein Ja
+oder Nein der Person zu einem solchen Schritt weckt das Vorhaben sofort, auch in der Ruhezeit.
 
 ## Beleg und Zurücknehmen
 

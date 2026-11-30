@@ -127,7 +127,10 @@ fn utc(time: Timestamp) -> String {
 }
 
 /// The day in the zone of Lumen Notification: its zone and when it began.
-fn day(prefs: &delivery::Delivery, now: Timestamp) -> Result<(TimeZone, Timestamp), ApiError> {
+pub(crate) fn day(
+    prefs: &delivery::Delivery,
+    now: Timestamp,
+) -> Result<(TimeZone, Timestamp), ApiError> {
     let zone = TimeZone::get(prefs.quiet().2).map_err(|_| invalid())?;
     let today = now.to_zoned_datetime(zone.clone()).date();
     let start = today
@@ -195,6 +198,8 @@ pub(crate) async fn look(
     }
     .max(earliest);
     let counts = fresh(tx, since, now, &zone).await?;
+    // The same look wakes a Vorhaben a mail of its senders came for (its own clock runs it).
+    crate::initiatives::mail(tx, now).await?;
     sqlx::query("DELETE FROM day_watch_looks WHERE routine_id=$1 AND at<now()-interval '8 days'")
         .bind(id)
         .execute(tx.connection())

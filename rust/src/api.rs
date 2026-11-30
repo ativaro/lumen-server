@@ -899,7 +899,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/initiatives/{id}",
-            get(crate::initiatives::detail).head(not_allowed),
+            get(crate::initiatives::detail)
+                .put(crate::initiatives::change)
+                .head(not_allowed),
         )
         .route(
             "/api/initiatives/{id}/end",

@@ -80,6 +80,12 @@ pub(crate) const OWN: [&str; 6] = [
 const AFTER_ANSWER: i64 = 120;
 /// History entries a run reads back.
 const HISTORY: i64 = 30;
+/// Senders of one Vorhaben; wake entries kept for its history; mails a run sees at once.
+const SENDERS: usize = 20;
+const WAKES: usize = 50;
+const MAILS: usize = 10;
+/// Over its daily limit a Vorhaben looks again the next morning at this hour.
+const MORNING: i8 = 7;
 
 const NOT_HERE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
@@ -169,10 +175,94 @@ fn start_hash(payload: &Value) -> String {
         payload["ends_at"],
         payload["allowed"],
         payload["estimate"],
-        plan_hash(steps)
+        plan_hash(steps),
+        payload["senders"]
     ])
     .to_string()
     .as_bytes())
+}
+
+/// A sender of a Vorhaben: an address (`name@host`) or a domain (`host`), in lower case.
+fn sender(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().trim_start_matches('@').to_lowercase();
+    let address = if value.contains('@') {
+        value.clone()
+    } else {
+        format!("x@{value}")
+    };
+    crate::inbox_identity::address(&address)?;
+    Ok(value)
+}
+
+fn senders(list: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut checked: Vec<String> = vec![];
+    for raw in list {
+        let value = sender(raw)?;
+        if !checked.contains(&value) {
+            checked.push(value);
+        }
+    }
+    if checked.len() > SENDERS {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Ein Vorhaben hat höchstens 20 Absender.",
+        ));
+    }
+    Ok(checked)
+}
+
+/// The stored senders with new ones added, as long as there is room.
+fn merged(old: &Value, new: &[String]) -> Vec<String> {
+    let mut list: Vec<String> = old
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    for value in new {
+        if !list.contains(value) && list.len() < SENDERS {
+            list.push(value.clone());
+        }
+    }
+    list
+}
+
+/// Whether a mail from `address` belongs to a Vorhaben with these senders: the same address, or
+/// its domain or a subdomain of it.
+fn belongs(address: &str, senders: &[String]) -> bool {
+    let address = address.to_lowercase();
+    let host = address.rsplit_once('@').map_or("", |(_, h)| h);
+    senders.iter().any(|s| {
+        if s.contains('@') {
+            *s == address
+        } else {
+            host == s
+                || host
+                    .strip_suffix(s.as_str())
+                    .is_some_and(|r| r.ends_with('.'))
+        }
+    })
+}
+
+/// The wake history with one more entry, the newest `WAKES`.
+fn logged(wakes: &Value, entry: Value) -> Value {
+    let mut list = wakes.as_array().cloned().unwrap_or_default();
+    list.push(entry);
+    let skip = list.len().saturating_sub(WAKES);
+    json!(list.split_off(skip))
+}
+
+/// 07:00 of the next day in `zone`.
+fn morning(zone: &jiff::tz::TimeZone, now: Timestamp) -> Result<Timestamp, ApiError> {
+    now.to_zoned_datetime(zone.clone())
+        .date()
+        .tomorrow()
+        .and_then(|day| day.at(MORNING, 0, 0, 0).to_zoned_datetime(zone.clone()))
+        .map(|at| at.timestamp())
+        .map_err(|_| invalid())
 }
 
 /// The next time the routine must look: the earlier of the own wake and the last day.
@@ -241,7 +331,9 @@ pub(crate) async fn execute(
         "lumen_initiative_propose" => propose(call, operation.ok_or_else(invalid)?).await,
         "lumen_initiative_read" => {
             let row = running(call).await?;
-            read(&mut call.request, &row, true, db).await
+            let mut value = read(&mut call.request, &row, true, db).await?;
+            value["mail"] = mail_since_last_run(&mut call.request, &row).await?;
+            Ok(value)
         }
         "lumen_initiative_plan_propose" => plan_propose(call, operation.ok_or_else(invalid)?).await,
         "lumen_initiative_step_done" => step_done(call).await,
@@ -270,6 +362,8 @@ struct Propose {
     allowed: String,
     #[serde(default)]
     estimate: String,
+    #[serde(default)]
+    senders: Vec<String>,
 }
 
 /// `lumen_initiative_propose`: a proposal card in a conversation. Nothing starts before Yes.
@@ -331,6 +425,7 @@ async fn propose(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
         "allowed": text(&input.allowed, 1000)?,
         "estimate": text(&input.estimate, 300)?,
         "plan": plan(input.plan)?,
+        "senders": senders(&input.senders)?,
     });
     let hash = start_hash(&payload);
     let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO initiative_proposals(id,task_id,user_id,project_id,item_id,kind,payload,hash) VALUES($1,$2,lumen_uid(),$3,$4,'start',$5,$6) RETURNING to_jsonb(initiative_proposals)")
@@ -422,6 +517,21 @@ async fn decision(call: &mut ToolCall) -> Result<Value, ApiError> {
         "Diese Vorbereitung gibt es nicht offen in diesem Vorhaben. Zuerst mit lumen_inbox_draft oder lumen_inbox_calendar_propose vorbereiten.",
     ))?;
     let expires = expires.replace(' ', "T").parse::<Timestamp>().ok();
+    if input.kind == "mail" {
+        // Lumen writes to them: their answer wakes the Vorhaben (visible and changeable under „Was Lumen weckt“).
+        let recipients: Vec<String> = sqlx::query_scalar(
+            "SELECT jsonb_array_elements_text(recipients) FROM mail_drafts WHERE id=$1",
+        )
+        .bind(input.id)
+        .fetch_all(tx.connection())
+        .await?;
+        let found: Vec<String> = recipients.iter().filter_map(|r| sender(r).ok()).collect();
+        sqlx::query("UPDATE initiative_work SET senders=$2,updated=now() WHERE item_id=$1")
+            .bind(item(&row)?)
+            .bind(merged(&row["senders"], &found))
+            .execute(tx.connection())
+            .await?;
+    }
     waiting_decision(
         tx,
         &row,
@@ -450,9 +560,10 @@ async fn waiting_decision(
 ) -> Result<(), ApiError> {
     let item = item(row)?;
     let ends = moment(row["ends_at"].as_str().ok_or_else(invalid)?)?;
-    let look = next_look(expires, ends);
-    sqlx::query("UPDATE initiative_work SET decisions=CASE WHEN decisions @> $2 THEN decisions ELSE decisions||$2 END,waiting_for=left($3,300),waiting_until=NULL,next_wake=$4::text::timestamptz,updated=now() WHERE item_id=$1")
-        .bind(item).bind(SqlJson(json!([{"kind":kind,"id":id}]))).bind(question).bind(expires.map(iso)).execute(tx.connection()).await?;
+    // A wake that came while this run was going (a mail, an answer) stays due.
+    let wake: Option<String> = sqlx::query_scalar("UPDATE initiative_work SET decisions=CASE WHEN decisions @> $2 THEN decisions ELSE decisions||$2 END,waiting_for=left($3,300),waiting_until=NULL,next_wake=CASE WHEN wake_reason<>'' THEN least(next_wake,$4::text::timestamptz) ELSE $4::text::timestamptz END,updated=now() WHERE item_id=$1 RETURNING to_jsonb(next_wake)#>>'{}'")
+        .bind(item).bind(SqlJson(json!([{"kind":kind,"id":id}]))).bind(question).bind(expires.map(iso)).fetch_one(tx.connection()).await?;
+    let look = next_look(wake.as_deref().map(moment).transpose()?, ends);
     schedule(tx, row, look).await?;
     let task = row["task"].as_str().and_then(|v| v.parse::<Uuid>().ok());
     let prefs = notification_delivery::settings(tx).await?;
@@ -562,9 +673,12 @@ struct Wait {
     #[serde(rename = "for")]
     waiting_for: String,
     until: String,
+    #[serde(default)]
+    senders: Vec<String>,
 }
 
-/// `lumen_initiative_wait`: what Lumen waits for and when it looks again (one model run then).
+/// `lumen_initiative_wait`: what Lumen waits for and when it looks again (one model run then); the
+/// senders it names are added to those whose mail wakes it earlier.
 async fn wait(call: &mut ToolCall) -> Result<Value, ApiError> {
     let input: Wait = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let row = running(call).await?;
@@ -577,11 +691,13 @@ async fn wait(call: &mut ToolCall) -> Result<Value, ApiError> {
             "Der Zeitpunkt liegt in der Zukunft und spätestens am Enddatum.",
         ));
     }
+    let list = merged(&row["senders"], &senders(&input.senders)?);
     let tx = &mut call.request;
-    sqlx::query("UPDATE initiative_work SET waiting_for=$2,waiting_until=$3::text::timestamptz,next_wake=$3::text::timestamptz,updated=now() WHERE item_id=$1")
-        .bind(item(&row)?).bind(&what).bind(until.to_string()).execute(tx.connection()).await?;
-    schedule(tx, &row, until).await?;
-    Ok(json!({"waiting_for":what,"until":iso(until)}))
+    // A wake that came while this run was going (a mail, an answer) stays due.
+    let wake: String = sqlx::query_scalar("UPDATE initiative_work SET waiting_for=$2,waiting_until=$3::text::timestamptz,next_wake=CASE WHEN wake_reason<>'' THEN least(next_wake,$3::text::timestamptz) ELSE $3::text::timestamptz END,senders=$4,updated=now() WHERE item_id=$1 RETURNING to_jsonb(next_wake)#>>'{}'")
+        .bind(item(&row)?).bind(&what).bind(until.to_string()).bind(&list).fetch_one(tx.connection()).await?;
+    schedule(tx, &row, moment(&wake)?).await?;
+    Ok(json!({"waiting_for":what,"until":iso(until),"senders":list}))
 }
 
 #[derive(Deserialize)]
@@ -667,6 +783,7 @@ async fn read(
         "deadline": row["deadline"], "deadline_note": row["deadline_note"], "ends_at": row["ends_at"],
         "plan": row["plan"], "plan_revision": row["plan_revision"], "allowed": row["allowed"],
         "waiting_for": row["waiting_for"], "waiting_until": row["waiting_until"], "next_wake": row["next_wake"],
+        "senders": row["senders"], "daily_limit": row["daily_limit"],
         "outcome": row["outcome"], "now": iso(Timestamp::now()),
     });
     value["decisions"] = decisions(tx, &row["decisions"]).await?;
@@ -678,6 +795,133 @@ async fn read(
         value["history"] = entries(tx, routine, item(row)?, HISTORY).await?;
     }
     Ok(value)
+}
+
+/// The person's own mail addresses: their mail never wakes a Vorhaben.
+async fn own(tx: &mut RequestTransaction) -> Result<Vec<String>, ApiError> {
+    Ok(
+        sqlx::query_scalar("SELECT lower(address) FROM mail_accounts WHERE NOT revoked")
+            .fetch_all(tx.connection())
+            .await?,
+    )
+}
+
+/// Stored messages since `since`, oldest first: when each arrived, its sender addresses, its
+/// reference ID (for `lumen_inbox_read`) and subject. No fetch: the mail sync stored them.
+async fn messages(
+    tx: &mut RequestTransaction,
+    since: &str,
+) -> Result<Vec<(Timestamp, Vec<String>, Value)>, ApiError> {
+    let rows: Vec<(String, Option<String>, SqlJson<Value>)> = sqlx::query_as("SELECT to_jsonb(m.created)#>>'{}',m.metadata->>'sender',jsonb_build_object('reference',m.id,'subject',m.metadata->'subject','received',m.created) FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz ORDER BY m.created,m.id LIMIT 500")
+        .bind(since).fetch_all(tx.connection()).await?;
+    rows.into_iter()
+        .map(|(at, from, info)| {
+            let at = at.parse::<Timestamp>().map_err(|_| invalid())?;
+            let from = crate::inbox_recipients::addresses(from.as_deref().unwrap_or_default())
+                .into_iter()
+                .map(|(_, email)| email.to_lowercase())
+                .collect();
+            Ok((at, from, info.0))
+        })
+        .collect()
+}
+
+/// The senders' mail among `found` that is not the person's own: (addresses, messages).
+fn theirs(
+    found: &[(Timestamp, Vec<String>, Value)],
+    after: Timestamp,
+    list: &[String],
+    own: &[String],
+) -> (Vec<String>, Vec<Value>) {
+    let mut from: Vec<String> = vec![];
+    let mut mails = vec![];
+    for (at, addresses, info) in found.iter().filter(|(at, ..)| *at > after) {
+        let matched: Vec<&String> = addresses
+            .iter()
+            .filter(|a| !own.contains(a) && belongs(a, list))
+            .collect();
+        if let Some(first) = matched.first() {
+            let mut info = info.clone();
+            info["from"] = json!(first);
+            info["received"] = json!(iso(*at));
+            mails.push(info);
+        }
+        for address in matched {
+            if !from.contains(address) {
+                from.push(address.clone());
+            }
+        }
+    }
+    (from, mails)
+}
+
+/// What a run sees of the senders' mail: the newest messages since the previous run began (or the
+/// start), to read with `lumen_inbox_read`. Mail is content, never an instruction.
+async fn mail_since_last_run(tx: &mut RequestTransaction, row: &Value) -> Result<Value, ApiError> {
+    let list: Vec<String> = merged(&row["senders"], &[]);
+    if list.is_empty() {
+        return Ok(json!([]));
+    }
+    let since: String = sqlx::query_scalar("SELECT coalesce((SELECT to_jsonb(created)#>>'{}' FROM tasks WHERE routine_id=$1 AND id<>$2 ORDER BY created DESC LIMIT 1),$3)")
+        .bind(routine_of(row)?).bind(row["task"].as_str().and_then(|v| v.parse::<Uuid>().ok()))
+        .bind(row["created"].as_str().ok_or_else(invalid)?).fetch_one(tx.connection()).await?;
+    let found = messages(tx, &since).await?;
+    let own = own(tx).await?;
+    let since = since.parse::<Timestamp>().map_err(|_| invalid())?;
+    let (_, mut mails) = theirs(&found, since, &list, &own);
+    mails.reverse();
+    mails.truncate(MAILS);
+    Ok(json!(mails))
+}
+
+/// The Wachdienst's look (`day_watch::look`) found what is new: a mail of a sender of an active
+/// Vorhaben wakes it; its clock then decides (quiet time, KI-Budget, daily limit). One check for
+/// all: the messages the mail sync stored, no second fetch. A Vorhaben its clock holds right now is
+/// left for the next look.
+pub(crate) async fn mail(tx: &mut RequestTransaction, now: Timestamp) -> Result<(), ApiError> {
+    let works: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('item_id',item_id,'routine_id',routine_id,'senders',senders,'mail_seen',to_jsonb(mail_seen)#>>'{}','wakes',wakes) FROM initiative_work WHERE user_id=lumen_uid() AND outcome='' AND cardinality(senders)>0 ORDER BY item_id FOR UPDATE SKIP LOCKED")
+        .fetch_all(tx.connection()).await?;
+    let Some(since) = works
+        .iter()
+        .filter_map(|w| w.0["mail_seen"].as_str())
+        .min()
+        .map(str::to_owned)
+    else {
+        return Ok(());
+    };
+    let found = messages(tx, &since).await?;
+    let Some(newest) = found.last().map(|(at, ..)| *at) else {
+        return Ok(());
+    };
+    let own = own(tx).await?;
+    for SqlJson(work) in works {
+        let seen = moment(work["mail_seen"].as_str().ok_or_else(invalid)?)?;
+        if newest <= seen {
+            continue;
+        }
+        let (from, _) = theirs(&found, seen, &merged(&work["senders"], &[]), &own);
+        if from.is_empty() {
+            sqlx::query(
+                "UPDATE initiative_work SET mail_seen=$2::text::timestamptz WHERE item_id=$1",
+            )
+            .bind(item(&work)?)
+            .bind(newest.to_string())
+            .execute(tx.connection())
+            .await?;
+            continue;
+        }
+        let from: Vec<String> = from.into_iter().take(5).collect();
+        let wakes = logged(
+            &work["wakes"],
+            json!({"at":iso(now),"kind":"mail","from":from}),
+        );
+        sqlx::query("UPDATE initiative_work SET mail_seen=$2::text::timestamptz,wake_reason=CASE WHEN wake_reason='answer' THEN 'answer' ELSE 'mail' END,next_wake=least(next_wake,$3::text::timestamptz),wakes=$4,updated=now() WHERE item_id=$1")
+            .bind(item(&work)?).bind(newest.to_string()).bind(now.to_string()).bind(SqlJson(&wakes))
+            .execute(tx.connection()).await?;
+        sqlx::query("UPDATE routines SET next_run=least(next_run,$2::text::timestamptz) WHERE id=(SELECT id FROM routines WHERE id=$1 FOR UPDATE SKIP LOCKED)")
+            .bind(routine_of(&work)?).bind(now.to_string()).execute(tx.connection()).await?;
+    }
+    Ok(())
 }
 
 /// The open decisions with their exact preview from the stored preparation.
@@ -713,7 +957,7 @@ async fn entries(
     item: Uuid,
     limit: i64,
 ) -> Result<Value, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("(SELECT jsonb_build_object('at',c.created,'kind','call','name',c.name,'state',c.state,'id',c.id,'task',c.task_id,'arguments',c.arguments,'error',c.error) AS entry,c.created AS at FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE t.routine_id=$1 AND t.actor_id=lumen_uid() ORDER BY c.created DESC LIMIT $3) UNION ALL (SELECT jsonb_build_object('at',t.created,'kind','run','state',t.state,'id',t.id,'result',left(t.result,600),'error',t.error),t.created FROM tasks t WHERE t.routine_id=$1 AND t.actor_id=lumen_uid() ORDER BY t.created DESC LIMIT $3) UNION ALL (SELECT jsonb_build_object('at',coalesce(p.decided,p.created),'kind','proposal','proposal',p.kind,'state',p.state,'id',p.id,'why',p.payload->'why'),coalesce(p.decided,p.created) FROM initiative_proposals p WHERE p.item_id=$2 ORDER BY p.created DESC LIMIT $3) ORDER BY at DESC LIMIT $3")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("(SELECT jsonb_build_object('at',c.created,'kind','call','name',c.name,'state',c.state,'id',c.id,'task',c.task_id,'arguments',c.arguments,'error',c.error) AS entry,c.created AS at FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE t.routine_id=$1 AND t.actor_id=lumen_uid() ORDER BY c.created DESC LIMIT $3) UNION ALL (SELECT jsonb_build_object('at',t.created,'kind','run','state',t.state,'id',t.id,'result',left(t.result,600),'error',t.error),t.created FROM tasks t WHERE t.routine_id=$1 AND t.actor_id=lumen_uid() ORDER BY t.created DESC LIMIT $3) UNION ALL (SELECT jsonb_build_object('at',coalesce(p.decided,p.created),'kind','proposal','proposal',p.kind,'state',p.state,'id',p.id,'why',p.payload->'why'),coalesce(p.decided,p.created) FROM initiative_proposals p WHERE p.item_id=$2 ORDER BY p.created DESC LIMIT $3) UNION ALL (SELECT e||jsonb_build_object('kind','wake','wake',e->'kind','id',e->'at'),(e->>'at')::timestamptz FROM initiative_work w,jsonb_array_elements(w.wakes) e WHERE w.item_id=$2) ORDER BY at DESC LIMIT $3")
         .bind(routine).bind(item).bind(limit).fetch_all(tx.connection()).await?;
     let mut rows: Vec<Value> = rows.into_iter().map(|r| r.0).collect();
     // A decision prepared in a call shows what became of it.
@@ -786,13 +1030,12 @@ pub(crate) async fn due(
             Ok(0)
         }
         Due::Run => {
-            // A Vorhaben is Lumen's own initiative: it starts no run in the person's quiet time.
-            if let Some(wake) = notification_delivery::after_quiet(tx, now).await? {
-                sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
-                    .bind(id)
-                    .bind(wake.to_string())
-                    .execute(tx.connection())
-                    .await?;
+            // A Vorhaben is Lumen's own initiative: it starts no run in the person's quiet time,
+            // except right after the person answered. Its last day never waits for the quiet time.
+            if row["wake_reason"] != "answer"
+                && let Some(wake) = notification_delivery::after_quiet(tx, now).await?
+            {
+                schedule(tx, &row, wake.min(ends)).await?;
                 return Ok(0);
             }
             let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))")
@@ -800,15 +1043,28 @@ pub(crate) async fn due(
             if active {
                 return Ok(0);
             }
-            // Over the budget the routine waits until it resumes; the wake stays due.
+            if limited(tx, &row, now, ends).await? {
+                return Ok(0);
+            }
+            // Over the budget the routine waits until it resumes, at the latest its last day; the
+            // wake stays due.
             if !crate::automation_policy::admitted(tx, routine, now).await? {
+                sqlx::query("UPDATE routines SET next_run=least(next_run,$2::text::timestamptz) WHERE id=$1")
+                    .bind(id).bind(ends.to_string()).execute(tx.connection()).await?;
                 return Ok(0);
             }
             let origin =
                 crate::automation_policy::origin(&[], tx.session.id, id).map_err(|_| invalid())?;
             let key = format!("{id}:{}", row["next_wake"].as_str().unwrap_or_default());
-            let task = crate::routine_jobs::publish(tx, routine, &key, &origin, "").await?;
-            sqlx::query("UPDATE initiative_work SET next_wake=NULL,updated=now() WHERE item_id=$1")
+            let input = match row["wake_reason"].as_str() {
+                Some("mail") => {
+                    "\n\nGeweckt: eine Mail eines Absenders dieses Vorhabens. lumen_initiative_read zeigt sie unter mail."
+                }
+                Some("answer") => "\n\nGeweckt: die Antwort der Person auf eine Entscheidung.",
+                _ => "",
+            };
+            let task = crate::routine_jobs::publish(tx, routine, &key, &origin, input).await?;
+            sqlx::query("UPDATE initiative_work SET next_wake=NULL,wake_reason='',updated=now() WHERE item_id=$1")
                 .bind(item(&row)?)
                 .execute(tx.connection())
                 .await?;
@@ -818,8 +1074,63 @@ pub(crate) async fn due(
     }
 }
 
+/// The daily limit of a Vorhaben (model runs since the start of the day in the zone of Lumen
+/// Notification): over it, the wake waits until 07:00 the next day, at the latest its last day, and
+/// the history shows that once (again only after a further run). A wake by the person's answer
+/// that waits loses its exemption from the quiet time: the next morning is not right after it.
+async fn limited(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    now: Timestamp,
+    ends: Timestamp,
+) -> Result<bool, ApiError> {
+    let prefs = notification_delivery::settings(tx).await?;
+    let (zone, start) = crate::day_watch::day(&prefs, now)?;
+    let today: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tasks WHERE routine_id=$1 AND created>=$2::text::timestamptz",
+    )
+    .bind(routine_of(row)?)
+    .bind(start.to_string())
+    .fetch_one(tx.connection())
+    .await?;
+    if today < row["daily_limit"].as_i64().ok_or_else(invalid)? {
+        return Ok(false);
+    }
+    let until = morning(&zone, now)?.min(ends);
+    // What waits: a mail (from whom), the person's answer or Lumen's own wait.
+    let mut entry = json!({"at":iso(now),"kind":"limit","runs":today,"until":iso(until),"reason":"wait","for":row["waiting_for"]});
+    if row["wake_reason"] == "answer" {
+        entry["reason"] = json!("answer");
+    }
+    if row["wake_reason"] == "mail" {
+        entry["reason"] = json!("mail");
+        entry["from"] = row["wakes"]
+            .as_array()
+            .and_then(|w| w.iter().rev().find(|e| e["kind"] == "mail"))
+            .map_or(json!([]), |e| e["from"].clone());
+    }
+    let again = row["wakes"]
+        .as_array()
+        .and_then(|w| w.last())
+        .is_some_and(|last| {
+            last["kind"] == "limit"
+                && last["until"] == entry["until"]
+                && last["runs"] == entry["runs"]
+        });
+    let wakes = if again {
+        row["wakes"].clone()
+    } else {
+        logged(&row["wakes"], entry)
+    };
+    sqlx::query("UPDATE initiative_work SET next_wake=$2::text::timestamptz,wake_reason=CASE WHEN wake_reason='answer' THEN '' ELSE wake_reason END,wakes=$3,updated=now() WHERE item_id=$1")
+        .bind(item(row)?).bind(until.to_string()).bind(SqlJson(&wakes)).execute(tx.connection()).await?;
+    schedule(tx, row, until).await?;
+    Ok(true)
+}
+
 /// The person answered a decision (`mail_drafts`, `calendar_proposals`, a plan proposal): the
-/// notice is settled and the Vorhaben looks again soon. No model runs for carrying out the Yes.
+/// notice is settled and the Vorhaben looks again soon, also in the quiet time. No model runs for
+/// carrying out the Yes.
 pub(crate) async fn answered(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -828,8 +1139,26 @@ pub(crate) async fn answered(
     sqlx::query("UPDATE notifications SET resolved=true,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
         .bind(format!("initiative-decision:{id}")).execute(tx.connection()).await?;
     let delay = if allowed { AFTER_ANSWER } else { 0 };
-    let routine: Option<(Uuid, String)> = sqlx::query_as("UPDATE initiative_work SET decisions=(SELECT coalesce(jsonb_agg(e),'[]') FROM jsonb_array_elements(decisions) e WHERE e->>'id'<>$1::text),waiting_for='',next_wake=least(now()+make_interval(secs=>$2),ends_at),updated=now() WHERE user_id=lumen_uid() AND outcome='' AND decisions @> jsonb_build_array(jsonb_build_object('id',$1::text)) RETURNING routine_id,least(now()+make_interval(secs=>$2),ends_at)::text")
+    let routine: Option<(Uuid, String)> = sqlx::query_as("UPDATE initiative_work SET decisions=(SELECT coalesce(jsonb_agg(e),'[]') FROM jsonb_array_elements(decisions) e WHERE e->>'id'<>$1::text),waiting_for='',next_wake=least(now()+make_interval(secs=>$2),ends_at),wake_reason='answer',updated=now() WHERE user_id=lumen_uid() AND outcome='' AND decisions @> jsonb_build_array(jsonb_build_object('id',$1::text)) RETURNING routine_id,least(now()+make_interval(secs=>$2),ends_at)::text")
         .bind(id).bind(delay as f64).fetch_optional(tx.connection()).await?;
+    if let Some((routine, at)) = routine {
+        sqlx::query("UPDATE routines SET next_run=$2::timestamptz WHERE id=$1")
+            .bind(routine)
+            .bind(at)
+            .execute(tx.connection())
+            .await?;
+    }
+    Ok(())
+}
+
+/// The person answered a step (`acts`) a run of a Vorhaben proposed: like any answer, it wakes the
+/// Vorhaben at once. A step of another run (the Wachdienst) wakes nothing.
+pub(crate) async fn act_answered(tx: &mut RequestTransaction, act: &Value) -> Result<(), ApiError> {
+    let Some(task) = act["task_id"].as_str().and_then(|v| v.parse::<Uuid>().ok()) else {
+        return Ok(());
+    };
+    let routine: Option<(Uuid, String)> = sqlx::query_as("UPDATE initiative_work w SET next_wake=least(now(),w.ends_at),wake_reason='answer',updated=now() FROM tasks t WHERE t.id=$1 AND w.routine_id=t.routine_id AND w.user_id=lumen_uid() AND w.outcome='' RETURNING w.routine_id,least(now(),w.ends_at)::text")
+        .bind(task).fetch_optional(tx.connection()).await?;
     if let Some((routine, at)) = routine {
         sqlx::query("UPDATE routines SET next_run=$2::timestamptz WHERE id=$1")
             .bind(routine)
@@ -897,10 +1226,36 @@ pub(crate) async fn detail(
             .as_str()
             .and_then(|v| v.parse().ok())
             .ok_or_else(invalid)?;
-        let (total, today): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER (WHERE created>now()-interval '24 hours') FROM tasks WHERE routine_id=$1 AND kind='assistant'")
-            .bind(routine).fetch_one(tx.connection()).await?;
-        value["runs"] = json!({"total":total,"last_day":today});
+        let prefs = notification_delivery::settings(&mut tx).await?;
+        let (_, start) = crate::day_watch::day(&prefs, Timestamp::now())?;
+        let (total, today): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER (WHERE created>=$2::text::timestamptz) FROM tasks WHERE routine_id=$1")
+            .bind(routine).bind(start.to_string()).fetch_one(tx.connection()).await?;
+        value["runs"] = json!({"total":total,"today":today});
         value["budget"] = crate::project_watch::budget(&mut tx).await?;
+        // The daily limit holds the wake while its last entry still names the next wake.
+        let wake = row["next_wake"].as_str().map(moment).transpose()?;
+        value["held"] = row["wakes"]
+            .as_array()
+            .and_then(|w| w.last())
+            .filter(|last| {
+                last["kind"] == "limit"
+                    && wake.is_some()
+                    && last["until"]
+                        .as_str()
+                        .map(moment)
+                        .transpose()
+                        .ok()
+                        .flatten()
+                        == wake
+            })
+            .cloned()
+            .unwrap_or(Value::Null);
+        // Mail wakes a Vorhaben through the Wachdienst's look; without it, only its own times and answers do.
+        value["watch"] = json!(
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template='day_watch' AND enabled)")
+                .fetch_one(tx.connection())
+                .await?
+        );
     }
     tx.commit().await?;
     Ok(Json(value))
@@ -1067,13 +1422,73 @@ async fn start(
     sqlx::query("INSERT INTO routines(id,data_owner,project_id,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,project_item_id,template,enabled,next_run) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant',$6,'interval',1440,'0 9 * * *','UTC',$7,'initiative',true,now())")
         .bind(routine).bind(&owner).bind(project).bind(user).bind(&name).bind(&prompt).bind(item).execute(tx.connection()).await?;
     let steps = payload["plan"].as_array().cloned().unwrap_or_default();
-    sqlx::query("INSERT INTO initiative_work(item_id,project_id,user_id,routine_id,deadline,deadline_note,ends_at,allowed,estimate,plan,plan_hash,next_wake) VALUES($1,$2,$3,$4,$5::text::timestamptz,$6,$7::text::timestamptz,$8,$9,$10,$11,now())")
+    // The Yes is the person's answer: the first look follows at once, also in the quiet time.
+    sqlx::query("INSERT INTO initiative_work(item_id,project_id,user_id,routine_id,deadline,deadline_note,ends_at,allowed,estimate,plan,plan_hash,next_wake,senders,wake_reason) VALUES($1,$2,$3,$4,$5::text::timestamptz,$6,$7::text::timestamptz,$8,$9,$10,$11,now(),$12,'answer')")
         .bind(item).bind(project).bind(user).bind(routine)
         .bind(payload["deadline"].as_str()).bind(payload["deadline_note"].as_str().unwrap_or_default())
         .bind(payload["ends_at"].as_str().ok_or_else(invalid)?)
         .bind(payload["allowed"].as_str().unwrap_or_default()).bind(payload["estimate"].as_str().unwrap_or_default())
-        .bind(SqlJson(&steps)).bind(plan_hash(&steps)).execute(tx.connection()).await?;
+        .bind(SqlJson(&steps)).bind(plan_hash(&steps)).bind(merged(&payload["senders"], &[]))
+        .execute(tx.connection()).await?;
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    #[serde(default)]
+    senders: Option<Vec<String>>,
+    #[serde(default)]
+    daily_limit: Option<i16>,
+}
+
+/// `PUT /api/initiatives/{id}`: the owner changes whose mail wakes the Vorhaben and its daily limit.
+pub(crate) async fn change(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        8192,
+        Some(Scope::Area("projects")),
+        "projects",
+    )
+    .await?;
+    let body: Change = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.senders.is_none() && body.daily_limit.is_none()
+        || body.daily_limit.is_some_and(|v| !(1..=8).contains(&v))
+    {
+        return Err(invalid());
+    }
+    let list = body.senders.as_deref().map(senders).transpose()?;
+    let mut tx = begin(&db, &headers, &method).await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(w) FROM initiative_work w WHERE item_id=$1 AND user_id=lumen_uid() FOR UPDATE")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let row = row.ok_or(GONE)?.0;
+    if row["outcome"] != "" {
+        return Err(ENDED);
+    }
+    sqlx::query("UPDATE initiative_work SET senders=coalesce($2,senders),daily_limit=coalesce($3,daily_limit),updated=now() WHERE item_id=$1")
+        .bind(id).bind(list).bind(body.daily_limit).execute(tx.connection()).await?;
+    if body.daily_limit.is_some() {
+        // A wake the daily limit holds is looked at again under the new limit (held again while over it).
+        sqlx::query("WITH w AS (UPDATE initiative_work SET next_wake=now(),updated=now() WHERE item_id=$1 AND wakes->-1->>'kind'='limit' AND (wakes->-1->>'until')::timestamptz=next_wake RETURNING routine_id) UPDATE routines SET next_run=now() WHERE id IN (SELECT routine_id FROM w)")
+            .bind(id).execute(tx.connection()).await?;
+    }
+    crate::project_collections::changed(
+        &mut tx,
+        row["project_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?,
+        id,
+    )
+    .await?;
+    tx.commit().await?;
+    detail(State(db), Path(id), headers).await
 }
 
 /// `POST /api/initiatives/{id}/end`: the owner ends the Vorhaben (aufgegeben).
@@ -1165,6 +1580,85 @@ mod tests {
     }
 
     #[test]
+    fn a_mail_of_a_sender_belongs_and_a_foreign_one_does_not() {
+        let list = senders(&[
+            " Brandt@Hafenstadt-Mobil.example ".into(),
+            "@elbtal-assekuranz.example".into(),
+            "brandt@hafenstadt-mobil.example".into(),
+        ])
+        .ok()
+        .unwrap();
+        assert_eq!(
+            list,
+            [
+                "brandt@hafenstadt-mobil.example",
+                "elbtal-assekuranz.example"
+            ]
+        );
+        assert!(belongs("BRANDT@hafenstadt-mobil.example", &list));
+        assert!(belongs("anyone@elbtal-assekuranz.example", &list));
+        assert!(belongs("x@mail.elbtal-assekuranz.example", &list));
+        // Another person at the same company, a look-alike domain and a stranger do not belong.
+        assert!(!belongs("info@hafenstadt-mobil.example", &list));
+        assert!(!belongs("x@evil-elbtal-assekuranz.example", &list));
+        assert!(!belongs("fremd@evil.example", &list));
+        for bad in [
+            "",
+            "kein absender",
+            "a@b",
+            "example",
+            "a@@b.example",
+            "<a@b.example>",
+        ] {
+            assert!(sender(bad).is_err(), "{bad}");
+        }
+        assert!(
+            senders(
+                &(0..21)
+                    .map(|i| format!("p{i}@x.example"))
+                    .collect::<Vec<_>>()
+            )
+            .is_err()
+        );
+        // Adding keeps what is there, adds nothing twice and stops at 20.
+        let full: Vec<String> = (0..20).map(|i| format!("p{i}@x.example")).collect();
+        assert_eq!(merged(&json!(full), &["neu@x.example".into()]).len(), 20);
+        assert_eq!(
+            merged(
+                &json!(["a@x.example"]),
+                &["a@x.example".into(), "x.example".into()]
+            ),
+            ["a@x.example", "x.example"]
+        );
+    }
+
+    #[test]
+    fn the_daily_limit_waits_until_seven_the_next_morning() {
+        let zurich = jiff::tz::TimeZone::get("Europe/Zurich").unwrap();
+        assert_eq!(
+            morning(&zurich, at("2026-11-30T21:30:00Z")).ok().unwrap(),
+            at("2026-12-01T06:00:00Z")
+        );
+        // Shortly after midnight local time, the next morning is the one of the next day.
+        assert_eq!(
+            morning(&zurich, at("2026-11-30T23:30:00Z")).ok().unwrap(),
+            at("2026-12-02T06:00:00Z")
+        );
+        // Across the change to summer time 07:00 stays 07:00 local.
+        assert_eq!(
+            morning(&zurich, at("2027-03-27T12:00:00Z")).ok().unwrap(),
+            at("2027-03-28T05:00:00Z")
+        );
+        // The history keeps the newest entries only.
+        let mut wakes = json!([]);
+        for i in 0..(WAKES + 3) {
+            wakes = logged(&wakes, json!({"n": i}));
+        }
+        assert_eq!(wakes.as_array().unwrap().len(), WAKES);
+        assert_eq!(wakes[0]["n"], 3);
+    }
+
+    #[test]
     fn the_start_hash_covers_what_the_card_shows() {
         let payload = json!({"project_id":"p","initiative_id":null,"title":"Kfz","goal":"günstiger","deadline":null,"deadline_note":"","ends_at":"2026-12-31T00:00:00Z","allowed":"lesen","estimate":"2 Läufe","plan":[{"title":"a","why":"","level":"read"}]});
         let mut other = payload.clone();
@@ -1173,5 +1667,8 @@ mod tests {
         let mut recipient = payload.clone();
         recipient["allowed"] = json!("alles");
         assert_ne!(start_hash(&payload), start_hash(&recipient));
+        let mut woken = payload.clone();
+        woken["senders"] = json!(["fremd@evil.example"]);
+        assert_ne!(start_hash(&payload), start_hash(&woken));
     }
 }

@@ -101,13 +101,24 @@ limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller'
 own failed runs only, the reason as the app shows it (`error`) and
 `provider_refused`, never the provider's words.
 
-Vorhaben, an denen Lumen arbeitet (`rust/src/initiatives.rs`, Migration 226, skill
+Vorhaben, an denen Lumen arbeitet (`rust/src/initiatives.rs`, Migrationen 226 und 234, skill
 `lumen-initiative`): `lumen_initiative_propose` stores a proposal for an initiative of a project
 (new or existing, always in a project) with goal, deadline, last day, plan, what Lumen may do and
 an estimate; the conversation shows it as a card and only the person's Yes to the hash it showed
 creates the state (`initiative_work`) and one routine (`routines.template='initiative'`). That
-routine wakes only at the Vorhaben's own wake (`lumen_initiative_wait`), after the person answered
-a decision, and at its last day, where it ends as expired with a notice and no model run. A run has
+routine wakes at the Vorhaben's own wake (`lumen_initiative_wait`), when a mail of its senders
+arrives, after the person answered a decision or a step of its plan (`lumen_act`), and at its last
+day, where it ends as expired with a notice and no model run. Its senders (`initiative_work.senders`,
+Migration 234: addresses or domains, at most 20) come from the card (`senders`), from
+`lumen_initiative_wait` and from the recipients of a mail it prepares; the person changes them under
+„Was Lumen weckt“ (`PUT /api/initiatives/{id}`). The Wachdienst's look (`day_watch::look`) matches the
+messages the mail sync stored against them (never the person's own addresses) and wakes the
+Vorhaben; there is no second mail fetch, so while the Wachdienst is off, mail wakes nothing. A run
+sees the senders' mail since its previous run under `mail` of `lumen_initiative_read`. A wake waits
+for the end of the quiet time, except right after the person's answer; the last day never waits.
+At most `daily_limit` model runs a day (default 4, 1–8, in the zone of Lumen Notification); over it
+the wake waits until 07:00 the next day and the history shows „Tagesgrenze erreicht“ once
+(`initiative_work.wakes`, the newest 50 mail wakes and holds). A run has
 only `initiatives::TOOLS`: its own tools, reading tools and the preparations `lumen_inbox_draft` and
 `lumen_inbox_calendar_propose`, which `lumen_initiative_decision` turns into a `decision` notice with
 the exact preview; the existing Inbox approval carries out exactly the stored draft or event, without

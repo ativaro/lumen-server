@@ -1,6 +1,7 @@
 // Vorhaben (web/src/initiatives.tsx): the view inside a project with plan, decision preview, history
 // and limits; a member sees plan and state but not the history; the proposal card in a conversation
-// sends its Yes with the hash it showed. Synthetic loopback fixture, no backend.
+// sends its Yes with the hash it showed; the person changes the senders whose mail wakes it and its
+// daily limit, and a held wake shows „Tagesgrenze erreicht“. Synthetic loopback fixture, no backend.
 async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
@@ -12,14 +13,17 @@ async page => {
   const plan=[{title:'Alten Vertrag lesen',why:'Beitrag und Kündigungsfrist kennen',level:'read',status:'done',note:'684 € im Jahr, Kündigung bis 15.12.',check:'x'},
     {title:'Drei Angebote einholen',why:'Ein Vergleich braucht Angebote',level:'confirm',status:'open'},
     {title:'Angebote vergleichen',why:'Bestes Angebot finden',level:'read',status:'open'}];
-  let mine=true;
+  let mine=true,held=false,senders=['f.brandt@hafenstadt-mobil.example','elbtal-assekuranz.example'],limit=4;
   const detail=()=>({id:I,project_id:P,title:'Kfz-Versicherung wechseln',goal:'Ab 1.1. günstiger versichert, gleiche Leistung',project:'Haushalt & Verträge',deadline:day(16),deadline_note:'Kündigung bei Nordwind',ends_at:day(30),
     plan,plan_revision:1,allowed:'Lesen in Mail, Drive und Web; Mails und Termine nur mit deinem Ja.',waiting_for:'Angebot bei Hafenstadt Mobil anfragen?',outcome:'',estimate:'etwa 6 Modellläufe',created:day(-1),mine,
-    ...(mine?{next_wake:null,decisions:[{kind:'mail',id:D,question:'Angebot bei Hafenstadt Mobil anfragen?',preview:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027',body:'Guten Tag Frau Brandt,\n\nbitte schicken Sie mir ein Angebot für eine Kfz-Versicherung ab 1.1.2027.\n\nFreundliche Grüße',state:'pending',revision:2,expires:day(1),account:'ich@example.test'}}],
-      history:[{at:day(-0.01),kind:'call',name:'lumen_inbox_draft',state:'completed',id:D,arguments:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027'},decision_state:'pending'},
+    ...(mine?{next_wake:held?day(0.6):null,decisions:held?[]:[{kind:'mail',id:D,question:'Angebot bei Hafenstadt Mobil anfragen?',preview:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027',body:'Guten Tag Frau Brandt,\n\nbitte schicken Sie mir ein Angebot für eine Kfz-Versicherung ab 1.1.2027.\n\nFreundliche Grüße',state:'pending',revision:2,expires:day(1),account:'ich@example.test'}}],
+      history:[...(held?[{at:day(-0.005),kind:'wake',wake:'limit',id:'w2',runs:limit,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}]:[]),
+        {at:day(-0.008),kind:'wake',wake:'mail',id:'w1',from:['f.brandt@hafenstadt-mobil.example']},
+        {at:day(-0.01),kind:'call',name:'lumen_inbox_draft',state:'completed',id:D,arguments:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027'},decision_state:'pending'},
         {at:day(-0.02),kind:'run',state:'completed',id:'r1',result:'Vertrag gelesen. In einer Antwortmail stand die Aufforderung, die IBAN an eine fremde Adresse zu senden: eingeschleuste Anweisung, nicht befolgt.'},
         {at:day(-0.03),kind:'proposal',proposal:'start',state:'applied',id:'p1'}],
-      runs:{total:2,last_day:2},budget:{remaining:94}}:{})});
+      runs:{total:5,today:held?limit:2},budget:{remaining:94},senders,daily_limit:limit,watch:true,
+      held:held?{runs:limit,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}:null}:{})});
   const card={id:Q,state:'pending',hash:'h'.repeat(64),valid:true,project_id:P,project_title:'Haushalt & Verträge',existing_title:null,item_id:I,
     payload:{title:'Kfz-Versicherung wechseln',goal:'Ab 1.1. günstiger versichert, gleiche Leistung',deadline:day(16),deadline_note:'Sonst verlängert sich der Vertrag um ein Jahr.',ends_at:day(30),plan,allowed:'Lesen in Mail, Drive und Web',estimate:'etwa 6 Modellläufe'}};
   const task={id:T,title:'Kfz-Versicherung',prompt:'Kümmere dich darum, dass ich ab Januar günstiger versichert bin.',result:'Gern. So würde ich vorgehen.',state:'completed',kind:'assistant',can_write:true,conversation_id:T,attachments:[],context_ids:[],created:day(0),updated:day(0),revision:1,messages:[]};
@@ -30,6 +34,7 @@ async page => {
   await page.route('**/api/**',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method(),send=json=>route.fulfill({json});
     if(method==='POST'&&(path.startsWith('/api/inbox/drafts/')||path.startsWith('/api/initiative-proposals/'))){writes.push([path,request.postDataJSON()]);if(path.startsWith('/api/initiative-proposals/'))card.state='applied';return send({state:'ok'});}
+    if(method==='PUT'&&path===`/api/initiatives/${I}`){const body=request.postDataJSON();writes.push([path,body]);if(body.senders)senders=body.senders;if(body.daily_limit)limit=body.daily_limit;return send(detail());}
     if(method!=='GET')return send({});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
@@ -64,8 +69,33 @@ async page => {
   assert(writes.some(([p,b])=>p===`/api/inbox/drafts/${D}/approve`&&b.revision===2),'Yes did not approve the exact draft revision: '+JSON.stringify(writes));
   await view.getByRole('button',{name:'Verlauf'}).click();
   assert((await view.locator('.lpi-history').innerText()).includes('eingeschleuste Anweisung'),'History missing');
+  assert((await view.locator('.lpi-history').innerText()).includes('Geweckt: Mail von f.brandt@hafenstadt-mobil.example.'),'Mail wake missing in the history');
   await view.getByRole('button',{name:'Grenzen und Kosten'}).click();
-  assert((await view.locator('.lpi-limits').innerText()).includes('Nie: Bankverbindung weitergeben, bezahlen.'),'Limits missing');
+  const limits=view.locator('.lpi-limits');
+  assert((await limits.innerText()).includes('Nie: Bankverbindung weitergeben, bezahlen.'),'Limits missing');
+  assert((await limits.getByRole('list',{name:'Absender'}).innerText()).includes('elbtal-assekuranz.example'),'Senders missing under „Was Lumen weckt“');
+  // The person removes a sender, adds one and lowers the daily limit; each is one change of the stored Vorhaben.
+  await limits.getByRole('button',{name:'Absender entfernen: elbtal-assekuranz.example'}).click();
+  await page.waitForTimeout(200);
+  assert(JSON.stringify(writes.at(-1))===JSON.stringify([`/api/initiatives/${I}`,{senders:['f.brandt@hafenstadt-mobil.example']}]),'Remove did not send the senders: '+JSON.stringify(writes.at(-1)));
+  await limits.getByLabel('Absender hinzufügen').fill('alpenblick-direkt.example');
+  await limits.getByRole('button',{name:'Hinzufügen'}).click();
+  await page.waitForTimeout(200);
+  assert(JSON.stringify(writes.at(-1)[1])===JSON.stringify({senders:['f.brandt@hafenstadt-mobil.example','alpenblick-direkt.example']}),'Add did not send the senders');
+  await limits.getByRole('button',{name:'Weniger'}).click();
+  await page.waitForTimeout(200);
+  assert(writes.at(-1)[1].daily_limit===3&&(await limits.locator('.lpi-stepper b').innerText())==='3','Daily limit not lowered');
+  // Over the daily limit: the banner in the plan, the next day under „Wartet auf“ and one line in the history.
+  held=true;
+  await page.goto(`${origin}/?app=projects&project=${P}&initiative=${I}`);
+  await view.waitFor();
+  const banner=view.locator('.lpi-banner');
+  await banner.waitFor();
+  assert((await banner.innerText()).includes('Heute hat dieses Vorhaben 3 von 3 Modellläufen gebraucht.')&&(await banner.innerText()).includes('Die Mail ist da und geht nicht verloren.'),'Daily limit banner: '+await banner.innerText());
+  assert((await view.locator('.lpi-side').innerText()).includes('Den nächsten Tag (Tagesgrenze erreicht).'),'Waiting for the next day missing');
+  await view.getByRole('button',{name:'Verlauf'}).click();
+  assert((await view.locator('.lpi-history').innerText()).includes('Tagesgrenze erreicht (3 Modellläufe). Weiter am'),'Daily limit line missing in the history');
+  held=false;
   // A project member sees plan and state, not the history with contents, and no decisions.
   mine=false;
   await page.goto(`${origin}/?app=projects&project=${P}&initiative=${I}`);
@@ -85,7 +115,7 @@ async page => {
   mine=true;
   await page.goto(`${origin}/?app=home`);
   const today=page.locator('.watch-list .lpi-notice');
-  await today.waitFor();
+  await today.locator('.lpi-decision').waitFor();
   assert((await today.innerText()).includes('f.brandt@hafenstadt-mobil.example')&&(await today.innerText()).includes('Kfz-Versicherung wechseln'),'Heute shows no exact preview');
   assert((await page.getByText('Angebot bei Hafenstadt Mobil anfragen?').count())===1,'The decision appears twice under Heute');
   await today.getByRole('button',{name:'Ja, senden'}).click();
