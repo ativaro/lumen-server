@@ -40,7 +40,7 @@ async (page, screenshot) => {
   const runA = proposal(4, "pending", {series: "t:lauf", line: "touch /tmp/lauf-a", steps: [step("changes", "touch /tmp/lauf-a"), step("reads", "test -f /tmp/lauf-a")]});
   const runB = proposal(5, "pending", {series: "t:lauf", system_id: zwei.id, line: "touch /tmp/lauf-b", steps: [step("reads", "id -un"), step("changes", "touch /tmp/lauf-b"), step("reads", "test -f /tmp/lauf-b")]});
   const state = {access: "confirm", systems: [test, reader, zwei], findings: [], plans: [], log: [], proposals: [runB, runA, open, other, ran], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];
   await page.unroute("**/api/**");

@@ -85,9 +85,10 @@ klappen auf Wunsch auf.
   unter „Heute“ und auf der Seite des Systems, beim Befund, den er behebt; ein Klick zeigt die Vorschau. „Mit Lumen
   besprechen“ öffnet die Lumen-Spalte bei der Frage; in schmalen Fenstern ist das ihr Zugang.
 - **Lumen-Spalte:** „Jetzt prüfen“ in der Kopfzeile startet eine Zustandsprüfung aller Systeme, darunter Fragen an Lumen. Beides
-  sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen. Eine Prüfung aller Systeme oder
-  einer Gruppe ist eine Prüfung je System, eine nach der anderen, und am Ende eine Zusammenschau; die Kopfzeile sagt
-  „Prüfung läuft: 2 von 5 …“, und die Lumen-Spalte folgt ihr bis zur Zusammenschau.
+  sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen. Was mehrere Systeme angeht
+  (Prüfung aller Systeme oder einer Gruppe, Patchen, eine Aufgabe auf mehreren Systemen, ein Zeitplan), ist ein Lauf je
+  System, einer nach dem anderen, und am Ende eine Zusammenschau; die Kopfzeile sagt „Prüfung läuft: 2 von 5 …“, und die
+  Lumen-Spalte folgt bis zur Zusammenschau.
 
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
@@ -392,8 +393,10 @@ Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein System davo
 endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Systeme davor fertig sind“;
 bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
 „Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Ja
-ändern“) startet den Auftrag `patch` ohne System: Lumen schlägt je System einen Plan mit derselben
-`series` vor.
+ändern“) startet den Auftrag `patch` ohne System: eine Runde (unten) mit einem Lauf je System auf
+„mit Ja ändern“. Jeder Lauf liest sein System und schlägt, wenn etwas ansteht, einen Plan für dieses
+System vor; jeder Plan braucht sein eigenes Ja. Ein Ja für dieselben Zeilen an mehreren Systemen
+bleibt der Plan über mehrere Systeme (oben). Es patcht immer nur eine Runde (sonst 409).
 
 **Befund beheben.** „Beheben …“ an einem Befund („Hinweis“ oder „Wichtig“) eines Systems auf Stufe
 „mit Ja ändern“ startet den Auftrag `fix` mit dem Befund (fester Wortlaut, der Befund als Daten):
@@ -1232,31 +1235,41 @@ Messwert; Systeme über MCP haben keine Messwerte.
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
-**Prüfung aller Systeme oder einer Gruppe.** Ein Lauf hat für seinen Modellzug eine feste Frist
-(180 s, `taskexec_engine`); viele Systeme in einem Lauf schafft er nicht. Deshalb ist eine Prüfung
-ohne `system_id` eine Prüfung je System mit dem Text der Prüfung eines Systems, eine nach der
-anderen: `infrastructure_checks` hält die Systeme beim Start in der Reihenfolge der Seite
-(`systems`, die noch warten), die begonnenen Prüfungen (`tasks`) und die Zusammenschau (`summary`).
-Die erste beginnt mit der Anfrage (ihre Aufgabe ist die Antwort); den Rest schaltet der Takt der
-Routinen (`infrastructure::checks`, alle zwei Sekunden): Ist die Prüfung eines Systems zu Ende,
-beginnt die nächste, gleich ob die vorige abgeschlossen, fehlgeschlagen oder unterbrochen ist; ein
-inzwischen entferntes System wird übersprungen. Nach der letzten fasst ein Lauf der App zusammen,
-was jede Prüfung am Ende gesagt hat (fremde Daten, je Prüfung höchstens 600 Zeichen), ohne ein
-System zu lesen; bei nur einem System entfällt sie. Hält der Besitzer eine der Prüfungen an, endet
-die ganze; kann der Takt keine Prüfung anlegen, ebenfalls, damit eine neue beginnen kann. So belegt
-eine Prüfung vieler Systeme die Warteschlange der Aufträge nie mit mehr als einer Aufgabe. Die Seite
-trägt `check` (`group`, `task_id` der laufenden Aufgabe, `at` von `of`, `summary`); solange es steht,
-läuft keine zweite Prüfung (409).
+**Runde über mehrere Systeme.** Ein Lauf hat für seinen Modellzug eine feste Frist (180 s,
+`taskexec_engine`); viele Systeme in einem Lauf schafft er nicht. Deshalb ist alles, was mehrere
+Systeme angeht, eine Runde mit einem Lauf je System, einer nach dem anderen: eine Prüfung ohne
+`system_id` (aller Systeme oder einer Gruppe), `patch` und `guide` (auch auf einem System) sowie ein
+Zeitplan. Jeder Lauf hat den Text für ein System (Prüfung, Patchen eines Systems, die Aufgabe mit
+ihren freigegebenen Zeilen dort). `infrastructure_rounds` hält Art (`check`, `patch`, `guide`),
+Gruppe, Aufgabe und Zeitplan, die Systeme beim Start in der Reihenfolge der Seite (`systems`, die
+noch warten), die begonnenen Läufe (`tasks`) und die Zusammenschau (`summary`). Der erste Lauf
+einer Runde aus dem Browser beginnt mit der Anfrage (seine Aufgabe ist die Antwort), der eines
+Zeitplans mit dem Termin; den Rest schaltet der Takt der Routinen (`infrastructure::rounds`, alle
+zwei Sekunden): Ist der Lauf eines Systems zu Ende, beginnt der nächste, gleich ob der vorige
+abgeschlossen, fehlgeschlagen oder unterbrochen ist; ein inzwischen entferntes System (oder eins,
+auf dem die Aufgabe nicht mehr freigegeben ist) wird übersprungen. Nach dem letzten fasst ein Lauf
+der App zusammen, was jeder am Ende gesagt hat (fremde Daten, je Lauf höchstens 600 Zeichen), ohne
+ein System zu lesen und ohne etwas vorzuschlagen; bei nur einem System entfällt sie. Hält der
+Besitzer einen der Läufe an, endet die ganze Runde; kann der Takt keinen Lauf anlegen, ebenfalls,
+damit eine neue beginnen kann; eine Runde eines Zeitplans endet auch, wenn das Tagesbudget für
+automatische Läufe aufgebraucht ist. So belegt eine Runde die Warteschlange der Aufträge nie mit
+mehr als einer Aufgabe. Ein Ja gilt nie über einen Lauf hinaus: Jeder Plan, den ein Lauf
+vorschlägt, braucht sein eigenes Ja, und eine `series` gehört weiter dem Lauf, der sie vorschlägt.
+Die Seite trägt `rounds` (Art, `group`, `guide`, `scheduled`, `task_id` des laufenden Laufs, `at`
+von `of`, `summary`); solange eine Prüfung darin steht, läuft keine zweite (409). Die Kopfzeile
+sagt „Prüfung läuft: 2 von 5 …“; die Lumen-Spalte folgt einer Runde, die man selbst begonnen hat,
+bis zur Zusammenschau.
 
 Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
-`inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
-gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Aufgabe entwerfen)
+`inventory` (Bestand einer Quelle einlesen) gelten einem System über SSH oder
+Web-Schnittstelle (`system_id`); `patch` (Updates als Plan vorschlagen) allen auf „mit Ja ändern“,
+als Runde. `draft` (Aufgabe entwerfen)
 und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Aufgabe (`draft` stattdessen
 auch `template`, die Kennung einer Vorlage aus `templates` der Seite; nie beides) und in `systems` ein
 bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Aufgabe dieses Namens für
-jedes davon freigegeben ist (sonst 409); der Auftrag nennt die freigegebenen Zeilen je System
-und dass er nur für diese Systeme gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
+jedes davon freigegeben ist (sonst 409); sie läuft als Runde, jeder Lauf nennt die freigegebenen
+Zeilen seines Systems und dass er nur für dieses System gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
 **Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der Sender des
@@ -1291,10 +1304,11 @@ Ansicht des Systems genau das und führt zum Dienstzugang; nach der Korrektur do
 auf jedem System, sonst 409) legt je Aufgabe einen Zeitplan an oder ersetzt ihn, höchstens 20;
 `DELETE /api/infrastructure/schedules/{id}` nimmt ihn weg (Tabelle `infrastructure_schedules`,
 Migration 215). Die Seite liefert sie als `schedules` mit `next_run` und dem letzten Lauf. Die Uhr
-der Routinen (`routine_jobs::tick`) ruft `infrastructure::due`: Jeder fällige Zeitplan startet als
-sein Besitzer den Auftrag der Aufgabe mit dem Schlüssel `infrastructure-schedule:<id>:<Zeitpunkt>`
-und rückt auf den nächsten Termin. Ausgelassen wird ein Termin, solange der vorige Lauf noch
-arbeitet, wenn das Tagesbudget für automatische Läufe aufgebraucht ist (die Läufe zählen dort mit)
+der Routinen (`routine_jobs::tick`) ruft `infrastructure::due`: Jeder fällige Zeitplan beginnt als
+sein Besitzer eine Runde der Aufgabe über die gewählten Systeme, auf denen sie gerade läuft (Läufe
+mit dem Schlüssel `infrastructure-schedule:<Runde>:<n>`), und rückt auf den nächsten Termin; der
+letzte Lauf des Zeitplans ist der, der gerade läuft. Ausgelassen wird ein Termin, solange der vorige Lauf noch
+arbeitet (auch zwischen zwei Läufen seiner Runde), wenn das Tagesbudget für automatische Läufe aufgebraucht ist (die Läufe zählen dort mit)
 oder wenn kein gewähltes System mehr eine freigegebene Aufgabe und einen offenen Zugang hat.
 Eine feste Stunde (7 Uhr), kein Wartungsfenster.
 
@@ -1377,12 +1391,12 @@ hat; nur die Grenzen wachsen, keine Zeile wird umgeschrieben.
 Migration `230_infrastructure_groups.sql`, additiv: je System `groups` (höchstens acht) und
 `operation` (Betrieb des Systems selbst, `unknown` bei allen bestehenden), je Auftrag `systems` (die
 Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle). Seit
-Migration 233 legt der Server keine Prüfung mehrerer Systeme mehr in einem Auftrag an; `systems` und
+Migration 233 legt der Server keine Prüfung mehrerer Systeme mehr in einem Auftrag an (Runden); `systems` und
 Prüfungen ohne System bleiben für die so gespeicherten Prüfungen von 2a gültig, denn `baseline!`
 liest an ihnen, welche Befunde sie abgelöst haben.
 Migration `233_infrastructure_metrics.sql`, additiv: vier neue Tabellen `infrastructure_metrics`
 (Messwerte), `infrastructure_samples` (ihr Verlauf), `infrastructure_thresholds` (Schwellen und
-Lumens Vorschläge) und `infrastructure_checks` (Prüfung aller Systeme oder einer Gruppe), jede mit
+Lumens Vorschläge) und `infrastructure_rounds` (Runden über mehrere Systeme), jede mit
 RLS wie die übrigen; keine bestehende Zeile ändert sich.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
@@ -1450,7 +1464,12 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   `tests/test_infrastructure.py::test_a_check_of_a_group_is_a_check_per_system_then_a_zusammenschau`:
   eine Prüfung je System nacheinander, eine zweite Prüfung 409, ein entferntes System übersprungen,
   eine fehlgeschlagene Prüfung hält die übrigen nicht auf, die Zusammenschau nennt, was jede sagte,
-  danach ist die Prüfung zu Ende; anhalten beendet die ganze. Rust:
+  danach ist die Prüfung zu Ende; anhalten beendet die ganze.
+  `test_patching_and_a_guide_on_several_systems_go_system_by_system_also_by_schedule`: Patchen je
+  System auf „mit Ja ändern“ (ohne eines 409, zweites Patchen 409), ohne `series`, Zusammenschau mit
+  „jeder Plan braucht sein eigenes Ja“; eine Aufgabe auf zwei Systemen in der Reihenfolge der Seite;
+  ein Zeitplan über zwei Systeme: ein Lauf je System, als automatische Läufe gezählt, der nächste
+  Termin wartet. Rust:
   `infrastructure_settings::tests` (Gruppennamen), `infrastructure_changes::tests` (Rolle im Hash,
   gespeichertes `back` und gelistete Rolle `back` ergeben denselben Hash). Browser:
   `web/tests/infrastructure-groups.browser.js` (Gruppen im Bestand, „Gruppe prüfen“, Gruppen auf der

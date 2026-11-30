@@ -35,7 +35,7 @@ async (page, screenshot) => {
     proposal(11, web1, "completed", {series: "t:plan-0", detail: "alle 5 Schritte ausgeführt", created: earlier, decided_name: "Infra QA", decided: earlier,
       steps: lines.map((row, index) => ({...row, state: index === 4 ? "skipped" : "completed"}))})];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [...open, ...ran], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   // The check of the group goes on with the check of the next system; the Lumen column follows it.
   const next = {...task, id: id("7", 2), prompt: "Zustandsprüfung nur des Systems „web-02“"};
@@ -104,18 +104,19 @@ async (page, screenshot) => {
   const asked = calls.slice(before).find(row => row.path === "/infrastructure/tasks");
   assert(asked && asked.input.kind === "check" && asked.input.group === "Webserver" && !asked.input.system_id, "„Gruppe prüfen“ checks the group: " + JSON.stringify(asked));
   // One system after the other: the head says how far it is, and the Lumen column goes on with the next system's check.
-  state.check = {group: "Webserver", task_id: task.id, at: 1, of: 2, summary: false};
+  const round = {kind: "check", group: "Webserver", guide: null, scheduled: false, task_id: task.id, at: 1, of: 2, summary: false};
+  state.rounds = [round];
   const head = page.locator(".infra-checked");
   await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft: 1 von 2"));
   await everyTheme("pruefung-laeuft", false);
   assert(await chips.getByRole("button", {name: "Gruppe prüfen"}).isDisabled(), "No second check while one goes on");
-  task.state = "completed"; state.check = {...state.check, task_id: next.id, at: 2};
+  task.state = "completed"; state.rounds = [{...round, task_id: next.id, at: 2}];
   await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft: 2 von 2"));
   for (let n = 0; n < 40 && !fetched.includes("/tasks/" + next.id); n++) await page.waitForTimeout(100);
   assert(fetched.includes("/tasks/" + next.id), "The Lumen column follows the check to the next system");
-  next.state = "completed"; state.check = {...state.check, summary: true};
+  next.state = "completed"; state.rounds = [{...round, task_id: next.id, at: 2, summary: true}];
   await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft: Zusammenschau"));
-  state.check = null;
+  state.rounds = [];
   await page.waitForFunction(() => !document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft"));
   assert(!(await head.innerText()).includes("…"), "The check has ended");
 

@@ -373,11 +373,11 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
             json!({"event":"infrastructure.metrics_failed","status":error.0.as_u16()})
         ),
     }
-    // A check of a group or of all systems goes on system by system on the same clock.
-    if let Err(error) = crate::infrastructure::checks(db).await {
+    // A round over several systems goes on system by system on the same clock.
+    if let Err(error) = crate::infrastructure::rounds(db).await {
         eprintln!(
             "{}",
-            json!({"event":"infrastructure.checks_failed","status":error.0.as_u16()})
+            json!({"event":"infrastructure.rounds_failed","status":error.0.as_u16()})
         );
     }
     // What the owner allowed to run without asking is sent on the same clock; it starts no task.

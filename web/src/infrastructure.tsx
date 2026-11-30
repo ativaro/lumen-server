@@ -125,9 +125,10 @@ type Entry = { id: string; at: string; name: string; state: string; refused: boo
   http?: number | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
   last_check: { task_id: string; state: string; started: string; refused?: boolean | null; checked: string | null } | null; schedules: Schedule[]; templates: Template[];
-  // A check of a group or of all systems that goes on: a check per system, one after the other (`at` of `of`), then a Zusammenschau.
-  check: { group: string | null; task_id: string; at: number; of: number; summary: boolean } | null;
-  metrics: Metric[]; thresholds: Threshold[] };
+  // Rounds over several systems that go on (a check of a group or of all, patching, a guide on several systems, also by a schedule):
+  // a run per system, one after the other (`at` of `of`), then a Zusammenschau.
+  rounds: Round[]; metrics: Metric[]; thresholds: Threshold[] };
+type Round = { kind: "check" | "patch" | "guide"; group: string | null; guide: string | null; scheduled: boolean; task_id: string | null; at: number; of: number; summary: boolean };
 // A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
 // (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
 type Urgency = "notice" | "important" | "urgent";
@@ -396,7 +397,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     [acting, setActing] = useState<{ things: Thing[]; action: Action } | null>(null), [deploying, setDeploying] = useState(false),
     // The group the inventory shows; empty for all systems.
     [group, setGroup] = useState("");
-  const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef(false);
+  const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef<Round["kind"] | "">("");
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
     catch (e) { if (alive.current) setError((e as Error).message); }
@@ -405,7 +406,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     alive.current = true;
     // A check that is still running continues in the Lumen column.
     void load().then(async next => {
-      following.current = !!next?.check;
+      following.current = next?.rounds.find(row => !row.scheduled)?.kind ?? "";
       if (!next?.last_check || terminal(next.last_check.state)) return;
       try { const running = await api<Task>("/tasks/" + next.last_check.task_id); if (alive.current) { setTask(running); setAsked(tr("Zustandsprüfung")); } } catch { /* shown by its state */ }
     });
@@ -424,8 +425,8 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     }, 1500);
     return () => { controller.abort(); clearInterval(timer); };
   }, [task?.id, active]);
-  // A check of a group or of all systems goes on system by system; the Lumen column follows it to its Zusammenschau.
-  const along = state?.check?.task_id, going = !!state?.check;
+  // A round the owner began goes on system by system; the Lumen column follows it to its Zusammenschau.
+  const along = state?.rounds.find(row => !row.scheduled && row.kind === following.current)?.task_id, going = !!state?.rounds.some(row => !row.scheduled);
   useEffect(() => {
     if (!along || !following.current || task?.id === along || (task && !terminal(task.state))) return;
     void api<Task>("/tasks/" + along).then(next => { if (alive.current && following.current) setTask(next); }).catch(() => undefined);
@@ -459,7 +460,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
       ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
-    following.current = kind === "check" && !about;
+    following.current = kind === "check" && !about || kind === "patch" || kind === "guide" ? kind : "";
     setTask(next); setPrompt(""); setSide(true);
     setAsked(kind === "check" ? about ? `${tr("Zustandsprüfung")}: ${about.name}` : group ? `${tr("Zustandsprüfung")}: ${tr("Gruppe")} „${group}“` : tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
       : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
@@ -479,7 +480,7 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
   // A run the clock started continues or is read in the Lumen column like one started here.
   const showRun = (id: string, name: string) => run(async () => {
     const next = await api<Task>("/tasks/" + id);
-    if (alive.current) { following.current = false; setTask(next); setPrompt(""); setAsked(name); setSide(true); }
+    if (alive.current) { following.current = ""; setTask(next); setPrompt(""); setAsked(name); setSide(true); }
   });
   const top = () => { if (view.current) view.current.scrollTop = 0; };
   const go = (next: Tab) => { setTab(next); setOpened(""); setPane(""); setPart(""); setAspect(""); setSelected(""); top(); };
@@ -492,10 +493,11 @@ export function Infrastructure({ canCreate }: { canCreate: boolean }) {
     {error ? <p className="error" role="alert">{error}</p> : <p role="status" className="muted">{tr("Lädt")} …</p>}</div>;
 
   const { systems, findings, plans, objects, last_check: last } = state;
-  const checked = !!last?.checked, checking = !!state.check || (!!last && !terminal(last.state));
   // How far a check of a group or of all systems is.
-  const progress = !state.check ? tr("Prüfung läuft") : state.check.summary ? `${tr("Prüfung läuft")}: ${tr("Zusammenschau")}`
-    : `${tr("Prüfung läuft")}: ${state.check.at} ${tr("von")} ${state.check.of}`;
+  const round = state.rounds.find(row => row.kind === "check");
+  const checked = !!last?.checked, checking = !!round || (!!last && !terminal(last.state));
+  const progress = !round ? tr("Prüfung läuft") : round.summary ? `${tr("Prüfung läuft")}: ${tr("Zusammenschau")}`
+    : `${tr("Prüfung läuft")}: ${round.at} ${tr("von")} ${round.of}`;
   const system = (id: string | null) => systems.find(row => row.id === id);
   // What stands in the way of reaching a system, in a few words; nothing when Lumen reaches it.
   const blocked = (row: System) => row.via === "mcp" ? row.connection?.usable ? "" : tr("Verbindung nicht nutzbar")

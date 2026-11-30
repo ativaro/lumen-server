@@ -79,7 +79,7 @@ async (page, screenshot) => {
     steps: [{kind: "changes", line: "vmctl start mail", hash: "d".repeat(64), guide: "Steuern", state: "completed"}, {kind: "reads", line: "vmctl state mail", hash: "d".repeat(64), guide: "Steuern", state: "failed"}]};
   const state = {access: "read_only", systems, findings, plans: [], log: [], proposals: [plan, unasked, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
     can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: {task_id: id("7", 0), state: "completed", started: earlier, checked: earlier},
-    schedules: [{id: id("d", 1), guide: "Zustand prüfen", systems: [pve.id], every: "daily", next_run: earlier, last: null}], metrics: [], thresholds: []};
+    schedules: [{id: id("d", 1), guide: "Zustand prüfen", systems: [pve.id], every: "daily", next_run: earlier, last: null}], metrics: [], thresholds: [], rounds: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

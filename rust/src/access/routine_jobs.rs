@@ -67,9 +67,9 @@ impl Database {
             .await?)
     }
 
-    /// Checks of a group or of all systems that go on, across accounts, oldest first.
-    pub(crate) async fn infrastructure_checks_open(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
-        Ok(sqlx::query_as("SELECT c.id,c.user_id FROM infrastructure_checks c JOIN users u ON u.id=c.user_id WHERE u.active AND c.ended IS NULL ORDER BY c.created,c.id LIMIT 50")
+    /// Rounds of the Infrastructure app over several systems that go on, across accounts, oldest first.
+    pub(crate) async fn infrastructure_rounds_open(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("SELECT r.id,r.user_id FROM infrastructure_rounds r JOIN users u ON u.id=r.user_id WHERE u.active AND r.ended IS NULL ORDER BY r.created,r.id LIMIT 50")
             .fetch_all(&self.pool)
             .await?)
     }

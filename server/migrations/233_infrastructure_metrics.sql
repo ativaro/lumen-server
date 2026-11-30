@@ -4,9 +4,10 @@
 -- history. Older values are condensed: single values for two days, hours for 30 days, days for
 -- 400 days. A Schwelle holds for a Messwert of one system or, by its name, for every system of a
 -- group; Lumen proposes one, the owner sets it. A value beyond the Schwelle that holds is a
--- breach: one notice and one run of Lumen, until the value is back. A check of a group or of all
--- systems is one task per system, one after the other, and a Zusammenschau at the end. Additive:
--- four new tables, no existing row changes.
+-- breach: one notice and one run of Lumen, until the value is back. A round over several systems
+-- (a check of a group or of all, patching, a guide on several systems, also by a schedule) is one
+-- task per system, one after the other, and a Zusammenschau at the end. Additive: four new
+-- tables, no existing row changes.
 CREATE TABLE infrastructure_metrics (
  id uuid PRIMARY KEY,
  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -67,20 +68,26 @@ CREATE POLICY own_infrastructure_thresholds ON infrastructure_thresholds
  USING(user_id=lumen_uid()) WITH CHECK(user_id=lumen_uid());
 GRANT SELECT,INSERT,UPDATE,DELETE ON infrastructure_thresholds TO lumen_app;
 
--- A check of a group (`group_name`) or of all systems (NULL): `systems` waits, in its order;
--- `tasks` holds the check of each system that has begun, `summary` the Zusammenschau.
-CREATE TABLE infrastructure_checks (
+-- A round over several systems: a check (of the group `group_name`, or of all systems), patching
+-- all that may be changed, or the guide `guide` on the systems chosen, by the owner or by the
+-- schedule `schedule_id`. `systems` waits, in its order; `tasks` holds the run of each system that
+-- has begun, `summary` the Zusammenschau.
+CREATE TABLE infrastructure_rounds (
  id uuid PRIMARY KEY,
  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ kind text NOT NULL CHECK(kind IN ('check','patch','guide')),
  group_name text CHECK(length(group_name) BETWEEN 1 AND 40),
+ guide text CHECK(length(guide) BETWEEN 1 AND 120),
+ schedule_id uuid REFERENCES infrastructure_schedules(id) ON DELETE CASCADE,
  systems uuid[] NOT NULL DEFAULT '{}',
  tasks uuid[] NOT NULL DEFAULT '{}',
  summary uuid REFERENCES tasks(id) ON DELETE SET NULL,
  created timestamptz NOT NULL DEFAULT now(),
- ended timestamptz
+ ended timestamptz,
+ CHECK((kind='guide')=(guide IS NOT NULL))
 );
-CREATE INDEX infrastructure_checks_open ON infrastructure_checks(created) WHERE ended IS NULL;
-ALTER TABLE infrastructure_checks ENABLE ROW LEVEL SECURITY;
-CREATE POLICY own_infrastructure_checks ON infrastructure_checks
+CREATE INDEX infrastructure_rounds_open ON infrastructure_rounds(created) WHERE ended IS NULL;
+ALTER TABLE infrastructure_rounds ENABLE ROW LEVEL SECURITY;
+CREATE POLICY own_infrastructure_rounds ON infrastructure_rounds
  USING(user_id=lumen_uid()) WITH CHECK(user_id=lumen_uid());
-GRANT SELECT,INSERT,UPDATE,DELETE ON infrastructure_checks TO lumen_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON infrastructure_rounds TO lumen_app;
