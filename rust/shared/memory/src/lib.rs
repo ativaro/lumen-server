@@ -115,6 +115,23 @@ pub fn terms(value: &str) -> Vec<String> {
     result
 }
 
+// Match alphabetic compounds in either spelling while keeping identifiers such as AB-123 intact.
+fn search_terms(value: &str) -> Vec<String> {
+    let mut tokens = terms(value);
+    let parts: Vec<_> = tokens
+        .iter()
+        .filter(|token| {
+            token.contains('-')
+                && token
+                    .split('-')
+                    .all(|s| s.chars().count() > 1 && s.chars().all(char::is_alphabetic))
+        })
+        .flat_map(|token| token.split('-').map(str::to_owned))
+        .collect();
+    tokens.extend(parts);
+    tokens
+}
+
 /// Whether `text` already contains the trimmed `query`, both only case folded (no NFKC).
 pub fn mentions(text: &str, query: &str) -> bool {
     text.chars()
@@ -199,7 +216,7 @@ impl<K: Ord + Hash> Ranking<K> {
     /// The query counts with its first 6000 characters.
     pub fn new(query: &str) -> Self {
         let needle: Vec<_> =
-            BTreeSet::from_iter(terms(&query.chars().take(6000).collect::<String>()))
+            BTreeSet::from_iter(search_terms(&query.chars().take(6000).collect::<String>()))
                 .into_iter()
                 .collect();
         let (mut starts, mut inner) = (HashMap::<_, Vec<_>>::new(), HashMap::<_, Vec<_>>::new());
@@ -223,7 +240,7 @@ impl<K: Ord + Hash> Ranking<K> {
     /// Adds a row; `updated` orders equal scores (newer first), a `correction` wins over them.
     pub fn push(&mut self, key: K, title: &str, text: &str, updated: f64, correction: bool) {
         let mut counts = HashMap::<String, u32>::new();
-        for term in terms(&format!("{title} {text}")) {
+        for term in search_terms(&format!("{title} {text}")) {
             *counts.entry(term).or_default() += 1;
         }
         let mut related = vec![false; self.needle.len()];
@@ -236,7 +253,7 @@ impl<K: Ord + Hash> Ranking<K> {
                 }
             }
         }
-        let title_terms: BTreeSet<_> = terms(title).into_iter().collect();
+        let title_terms: BTreeSet<_> = search_terms(title).into_iter().collect();
         let literal = unicode::search_fold(&self.query);
         let body = unicode::search_fold(text);
         self.rows.push(Candidate {

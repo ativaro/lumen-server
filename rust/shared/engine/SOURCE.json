@@ -3,7 +3,7 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/engine",
-    "revision": "82e2a01c2b83f05c94454a7e30751c235723c3fc"
+    "revision": "db6184f1029638b9920e3d0347e56df6fe12a90d"
   },
   "files": {
     "Cargo.toml": "eb8fade5bb50faccdc88e9025e91dfc7c6e06a3cf5119fafc63d136f6690768d",
