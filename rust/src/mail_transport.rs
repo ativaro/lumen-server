@@ -581,6 +581,8 @@ pub(crate) struct HeaderScan {
     pub criteria: String,
     /// taskexec: arrivals strictly after this UID, oldest first, so bounded batches never skip mail.
     pub after: Option<u32>,
+    /// The first this many listed messages are also read, in the same mailbox session (see `read_ahead`).
+    pub ahead: usize,
 }
 impl HeaderScan {
     pub(crate) fn simple(page: HeaderPage) -> Self {
@@ -591,6 +593,7 @@ impl HeaderScan {
             inventory: false,
             criteria: String::new(),
             after: None,
+            ahead: 0,
         }
     }
 }
@@ -614,10 +617,144 @@ pub(crate) async fn scan(
     validate_scan(&scan)?;
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut session = login(connect(target).await?, username, password, oauth).await?;
-        scan_page(&mut session, &scan).await
+        let mut result = scan_page(&mut session, &scan).await?;
+        if scan.ahead > 0 {
+            let rows = result["messages"].as_array().ok_or_else(unavailable)?;
+            let rows = rows.iter().take(scan.ahead).cloned().collect::<Vec<_>>();
+            let mut found = Vec::new();
+            // A slow mailbox leaves the rest to the ordinary read: the list never waits longer than this.
+            let _ =
+                tokio::time::timeout(AHEAD_TIME, read_ahead(&mut session, &rows, &mut found)).await;
+            result["ahead"] = json!(found);
+        }
+        Ok(result)
     })
     .await
     .map_err(|_| unavailable())?
+}
+/// At most this much text is read ahead with a list: enough for the newest mails of an ordinary mailbox, not for a
+/// few large ones.
+const AHEAD_BYTES: usize = 2 * 1024 * 1024;
+const AHEAD_TIME: Duration = Duration::from_secs(2);
+/// The readable content of the first listed messages in two or three commands instead of two per message: their
+/// structures together, then their text parts together for each distinct set of parts. Attachments are not read,
+/// `BODY.PEEK` marks nothing read, and the messages whose text would exceed `AHEAD_BYTES` are left out, like
+/// any that fail: opening one of them reads it as before. Found messages are complete rows like `one_message`'s.
+async fn read_ahead<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<T>,
+    rows: &[Value],
+    found: &mut Vec<Value>,
+) -> Result<(), ApiError> {
+    let uids = rows
+        .iter()
+        .map(|row| {
+            row["uid"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(unavailable)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if uids.is_empty() {
+        return Ok(());
+    }
+    let mut structures = std::collections::HashMap::new();
+    let ids = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut response = session
+        .uid_fetch(ids, "(UID BODYSTRUCTURE)")
+        .await
+        .map_err(|_| unavailable())?;
+    while let Some(row) = response.try_next().await.map_err(|_| unavailable())? {
+        let uid = row
+            .uid
+            .filter(|uid| uids.contains(uid))
+            .ok_or_else(unavailable)?;
+        let parts = crate::mail_body::parts(row.bodystructure().ok_or_else(unavailable)?)?;
+        structures.insert(uid, parts);
+    }
+    drop(response);
+    let mut budget = AHEAD_BYTES;
+    let mut chosen = Vec::new();
+    for (row, uid) in rows.iter().zip(&uids) {
+        // A message deleted since the list has no structure and is skipped.
+        let Some(parts) = structures.remove(uid) else {
+            continue;
+        };
+        let size = crate::mail_body::selected(&parts)
+            .iter()
+            .map(|p| p.size.min(crate::mail_body::TEXT_LIMIT))
+            .sum::<usize>();
+        if size > budget {
+            break;
+        }
+        budget -= size;
+        chosen.push((row, *uid, parts));
+    }
+    let mut groups = std::collections::BTreeMap::<Vec<String>, Vec<u32>>::new();
+    for (_, uid, parts) in &chosen {
+        let sections = crate::mail_body::selected(parts)
+            .into_iter()
+            .map(crate::mail_body::section)
+            .collect();
+        groups.entry(sections).or_default().push(*uid);
+    }
+    let mut bodies = std::collections::HashMap::<u32, Vec<Vec<u8>>>::new();
+    for (sections, members) in groups {
+        if sections.is_empty() {
+            bodies.extend(members.into_iter().map(|uid| (uid, Vec::new())));
+            continue;
+        }
+        let query = sections
+            .iter()
+            .map(|s| format!("BODY.PEEK[{s}]<0.{}>", crate::mail_body::TEXT_LIMIT))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let ids = members
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut response = session
+            .uid_fetch(ids, format!("(UID {query})"))
+            .await
+            .map_err(|_| unavailable())?;
+        while let Some(row) = response.try_next().await.map_err(|_| unavailable())? {
+            let uid = row
+                .uid
+                .filter(|uid| members.contains(uid))
+                .ok_or_else(unavailable)?;
+            let (_, _, parts) = chosen
+                .iter()
+                .find(|(_, id, _)| *id == uid)
+                .ok_or_else(unavailable)?;
+            let mut raw = Vec::new();
+            for part in crate::mail_body::selected(parts) {
+                let key = async_imap::imap_proto::SectionPath::Part(part.section.clone(), None);
+                let bytes = row.section(&key).ok_or_else(unavailable)?;
+                // The same prefix a single read asks for, also where a mailbox states a part too small.
+                let length = bytes.len().min(part.size.min(crate::mail_body::TEXT_LIMIT));
+                raw.push(bytes[..length].to_vec());
+            }
+            bodies.insert(uid, raw);
+        }
+    }
+    for (row, uid, parts) in chosen {
+        let Some(raw) = bodies.remove(&uid) else {
+            continue;
+        };
+        let mut value = row.clone();
+        value.as_object_mut().ok_or_else(unavailable)?.extend(
+            crate::mail_body::render(&parts, &raw)?
+                .as_object()
+                .ok_or_else(unavailable)?
+                .clone(),
+        );
+        found.push(value);
+    }
+    Ok(())
 }
 fn validate_scan(scan: &HeaderScan) -> Result<(), ApiError> {
     mailbox_name(&scan.page.folder)?;
@@ -628,6 +765,7 @@ fn validate_scan(scan: &HeaderScan) -> Result<(), ApiError> {
         || scan.page.search.chars().any(|c| c < ' ')
         || scan.criteria.len() > 4000
         || scan.criteria.contains(['\r', '\n', '\0'])
+        || scan.ahead > 5
         || scan
             .after
             .is_some_and(|v| v == u32::MAX || scan.page.before.is_some())
@@ -813,6 +951,7 @@ pub(crate) async fn search(
                 inventory: false,
                 after: None,
                 criteria: criteria.clone(),
+                ahead: 0,
             };
             validate_scan(&scan)?;
             let page = scan_page(&mut session, &scan).await?;

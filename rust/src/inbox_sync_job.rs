@@ -96,6 +96,7 @@ pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<boo
                 inventory: before.is_none(),
                 after: None,
                 criteria: String::new(),
+                ahead: 0,
             })
         }
     };

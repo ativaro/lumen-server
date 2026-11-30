@@ -59,6 +59,18 @@ anspricht, läuft im Browser in einer Reihe, Nutzeraktionen vor dem Vorausholen.
 Bilder einer Mail warten am Server auf einen der vier Abrufplätze (bis 20
 Sekunden), statt beim fünften gleichzeitigen Abruf sofort abgelehnt zu werden.
 
+Seit 30.11.2026 kommen die ersten fünf Mails einer frisch geöffneten Liste
+gleich mit ihr: `GET /api/inbox/accounts/{id}/messages?…&ahead=5` liest in
+derselben Mailserver-Sitzung ihre Struktur in einem Befehl und ihre Textteile in
+einem Befehl je Art von Mail (meist einer) und gibt sie unter `ahead` als
+vollständige Mails zurück, wie der Einzelabruf. Grenzen: höchstens fünf Mails,
+2 MB Text und 2 Sekunden; Anhänge werden nicht gelesen, `BODY.PEEK` markiert
+nichts als gelesen, und was nicht passt, holt der Browser wie oben voraus. Eine
+während des Öffnens eintreffende Mail rückt über den Abgleich in die Liste und
+wird ebenso vorausgeholt. Bisher brauchten die fünf eine zweite Sitzung nach der
+Liste: Im Test mit nachgestellter Anmeldung (1 s, 40 ms je Befehl) sind sie nach
+1,5 statt 3,6 Sekunden lesbar; die Liste erscheint dafür 0,16 Sekunden später.
+
 ## Im Gespräch
 
 „Mit Lumen besprechen“ an der geöffneten Mail (in den übrigen Bereichen „Mit

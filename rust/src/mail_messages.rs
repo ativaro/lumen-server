@@ -3,7 +3,7 @@ use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     mail_folders::{self, Read},
-    mail_transport::HeaderPage,
+    mail_transport::{HeaderPage, HeaderScan},
 };
 use axum::{
     Json,
@@ -25,6 +25,9 @@ pub(crate) struct Page {
     search: String,
     #[serde(default)]
     include_folders: bool,
+    /// The first this many mails (at most five) also come with their readable content, from the same session.
+    #[serde(default)]
+    ahead: usize,
 }
 fn inbox() -> String {
     "INBOX".into()
@@ -40,14 +43,22 @@ pub(crate) async fn headers(
         &db,
         &headers,
         id,
-        Read::Headers(HeaderPage {
-            folder: page.folder,
-            before: page.before,
-            search: page.search,
-            include_folders: page.include_folders,
+        Read::Scan(HeaderScan {
+            ahead: page.ahead,
+            ..HeaderScan::simple(HeaderPage {
+                folder: page.folder,
+                before: page.before,
+                search: page.search,
+                include_folders: page.include_folders,
+            })
         }),
     )
     .await?;
+    // Content first: it may add the images it names to the stored metadata, and the listed rows then carry the
+    // same revision.
+    if let Some(Value::Array(ahead)) = result.get_mut("ahead") {
+        remember(&mut tx, id, ahead).await?;
+    }
     remember(
         &mut tx,
         id,

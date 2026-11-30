@@ -21,17 +21,29 @@ async page => {
   assert(!first.unsafe && !first.sandbox.includes('allow-scripts'), 'Mail can contain no active content');
   assert(first.columns && first.originalFont === 'Georgia' && first.hidden === 'none', 'Original layout, font and hidden preheader must survive');
   assert(first.loaded === 1 && first.links.join() === 'https:' && first.width === first.scroll, 'Images and links must remain safe and the layout must fit');
-  // The list's next mails are read ahead in one request; opening one of them asks the mailbox for nothing.
+  // The first five mails come with the list, the next ones are read ahead in one request; opening any of them
+  // asks the mailbox for nothing, and reading ahead marks nothing as read.
   await page.waitForFunction(() => Number(document.documentElement.dataset.aheadReads) >= 1);
+  const ahead = await page.evaluate(() => ({ ids: document.documentElement.dataset.aheadIds.split(','), actions: Number(document.documentElement.dataset.actions || 0), lists: Number(document.documentElement.dataset.listReads) }));
+  assert(ahead.lists === 1 && ahead.ids.join() === 'message-5,message-6,message-7' && !ahead.actions, 'The first five mails come with the one list read, only the rest is read ahead, and nothing is marked as read');
+  await page.locator('.li-message-open').nth(4).click();
+  await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.marker')?.textContent === 'Mail 4');
   await page.locator('.li-message-open').nth(1).click();
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.marker')?.textContent === 'Mail 1');
-  await page.waitForFunction(() => Number(document.documentElement.dataset.imageReads) === 2);
+  await page.waitForFunction(() => Number(document.documentElement.dataset.imageReads) === 3);
   await page.waitForFunction(() => Number(document.documentElement.dataset.actions) === 1);
   await page.locator('.li-message-open').nth(0).click();
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('img')?.naturalWidth);
   const returned = await read();
-  assert(returned.imageReads === 2 && returned.mailReads === 1, 'A mail read ahead opens without a mailbox read, and returning to a mail reuses body and image bytes');
-  assert(Number(await page.evaluate(() => document.documentElement.dataset.aheadReads)) <= 2, 'Eight listed mails are read ahead in at most two requests');
+  assert(returned.imageReads === 3 && returned.mailReads === 0, 'A mail read ahead opens without a mailbox read, and returning to a mail reuses body and image bytes');
+  assert(Number(await page.evaluate(() => document.documentElement.dataset.aheadReads)) === 1, 'Eight listed mails need the list and one more read');
+  // A mail that arrives while the Inbox is open is read ahead before it is clicked, still unread.
+  await page.evaluate(() => { window.arriving = true; document.dispatchEvent(new Event('visibilitychange')); });
+  await page.waitForFunction(() => document.documentElement.dataset.aheadIds.endsWith('message-new'));
+  assert(Number(await page.evaluate(() => document.documentElement.dataset.actions)) === 1 && await page.locator('.li-message-row.unread', { hasText: 'Neu eingetroffen' }).count() === 1, 'Reading a new mail ahead leaves it unread');
+  await page.locator('.li-message-open', { hasText: 'Neu eingetroffen' }).click();
+  await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.marker')?.textContent === 'Mail new');
+  assert(Number(await page.evaluate(() => document.documentElement.dataset.mailReads || 0)) === 0, 'The new mail opens without a mailbox read');
   await page.goto('http://localhost:18891/tests/inbox-reading.html');
   await page.waitForFunction(() => document.querySelector('.li-mail-frame')?.contentDocument?.querySelector('.lumen-ph'));
   const hidden = await page.evaluate(() => { const box = document.querySelector('.li-mail-frame').contentDocument.querySelector('.lumen-ph').getBoundingClientRect(); return { width: box.width, height: box.height, images: document.querySelector('.li-mail-frame').contentDocument.images.length, reads: Number(document.documentElement.dataset.imageReads || 0) }; });

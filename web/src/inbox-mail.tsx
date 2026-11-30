@@ -94,9 +94,11 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
     } else {
       if (!chosenFolder) { setRows([]); setNext(null); return []; }
       const page = await mailCache.provider(()=>api("/inbox/accounts/" + account.id + "/messages?folder=" + encodeURIComponent(String(chosenFolder)) +
-        (cursor ? "&before=" + cursor : "") + (search ? "&search=" + encodeURIComponent(search) : "")+(folderAccount.current!==account.id?"&include_folders=true":""), undefined, undefined, signal));
+        (cursor ? "&before=" + cursor : "&ahead=5") + (search ? "&search=" + encodeURIComponent(search) : "")+(folderAccount.current!==account.id?"&include_folders=true":""), undefined, undefined, signal));
       if(page.folders){setFolders(page.folders);folderAccount.current=account.id;if(page.truncated)setNotice(tr("Die Ordnerliste wurde begrenzt. Weitere Ordner im Mailprogramm verwalten."));}
       items = page.messages; more = page.before;
+      // The first five mails come with the list from the same mailbox session and open at once.
+      for(const message of (page.ahead||[]) as InboxMessage[])if(!mailCache.has(message.reference_id))mailCache.put(message);
     }
     if (signal?.aborted || token !== generation.current) return [];
     setAccessDenied(false);
@@ -160,6 +162,8 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   // Read ahead: connecting to the mailbox costs about a second per read, so the mails most likely to be opened
   // next (from the open one downwards, else the top of the list) are read five per mailbox session, in the
   // background and after anything the user asked for. Opening one of them then needs no mailbox at all.
+  // The first five of a freshly listed folder already came with the list; this continues below them and
+  // reads a newly arrived mail.
   const asked=useRef(new Set<string>()),[aheadRound,setAheadRound]=useState(0);
   useEffect(()=>{asked.current=new Set();},[mailCache]);
   useEffect(()=>{

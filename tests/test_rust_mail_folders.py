@@ -62,6 +62,8 @@ def imap_server(request, monkeypatch, tmp_path):
                     tag, command = line.rstrip(b'\r\n').split(b' ', 1)
                     verb = command.split(b' ', 1)[0].upper()
                     state['verbs'].append(verb)
+                    # 'rtt' and 'login_delay' (seconds) stand for a provider's round trip and its slow sign-in.
+                    time.sleep(state.get('rtt', 0) + (state.get('login_delay', 0) if verb == b'LOGIN' else 0))
                     if verb == b'STARTTLS':
                         stream.sendall(tag + b' OK start TLS\r\n')
                         reader.close()
