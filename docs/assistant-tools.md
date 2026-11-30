@@ -144,8 +144,11 @@ Bilanz, the owner asks once more (`POST /api/initiatives/{id}/balance`). Only th
 and lessons; „Als Notiz ablegen“ makes a note of it in Notes.
 
 `lumen_news_since` (`rust/src/news.rs`) tells what changed for the caller since a moment and
-what is due today, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,
-`household`, `infrastructure`, `runs`, `watch` = Wachdienst notices held back without push); without `area` it returns the moment, the time zone and a
+what is due on a day, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,
+`household`, `infrastructure`, `runs`, `watch` = Wachdienst notices held back without push,
+`done` = tasks ticked off and Lumen's own steps (`acts`) since the moment, `decisions` = open
+questions and decisions in Lumen Notification); `day` (`today`, `tomorrow`) chooses the day of
+`calendar` and `tasks`. Without `area` it returns the moment, the time zone and a
 count per readable area. It reuses the queries of the apps and reads an area only with the device
 grant of the tool that shows it; it judges nothing. A mail's `needs_reaction` is the stored
 verdict of the Inbox mail check. `infrastructure` is part of the count only for a person with
@@ -154,13 +157,19 @@ closed since the moment (with the title of their Abschlussbericht), the runs and
 Messwerte beyond their Schwelle, Lumen's plans (`waits_for_yes`), Messwerte whose value differs from
 the last one before the moment (`lumen_changed` says whether a plan of Lumen ran on that system
 meanwhile: the existing data show no other author) and what comes up in 60 days. Personal conversations and routines only. The moment defaults to
-the last completed Morgenüberblick, otherwise 24 hours ago, at most 31 days back.
+the last completed Morgen- or Abendüberblick, otherwise 24 hours ago, at most 31 days back.
 
-The Morgenüberblick is the prepared routine `template='morning_overview'` (one per person, a
-schedule, no sources or delegated services; switched on under Heute → Mein Tag or as a template
-under Routinen). Its run gets only `lumen_news_since` (and the bounded wait), answers in sentences
-under the skill `lumen-morning-overview` (the one place of its rule), counts as one automatic
-model run in the budget and sends its notice every morning, also when the text equals yesterday's.
+The Morgenüberblick and the Abendüberblick are the prepared routines
+`template='morning_overview'` and `template='evening_overview'` (one of each per person, a
+schedule, no sources or delegated services; switched on under Heute → Mein Tag, under Heute →
+Lumen bleibt dran or as a template under Routinen). Their runs get only `lumen_news_since` (and the
+bounded wait), answer in sentences under the one skill `lumen-overview` (the run's system text
+names which overview it writes), count as one automatic model run each in the budget and send
+their notice every time, also when the text equals the last one. The Abendüberblick lies before the
+one quiet time: saving or switching on a time inside it is refused, and a run that would start
+inside it (a later quiet time, a run held by the budget) is left out that evening. „Vorlesen“ under
+Heute → Mein Tag sends the shown text to the local voice (`POST /api/media/speak`) only on the
+person's click and plays the WAV with the browser's controls.
 
 The Wachdienst (`rust/src/day_watch.rs`) is the prepared routine `template='day_watch'` (one per
 person, every 15 minutes, switched on only under Heute → Lumen bleibt dran; the Routinen page leaves
@@ -174,7 +183,7 @@ the skill `lumen-day-watch` (the one place of the rule)
 and returns notices (`hint` → kind `message`, `suggestion`) with reasons. A notice names a calendar
 proposal only when this run prepared it; „Ja, so machen“ is the existing proposal approval.
 `push_budget` notices a day push (when proactive push is on); the rest wait silently for the next
-Morgenüberblick (area `watch`). „Nicht mehr“ (`/api/day-watch/notices/{id}/rule`) creates a memory
+Morgen- or Abendüberblick (area `watch`). „Nicht mehr“ (`/api/day-watch/notices/{id}/rule`) creates a memory
 proposal on the notice's run; confirmed rules reach the next run's system text.
 
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered

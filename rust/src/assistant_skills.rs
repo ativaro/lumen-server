@@ -39,8 +39,8 @@ const SHARED: [(&str, &[u8]); 11] = [
         include_bytes!("../../server/skills/lumen-browser/SKILL.md"),
     ),
     (
-        "lumen-morning-overview",
-        include_bytes!("../../server/skills/lumen-morning-overview/SKILL.md"),
+        "lumen-overview",
+        include_bytes!("../../server/skills/lumen-overview/SKILL.md"),
     ),
     (
         "lumen-day-watch",

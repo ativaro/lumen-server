@@ -1,7 +1,8 @@
-//! `lumen_news_since`: what changed for the caller since a moment and what is due today, one area
-//! per call. It reads with the queries and rights of the tools that already show each area and
-//! judges nothing: whether a mail needs a reaction is what the existing mail check stored, and
-//! what matters is the model's decision. Read-only, personal conversations and routines only.
+//! `lumen_news_since`: what changed for the caller since a moment, what is due on a day (today or
+//! tomorrow), what got done and what waits for the person's decision, one area per call. It reads
+//! with the queries and rights of the tools that already show each area and judges nothing:
+//! whether a mail needs a reaction is what the existing mail check stored, and what matters is the
+//! model's decision. Read-only, personal conversations and routines only.
 use crate::{
     access::{Database, Device, ToolCall},
     api::{ApiError, invalid},
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
 /// The areas in the order the overview lists them.
-pub(crate) const AREAS: [&str; 9] = [
+pub(crate) const AREAS: [&str; 11] = [
     "mail",
     "calendar",
     "tasks",
@@ -23,6 +24,8 @@ pub(crate) const AREAS: [&str; 9] = [
     "infrastructure",
     "runs",
     "watch",
+    "done",
+    "decisions",
 ];
 /// Items per area in one answer; `total` always says how many there are.
 const ITEMS: usize = 20;
@@ -41,6 +44,9 @@ struct Input {
     since: Option<String>,
     #[serde(default)]
     timezone: Option<String>,
+    /// The day `calendar` and `tasks` read: `today` (the default) or `tomorrow`.
+    #[serde(default)]
+    day: Option<String>,
 }
 
 /// The moment and the day one call reads.
@@ -50,6 +56,8 @@ struct Window {
     zone: TimeZone,
     timezone: String,
     today: Date,
+    /// The day `calendar` and `tasks` read.
+    day: Date,
 }
 
 /// Whether the caller may read with `tool`: a paired desktop or a phone only with that tool's own
@@ -77,7 +85,12 @@ fn readers(area: &str) -> &'static [&'static str] {
         "household" => &["lumen_household_list"],
         "infrastructure" => &["lumen_infrastructure_read"],
         "runs" => &["lumen_tasks_list"],
-        "watch" => &["lumen_notifications_list"],
+        "watch" | "decisions" => &["lumen_notifications_list"],
+        "done" => &[
+            "lumen_inbox_tasks",
+            "lumen_project_tasks",
+            "lumen_notifications_list",
+        ],
         _ => &[],
     }
 }
@@ -95,15 +108,15 @@ fn midnight(day: Date, zone: &TimeZone) -> Result<Timestamp, ApiError> {
 }
 
 /// `since` as asked (at most 31 days back, not in the future), otherwise the caller's last
-/// completed Morgenüberblick, otherwise 24 hours ago.
+/// completed Morgen- or Abendüberblick, otherwise 24 hours ago.
 async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> {
     let now = Timestamp::now();
     let stored: Option<String> = sqlx::query_scalar(
-        "SELECT timezone FROM routines WHERE user_id=lumen_uid() AND template='morning_overview'",
+        "SELECT timezone FROM routines WHERE user_id=lumen_uid() AND template IN ('morning_overview','evening_overview') ORDER BY template DESC LIMIT 1",
     )
     .fetch_optional(call.request.connection())
     .await?;
-    // Without a Morgenüberblick the person's zone is the one of Lumen Notification.
+    // Without an overview the person's zone is the one of Lumen Notification.
     let delivery = match stored {
         Some(_) => None,
         None => crate::notification_delivery::settings(&mut call.request)
@@ -133,7 +146,7 @@ async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> 
             since
         }
         None => {
-            let last: Option<i64> = sqlx::query_scalar("SELECT (extract(epoch FROM max(t.created))*1000000)::bigint FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE r.user_id=lumen_uid() AND r.template='morning_overview' AND t.state='completed' AND t.id IS DISTINCT FROM $1")
+            let last: Option<i64> = sqlx::query_scalar("SELECT (extract(epoch FROM max(t.created))*1000000)::bigint FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE r.user_id=lumen_uid() AND r.template IN ('morning_overview','evening_overview') AND t.state='completed' AND t.id IS DISTINCT FROM $1")
                 .bind(call.task_id()).fetch_one(call.request.connection()).await?;
             match last {
                 Some(micros) => Timestamp::from_microsecond(micros).map_err(|_| invalid())?,
@@ -142,12 +155,18 @@ async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> 
         }
     };
     let today = now.to_zoned_datetime(zone.clone()).date();
+    let day = match input.day.as_deref() {
+        None | Some("today") => today,
+        Some("tomorrow") => today.tomorrow().map_err(|_| invalid())?,
+        Some(_) => return Err(invalid()),
+    };
     Ok(Window {
         since,
         now,
         zone,
         timezone,
         today,
+        day,
     })
 }
 
@@ -211,7 +230,7 @@ async fn mail(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     Ok(value)
 }
 
-/// Today's appointments in every calendar the caller sees in the Calendar app, and where two of
+/// The day's appointments in every calendar the caller sees in the Calendar app, and where two of
 /// them overlap. All-day entries never overlap.
 async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let calendars: Vec<Value> = crate::calendar_shared::overview_in(&mut call.request, false)
@@ -225,8 +244,8 @@ async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Valu
     }
     let search: crate::calendar_search::Search = serde_json::from_value(json!({
         "calendars": calendars.iter().map(|row| &row["id"]).collect::<Vec<_>>(),
-        "start": w.today.to_string(),
-        "end": w.today.tomorrow().map_err(|_| invalid())?.to_string(),
+        "start": w.day.to_string(),
+        "end": w.day.tomorrow().map_err(|_| invalid())?.to_string(),
         "timezone": w.timezone,
     }))
     .map_err(|_| invalid())?;
@@ -280,18 +299,19 @@ async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Valu
     Ok(value)
 }
 
-/// Open tasks due today or earlier: Inbox tasks and project to-dos, as those apps list them.
+/// Open tasks due on the day or earlier: Inbox tasks and project to-dos, as those apps list them.
+/// `overdue` is measured against today.
 async fn tasks(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let today = w.today.to_string();
+    let (today, day) = (w.today.to_string(), w.day.to_string());
     let mut rows = Vec::new();
     if allowed(call, "lumen_inbox_tasks") {
         crate::inbox_metadata::lock(&mut call.request).await?;
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'due',due,'overdue',due<$1::date,'from','Inbox') FROM inbox_tasks WHERE owner_id=lumen_uid() AND NOT done AND NOT trashed AND due<=$1::date ORDER BY due,id LIMIT 200")
-            .bind(&today).fetch_all(call.request.connection()).await?));
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'due',due,'overdue',due<$1::date,'from','Inbox') FROM inbox_tasks WHERE owner_id=lumen_uid() AND NOT done AND NOT trashed AND due<=$2::date ORDER BY due,id LIMIT 200")
+            .bind(&today).bind(&day).fetch_all(call.request.connection()).await?));
     }
     if allowed(call, "lumen_project_tasks") {
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',i.title,'due',i.due,'overdue',i.due<$1::date,'from',c.title) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND NOT i.done AND NOT i.archived AND NOT c.archived AND i.due<=$1::date ORDER BY i.due,i.id LIMIT 200")
-            .bind(&today).fetch_all(call.request.connection()).await?));
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',i.title,'due',i.due,'overdue',i.due<$1::date,'from',c.title) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND NOT i.done AND NOT i.archived AND NOT c.archived AND i.due<=$2::date ORDER BY i.due,i.id LIMIT 200")
+            .bind(&today).bind(&day).fetch_all(call.request.connection()).await?));
     }
     rows.sort_by(|a, b| a["due"].as_str().cmp(&b["due"].as_str()));
     Ok(page(rows, json!({})))
@@ -415,10 +435,40 @@ async fn runs(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 }
 
 /// Notices of the Wachdienst that waited without push because the day's push budget was used up;
-/// they belong in the next Morgenüberblick.
+/// they belong in the next Morgen- or Abendüberblick.
 async fn watch(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'at',created) FROM notifications WHERE user_id=lumen_uid() AND source_key LIKE 'day-watch:%' AND origin->>'held'='true' AND NOT resolved AND NOT archived AND created>$1::text::timestamptz ORDER BY created DESC,id LIMIT 200")
         .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
+    Ok(page(rows, json!({})))
+}
+
+/// What got done since the moment: Inbox tasks and project to-dos ticked off, and Lumen's own steps
+/// (`acts`) that ran – without asking or after the person's yes – and whether one was taken back.
+async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
+    let since = w.since.to_string();
+    let mut rows = Vec::new();
+    if allowed(call, "lumen_inbox_tasks") {
+        crate::inbox_metadata::lock(&mut call.request).await?;
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','task','title',title,'from','Inbox','at',updated) FROM inbox_tasks WHERE owner_id=lumen_uid() AND done AND NOT trashed AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
+            .bind(&since).fetch_all(call.request.connection()).await?));
+    }
+    if allowed(call, "lumen_project_tasks") {
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','task','title',i.title,'from',c.title,'at',i.updated) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND i.done AND NOT i.archived AND NOT c.archived AND i.updated>$1::text::timestamptz ORDER BY i.updated DESC,i.id LIMIT 200")
+            .bind(&since).fetch_all(call.request.connection()).await?));
+    }
+    if allowed(call, "lumen_notifications_list") {
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','lumen','title',title,'area',area,'asked',asked,'taken_back',state='undone','at',coalesce(decided,created)) FROM acts WHERE user_id=lumen_uid() AND state IN ('done','undone') AND coalesce(decided,created)>$1::text::timestamptz ORDER BY coalesce(decided,created) DESC,id LIMIT 200")
+            .bind(&since).fetch_all(call.request.connection()).await?));
+    }
+    rows.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+    Ok(page(rows, json!({})))
+}
+
+/// What waits for the person now, whenever it came: open questions and decisions in Lumen
+/// Notification (a step with yes, a plan, a Vorhaben), oldest first.
+async fn decisions(call: &mut ToolCall) -> Result<Value, ApiError> {
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT resolved AND NOT archived AND visible_after<=now() ORDER BY created,id LIMIT 200")
+        .fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }
 
@@ -438,6 +488,8 @@ async fn area(
         "infrastructure" => infrastructure(call, w).await,
         "runs" => runs(call, w).await,
         "watch" => watch(call, w).await,
+        "done" => done(call, w).await,
+        "decisions" => decisions(call).await,
         _ => Err(invalid()),
     }
 }
@@ -446,7 +498,7 @@ pub(crate) async fn execute(db: &Database, call: &mut ToolCall) -> Result<Value,
     let input: Input = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let w = window(call, &input).await?;
     let mut value = json!({"since":crate::calendar_recurrence::iso(w.since, jiff::tz::Offset::UTC),
-        "now":crate::calendar_recurrence::iso(w.now, jiff::tz::Offset::UTC),"timezone":w.timezone,"today":w.today.to_string(),
+        "now":crate::calendar_recurrence::iso(w.now, jiff::tz::Offset::UTC),"timezone":w.timezone,"today":w.today.to_string(),"day":w.day.to_string(),
         "day_starts":crate::calendar_recurrence::iso(midnight(w.today, &w.zone)?, jiff::tz::Offset::UTC)});
     if let Some(name) = &input.area {
         if !AREAS.contains(&name.as_str()) {

@@ -15,15 +15,17 @@ import {
   Bell,
   MessageCircle,
   Sun,
+  Moon,
+  Volume2,
 } from "lucide-react";
-import { api } from "./api";
+import { api, type Task } from "./api";
 import { AppIcon } from "./app-icon";
 import about from "../../server/lumen_about.json";
 import { LumenHalo } from "./lumen-halo";
 import "./today.css";
 import {Observations} from './observations';
 import type { NoticeDraft } from "./notifications";
-import { WatchDay, WatchSetup, useMorning } from "./day-watch";
+import { WatchDay, WatchSetup, type OverviewKind, type useOverviews } from "./day-watch";
 
 export function AppCatalog({
   go,
@@ -213,7 +215,7 @@ export function Dashboard({
           <h1>{tr(views.find(([key])=>key===section)?.[1] ?? "Mein Tag")}</h1></div>
       </header>
       {section==='attention'?<Observations initialId={focusObservation} onDirty={attentionChanged} openProject={openProject} plan={plan}/>:section==='watch'?<WatchSetup/>:<>
-      <WatchDay discuss={discuss} open={()=>showSection('watch')} morning={<MorningOverview discuss={discuss}/>}/>
+      <WatchDay discuss={discuss} open={()=>showSection('watch')} overview={overviews=><Overview discuss={discuss} overviews={overviews}/>}/>
       <div className="today-presence"><LumenHalo/><div><strong>{tr("Mitdenken")}</strong>
         <p>{tr("Ergebnisse aus deinen freigegebenen Themen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
         <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>
@@ -458,12 +460,16 @@ export function Dashboard({
   );
 }
 
-/** Heute → Mein Tag: the latest Morgenüberblick and switching it on at a chosen time. It is the
- * prepared routine of the Routinen page; Lumen writes it under its skill lumen-morning-overview. */
-function MorningOverview({ discuss }: { discuss: (draft: NoticeDraft) => unknown }) {
-  const { routine, at, setAt, simple, saved, on, save } = useMorning();
+/** Heute → Mein Tag: the latest Morgen- or Abendüberblick and switching each on at a chosen time.
+ * They are prepared routines of the Routinen page; Lumen writes them under its skill lumen-overview. */
+function Overview({ discuss, overviews }: { discuss: (draft: NoticeDraft) => unknown; overviews: ReturnType<typeof useOverviews> }) {
+  const [pick, setPick] = useState<OverviewKind | null>(null);
   const [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  if (routine === undefined) return null;
+  const { morning, evening } = overviews;
+  if (morning.routine === undefined) return null;
+  // The newer of the two is shown first; Morgen | Abend switches.
+  const kind = pick ?? ((evening.routine?.notice?.updated ?? "") > (morning.routine?.notice?.updated ?? "") ? "evening_overview" : "morning_overview");
+  const { routine, at, setAt, simple, saved, on, save, name } = kind === "evening_overview" ? evening : morning;
   const run = (work: () => Promise<unknown>) => {
     setBusy(true); setError("");
     void work().then(() => setEditing(false))
@@ -472,20 +478,28 @@ function MorningOverview({ discuss }: { discuss: (draft: NoticeDraft) => unknown
   const notice = routine?.notice;
   const lines = (notice?.body ?? "").split(/\n+/).map(line => line.trim()).filter(Boolean);
   const stamp = (time: string) => new Date(time).toLocaleString(locale(), { weekday: "long", hour: "2-digit", minute: "2-digit" });
+  const Icon = kind === "evening_overview" ? Moon : Sun;
   return (
     <section className="morning-overview" aria-labelledby="morning-overview-title">
-      <header><Sun size={18} aria-hidden="true"/><h2 id="morning-overview-title">{tr("Morgenüberblick")}{on && saved ? " · " + saved : ""}</h2>
-        {on && notice && !editing && <small>{stamp(notice.updated)}</small>}</header>
+      <header><Icon size={18} aria-hidden="true"/><h2 id="morning-overview-title">{tr(name)}{on && saved ? " · " + saved : ""}</h2>
+        {on && notice && !editing && <small>{stamp(notice.updated)}</small>}
+        <div className="watch-seg overview-pick" role="group" aria-label={tr("Überblick wählen")}>
+          {([["morning_overview", "Morgen"], ["evening_overview", "Abend"]] as const).map(([value, label]) =>
+            <button key={value} type="button" aria-pressed={kind === value} disabled={busy} onClick={() => { setPick(value); setEditing(false); setError(""); }}>{tr(label)}</button>)}
+        </div></header>
       {on && !editing ? <>
         {notice ? <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
           : <p className="muted">{tr("Eingeschaltet. Der erste Überblick kommt")} {routine?.next_run ? stamp(routine.next_run) : ""}.</p>}
         <div className="morning-actions">
           {notice && <button type="button" className="secondary" disabled={busy} onClick={() => run(async () => { await discuss(await api<NoticeDraft>("/notifications/" + notice.id + "/context")); })}>
             <MessageCircle size={16} aria-hidden="true"/>{tr("Mit Lumen besprechen")}</button>}
+          {notice && <ReadAloud key={notice.id + notice.updated} text={lines.join("\n")}/>}
           {simple && <button type="button" className="secondary" disabled={busy} onClick={() => setEditing(true)}>{tr("Uhrzeit ändern")}</button>}
         </div>
       </> : <>
-        <p>{tr(routine && !editing ? "Der Morgenüberblick ist ausgeschaltet." : "Jeden Morgen schreibt Lumen dir in wenigen Sätzen, was heute ansteht und was seit dem letzten Überblick neu ist. Lumen liest dafür nur und ändert nichts.")}</p>
+        <p>{tr(routine && !editing ? (kind === "evening_overview" ? "Der Abendüberblick ist ausgeschaltet." : "Der Morgenüberblick ist ausgeschaltet.")
+          : kind === "evening_overview" ? "Jeden Abend vor deiner Ruhezeit schreibt Lumen dir in wenigen Sätzen, was heute erledigt wurde, was offen bleibt, was morgen ansteht und was deine Entscheidung braucht. Lumen liest dafür nur und ändert nichts."
+          : "Jeden Morgen schreibt Lumen dir in wenigen Sätzen, was heute ansteht und was seit dem letzten Überblick neu ist. Lumen liest dafür nur und ändert nichts.")}</p>
         <div className="morning-actions">
           {simple ? <label>{tr("Uhrzeit")}<input type="time" required value={at} disabled={busy} onChange={event => setAt(event.target.value)}/></label>
             : <span className="muted">{tr("Eigener Zeitplan unter Routinen")}</span>}
@@ -497,4 +511,53 @@ function MorningOverview({ discuss }: { discuss: (draft: NoticeDraft) => unknown
       {error && <p role="alert">{error}</p>}
     </section>
   );
+}
+
+/** „Vorlesen“: only on the person's click, the shown text goes to the local voice of the server
+ * (`POST /api/media/speak`, docs/voice-contract.md); the WAV plays with the browser's controls. */
+function ReadAloud({ text }: { text: string }) {
+  const [phase, setPhase] = useState<"idle" | "preparing" | "ready">("idle"), [error, setError] = useState("");
+  const [url, setUrl] = useState(""), job = useRef(""), stopped = useRef(false), player = useRef<HTMLAudioElement>(null);
+  useEffect(() => () => { stopped.current = true; if (job.current) void api("/tasks/" + job.current + "/cancel", {}).catch(() => {}); }, []);
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  const start = async () => {
+    setPhase("preparing"); setError(""); stopped.current = false;
+    try {
+      const voice = await api<{ ready: boolean; resources: boolean }>("/voice/status");
+      if (!voice.ready || !voice.resources) throw Error(tr("Vorlesen braucht die lokale Stimme. Die Serververwaltung installiert sie einmalig im Audio Studio unter „Text vertonen“."));
+      let task = await api<Task>("/media/speak", { text, language: locale().slice(0, 2), idempotency_key: crypto.randomUUID() });
+      job.current = task.id;
+      const begun = Date.now();
+      while (["queued", "running"].includes(task.state)) {
+        if (stopped.current) return;
+        if (Date.now() - begun > 15 * 60 * 1000) throw Error(tr("Das Vorlesen hat zu lange gedauert. Bitte unter Aufträge prüfen."));
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        task = await api<Task>("/tasks/" + task.id);
+      }
+      job.current = "";
+      if (task.state !== "completed" || !task.artifact_id) throw Error(tr(task.error || "Das Vorlesen ist nicht gelungen. Bitte unter Aufträge prüfen."));
+      const response = await fetch("/api/files/" + task.artifact_id + "/content");
+      if (!response.ok) throw Error(tr("Die Sprachausgabe konnte nicht geladen werden."));
+      const blob = await response.blob();
+      if (stopped.current) return;
+      setUrl(URL.createObjectURL(new Blob([blob], { type: "audio/wav" })));
+      setPhase("ready");
+      // The click asked for it; a browser that still holds it back leaves the play button.
+      requestAnimationFrame(() => void player.current?.play().catch(() => {}));
+    } catch (e) {
+      if (!stopped.current) { setError(e instanceof Error ? e.message : String(e)); setPhase("idle"); }
+    }
+  };
+  const stop = () => {
+    stopped.current = true; setPhase("idle");
+    if (job.current) void api("/tasks/" + job.current + "/cancel", {}).catch(() => {});
+    job.current = "";
+  };
+  return <>
+    {phase === "idle" && <button type="button" className="secondary" onClick={() => void start()}><Volume2 size={16} aria-hidden="true"/>{tr("Vorlesen")}</button>}
+    {phase === "preparing" && <><span className="muted" role="status">{tr("Lumen bereitet das Vorlesen vor …")}</span>
+      <button type="button" className="secondary" onClick={stop}>{tr("Abbrechen")}</button></>}
+    {phase === "ready" && <audio ref={player} className="overview-audio" controls src={url} aria-label={tr("Vorlesen")}/>}
+    {error && <p role="alert" className="overview-error">{error}</p>}
+  </>;
 }

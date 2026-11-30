@@ -482,6 +482,17 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         tx.commit().await?;
         return Ok(0);
     }
+    // The Abendüberblick belongs before the quiet time. Inside it (a later quiet time, a run held
+    // by the budget) that evening's overview is left out, not told the next morning: the next
+    // Morgenüberblick reads from the last overview.
+    if row["template"] == "evening_overview"
+        && crate::notification_delivery::after_quiet(&mut tx, now)
+            .await?
+            .is_some()
+    {
+        tx.commit().await?;
+        return Ok(0);
+    }
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
     )

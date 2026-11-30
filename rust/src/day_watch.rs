@@ -182,7 +182,7 @@ fn total(counts: &Value) -> i64 {
 
 /// One look at `now`, before any model: `None` when nothing is new or the model budget holds it
 /// (recorded either way), else the look and the moment its run reads from. The moment is the last
-/// look that was read to its end, or the last Morgenüberblick when that is later.
+/// look that was read to its end, or the last Morgen- or Abendüberblick when that is later.
 pub(crate) async fn look(
     tx: &mut RequestTransaction,
     row: &Value,
@@ -190,7 +190,7 @@ pub(crate) async fn look(
 ) -> Result<Option<(i64, Timestamp)>, ApiError> {
     let id = policy::id(row, "id")?;
     let zone = crate::routine_clock::zone(row)?;
-    let last: Option<String> = sqlx::query_scalar("SELECT greatest((SELECT max(l.at) FROM day_watch_looks l LEFT JOIN tasks t ON t.id=l.task_id WHERE l.routine_id=$1 AND l.held='' AND (l.task_id IS NULL OR t.state='completed')),(SELECT max(t.created) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE r.user_id=lumen_uid() AND r.template='morning_overview' AND t.state='completed'))::text")
+    let last: Option<String> = sqlx::query_scalar("SELECT greatest((SELECT max(l.at) FROM day_watch_looks l LEFT JOIN tasks t ON t.id=l.task_id WHERE l.routine_id=$1 AND l.held='' AND (l.task_id IS NULL OR t.state='completed')),(SELECT max(t.created) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE r.user_id=lumen_uid() AND r.template IN ('morning_overview','evening_overview') AND t.state='completed'))::text")
         .bind(id).fetch_one(tx.connection()).await?;
     let earliest = now - SignedDuration::from_hours(30 * 24);
     let since = match last {

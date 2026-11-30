@@ -26,7 +26,8 @@ struct Routine {
     timezone: String,
     service_ids: Vec<Uuid>,
     source_ids: Vec<Uuid>,
-    /// The prepared routine it came from: '' or `morning_overview` (one per person, at a time).
+    /// The prepared routine it came from: '' or `morning_overview` / `evening_overview` (one of
+    /// each per person, at a time).
     template: String,
 }
 impl Default for Routine {
@@ -89,12 +90,13 @@ impl Routine {
         }
         Ok(body)
     }
-    /// A prepared routine keeps its shape: the Morgenüberblick is a scheduled assistant routine
-    /// that reads with its own tool, without chosen sources or delegated services.
+    /// A prepared routine keeps its shape: the Morgen- and the Abendüberblick are scheduled
+    /// assistant routines that read with their own tool, without chosen sources or delegated
+    /// services.
     fn template_fits(&self) -> bool {
         match self.template.as_str() {
             "" => true,
-            "morning_overview" => {
+            "morning_overview" | "evening_overview" => {
                 self.kind == "assistant"
                     && self.trigger == "schedule"
                     && self.service_ids.is_empty()
@@ -113,7 +115,7 @@ impl Routine {
 /// person's yes) with, although it has no tools of its own.
 pub(crate) fn template_tools(template: &str) -> &'static [&'static str] {
     match template {
-        "morning_overview" => &["lumen_news_since"],
+        "morning_overview" | "evening_overview" => &["lumen_news_since"],
         crate::day_watch::TEMPLATE => &crate::day_watch::TOOLS,
         crate::initiatives::TEMPLATE => &crate::initiatives::TOOLS,
         _ => &[],
@@ -289,6 +291,29 @@ pub(crate) async fn writable(
     Ok((row.0, owner))
 }
 
+/// The Abendüberblick comes before the person's one quiet time: at a time inside it, it would never
+/// be told that evening (`routine_jobs` leaves such a run out).
+async fn before_quiet(
+    tx: &mut RequestTransaction,
+    cron: &str,
+    timezone: &str,
+) -> Result<(), ApiError> {
+    let zone = jiff::tz::TimeZone::get(timezone).map_err(|_| invalid())?;
+    let first = crate::routine_clock::cron(cron)?
+        .find_next_occurrence(&Timestamp::now().to_zoned_datetime(zone), false)
+        .map_err(|_| invalid())?;
+    if crate::notification_delivery::after_quiet(tx, first.timestamp())
+        .await?
+        .is_some()
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Der Abendüberblick liegt in deiner Ruhezeit. Wähle eine Uhrzeit davor.",
+        ));
+    }
+    Ok(())
+}
+
 async fn save_value(
     tx: &mut RequestTransaction,
     id: Option<Uuid>,
@@ -352,15 +377,26 @@ async fn save_value(
             return Ok(row);
         }
     }
-    if id.is_none() && body.template == "morning_overview" {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template='morning_overview')")
-            .fetch_one(tx.connection()).await?;
+    if id.is_none() && !body.template.is_empty() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template=$1)",
+        )
+        .bind(&body.template)
+        .fetch_one(tx.connection())
+        .await?;
         if exists {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Du hast schon einen Morgenüberblick. Du findest ihn unter Heute und unter Routinen.",
+                if body.template == "evening_overview" {
+                    "Du hast schon einen Abendüberblick. Du findest ihn unter Heute und unter Routinen."
+                } else {
+                    "Du hast schon einen Morgenüberblick. Du findest ihn unter Heute und unter Routinen."
+                },
             ));
         }
+    }
+    if body.template == "evening_overview" {
+        before_quiet(tx, &body.cron, &body.timezone).await?;
     }
     let (sql, id) = if let Some(id) = id {
         (
@@ -657,6 +693,14 @@ async fn enable_value(
                 "Dienstfreigabe geändert. Bitte die Routine bearbeiten und erneut prüfen.",
             ));
         }
+    }
+    if body.enabled && row["template"] == "evening_overview" {
+        before_quiet(
+            tx,
+            row["cron"].as_str().unwrap_or_default(),
+            row["timezone"].as_str().unwrap_or_default(),
+        )
+        .await?;
     }
     let next = crate::routine_clock::next(&row, Timestamp::now())?;
     if body.enabled && row["code_plan"]["clock"]["kind"] == "once" && next.is_none() {

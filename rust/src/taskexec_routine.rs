@@ -270,9 +270,10 @@ pub(crate) async fn finish(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let now = Timestamp::now();
-    // Each Morgenüberblick is that morning's notice, even when it says the same as yesterday.
+    // Each Morgen- and Abendüberblick is that day's notice, even when it says the same as before.
     let changed = routine["last_fingerprint"] != fingerprint.as_str()
-        || routine["template"] == "morning_overview";
+        || crate::taskexec_engine::overview(routine["template"].as_str().unwrap_or_default())
+            .is_some();
     let mut notify = match evaluation {
         Some(evaluation) => !record(tx, id, owner, evaluation, now).await?.is_empty(),
         None => changed,

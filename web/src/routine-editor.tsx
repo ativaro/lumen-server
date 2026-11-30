@@ -32,8 +32,9 @@ const reports = [
   ["backup_check", "Sicherungen prüfen", "Zeigt je Gerät, wann zuletzt gesichert wurde.", "sunday"],
   ["household_check", "Haushaltsfristen prüfen", "Meldet Einträge, deren Erinnerungsfrist begonnen hat.", "morning"],
 ];
-// The Morgenüberblick is a prepared routine of its own: its rule is Lumen's skill, not an instruction here.
+// The Morgen- and the Abendüberblick are prepared routines of their own: their rule is Lumen's skill, not an instruction here.
 const morning = { trigger: "schedule", at: "07:30", days: "*", custom: false, other: false, template: "morning_overview", kind: "assistant", prompt: "" };
+const evening = { ...morning, at: "19:00", template: "evening_overview" };
 const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas auffällt.", "Antworte in zwei Sätzen.", "Nenne zuerst das Wichtigste."];
 /** What the one quiet time of Lumen Notification means for a routine the person planned, in one
  * sentence: it runs (or takes events) at its time; only its notice waits. */
@@ -104,7 +105,8 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
   }, [saved]);
 
   const external = form.trigger === "external";
-  const brief = form.template === "morning_overview";
+  const brief = form.template === "morning_overview" || form.template === "evening_overview";
+  const briefName = form.template === "evening_overview" ? "Abendüberblick" : "Morgenüberblick";
   const mayGrant = form.kind === "assistant" && serviceIds.size === 0 && !brief;
   const used = mayGrant ? connections.filter(c => chosen.has(c.id)) : [];
   const body = () => {
@@ -211,6 +213,9 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
             <button type="button" onClick={() => use("Morgenüberblick", { ...morning, name: tr("Morgenüberblick") })}>
               <small>{tr("Zeitplan")}</small><strong>{tr("Morgenüberblick")}</strong><span>{tr("Was heute ansteht und was seit gestern neu ist, in wenigen Sätzen.")}</span>
             </button>
+            <button type="button" onClick={() => use("Abendüberblick", { ...evening, name: tr("Abendüberblick") })}>
+              <small>{tr("Zeitplan")}</small><strong>{tr("Abendüberblick")}</strong><span>{tr("Was heute erledigt wurde, was offen bleibt und was morgen ansteht, in wenigen Sätzen.")}</span>
+            </button>
             {templates.map(([title, text, begin, prompt]) => (
               <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), kind: "assistant", ...startPatch(begin) })}>
                 <small>{tr(prompt ? kicker(begin) : "Frei")}</small><strong>{tr(title)}</strong><span>{tr(text)}</span>
@@ -290,7 +295,9 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
               )}
 
             {brief
-              ? <p role="note" className="routine-flow-note">{tr("Lumen liest dafür, was seit dem letzten Überblick neu ist und was heute ansteht: Mails, Termine, Aufgaben, Notizen, Projekte, Haus, Infrastruktur und gescheiterte Aufträge. Es ändert nichts und zählt als ein Modellauftrag im KI-Budget.")}</p>
+              ? <p role="note" className="routine-flow-note">{tr(form.template === "evening_overview"
+                ? "Lumen liest dafür, was seit dem letzten Überblick erledigt wurde und offen ist, was morgen ansteht und was deine Entscheidung braucht. Es ändert nichts und zählt als ein Modellauftrag im KI-Budget. Die Uhrzeit liegt vor deiner Ruhezeit."
+                : "Lumen liest dafür, was seit dem letzten Überblick neu ist und was heute ansteht: Mails, Termine, Aufgaben, Notizen, Projekte, Haus, Infrastruktur und gescheiterte Aufträge. Es ändert nichts und zählt als ein Modellauftrag im KI-Budget.")}</p>
               : fixed
               ? <p role="note" className="routine-flow-note">{tr("Fertiger Bericht:")} {tr(reports.find(([kind]) => kind === form.kind)![2])} {tr("Er braucht keine Anweisung und benutzt keine KI.")}</p>
               : (
@@ -431,7 +438,7 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
         <p className="eyebrow">{tr("SO LÄUFT ES AB")}</p>
         <dl>
           <dt>{tr("Start")}</dt><dd>{startText}</dd>
-          <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{fixed ? tr(label(kinds, form.kind)) : brief ? tr("Morgenüberblick") : form.prompt}</span></dd>
+          <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{fixed ? tr(label(kinds, form.kind)) : brief ? tr(briefName) : form.prompt}</span></dd>
           <dt>{tr("Darf benutzen")}</dt><dd>{fixed ? tr("Nichts, fertiger Bericht ohne KI") : brief ? tr("Nur lesen, was neu ist") : used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
           <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet, external)}</dd>
           <dt>{tr("Stand")}</dt><dd>{tr(!saved ? "Noch nicht gespeichert" : !saved.enabled ? "Gespeichert, pausiert" : saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : external ? (arrived ? "Aktiv, Ereignis angekommen" : "Aktiv, wartet auf ein Ereignis") : "Aktiv")}</dd>

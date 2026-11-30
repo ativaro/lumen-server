@@ -59,36 +59,67 @@ export function useWatch() {
   return { watch, error, busy, act, load };
 }
 
-/** The prepared Morgenüberblick routine: shared by its block under Mein Tag and its line under
- * Lumen bleibt dran. */
-export function useMorning() {
-  const [routine, setRoutine] = useState<Routine | null>();
-  const [at, setAt] = useState("07:30");
-  const load = useCallback(() => api<Routine[]>("/routines").then(rows => {
-    const found = rows.find(row => row.template === "morning_overview") ?? null;
-    setRoutine(found);
-    const [minute, hour] = (found?.cron ?? "").split(" ");
-    if (found && /^\d+$/.test(minute) && /^\d+$/.test(hour)) setAt(hour.padStart(2, "0") + ":" + minute.padStart(2, "0"));
-  }, () => setRoutine(null)), []);
+export type OverviewKind = "morning_overview" | "evening_overview";
+/** Name and first time of each prepared overview. */
+const OVERVIEWS: Record<OverviewKind, [string, string]> = { morning_overview: ["Morgenüberblick", "07:30"], evening_overview: ["Abendüberblick", "19:00"] };
+export type Overview = ReturnType<typeof useOverviews>["morning"];
+
+/** The prepared Morgen- and Abendüberblick routines from one list: shared by their block under Mein
+ * Tag, their lines under Lumen bleibt dran and the place held notices wait for. */
+export function useOverviews() {
+  const [rows, setRows] = useState<Routine[] | null>();
+  const [times, setTimes] = useState<Record<OverviewKind, string>>({ morning_overview: OVERVIEWS.morning_overview[1], evening_overview: OVERVIEWS.evening_overview[1] });
+  const load = useCallback(() => api<Routine[]>("/routines").then(list => {
+    setRows(list);
+    setTimes(old => {
+      const next = { ...old };
+      for (const kind of Object.keys(OVERVIEWS) as OverviewKind[]) {
+        const [minute, hour] = (list.find(row => row.template === kind)?.cron ?? "").split(" ");
+        if (/^\d+$/.test(minute) && /^\d+$/.test(hour)) next[kind] = hour.padStart(2, "0") + ":" + minute.padStart(2, "0");
+      }
+      return next;
+    });
+  }, () => setRows(null)), []);
   useEffect(() => { void load(); }, [load]);
-  const cron = (routine?.cron ?? "").split(" ");
-  // A schedule set under Routinen beyond a daily time stays there; here only the time changes.
-  const simple = !routine || (/^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*");
-  const saved = routine && simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "";
-  const on = !!routine?.enabled && !routine.schedule_invalid;
-  const save = async (enable: boolean, time = at) => {
-    const [hour, minute] = time.split(":").map(Number);
-    const body = {
-      name: routine?.name ?? tr("Morgenüberblick"), kind: "assistant", prompt: routine?.prompt ?? "", trigger: "schedule",
-      cron: `${minute} ${hour} * * ${routine ? cron[4] : "*"}`, timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-      template: "morning_overview",
+  const one = (kind: OverviewKind) => {
+    const routine = rows === undefined ? undefined : rows?.find(row => row.template === kind) ?? null;
+    const cron = (routine?.cron ?? "").split(" ");
+    // A schedule set under Routinen beyond a daily time stays there; here only the time changes.
+    const simple = !routine || (/^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*");
+    const saved = routine && simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "";
+    const on = !!routine?.enabled && !routine.schedule_invalid;
+    const at = times[kind], setAt = (time: string) => setTimes(old => ({ ...old, [kind]: time }));
+    const save = async (enable: boolean, time = at) => {
+      const [hour, minute] = time.split(":").map(Number);
+      const body = {
+        name: routine?.name ?? tr(OVERVIEWS[kind][0]), kind: "assistant", prompt: routine?.prompt ?? "", trigger: "schedule",
+        cron: `${minute} ${hour} * * ${routine ? cron[4] : "*"}`, timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        template: kind,
+      };
+      let current = routine ?? await api<Routine>("/routines", body);
+      if (routine && simple && routine.cron !== body.cron) current = await api<Routine>("/routines/" + routine.id, { ...body, revision: routine.revision }, "PUT");
+      if (current.enabled !== enable) await api("/routines/" + current.id, { enabled: enable, revision: current.revision }, "PATCH");
+      await load();
     };
-    let current = routine ?? await api<Routine>("/routines", body);
-    if (routine && simple && routine.cron !== body.cron) current = await api<Routine>("/routines/" + routine.id, { ...body, revision: routine.revision }, "PUT");
-    if (current.enabled !== enable) await api("/routines/" + current.id, { enabled: enable, revision: current.revision }, "PATCH");
-    await load();
+    return { kind, name: OVERVIEWS[kind][0], routine, at, setAt, simple, saved, on, save };
   };
-  return { routine, at, setAt, simple, saved, on, save, load };
+  const morning = one("morning_overview"), evening = one("evening_overview");
+  // Held notices wait for the overview that comes next; without one switched on, for the morning.
+  const coming = [morning, evening].filter(o => o.on && o.routine?.next_run)
+    .sort((a, b) => Date.parse(a.routine!.next_run!) - Date.parse(b.routine!.next_run!))[0];
+  return { morning, evening, next: coming?.name ?? morning.name, load };
+}
+
+/** One overview under Lumen bleibt dran: its time and its switch. */
+function OverviewLine({ overview, text, act, busy }: { overview: Overview; text: string; act: (w: () => Promise<unknown>) => unknown; busy: boolean }) {
+  const [time, setTime] = useState<string | null>(null);
+  const o = overview;
+  if (o.routine === undefined) return null;
+  return <div className="watch-line"><div><h3>{tr(o.name)}{o.on && o.saved ? " " + tr("um") + " " + o.saved : ""}</h3><small className="muted">{tr(text)}</small></div>
+    <span className="watch-row">{o.simple && (time !== null || !o.on) && <input type="time" aria-label={tr(o.name) + ": " + tr("Uhrzeit")} value={time ?? o.at} disabled={busy} onChange={e => setTime(e.target.value)}/>}
+      {time !== null && <button type="button" className="secondary" disabled={busy || !/^\d\d:\d\d$/.test(time)} onClick={() => act(() => o.save(true, time).then(() => setTime(null)))}>{tr("Speichern")}</button>}
+      {time === null && o.on && o.simple && <button type="button" className="text-button" onClick={() => setTime(o.at)}>{tr("Uhrzeit ändern")}</button>}
+      <input type="checkbox" role="switch" aria-label={tr(o.name)} checked={o.on} disabled={busy || !o.simple} onChange={e => act(() => o.save(e.target.checked, time ?? o.at).then(() => setTime(null)))}/></span></div>;
 }
 
 function Learned({ watch, act, busy }: { watch: Watch; act: (w: () => Promise<unknown>) => unknown; busy: boolean }) {
@@ -104,7 +135,7 @@ function Reasons({ why, quiet }: { why: string[]; quiet: string }) {
   return <details className="watch-why"><summary>{tr("Warum meldet sich Lumen?")}</summary><ul>{why.map((line, i) => <li key={i}>{line}</li>)}{quiet && <li className="muted">{quiet}</li>}</ul></details>;
 }
 
-function Item({ row, act, busy, discuss, quiet }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; discuss: (draft: NoticeDraft) => unknown; quiet: string }) {
+function Item({ row, act, busy, discuss, quiet, next }: { row: WatchNotice; act: (w: () => Promise<unknown>) => unknown; busy: boolean; discuss: (draft: NoticeDraft) => unknown; quiet: string; next: string }) {
   const [pick, setPick] = useState<string | null>(null), [own, setOwn] = useState("");
   const origin = row.origin ?? {} as NonNullable<WatchNotice["origin"]>;
   const [, , Icon] = AREAS[origin.area ?? ""] ?? AREAS.mail;
@@ -134,7 +165,7 @@ function Item({ row, act, busy, discuss, quiet }: { row: WatchNotice; act: (w: (
     <time>{clock(row.created)}</time>
     <div>
       <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={suggestion ? "suggestion" : "hint"}>{tr(suggestion ? "Vorschlag" : "Hinweis")}</span>
-        {origin.held && <span className="chip">{tr("ohne Push · im nächsten Morgenüberblick")}</span>}</div>
+        {origin.held && <span className="chip">{tr(next === "Abendüberblick" ? "ohne Push · im nächsten Abendüberblick" : "ohne Push · im nächsten Morgenüberblick")}</span>}</div>
       <h3>{row.title}</h3><p>{row.body}</p>
       <div className="watch-row">
         {origin.proposal && row.proposal_state === "pending" && <>
@@ -217,13 +248,14 @@ function Allow({ area, close, allow }: { area: string; close: () => void; allow:
 }
 
 /** Heute → Mein Tag: the notices of the day, the honest count and the side column. */
-export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDraft) => unknown; open: () => void; morning: ReactNode }) {
+export function WatchDay({ discuss, open, overview }: { discuss: (draft: NoticeDraft) => unknown; open: () => void; overview: (overviews: ReturnType<typeof useOverviews>) => ReactNode }) {
   const { watch, error, busy, act } = useWatch();
+  const overviews = useOverviews(), next = overviews.next, morning = overview(overviews);
   if (!watch) return <>{morning}{error && <p role="alert">{error}</p>}</>;
   const on = !!watch.routine?.enabled, budget = watch.routine?.push_budget ?? 8;
   // „Warum meldet sich Lumen?“ names the one quiet time in a sentence.
   const quiet = watch.quiet.from === watch.quiet.until ? "" : tr("In deiner Ruhezeit") + " " + hour(watch.quiet.from) + "–" + hour(watch.quiet.until) + " " + tr("startet Lumen von sich aus nichts, und Meldungen erscheinen erst danach.");
-  const steps = watch.initiatives ?? [], list = steps.length || (!on && watch.notices.some(row => row.origin?.kind === "act")) ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{watch.notices.filter(row => on || row.origin?.kind === "act").map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts} quiet={quiet}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss} quiet={quiet}/>)}</div> : null;
+  const steps = watch.initiatives ?? [], list = steps.length || (!on && watch.notices.some(row => row.origin?.kind === "act")) ? <div className="watch-list">{steps.map(row => <InitiativeNotice key={"i" + row.id} notice={row} changed={() => act(async () => {})}/>)}{watch.notices.filter(row => on || row.origin?.kind === "act").map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts} quiet={quiet}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss} quiet={quiet} next={next}/>)}</div> : null;
   const told = watch.notices.length, pushed = watch.notices.filter(n => n.origin?.push).length, held = watch.notices.filter(n => n.origin?.held).length;
   return <section className="watch-day" aria-labelledby="watch-day-title">
     <div className="watch-main">
@@ -231,7 +263,7 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
       <h2 id="watch-day-title">{tr("Meldungen von heute")}</h2>
       {!on ? <><div className="watch-off"><Bell size={20} aria-hidden="true"/><p>{tr("Der Wachdienst ist aus. Tagsüber meldet sich Lumen nur, wenn du fragst.")}</p>
         <button type="button" className="primary" disabled={busy} onClick={() => act(() => api("/day-watch", { enabled: true }, "PUT"))}>{tr("Wachdienst einschalten")}</button></div>{list}</>
-        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts} quiet={quiet}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss} quiet={quiet}/>)}</div>
+        : list ?? (told ? <div className="watch-list">{watch.notices.map(row => row.origin?.kind === "act" ? <StepItem key={row.id} row={row} act={act} busy={busy} levels={watch.acts} quiet={quiet}/> : <Item key={row.id} row={row} act={act} busy={busy} discuss={discuss} quiet={quiet} next={next}/>)}</div>
           : <p className="muted">{tr("Heute gab es noch nichts, das eine Meldung lohnt.")}</p>)}
       {on && <details className="watch-silent"><summary>{tr("Lumen hat heute")} {watch.today.seen} {tr(watch.today.seen === 1 ? "Neuigkeit gesehen und" : "Neuigkeiten gesehen und")} {told} {tr("gemeldet.")}{watch.today.quiet ? " " + watch.today.quiet + " " + tr(watch.today.quiet === 1 ? "Blick ohne Neues, ohne Modell." : "Blicke ohne Neues, ohne Modell.") : ""}</summary>
         {watch.silent.length ? <ul>{watch.silent.map((s, i) => <li key={i}>{s.what} <span className="small">· {s.why}</span></li>)}</ul> : <p className="small muted">{tr("Still geblieben ist heute nichts, das Lumen genannt hat.")}</p>}
@@ -241,7 +273,8 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
     <aside className="watch-side" aria-label={tr("Stand von heute")}>
       <section><h3>{tr("Meldungen mit Push")}</h3>
         <div className="watch-meter" role="img" aria-label={`${pushed} ${tr("von")} ${budget}`}><i style={{ width: `${Math.min(100, budget ? pushed / budget * 100 : 100)}%` }}/></div>
-        <p className="small muted">{pushed} {tr("von")} {budget}. {held ? held + " " + tr("warten still auf den nächsten Morgenüberblick.") : tr("Was darüber liegt, wartet still auf den nächsten Morgenüberblick.")}</p>
+        <p className="small muted">{pushed} {tr("von")} {budget}. {held ? held + " " + tr(next === "Abendüberblick" ? "warten still auf den nächsten Abendüberblick." : "warten still auf den nächsten Morgenüberblick.")
+          : tr(next === "Abendüberblick" ? "Was darüber liegt, wartet still auf den nächsten Abendüberblick." : "Was darüber liegt, wartet still auf den nächsten Morgenüberblick.")}</p>
         <p className="small muted"><Moon size={13} aria-hidden="true"/> {watch.quiet.from === watch.quiet.until ? tr("Keine Ruhezeit") : tr("Ruhezeit") + " " + hour(watch.quiet.from) + "–" + hour(watch.quiet.until)}</p></section>
       <section><h3>{tr("Gelernt")}</h3><Learned watch={watch} act={act} busy={busy}/></section>
       <button type="button" className="secondary" onClick={open}>{tr("Lumen bleibt dran einstellen")}</button>
@@ -249,12 +282,12 @@ export function WatchDay({ discuss, open, morning }: { discuss: (draft: NoticeDr
   </section>;
 }
 
-/** Heute → Lumen bleibt dran: the switch, push budget, quiet time, Morgenüberblick, what Lumen may
+/** Heute → Lumen bleibt dran: the switch, push budget, quiet time, Morgen- and Abendüberblick, what Lumen may
  * do per area (the levels and the house) and the confirmed rules. */
 export function WatchSetup() {
   const { watch, error, busy, act } = useWatch();
-  const morning = useMorning();
-  const [time, setTime] = useState<string | null>(null), [asking, setAsking] = useState<string | null>(null);
+  const overviews = useOverviews();
+  const [asking, setAsking] = useState<string | null>(null);
   if (!watch) return error ? <p role="alert">{error}</p> : null;
   const levels = watch.acts;
   const save = (body: Record<string, unknown>) => act(() => api("/acts/levels", { revision: levels.revision, ...body }, "PUT"));
@@ -291,7 +324,7 @@ export function WatchSetup() {
     </section>
 
     <section aria-labelledby="watch-when-title"><h2 id="watch-when-title">{tr("Wie oft und wann?")}</h2>
-      <div className="watch-line"><div><h3>{tr("Meldungen mit Push pro Tag")}</h3><small className="muted">{tr("Was darüber liegt, wartet still in Lumen auf den nächsten Morgenüberblick.")}</small></div>
+      <div className="watch-line"><div><h3>{tr("Meldungen mit Push pro Tag")}</h3><small className="muted">{tr(overviews.next === "Abendüberblick" ? "Was darüber liegt, wartet still in Lumen auf den nächsten Abendüberblick." : "Was darüber liegt, wartet still in Lumen auf den nächsten Morgenüberblick.")}</small></div>
         <span className="watch-step"><button type="button" aria-label={tr("Weniger")} disabled={busy || budget <= 0} onClick={() => act(() => api("/day-watch", { push_budget: budget - 1 }, "PUT"))}>−</button>
           <b aria-live="polite">{budget}</b><button type="button" aria-label={tr("Mehr")} disabled={busy || budget >= 50} onClick={() => act(() => api("/day-watch", { push_budget: budget + 1 }, "PUT"))}>+</button></span></div>
       <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit von Lumen Notification. In dieser Zeit sieht der Wachdienst nicht nach und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>
@@ -302,11 +335,8 @@ export function WatchSetup() {
     </section>
 
     <section aria-labelledby="watch-how-title"><h2 id="watch-how-title">{tr("Wie meldet sich Lumen?")}</h2>
-      {morning.routine !== undefined && <div className="watch-line"><div><h3>{tr("Morgenüberblick")}{morning.on && morning.saved ? " " + tr("um") + " " + morning.saved : ""}</h3><small className="muted">{tr("Termine, Mails, Aufgaben und was über Nacht kam, in wenigen Sätzen.")}</small></div>
-        <span className="watch-row">{morning.simple && (time !== null || !morning.on) && <input type="time" aria-label={tr("Uhrzeit")} value={time ?? morning.at} disabled={busy} onChange={e => setTime(e.target.value)}/>}
-          {time !== null && <button type="button" className="secondary" disabled={busy || !/^\d\d:\d\d$/.test(time)} onClick={() => act(() => morning.save(true, time).then(() => setTime(null)))}>{tr("Speichern")}</button>}
-          {time === null && morning.on && morning.simple && <button type="button" className="text-button" onClick={() => setTime(morning.at)}>{tr("Uhrzeit ändern")}</button>}
-          <input type="checkbox" role="switch" aria-label={tr("Morgenüberblick")} checked={morning.on} disabled={busy || !morning.simple} onChange={e => act(() => morning.save(e.target.checked, time ?? morning.at))}/></span></div>}
+      <OverviewLine overview={overviews.morning} text="Termine, Mails, Aufgaben und was über Nacht kam, in wenigen Sätzen." act={act} busy={busy}/>
+      <OverviewLine overview={overviews.evening} text="Was erledigt ist, was offen bleibt, was morgen ansteht und was deine Entscheidung braucht. Vor deiner Ruhezeit." act={act} busy={busy}/>
       <div className="watch-line"><div><h3>{tr("Im Moment")}</h3><small className="muted">{tr("Immer in der Glocke und unter Mein Tag. Auf Wunsch zusätzlich aufs Handy.")}</small></div>
         <div className="watch-seg" role="group" aria-label={tr("Zustellung im Moment")}>{[false, true].map(value => <button key={String(value)} type="button" aria-pressed={watch.proactive_push === value} disabled={busy}
           onClick={() => act(() => api("/notifications/preferences", { revision: watch.preferences_revision, proactive_push: value }, "PUT"))}>{tr(value ? "Zusätzlich aufs Handy" : "Nur in Lumen")}</button>)}</div></div>

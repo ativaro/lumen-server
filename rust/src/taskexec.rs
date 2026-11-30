@@ -158,7 +158,8 @@ impl Body {
             .map(|task| task.clone())
             .unwrap_or_default()
     }
-    /// The prepared routine this run belongs to: '' for none, `morning_overview` or `day_watch`.
+    /// The prepared routine this run belongs to: '' for none, `morning_overview`,
+    /// `evening_overview`, `day_watch` or `initiative`.
     async fn template(&self) -> Result<String, Failure> {
         let Some(routine) = self.row()["routine_id"]
             .as_str()
@@ -599,18 +600,17 @@ impl Body {
                     ..Default::default()
                 };
                 let routine = !task["routine_id"].is_null();
-                // A prepared routine answers under its skill, not as findings: the Morgenüberblick
-                // in sentences, the Wachdienst with the notices it chose.
+                // A prepared routine answers under its skill, not as findings: the Morgen- and the
+                // Abendüberblick in sentences, the Wachdienst with the notices it chose.
                 let template = if routine && kind == "assistant" {
                     self.template().await?
                 } else {
                     String::new()
                 };
-                let morning = template == "morning_overview";
                 let mut run = run;
                 run.routine =
                     routine && kind == "assistant" && !self.project_run && template.is_empty();
-                run.morning = morning;
+                run.overview = crate::taskexec_engine::overview(&template);
                 run.infrastructure_check = {
                     let mut tx = self.actor().await?;
                     let check = crate::infrastructure::system_check(&mut tx, self.id)

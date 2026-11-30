@@ -92,8 +92,8 @@ pub(crate) struct Run<'a> {
     /// A routine evaluation that is not a project run.
     pub routine: bool,
     pub watch: bool,
-    /// A Morgenüberblick run: its rule is the skill `lumen-morning-overview`.
-    pub morning: bool,
+    /// A Morgen- or Abendüberblick run (its name): its rule is the skill `lumen-overview`.
+    pub overview: Option<&'static str>,
     /// A Wachdienst run: its system text (skill `lumen-day-watch`, time, confirmed rules).
     pub day_watch: Option<String>,
     /// A run of a Vorhaben: its rule is the skill `lumen-initiative`, followed by the rules and
@@ -129,11 +129,21 @@ pub(crate) fn contract() -> &'static Value {
     })
 }
 
-/// The rule of a Morgenüberblick run, in one place: the skill text without its front matter.
-static MORNING: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
-    let text = include_str!("../../server/skills/lumen-morning-overview/SKILL.md");
+/// The rule of a Morgen- and Abendüberblick run, in one place: the skill text without its front
+/// matter.
+static OVERVIEW: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
+    let text = include_str!("../../server/skills/lumen-overview/SKILL.md");
     text.splitn(3, "---\n").nth(2).unwrap_or(text).trim()
 });
+
+/// The overview a prepared routine writes: its name for the run, `None` for any other routine.
+pub(crate) fn overview(template: &str) -> Option<&'static str> {
+    match template {
+        "morning_overview" => Some("Morgenüberblick"),
+        "evening_overview" => Some("Abendüberblick"),
+        _ => None,
+    }
+}
 
 /// The rule of a Vorhaben run, in one place: the skill text without its front matter.
 static INITIATIVE: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
@@ -213,11 +223,11 @@ pub(crate) fn payload(
             format = Some(&contract["findings_schema"]);
         }
     }
-    if run.morning {
+    if let Some(name) = run.overview {
         system += &format!(
-            "\nCurrent UTC time: {}.\n{}",
+            "\nCurrent UTC time: {}.\nThis run writes the {name}.\n{}",
             crate::calendar_recurrence::iso(now, Offset::UTC),
-            *MORNING
+            *OVERVIEW
         );
     }
     if let Some(rule) = &run.day_watch {
