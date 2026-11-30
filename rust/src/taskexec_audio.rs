@@ -54,20 +54,52 @@ pub(crate) fn scratch(kind: &str, task: Uuid) -> Result<Scratch, Failure> {
     Ok(Scratch(path))
 }
 
+/// The scratch folders of a task's runs.
+fn folders(kind: &str, task: Uuid) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(media_catalog::jobs(kind)) else {
+        return vec![];
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&format!("{task}-")))
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
 /// Scratch a crashed run left behind; the clock already committed the task's recovery.
 pub(crate) fn cleanup(kind: &str, task: Uuid) {
-    let Ok(entries) = std::fs::read_dir(media_catalog::jobs(kind)) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let owned = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(&format!("{task}-")));
-        if owned && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+    for folder in folders(kind, task) {
+        let _ = std::fs::remove_dir_all(folder);
     }
+}
+
+/// How many parts the running speech task has, and how many of them are ready to be heard.
+pub(crate) fn parts(task: Uuid) -> (usize, usize) {
+    let Some(folder) = folders("voice-jobs", task).pop() else {
+        return (0, 0);
+    };
+    let total = std::fs::read_to_string(folder.join("parts"))
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0);
+    let ready = (1..=total)
+        .take_while(|part| folder.join(format!("part-{part}.wav")).is_file())
+        .count();
+    (total, ready)
+}
+
+/// One ready part of the running speech task as mono 24 kHz WAV.
+pub(crate) async fn part(task: Uuid, part: usize) -> Option<Vec<u8>> {
+    let folder = folders("voice-jobs", task).pop()?;
+    tokio::fs::read(folder.join(format!("part-{part}.wav")))
+        .await
+        .ok()
 }
 
 pub(crate) fn digest(path: &Path) -> Result<String, Failure> {
@@ -565,10 +597,12 @@ fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
     Some(lines.join("\n\n"))
 }
 
+/// The longest part the voice gets, in characters.
+const WIDTH: usize = 100;
+
 /// `textwrap.wrap(text, 100, break_long_words=True, break_on_hyphens=False)`: small fixed
 /// chunks bound the vocoder's memory.
 fn chunks(text: &str) -> Vec<String> {
-    const WIDTH: usize = 100;
     // Tabs expand to their column, then every ASCII whitespace is one space.
     let mut flat = String::with_capacity(text.len());
     let mut column = 0;
@@ -633,6 +667,95 @@ fn chunks(text: &str) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Words before a full stop that do not end a sentence.
+const ABBREVIATIONS: [&str; 30] = [
+    "abb", "abs", "art", "bsp", "bzw", "ca", "dr", "etc", "evtl", "exkl", "fr", "ggf", "hr",
+    "inkl", "max", "min", "mind", "mio", "mrd", "mr", "mrs", "nr", "prof", "sog", "st", "str",
+    "tel", "usw", "vgl", "zzgl",
+];
+
+/// Whether `word` ends a sentence before `next`.
+// a word list, not a grammar. A full stop after a digit („30.11.“), a single letter
+// („z. B.“), a known abbreviation or before a lower-case word ends nothing; a missed end only
+// makes a longer part. An unknown abbreviation before a capital splits early: extend the list.
+fn ends(word: &str, next: Option<&str>) -> bool {
+    let word = word.trim_end_matches(['"', '“', '”', '»', '«', '‘', '’', '\'', ')']);
+    match word.chars().last() {
+        Some('!' | '?' | '…') => true,
+        Some('.') => {
+            let stem = word
+                .trim_end_matches('.')
+                .trim_start_matches(|letter: char| !letter.is_alphanumeric());
+            !(stem.contains('.')
+                || stem.chars().count() == 1
+                || stem.chars().last().is_none_or(char::is_numeric)
+                || ABBREVIATIONS.contains(&stem.to_lowercase().as_str())
+                || next.is_some_and(|next| next.starts_with(char::is_lowercase)))
+        }
+        _ => false,
+    }
+}
+
+/// The sentences of a text; a line break ends one as well.
+fn sentences(text: &str) -> Vec<String> {
+    let mut found = vec![];
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let mut sentence = vec![];
+        for (index, word) in words.iter().enumerate() {
+            sentence.push(*word);
+            if ends(word, words.get(index + 1).copied()) {
+                found.push(std::mem::take(&mut sentence).join(" "));
+            }
+        }
+        if !sentence.is_empty() {
+            found.push(sentence.join(" "));
+        }
+    }
+    found
+}
+
+/// A sentence within the vocoder's bound: beyond it, cut after the last comma, semicolon or
+/// colon that fits and leaves no scrap; without one, wrapped.
+fn fitted(sentence: &str) -> Vec<String> {
+    let mut pieces = vec![];
+    let mut rest: Vec<&str> = sentence.split(' ').collect();
+    while rest.join(" ").chars().count() > WIDTH {
+        let (mut length, mut cut) = (0, None);
+        for (index, word) in rest.iter().enumerate() {
+            length += word.chars().count() + usize::from(index > 0);
+            if length > WIDTH {
+                break;
+            }
+            if length >= WIDTH / 4 && word.ends_with([',', ';', ':']) {
+                cut = Some(index + 1);
+            }
+        }
+        let Some(cut) = cut else { break };
+        pieces.push(rest.drain(..cut).collect::<Vec<_>>().join(" "));
+    }
+    pieces.extend(chunks(&rest.join(" ")));
+    pieces
+}
+
+/// The parts the voice reads one after the other: whole sentences as far as they fit the
+/// vocoder's bound. The first sentence stays alone, so that the first sound comes soon.
+fn split(text: &str) -> Vec<String> {
+    let mut groups: Vec<String> = vec![];
+    for (index, sentence) in sentences(text).into_iter().enumerate() {
+        match groups.last_mut() {
+            Some(group)
+                if index > 1 && group.chars().count() + 1 + sentence.chars().count() <= WIDTH =>
+            {
+                group.push(' ');
+                group.push_str(&sentence);
+            }
+            _ => groups.push(sentence),
+        }
+    }
+    groups.iter().flat_map(|group| fitted(group)).collect()
 }
 
 const SYNTHESIS_CPU_SECONDS: u64 = 600;
@@ -729,7 +852,15 @@ pub(crate) async fn render(
             );
         }
     } else {
-        parts.extend(chunks(prompt).into_iter().map(|part| (part, None)));
+        parts.extend(split(prompt).into_iter().map(|part| (part, None)));
+    }
+    // Whoever waits for a speech task hears each part as soon as it is ready (`audio::part`);
+    // the parts go with this folder, the whole file stays the task's result.
+    let heard = task["kind"] == "speech";
+    if heard {
+        tokio::fs::write(directory.0.join("parts"), parts.len().to_string())
+            .await
+            .map_err(other)?;
     }
     let mut samples: Vec<u8> = vec![];
     for (index, (part, voice)) in parts.iter().enumerate() {
@@ -823,6 +954,16 @@ pub(crate) async fn render(
             return Err(shown(
                 "Das Audioergebnis überschreitet die sichere Dateigröße.",
             ));
+        }
+        if heard {
+            let ready = directory.0.join(format!("part-{}.wav", index + 1));
+            // Complete before it has its name: the reader never sees half a part.
+            tokio::fs::write(ready.with_extension("tmp"), pcm(&audio.data, 24000))
+                .await
+                .map_err(other)?;
+            tokio::fs::rename(ready.with_extension("tmp"), ready)
+                .await
+                .map_err(other)?;
         }
         samples.extend(audio.data);
     }
@@ -925,6 +1066,61 @@ mod tests {
             json!([]),
         ] {
             assert!(transcript(&bad, 900, true).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn text_is_read_sentence_by_sentence() {
+        // Dates, times, numbers, ordinals and abbreviations end no sentence.
+        let text = "Guten Abend. Heute, am 30.11., hast du z. B. Dr. Weber um 9.30 Uhr gesehen. \
+            Die Rechnung Nr. 4711 über 1.250,50 Euro ist bezahlt; Frist ist der 15. Dezember.\n\
+            Morgens ca. 2 Grad (evtl. Nebel)! Kommt J. S. Bach? „Ja.“ Bis morgen …";
+        assert_eq!(
+            sentences(text),
+            [
+                "Guten Abend.",
+                "Heute, am 30.11., hast du z. B. Dr. Weber um 9.30 Uhr gesehen.",
+                "Die Rechnung Nr. 4711 über 1.250,50 Euro ist bezahlt; Frist ist der 15. Dezember.",
+                "Morgens ca. 2 Grad (evtl. Nebel)!",
+                "Kommt J. S. Bach?",
+                "„Ja.“",
+                "Bis morgen …",
+            ]
+        );
+        // A line ends a sentence; a full stop before a lower-case word does not.
+        assert_eq!(
+            sentences("Erste Zeile\nzweite. dritte"),
+            ["Erste Zeile", "zweite. dritte"]
+        );
+        assert!(sentences(" \n ").is_empty());
+        // The first sentence alone, then whole sentences up to 100 characters, in order.
+        assert_eq!(
+            split(text),
+            [
+                "Guten Abend.",
+                "Heute, am 30.11., hast du z. B. Dr. Weber um 9.30 Uhr gesehen.",
+                "Die Rechnung Nr. 4711 über 1.250,50 Euro ist bezahlt; Frist ist der 15. Dezember.",
+                "Morgens ca. 2 Grad (evtl. Nebel)! Kommt J. S. Bach? „Ja.“ Bis morgen …",
+            ]
+        );
+        // A sentence beyond the bound is cut after a clause, not inside „15. Dezember“.
+        assert_eq!(
+            split(
+                "Hallo. Im Posteingang liegen vier neue Nachrichten, davon eine wichtige vom Finanzamt mit Frist bis zum 15. Dezember."
+            ),
+            [
+                "Hallo.",
+                "Im Posteingang liegen vier neue Nachrichten,",
+                "davon eine wichtige vom Finanzamt mit Frist bis zum 15. Dezember.",
+            ]
+        );
+        // Without a clause that fits, or with only a scrap before it, it is wrapped as before.
+        for long in [
+            ["wort"; 30].join(" ") + ".",
+            format!("Ja, {}", ["wort"; 30].join(" ")),
+        ] {
+            assert_eq!(split(&long), chunks(&long));
+            assert_eq!(split(&long).len(), 2);
         }
     }
 

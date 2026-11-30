@@ -6,9 +6,9 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode},
-    response::Response,
+    extract::{Path, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -210,4 +210,47 @@ pub(crate) async fn speak(
     request: Request,
 ) -> Result<Response, ApiError> {
     produce(&db, request, "speak").await
+}
+
+/// The running speech task of the request, for whoever may read that task.
+async fn heard(db: &Database, headers: &HeaderMap, uri: &Uri, id: &str) -> Result<Uuid, ApiError> {
+    let id = id.parse().map_err(|_| invalid())?;
+    let mut tx = crate::task_api::begin(db, headers, uri).await?;
+    crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// „Vorlesen“ while the voice still works: how many parts there are and how many are ready.
+/// Nothing is ready before the run or after it; then the task's file is the whole reading.
+pub(crate) async fn parts(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let id = heard(&db, &headers, &uri, &id).await?;
+    let (total, ready) = crate::taskexec_audio::parts(id);
+    Ok(Json(json!({"total": total, "ready": ready})))
+}
+
+pub(crate) async fn part(
+    State(db): State<Database>,
+    Path((id, part)): Path<(String, usize)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let id = heard(&db, &headers, &uri, &id).await?;
+    let audio = crate::taskexec_audio::part(id, part).await.ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Dieser Abschnitt ist nicht bereit.",
+    ))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/wav"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        audio,
+    )
+        .into_response())
 }

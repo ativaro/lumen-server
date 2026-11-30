@@ -11,7 +11,8 @@
 .overview-pick{margin-left:auto}
 .morning-overview header small+.overview-pick{margin-left:0}
 .overview-audio{max-width:100%;height:36px}
-.overview-error{flex-basis:100%}
+.overview-error,.overview-wait{flex-basis:100%;order:1}
+.overview-wait{font-size:12px}
 .today-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:24px}
 .today-heading h1{font-size:26px;font-weight:500;line-height:1.3;margin:8px 0}
 .today-heading p{color:var(--muted);margin:0}

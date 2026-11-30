@@ -143,6 +143,71 @@ def test_text_is_rendered_in_parts_into_one_audio_file(isolated_database, rust_s
     assert unknown["error"] == "Text oder Sprache ist für die Vertonung ungültig."
 
 
+def test_parts_are_heard_in_order_while_the_voice_works_and_cancel_stops_the_rest(isolated_database, media, rust_server, monkeypatch):
+    """„Vorlesen“: sentence by sentence, the first one alone; only the task's reader hears a part; cancelling ends the run."""
+    client, user = account()
+    stranger, _ = account()
+    # The stand-in "speaks" the first eight bytes of its part; from `block` on a call never ends by itself.
+    voice = ("echo x >> calls\n[ \"$(wc -l < calls)\" -lt %d ] || { echo $$ > child.pid; exec /bin/sleep 60; }\n"
+             "echo 'generated 12 frames' >&2\nprintf '" + VOICE_WAV[:-32] + "' > audio.wav\nhead -c 8 text.txt >> audio.wav")
+    text = ("Erster Satz am 30.11. um 9.30 Uhr. Zweiter Satz, z. B. mit Dr. Weber und Nr. 4711.\n"
+            "Dritter Satz mit der Frist am 15. Dezember, ca. 1.250,50 Euro und einer sehr langen Zeile! Vierter Satz?")
+
+    def frames(content):
+        with wave.open(io.BytesIO(content)) as stream:
+            assert stream.getparams()[:3] == (1, 2, 24000)
+            return stream.readframes(stream.getnframes())
+
+    monkeypatch.setenv("LUMEN_TTS_BIN", script(media / "spoken", voice % 99))
+    whole = finished(queued(user, kind="speech", prompt=text, speech_language="de"))
+    assert whole["state"] == "completed", whole["error"]
+    # No date, time, number or abbreviation ends a part; the result file keeps the order of the text.
+    assert frames(client.get(f"/api/files/{whole['artifact_id']}/content").content) == b"Erster SZweiter Dritter Vierter "
+    path = f"/api/tasks/{whole['id']}/speech"
+    assert client.get(path).json() == {"total": 0, "ready": 0} and client.get(path + "/1").status_code == 404
+
+    monkeypatch.setenv("LUMEN_TTS_BIN", script(media / "halting", voice % 2))
+    task = queued(user, kind="speech", prompt=text, speech_language="de")
+    path = f"/api/tasks/{task['id']}/speech"
+    worker = subprocess.Popen([str(native_worker.binary()), "worker", "--once", f"execute:{task['id']}:1"],
+                              env=native_worker.environment(), cwd=ROOT,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        child = None
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not child:
+            markers = list((media / "voice-jobs").glob("*/child.pid"))
+            child = int(markers[0].read_text() or 0) if markers else None
+            time.sleep(0.05)
+        assert child, "The voice did not reach its second part"
+        # The first sentence is ready while the second part is still computed.
+        assert client.get(path).json() == {"total": 4, "ready": 1}
+        first = client.get(path + "/1")
+        assert first.status_code == 200 and first.headers["content-type"] == "audio/wav" and frames(first.content) == b"Erster S"
+        assert [client.get(path + part).status_code for part in ("/2", "/0", "/x")] == [404, 404, 400]
+        assert [stranger.get(path).status_code, stranger.get(path + "/1").status_code] == [404, 404]
+        client.post(f"/api/tasks/{task['id']}/cancel", json={}).raise_for_status()
+        worker.wait(timeout=20)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                if (Path("/proc") / str(child) / "stat").read_text().split()[2] == "Z":
+                    break
+            except FileNotFoundError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("The cancelled voice went on")
+        with connection() as db:
+            row = db.execute("SELECT state,artifact_id FROM tasks WHERE id=%s", (task["id"],)).fetchone()
+        assert (row["state"], row["artifact_id"]) == ("cancelled", None)
+        assert not list((media / "voice-jobs").iterdir()) and client.get(path).json() == {"total": 0, "ready": 0}
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=5)
+
+
 def test_recognizer_dies_with_the_worker_and_its_scratch_is_removed(isolated_database, rust_server, media, monkeypatch):
     monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "slow", "echo $$ > child.pid\nexec /bin/sleep 60"))
     client, user = account()

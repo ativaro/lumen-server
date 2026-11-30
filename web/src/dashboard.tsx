@@ -514,50 +514,85 @@ function Overview({ discuss, overviews }: { discuss: (draft: NoticeDraft) => unk
 }
 
 /** „Vorlesen“: only on the person's click, the shown text goes to the local voice of the server
- * (`POST /api/media/speak`, docs/voice-contract.md); the WAV plays with the browser's controls. */
+ * (`POST /api/media/speak`, docs/voice-contract.md). The voice reads part by part: each part plays
+ * as soon as it is ready, in order; the finished file then takes over with the browser's controls. */
 function ReadAloud({ text }: { text: string }) {
-  const [phase, setPhase] = useState<"idle" | "preparing" | "ready">("idle"), [error, setError] = useState("");
-  const [url, setUrl] = useState(""), job = useRef(""), stopped = useRef(false), player = useRef<HTMLAudioElement>(null);
-  useEffect(() => () => { stopped.current = true; if (job.current) void api("/tasks/" + job.current + "/cancel", {}).catch(() => {}); }, []);
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  const [phase, setPhase] = useState<"idle" | "working" | "ready">("idle"), [error, setError] = useState("");
+  // Part `part` of `total` sounds or is still computed; `held`: the browser wants a click on its play button.
+  const [at, setAt] = useState({ part: 0, total: 0, sounds: false }), [held, setHeld] = useState(false);
+  // `run` counts the clicks: a reading that was left never goes on, also not beside a new one.
+  const job = useRef(""), run = useRef(0), player = useRef<HTMLAudioElement>(null), release = useRef(() => {}), url = useRef("");
+  const leave = () => {
+    run.current += 1; release.current();
+    if (job.current) void api("/tasks/" + job.current + "/cancel", {}).catch(() => {});
+    job.current = "";
+  };
+  useEffect(() => () => { leave(); URL.revokeObjectURL(url.current); }, []);
   const start = async () => {
-    setPhase("preparing"); setError(""); stopped.current = false;
+    setPhase("working"); setError(""); setHeld(false); setAt({ part: 0, total: 0, sounds: false });
+    const mine = ++run.current, stopped = () => run.current !== mine;
     try {
       const voice = await api<{ ready: boolean; resources: boolean }>("/voice/status");
       if (!voice.ready || !voice.resources) throw Error(tr("Vorlesen braucht die lokale Stimme. Die Serververwaltung installiert sie einmalig im Audio Studio unter „Text vertonen“."));
       let task = await api<Task>("/media/speak", { text, language: locale().slice(0, 2), idempotency_key: crypto.randomUUID() });
+      // Left while the task was being created: it is cancelled as soon as it is known.
+      if (stopped()) { void api("/tasks/" + task.id + "/cancel", {}).catch(() => {}); return; }
       job.current = task.id;
-      const begun = Date.now();
+      const load = async (path: string) => {
+        const response = await fetch("/api" + path);
+        return response.ok ? new Blob([await response.blob()], { type: "audio/wav" }) : null;
+      };
+      const play = (sound: Blob, from: number) => {
+        const audio = player.current!;
+        URL.revokeObjectURL(url.current); audio.src = url.current = URL.createObjectURL(sound); audio.currentTime = from;
+        // The click asked for it; a browser that still holds it back shows its play button.
+        void audio.play().catch(() => setHeld(true));
+        return audio;
+      };
+      let played = 0, total = 0, offset = 0, seen = "", progress = Date.now();
       while (["queued", "running"].includes(task.state)) {
-        if (stopped.current) return;
-        if (Date.now() - begun > 15 * 60 * 1000) throw Error(tr("Das Vorlesen hat zu lange gedauert. Bitte unter Aufträge prüfen."));
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (stopped()) return;
+        const parts = await api<{ total?: number; ready?: number }>("/tasks/" + task.id + "/speech");
+        total = parts.total || total;
+        // The limit counts the time without progress, not the whole text.
+        if (seen !== task.state + parts.ready) { seen = task.state + parts.ready; progress = Date.now(); }
+        if (Date.now() - progress > 15 * 60 * 1000) throw Error(tr("Das Vorlesen hat zu lange gedauert. Bitte unter Aufträge prüfen."));
+        // Always the part after the last one heard: a later part never plays first.
+        const sound = (parts.ready ?? 0) > played ? await load("/tasks/" + task.id + "/speech/" + (played + 1)) : null;
+        if (stopped()) return;
+        if (sound) {
+          setAt({ part: played + 1, total, sounds: true });
+          const audio = play(sound, 0);
+          await new Promise<void>(resolve => { release.current = resolve; audio.onended = audio.onerror = () => resolve(); });
+          audio.onended = audio.onerror = null;
+          if (stopped()) return;
+          played += 1; offset += audio.duration || 0; progress = Date.now();
+        } else {
+          setAt({ part: Math.min(played + 1, total), total, sounds: false });
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
         task = await api<Task>("/tasks/" + task.id);
       }
       job.current = "";
       if (task.state !== "completed" || !task.artifact_id) throw Error(tr(task.error || "Das Vorlesen ist nicht gelungen. Bitte unter Aufträge prüfen."));
-      const response = await fetch("/api/files/" + task.artifact_id + "/content");
-      if (!response.ok) throw Error(tr("Die Sprachausgabe konnte nicht geladen werden."));
-      const blob = await response.blob();
-      if (stopped.current) return;
-      setUrl(URL.createObjectURL(new Blob([blob], { type: "audio/wav" })));
+      const whole = await load("/files/" + task.artifact_id + "/content");
+      if (!whole) throw Error(tr("Die Sprachausgabe konnte nicht geladen werden."));
+      if (stopped()) return;
+      // The whole reading goes on where the parts ended.
+      play(whole, offset);
       setPhase("ready");
-      // The click asked for it; a browser that still holds it back leaves the play button.
-      requestAnimationFrame(() => void player.current?.play().catch(() => {}));
     } catch (e) {
-      if (!stopped.current) { setError(e instanceof Error ? e.message : String(e)); setPhase("idle"); }
+      if (!stopped()) { setError(e instanceof Error ? e.message : String(e)); setPhase("idle"); }
     }
   };
-  const stop = () => {
-    stopped.current = true; setPhase("idle");
-    if (job.current) void api("/tasks/" + job.current + "/cancel", {}).catch(() => {});
-    job.current = "";
-  };
+  const stop = () => { leave(); setPhase("idle"); };
   return <>
     {phase === "idle" && <button type="button" className="secondary" onClick={() => void start()}><Volume2 size={16} aria-hidden="true"/>{tr("Vorlesen")}</button>}
-    {phase === "preparing" && <><span className="muted" role="status">{tr("Lumen bereitet das Vorlesen vor …")}</span>
+    {phase === "working" && <><span className="muted" role="status">{!at.total ? tr("Lumen bereitet das Vorlesen vor …")
+        : tr(at.sounds ? "Lumen liest Abschnitt {x} von {y} vor" : "Lumen berechnet Abschnitt {x} von {y} …").replace("{x}", String(at.part)).replace("{y}", String(at.total))}</span>
       <button type="button" className="secondary" onClick={stop}>{tr("Abbrechen")}</button></>}
-    {phase === "ready" && <audio ref={player} className="overview-audio" controls src={url} aria-label={tr("Vorlesen")}/>}
+    {phase !== "idle" && <audio ref={player} className="overview-audio" controls={phase === "ready" || held} aria-label={tr("Vorlesen")}/>}
+    {phase === "working" && at.part <= 1 && !at.sounds && <p className="muted overview-wait">{tr("Jeder Abschnitt spielt, sobald er berechnet ist. Das kann je Abschnitt eine Minute und länger dauern.")}</p>}
     {error && <p role="alert" className="overview-error">{error}</p>}
   </>;
 }

@@ -2841,6 +2841,14 @@ pub fn router(database: Database) -> Router {
         )
         .route("/api/media/speak", axum::routing::post(crate::audio::speak))
         .route(
+            "/api/tasks/{id}/speech",
+            get(crate::audio::parts).head(not_allowed),
+        )
+        .route(
+            "/api/tasks/{id}/speech/{part}",
+            get(crate::audio::part).head(not_allowed),
+        )
+        .route(
             "/api/media/processing",
             get(crate::audio_media::processing).head(not_allowed),
         )

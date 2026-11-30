@@ -169,7 +169,8 @@ their notice every time, also when the text equals the last one. The Abendüberb
 one quiet time: saving or switching on a time inside it is refused, and a run that would start
 inside it (a later quiet time, a run held by the budget) is left out that evening. „Vorlesen“ under
 Heute → Mein Tag sends the shown text to the local voice (`POST /api/media/speak`) only on the
-person's click and plays the WAV with the browser's controls.
+person's click; each part plays as soon as the voice has it, and the finished WAV takes over with
+the browser's controls.
 
 The Wachdienst (`rust/src/day_watch.rs`) is the prepared routine `template='day_watch'` (one per
 person, every 15 minutes, switched on only under Heute → Lumen bleibt dran; the Routinen page leaves
