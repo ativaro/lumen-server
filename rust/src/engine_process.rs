@@ -324,8 +324,12 @@ impl Engine {
             Some(program) => PathBuf::from(program),
             None => std::env::current_exe().map_err(|_| FAILED)?,
         };
+        // a run's messages are read whole with every poll, so the answer limit has to hold
+        // a long run (`taskexec_engine::LIMITS`: 5 million tokens are about 20 MB of text).
+        // Reading only the newest messages (`Client::page`) lifts that once runs get this long.
         let client =
-            lumen_engine::Client::attached(&format!("http://127.0.0.1:{port}"), &password)?;
+            lumen_engine::Client::attached(&format!("http://127.0.0.1:{port}"), &password)?
+                .limit(64 * 1024 * 1024);
         drop(listener);
         let mut scope = json!({"network": true, "port": port});
         if let Some(native) = runtime.and_then(|r| r.native.as_ref()) {

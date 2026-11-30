@@ -1,6 +1,7 @@
 """The model provider's limit (HTTP 429) with the real engine of the image (OpenCode): Lumen shows the
 engine's own wait on the run and answers after a short one; a lasting refusal ends in fixed words, with
-the provider's message apart, for the run's owner only; a wait past the run's time is not sat out.
+the provider's message apart, for the run's owner only; a wait longer than a run may stand still
+(`taskexec_engine::LIMITS`) is not sat out.
 
 Only in the image (`/usr/local/bin/opencode`), with `LUMEN_TEST_LIMIT_PROVIDER` naming the origin of
 tests/provider_limit_stand_in.py on port 443 (the engine's sandbox connects to no other port).
@@ -81,7 +82,7 @@ def test_the_engine_waits_and_a_lasting_limit_is_said_in_fixed_words(provider, r
         notice = db.execute("SELECT body FROM notifications WHERE task_id=%s", (task["id"],)).fetchone()
     assert notice["body"] == LIMITED and "monthly" not in json.dumps(dict(notice))
 
-    # A wait past the run's time is not sat out: the run says from when on, at once.
+    # A wait longer than a run may stand still is not sat out: the run says from when on, at once.
     use("lang")
     started = time.time()
     task = watch(submit(client, "Noch einmal?"))

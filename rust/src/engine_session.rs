@@ -35,18 +35,23 @@ async fn request(
     method: Method,
     path: &str,
     body: Option<Value>,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<Value, ApiError> {
-    tokio::time::timeout_at(deadline, engine.request(method, path, body))
-        .await
-        .map_err(|_| TIMEOUT)?
+    let request = engine.request(method, path, body);
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, request)
+            .await
+            .map_err(|_| TIMEOUT)?,
+        // The engine client bounds each request itself.
+        None => request.await,
+    }
 }
 
 pub(crate) async fn create(
     engine: &Engine,
     setup: &Setup,
     payload: &mut Value,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     observer: &impl Observer<Error = ApiError>,
 ) -> Result<String, ApiError> {
     if setup.title.chars().count() > 200
@@ -62,6 +67,7 @@ pub(crate) async fn create(
     {
         return Err(invalid());
     }
+    let deadline = deadline.into();
     let mut permissions = vec![json!({"permission":"*","pattern":"*","action":"deny"})];
     if setup.native {
         let (statuses, skills) = tokio::try_join!(

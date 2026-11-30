@@ -1657,9 +1657,13 @@ neu eintragen.
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
-**Runde über mehrere Systeme.** Ein Lauf hat für seinen Modellzug eine feste Frist (180 s,
-`RUN_TIME` in `taskexec_engine`; die Prüfung eines Systems, die auch seine Messwerte einrichtet,
-360 s, `CHECK_TIME`, seit Block 2d); viele Systeme in einem Lauf schafft er nicht. Deshalb ist alles, was mehrere
+**Runde über mehrere Systeme.** Die Runden entstanden, als ein Lauf für seinen Modellzug eine
+feste Frist hatte (180 s, die Prüfung eines Systems 360 s) und viele Systeme in einem Lauf nicht
+schaffte. Diese Fristen gibt es seit `lange-laeufe-20261130` nicht mehr: Für jeden Lauf gilt
+dieselbe Grenzregel (`LIMITS` in `taskexec_engine`: zehn Minuten Stillstand ohne Ausgabe des
+Modells und ohne Werkzeugschritt, 500 Schritte, 5 Millionen Token), und die Person kann jederzeit
+stoppen. Die Runden bleiben vorerst trotzdem; sie fallen weg, wenn der Agent seine Arbeit selbst
+aufteilt (Zielbild `docs/lumen-agent/zielbild.md`, Stufe 4). Bis dahin ist alles, was mehrere
 Systeme angeht, eine Runde mit einem Lauf je System, einer nach dem anderen: eine Prüfung ohne
 `system_id` (aller Systeme oder einer Gruppe), `patch` und `guide` (auch auf einem System) sowie ein
 Zeitplan. Jeder Lauf hat den Text für ein System (Prüfung, Patchen eines Systems, die Aufgabe mit

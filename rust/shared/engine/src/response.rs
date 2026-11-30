@@ -34,21 +34,25 @@ pub trait Observer {
     }
 }
 
+fn over(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+}
+
 async fn guarded<T, O: Observer>(
     observer: &O,
-    deadline: Instant,
+    deadline: Option<Instant>,
     future: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, O::Error> {
     tokio::pin!(future);
     loop {
-        if Instant::now() >= deadline {
+        if over(deadline) {
             return Err(TIMEOUT.into());
         }
         observer.check().await?;
         tokio::select! {
             result=&mut future=>{observer.check().await?;return result.map_err(Into::into);}
             _=tokio::time::sleep(Duration::from_millis(250))=>{}
-            _=tokio::time::sleep_until(deadline)=>return Err(TIMEOUT.into()),
+            _=async {match deadline {Some(deadline)=>tokio::time::sleep_until(deadline).await,None=>std::future::pending().await}}=>return Err(TIMEOUT.into()),
         }
     }
 }
@@ -190,14 +194,18 @@ fn provider_message(info: &Value) -> Value {
 /// A payload that names its `messageID` follows that prompt in a session that continues: only
 /// replies to it count, and a finished reply completes even without text. Without one, the session
 /// is the run's own and its last assistant message with text is the answer.
+///
+/// With a `deadline` the reply ends there; without one (`None`) only the observer ends it, which
+/// sees every message poll, also while a structured prompt is still open.
 pub async fn response<O: Observer>(
     engine: &Client,
     path: &str,
     payload: Value,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     streaming: bool,
     observer: &O,
 ) -> Result<Value, O::Error> {
+    let deadline = deadline.into();
     let session =
         percent_encoding::percent_decode_str(path.strip_prefix("/session/").ok_or(FAILED)?)
             .decode_utf8()
@@ -219,12 +227,27 @@ pub async fn response<O: Observer>(
     let mut next_poll = Instant::now();
     let mut reconnect = Instant::now() + Duration::from_secs(1);
     if structured {
-        let value = guarded(
-            observer,
-            deadline,
-            engine.request(Method::POST, &format!("{path}/message"), Some(payload)),
-        )
-        .await?;
+        let prompt = format!("{path}/message");
+        let prompt = engine.request(Method::POST, &prompt, Some(payload));
+        tokio::pin!(prompt);
+        let value = loop {
+            let step = async {
+                tokio::select! {
+                    value=&mut prompt=>value.map(Some),
+                    _=tokio::time::sleep(Duration::from_secs(1))=>Ok(None),
+                }
+            };
+            if let Some(value) = guarded(observer, deadline, step).await? {
+                break value;
+            }
+            let seen = guarded(
+                observer,
+                deadline,
+                engine.request(Method::GET, &engine.messages(path), None),
+            )
+            .await?;
+            observer.messages(&seen).await?;
+        };
         if provider_error(&value["info"]).is_some() {
             return Ok(provider_message(&value["info"]));
         }
@@ -269,7 +292,7 @@ pub async fn response<O: Observer>(
     .await?;
     loop {
         observer.check().await?;
-        if Instant::now() >= deadline {
+        if over(deadline) {
             return Err(TIMEOUT.into());
         }
         let text = state.text();

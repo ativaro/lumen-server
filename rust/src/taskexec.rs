@@ -611,14 +611,6 @@ impl Body {
                 run.routine =
                     routine && kind == "assistant" && !self.project_run && template.is_empty();
                 run.overview = crate::taskexec_engine::overview(&template);
-                run.infrastructure_check = {
-                    let mut tx = self.actor().await?;
-                    let check = crate::infrastructure::system_check(&mut tx, self.id)
-                        .await
-                        .map_err(hidden)?;
-                    tx.commit().await?;
-                    check
-                };
                 if template == crate::day_watch::TEMPLATE {
                     let mut tx = self.actor().await?;
                     let system = crate::day_watch::system(&mut tx).await.map_err(hidden)?;

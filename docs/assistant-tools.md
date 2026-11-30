@@ -48,9 +48,14 @@ learning contract and is not published there.
 
 For each reply (`rust/src/engine_response.rs`), the worker checks the required
 MCP connections and skills, creates the deny-by-default session, and renews its
-source and provider check before submitting a prompt. The worker owns response
-deadlines, abort and ephemeral-session deletion; cancelled setup never submits
-source text or records unused token counters. The client and the reply loop are
+source and provider check before submitting a prompt. The worker owns the end of a
+response, abort and ephemeral-session deletion; cancelled setup never submits
+source text or records unused token counters. A run of a task has no time limit:
+one rule for every run (`LIMITS` in `rust/src/taskexec_engine.rs`) ends it after
+ten minutes without model output or a tool step, after 500 model steps or after
+5 million tokens, each with its own message on the task, and the person may stop
+it at any moment. Only the image analysis of a tool call, the storage assistant
+and the test request of the provider setup keep a deadline of their own. The client and the reply loop are
 the engine crate shared with the desktop (`rust/shared/engine`, a pinned copy of
 the desktop's `native/engine`): it sends each prompt once, never retries an HTTP
 request, and reopens a lost event stream without repeating the prompt.

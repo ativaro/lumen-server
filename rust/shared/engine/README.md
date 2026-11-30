@@ -13,8 +13,9 @@ side.
 
 - `Client`: the loopback connection. Only `http://127.0.0.1:<port>` with a password is accepted;
   Basic authentication as `opencode`, no proxy, no redirects, no automatic retries (a prompt is
-  never sent twice), 2 s to connect, 20 s per request (190 s for a synchronous `POST …/message`) and
-  2 MiB per answer. `directory()` adds `?directory=` to every request, `limit()` changes the answer
+  never sent twice), 2 s to connect, 20 s per request (none for a synchronous `POST …/message`,
+  which lasts as long as its reply; 190 s for one connection of the event stream, which the reply
+  loop reopens) and 2 MiB per answer. `directory()` adds `?directory=` to every request, `limit()` changes the answer
   limit and `page()` makes the reply loop read only the newest messages of a session. `request()`
   wants a successful JSON answer; `call()` also returns a refusal with its status, for callers that
   show the engine's own message; `raw()` returns status, content type and body of any answer (the
@@ -22,7 +23,9 @@ side.
   event stream.
 - `reap()`: TERM, five seconds, then KILL; with `group` the whole process group of the engine.
 - `response()`: one prompt (`prompt_async`, or `POST …/message` with a structured `format`) and its
-  final assistant message. Message polls (one per second) decide completion; the event stream only
+  final assistant message. A `deadline` ends it there; without one only the `Observer` does, as
+  the server uses it for its runs. Message polls (one per second) decide completion and reach the
+  observer also while a structured prompt is open; the event stream only
   brings text sooner and is reopened when it drops, without repeating the prompt. An `Observer`
   sees text, messages and phases and may stop the loop at every step. Provider errors come back as
   a fixed message without the provider's text.

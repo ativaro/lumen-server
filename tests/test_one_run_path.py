@@ -1,0 +1,82 @@
+"""Lumen hat einen Lauf-Weg: Auftragstext plus Rechte der Person (docs/lumen-agent/zielbild.md).
+
+Diese Prüfung hält die Sonderwege fest, die es am 30.11.2026 noch gibt, gelesen aus dem Quelltext.
+Jede Liste darf nur kürzer werden: Entfernt eine Stufe einen Sonderweg, verschwindet er hier.
+Wer eine Liste verlängern oder die Prüfung lockern müsste, hält an und fragt den Nutzer
+(„ein allgemeiner Agent, keine Sonderwege“).
+"""
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+RUST = ROOT / "rust/src"
+HINT = "Kürzer: Liste hier kürzen. Länger: anhalten und den Nutzer fragen (keine Sonderwege)."
+
+
+def production(name):
+    """Der Quelltext einer Datei ohne ihre Tests."""
+    return (RUST / name).read_text().split("#[cfg(test)]\nmod tests")[0]
+
+
+def block(text, start, end):
+    """Der Text von `start` bis zum nächsten `end`."""
+    begin = text.index(start)
+    return text[begin:text.index(end, begin)]
+
+
+def test_one_limit_rule_and_no_time_per_kind_of_run():
+    """Stufe 1a: Kein Lauf hat eine eigene Dauer. Es gibt eine Grenzregel (Stillstand, Schritte, Token)."""
+    engine = production("taskexec_engine.rs")
+    assert re.findall(r"const (\w+): Duration", engine) == [], HINT
+    everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
+    assert re.findall(r"const (\w+): Limits\b", everything) == ["LIMITS"], HINT
+    assert re.findall(r"Progress::new\(([^)]*)\)", everything) == ["LIMITS"], HINT
+    # Wer außer dem Lauf eines Auftrags die Antwortschleife der Engine selbst fährt, mit eigener Frist:
+    # die Bildauswertung (im selben Modul), der Speicher-Assistent und die Testanfrage an ein Modell.
+    drivers = {str(path.relative_to(RUST)) for path in RUST.rglob("*.rs")
+               if re.search(r"engine_response::(exchange|response)\(", production(str(path.relative_to(RUST))))}
+    assert drivers == {"taskexec_engine.rs", "storage_assistant.rs", "provider_models.rs"}, HINT
+    # Der Code-Zug spricht seine Engine über den Runner und ist noch nicht an die Grenzregel angeschlossen.
+    assert "No deadline of its own" in production("taskexec/code.rs") and "Progress" not in production("taskexec/code.rs"), HINT
+    # Der Lernlauf hat keine Lease: Die Uhr des Workers gibt ihn nach fünf Minuten als fehlgeschlagen auf.
+    # Das ist die letzte Wanduhr eines Laufs; sie geht, wenn das Lernen im Lauf aufgeht (Zielbild, Punkt 7).
+    clocks = re.findall(r"memory_learning='failed' WHERE memory_learning='running'[^\"]*interval '([^']+)'", production("worker/clock.rs"))
+    assert clocks == ["5 minutes"], HINT
+
+
+def test_kinds_of_run_in_the_engine_exchange():
+    """Was ein Lauf heute über sich wissen muss, damit der Server ihn anders behandelt."""
+    fields = set(re.findall(r"^    pub (\w+):", block(production("taskexec_engine.rs"), "pub(crate) struct Run<'a> {", "\n}\n"), re.M))
+    general = {"task", "actor", "generation", "title", "prompt", "model", "persona_choice", "native"}
+    assert fields - general == {
+        "ephemeral", "service_protocol", "service_schema", "structured_schema",
+        "routine", "watch", "overview", "day_watch", "initiative"}, HINT
+
+
+def test_routine_templates():
+    """Vorlagen der Routinen: Sie werden in Stufe 3 Auftragstext plus Auslöser."""
+    checks = [re.findall(r"'(\w*)'", found) for path in sorted((ROOT / "server/migrations").glob("*.sql"))
+              for found in re.findall(r"CHECK\(template IN \(([^)]*)\)", path.read_text())]
+    assert set(checks[-1]) == {"", "morning_overview", "evening_overview", "day_watch", "initiative"}, HINT
+    arms = block(production("routines.rs"), "pub(crate) fn template_tools(", "\n}\n")
+    assert len(re.findall(r"=> &", arms)) == 4, HINT  # drei Vorlagen-Zweige und der leere
+
+
+def test_kinds_of_infrastructure_run():
+    """Arten eines Infrastruktur-Laufs, jede mit festem Auftragstext und Verzweigung im Server."""
+    arms = block(production("infrastructure.rs"), "let valid = match body.kind.as_str() {", "\n    };\n")
+    kinds = {kind for line in arms.splitlines() if "=>" in line for kind in re.findall(r'"(\w+)"', line.split("=>")[0])}
+    assert kinds == {"check", "inventory", "patch", "fix", "advisory", "wish", "learn", "ask", "draft", "guide", "key"}, HINT
+
+
+def test_tool_rules_by_kind_of_run():
+    """Was ein Werkzeugaufruf nach der Art des Laufs entscheidet statt nach den Rechten der Person."""
+    permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
+    general = {"task", "db", "owner", "generation", "device", "mobile"}  # wer ruft, nicht welche Art Lauf
+    assert set(re.findall(r"self\.(\w+)", permitted)) - general == {
+        "code", "infrastructure", "template", "delegated_only", "policy", "project"}, HINT
+    # Listen und Vorlagen je Art des Laufs; `task_read::DENIED` ist nur ein Fehlertext.
+    assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED"} == {
+        "infrastructure::TOOLS", "infrastructure::RECORDING", "initiatives::TEMPLATE", "initiatives::OWN",
+        "acts::ACTING", "acts::TOOLS"}, HINT
+    assert "routines::template_tools(" in permitted, HINT

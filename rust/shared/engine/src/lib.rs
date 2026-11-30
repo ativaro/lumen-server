@@ -129,14 +129,11 @@ impl Client {
         let mut request = self
             .client
             .request(method.clone(), self.address(path))
-            .basic_auth("opencode", Some(&self.password))
-            .timeout(Duration::from_secs(
-                if method == Method::POST && path.ends_with("/message") {
-                    190
-                } else {
-                    20
-                },
-            ));
+            .basic_auth("opencode", Some(&self.password));
+        // The synchronous prompt lasts as long as its run: the reply loop ends it, not the client.
+        if !(method == Method::POST && path.ends_with("/message")) {
+            request = request.timeout(Duration::from_secs(20));
+        }
         if let Some(body) = body {
             request = request
                 .header("Content-Type", "application/json")
@@ -226,7 +223,8 @@ impl Client {
             .is_ok_and(|r| r.status().is_success())
     }
 
-    /// The engine's event stream, or `None` for an engine without one.
+    /// The engine's event stream, or `None` for an engine without one. It ends after 190 s; the
+    /// reply loop reopens it, so this bounds one connection and never a reply.
     pub async fn events(&self) -> Result<Option<reqwest::Response>, Error> {
         let response = self
             .client

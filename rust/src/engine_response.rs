@@ -14,10 +14,11 @@ pub(crate) async fn exchange(
     engine: &Engine,
     setup: &crate::engine_session::Setup,
     mut payload: Value,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     observer: &impl Observer<Error = ApiError>,
     cancelled: impl Future<Output = ApiError>,
 ) -> Result<Value, ApiError> {
+    let deadline = deadline.into();
     let mut created = None;
     let mut submitted = false;
     let result = {
@@ -36,8 +37,17 @@ pub(crate) async fn exchange(
             );
             response(engine, &path, payload, deadline, setup.native, observer).await
         };
+        // Without a deadline only the observer ends the exchange (`taskexec_engine::LIMITS`).
+        let timed = async {
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, work)
+                    .await
+                    .unwrap_or(Err(TIMEOUT)),
+                None => work.await,
+            }
+        };
         tokio::select! {
-            result = tokio::time::timeout_at(deadline, work) => result.unwrap_or(Err(TIMEOUT)),
+            result = timed => result,
             error = cancelled => Err(error),
         }
     };
@@ -53,6 +63,7 @@ pub(crate) async fn exchange(
 mod tests {
     use super::*;
     use crate::engine_session::Setup;
+    use crate::taskexec_engine::{Limits, Progress, STALLED, STEPS, TOKENS};
     use axum::{
         Router,
         body::{Body, Bytes},
@@ -73,6 +84,9 @@ mod tests {
         started: AtomicBool,
         finished: AtomicBool,
         blocked: bool,
+        /// A run of this many tool steps: every message poll shows one more, then the answer.
+        steps: usize,
+        polls: AtomicUsize,
         incomplete: bool,
         structured: AtomicBool,
         prompts: AtomicUsize,
@@ -93,6 +107,8 @@ mod tests {
                 started: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 blocked: false,
+                steps: 0,
+                polls: AtomicUsize::new(0),
                 incomplete: false,
                 structured: AtomicBool::new(false),
                 prompts: AtomicUsize::new(0),
@@ -147,6 +163,9 @@ mod tests {
                 state.started.store(true, Ordering::SeqCst);
                 state.structured.store(true, Ordering::SeqCst);
                 *state.payload.lock().unwrap() = payload;
+                if state.blocked {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
                 let time = if state.incomplete {
                     json!({})
                 } else {
@@ -194,6 +213,19 @@ mod tests {
                         tokio_stream::wrappers::ReceiverStream::new(receive),
                     ))
                     .unwrap()
+            }
+            ("GET", "/session/turn_1/message") if state.steps > 0 => {
+                let done = state.polls.fetch_add(1, Ordering::SeqCst);
+                let mut rows: Vec<Value> = (0..done.min(state.steps)).map(|i| json!(
+                    {"info":{"id":format!("step{i}"),"sessionID":"turn_1","role":"assistant","time":{"completed":1},"finish":"tool-calls",
+                        "tokens":{"input":900,"output":100,"reasoning":0,"cache":{"read":0,"write":0}}},
+                    "parts":[{"type":"step-start"},{"id":format!("tool{i}"),"type":"tool","tool":"lumen_wait","state":{"status":"completed"}}]})).collect();
+                if done >= state.steps {
+                    state.finished.store(true, Ordering::SeqCst);
+                    rows.push(json!({"info":{"id":"a","sessionID":"turn_1","role":"assistant","time":{"completed":1},"finish":"stop"},
+                        "parts":[{"id":"p","messageID":"a","sessionID":"turn_1","type":"text","text":"Verified final"}]}));
+                }
+                reply(json!(rows))
             }
             ("GET", "/session/turn_1/message") => reply(if state.finished.load(Ordering::SeqCst) {
                 json!([{"info":{"id":"a","sessionID":"turn_1","role":"assistant","time":{"completed":1},"finish":"stop"},
@@ -249,6 +281,120 @@ mod tests {
         )
     }
 
+    fn ended(text: &'static str) -> ApiError {
+        ApiError(StatusCode::CONFLICT, text)
+    }
+
+    /// A worker under the rule with shortened values, and a run without a deadline.
+    async fn limited(
+        peer_state: Peer,
+        native: bool,
+        limits: Limits,
+    ) -> (Result<Value, ApiError>, Arc<Peer>, Duration) {
+        let (engine, state, server) = peer(peer_state).await;
+        let worker = Worker {
+            progress: Some(Mutex::new(Progress::new(limits))),
+            ..Worker::default()
+        };
+        let payload = if native {
+            json!({})
+        } else {
+            json!({"format":{"type":"json_schema","schema":{"type":"object"}}})
+        };
+        let started = Instant::now();
+        let result = exchange(
+            &engine,
+            &setup(native),
+            payload,
+            None,
+            &worker,
+            std::future::pending(),
+        )
+        .await;
+        server.abort();
+        (result, state, started.elapsed())
+    }
+    const WIDE: Limits = Limits {
+        stall: Duration::from_millis(2500),
+        steps: 500,
+        tokens: 5_000_000,
+    };
+
+    #[tokio::test]
+    async fn a_run_that_keeps_moving_outlives_the_standstill_time() {
+        // Eight tool steps, each within a second: longer than the standstill time, and no
+        // deadline at all.
+        let (result, _, lasted) = limited(
+            Peer {
+                steps: 8,
+                blocked: true,
+                ..Peer::default()
+            },
+            true,
+            WIDE,
+        )
+        .await;
+        let value = result.unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+        assert_eq!(value["parts"][0]["text"], "Verified final");
+        assert!(lasted > WIDE.stall, "{lasted:?}");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_stands_still_ends_with_its_own_message() {
+        // Text first, then nothing: neither model output nor a tool step.
+        for native in [true, false] {
+            let stall = Duration::from_millis(1200);
+            let (result, state, lasted) = limited(
+                Peer {
+                    blocked: true,
+                    ..Peer::default()
+                },
+                native,
+                Limits { stall, ..WIDE },
+            )
+            .await;
+            assert_eq!(result.unwrap_err().1, STALLED);
+            assert!(
+                lasted >= stall && lasted < Duration::from_secs(10),
+                "{lasted:?}"
+            );
+            assert_eq!(state.prompts.load(Ordering::SeqCst), 1);
+            assert_eq!(state.aborts.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_ends_at_its_step_and_token_limits_with_their_own_messages() {
+        let (result, state, _) = limited(
+            Peer {
+                steps: 50,
+                blocked: true,
+                ..Peer::default()
+            },
+            true,
+            Limits { steps: 3, ..WIDE },
+        )
+        .await;
+        assert_eq!(result.unwrap_err().1, STEPS);
+        assert_eq!(state.aborts.load(Ordering::SeqCst), 1);
+        // Every step of the peer reports 1000 tokens.
+        let (result, state, _) = limited(
+            Peer {
+                steps: 50,
+                blocked: true,
+                ..Peer::default()
+            },
+            true,
+            Limits {
+                tokens: 2500,
+                ..WIDE
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err().1, TOKENS);
+        assert_eq!(state.aborts.load(Ordering::SeqCst), 1);
+    }
+
     /// The worker's side of one exchange: its live check, and what it was told.
     #[derive(Default)]
     struct Worker {
@@ -259,6 +405,8 @@ mod tests {
         usage: Mutex<Vec<(String, Option<Value>)>>,
         /// Revoked as soon as the engine saw the prompt.
         revoke: Option<Arc<Peer>>,
+        /// The rule of every run (`taskexec_engine::LIMITS`), fed as a task's run feeds it.
+        progress: Option<Mutex<Progress>>,
     }
     impl Observer for Worker {
         type Error = ApiError;
@@ -267,15 +415,24 @@ mod tests {
                 Some(peer) if peer.started.load(Ordering::SeqCst) => {
                     Err(ApiError(StatusCode::FORBIDDEN, "Permission revoked"))
                 }
-                _ => Ok(()),
+                _ => match &self.progress {
+                    Some(progress) => progress.lock().unwrap().check().map_err(ended),
+                    None => Ok(()),
+                },
             }
         }
         async fn text(&self, text: &str) -> Result<(), ApiError> {
             self.texts.lock().unwrap().push(text.into());
+            if let Some(progress) = &self.progress {
+                progress.lock().unwrap().moved();
+            }
             Ok(())
         }
-        async fn messages(&self, _messages: &Value) -> Result<(), ApiError> {
+        async fn messages(&self, messages: &Value) -> Result<(), ApiError> {
             self.traces.fetch_add(1, Ordering::SeqCst);
+            if let Some(progress) = &self.progress {
+                progress.lock().unwrap().messages(messages).map_err(ended)?;
+            }
             Ok(())
         }
         async fn phase(&self, name: &str) -> Result<(), ApiError> {

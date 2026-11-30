@@ -99,20 +99,10 @@ pub(crate) struct Run<'a> {
     /// A run of a Vorhaben: its rule is the skill `lumen-initiative`, followed by the rules and
     /// levels of its own steps (`acts::instructions`).
     pub initiative: Option<String>,
-    /// A check of one system in the Infrastruktur app: it gets `CHECK_TIME`.
-    pub infrastructure_check: bool,
 }
 impl Run<'_> {
     fn learning(&self) -> bool {
         self.native.is_some_and(|native| native.learning)
-    }
-    /// How long its exchange with the engine may take, unless it is a learning run.
-    fn time(&self) -> Duration {
-        if self.infrastructure_check {
-            CHECK_TIME
-        } else {
-            RUN_TIME
-        }
     }
     fn stored(&self) -> Option<i32> {
         self.generation
@@ -589,32 +579,124 @@ struct Session<'a, G> {
     context: &'a str,
     guard: &'a G,
     started: Instant,
-    /// Learning has one bounded minute including engine startup.
-    deadline: Option<Instant>,
     marks: Mutex<BTreeMap<&'static str, f64>>,
     checked: Mutex<Option<Instant>>,
     failure: Mutex<Option<Failure>>,
-    traced: Mutex<Vec<u8>>,
     shown: Mutex<Vec<Value>>,
-    /// The engine of the exchange and its deadline, then the engine session: where the engine's
-    /// own wait for a refusing provider is read.
-    engine: OnceLock<(Arc<Slot>, Instant)>,
+    /// The engine of the exchange, then the engine session: where the engine's own wait for a
+    /// refusing provider is read.
+    engine: OnceLock<Arc<Slot>>,
     id: OnceLock<String>,
     wait: Mutex<Wait>,
+    progress: Mutex<Progress>,
 }
 const STOPPED: ApiError = ApiError(StatusCode::CONFLICT, "Der Auftrag wurde beendet.");
 
 /// The provider refused for a limit (HTTP 429), and the engine's own retries did not help or would
 /// wait too long. The provider's words stay apart in the trace (`provider`), for the owner's app only.
 pub(crate) const LIMITED: &str = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.";
-/// The engine (OpenCode) retries a refused request itself, up to five times, as long as the provider
-/// says. A next attempt that leaves the run less than this before its deadline is not waited for.
-const ANSWER_TIME: Duration = Duration::from_secs(60);
-/// How long the exchange of one model run with the engine may take; the engine stops it there.
-const RUN_TIME: Duration = Duration::from_secs(180);
-/// A check of one system in the Infrastruktur app reads it, records what it found and sets up
-/// its Messwerte, each a tool call of its own: it may take longer than other runs.
-const CHECK_TIME: Duration = Duration::from_secs(360);
+
+/// The one rule that ends a model run, the same for every run. A run has no time of its own: it
+/// lasts while it gets somewhere, and the person may stop it at any moment.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    /// Standstill: neither model output nor a tool step moved for this long.
+    pub stall: Duration,
+    /// Model steps of the run.
+    pub steps: usize,
+    /// Tokens of all its steps, summed over the counters `token_usage` keeps.
+    pub tokens: u64,
+}
+/// - Standstill, ten minutes: longer than anything that may rightly be silent. The slowest tool
+///   has 420 s (`tool_dispatch::mode`), and the engine gives one model request 300 s.
+/// - 500 steps: far above any run so far, low enough to end a loop.
+/// - 5 million tokens, cached ones included: a step with tools carries 20 000 to 50 000 (the
+///   tool descriptions alone are most of it), so a run ends after roughly 100 to 250 steps, a
+///   multiple of what 180 s allowed; 500 steps fit only with a lean context of 10 000.
+pub(crate) const LIMITS: Limits = Limits {
+    stall: Duration::from_secs(600),
+    steps: 500,
+    tokens: 5_000_000,
+};
+pub(crate) const STALLED: &str = "Lumen hat den Lauf beendet: Zehn Minuten lang kam weder eine Ausgabe des Modells noch ein Werkzeugschritt. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Bitte erneut versuchen.";
+pub(crate) const STEPS: &str = "Lumen hat den Lauf nach 500 Schritten beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
+pub(crate) const TOKENS: &str = "Lumen hat den Lauf nach 5 Millionen Token beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
+
+/// What one run has done so far, measured against the rule.
+pub(crate) struct Progress {
+    limits: Limits,
+    moved: Instant,
+    /// The digest of the messages seen last: only changed messages are progress.
+    seen: Vec<u8>,
+    /// Steps and tokens of each assistant message of the engine session.
+    used: HashMap<String, (usize, u64)>,
+}
+impl Progress {
+    pub(crate) fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            moved: Instant::now(),
+            seen: Vec::new(),
+            used: HashMap::new(),
+        }
+    }
+    /// Model output arrived.
+    pub(crate) fn moved(&mut self) {
+        self.moved = Instant::now();
+    }
+    /// The messages of the engine session as polled; `true` when they changed, which means a
+    /// model step or a tool step moved.
+    pub(crate) fn messages(&mut self, messages: &Value) -> Result<bool, &'static str> {
+        let digest = Sha256::digest(serde_json::to_vec(messages).unwrap_or_default()).to_vec();
+        if self.seen == digest {
+            return Ok(false);
+        }
+        self.seen = digest;
+        self.moved();
+        let rows = messages.as_array().map_or(&[][..], Vec::as_slice);
+        for message in rows.iter().filter(|m| m["info"]["role"] == "assistant") {
+            let Some(id) = message["info"]["id"].as_str() else {
+                continue;
+            };
+            // One message is one model step; an engine that keeps several in one marks each.
+            let steps = message["parts"]
+                .as_array()
+                .map_or(0, |parts| {
+                    parts.iter().filter(|p| p["type"] == "step-start").count()
+                })
+                .max(1);
+            let tokens = &message["info"]["tokens"];
+            let tokens = [
+                &tokens["input"],
+                &tokens["output"],
+                &tokens["reasoning"],
+                &tokens["cache"]["read"],
+                &tokens["cache"]["write"],
+            ]
+            .iter()
+            .filter_map(|count| count.as_u64())
+            .sum();
+            self.used.insert(id.to_owned(), (steps, tokens));
+        }
+        if self.used.values().map(|used| used.0).sum::<usize>() > self.limits.steps {
+            return Err(STEPS);
+        }
+        if self.used.values().map(|used| used.1).sum::<u64>() > self.limits.tokens {
+            return Err(TOKENS);
+        }
+        Ok(true)
+    }
+    /// How long the run may still stand still.
+    fn rest(&self) -> Duration {
+        self.limits.stall.saturating_sub(self.moved.elapsed())
+    }
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if self.rest().is_zero() {
+            return Err(STALLED);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 struct Wait {
@@ -693,9 +775,11 @@ impl<G: Guard> Session<'_, G> {
         }
     }
     /// The engine's own wait for a refusing provider (`/session/status` `retry`): shown on the run
-    /// while it lasts; a next attempt past the run's answer time is not waited for.
+    /// while it lasts. The engine (OpenCode) retries a refused request itself, up to five times, as
+    /// long as the provider says; a next attempt the run would have to stand still for longer than
+    /// the rule allows is not waited for.
     async fn waited(&self) -> Result<(), Failure> {
-        let (Some((slot, deadline)), Some(id)) = (self.engine.get(), self.id.get()) else {
+        let (Some(slot), Some(id)) = (self.engine.get(), self.id.get()) else {
             return Ok(());
         };
         if let Ok(mut wait) = self.wait.lock() {
@@ -733,7 +817,8 @@ impl<G: Guard> Session<'_, G> {
             return Ok(());
         };
         let rest = Duration::try_from(until.duration_since(Timestamp::now())).unwrap_or_default();
-        if Instant::now() + rest + ANSWER_TIME > *deadline {
+        let allowed = self.progress.lock().map_err(|_| Failure::Other)?.rest();
+        if rest >= allowed {
             self.provider(Some(
                 json!({"state":"refused","until":until.to_string(),"quote":quote}),
             ))
@@ -766,12 +851,6 @@ impl<G: Guard> Session<'_, G> {
         self.unchanged().await?;
         if let Ok(mut checked) = self.checked.lock() {
             *checked = Some(Instant::now());
-        }
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(Failure::Shown("Memory extraction timed out".into()));
         }
         origin(self.db, self.run.actor, self.cfg).await
     }
@@ -833,7 +912,9 @@ impl<G: Guard> Observer for Session<'_, G> {
     async fn check(&self) -> Result<(), ApiError> {
         async {
             self.current(false).await?;
-            self.waited().await
+            self.waited().await?;
+            let progress = self.progress.lock().map_err(|_| Failure::Other)?;
+            progress.check().map_err(|text| Failure::Shown(text.into()))
         }
         .await
         .map_err(|failure| self.stop(failure))
@@ -842,26 +923,31 @@ impl<G: Guard> Observer for Session<'_, G> {
         if !text.is_empty() {
             self.mark("first_text");
         }
+        if let Ok(mut progress) = self.progress.lock() {
+            progress.moved();
+        }
         self.guard
             .progress(text)
             .await
             .map_err(|failure| self.stop(failure))
     }
     async fn messages(&self, messages: &Value) -> Result<(), ApiError> {
-        let Some(rows) = messages.as_array().filter(|_| self.run.native.is_some()) else {
+        let Some(rows) = messages.as_array() else {
             return Ok(());
         };
-        let digest = Sha256::digest(serde_json::to_vec(messages).unwrap_or_default()).to_vec();
-        if self.traced.lock().is_ok_and(|traced| *traced == digest) {
-            return Ok(());
+        let counted = match self.progress.lock() {
+            Ok(mut progress) => progress.messages(messages),
+            Err(_) => Ok(false),
+        };
+        // What the run did is recorded before a limit ends it.
+        if counted != Ok(false) && self.run.native.is_some() {
+            record(self.db, self.run, self.model, rows, &self.shown)
+                .await
+                .map_err(|failure| self.stop(failure))?;
         }
-        record(self.db, self.run, self.model, rows, &self.shown)
-            .await
-            .map_err(|failure| self.stop(failure))?;
-        if let Ok(mut traced) = self.traced.lock() {
-            *traced = digest;
-        }
-        Ok(())
+        counted
+            .map(drop)
+            .map_err(|text| self.stop(Failure::Shown(text.into())))
     }
     async fn phase(&self, name: &str) -> Result<(), ApiError> {
         for known in [
@@ -1008,15 +1094,14 @@ pub(crate) async fn respond(
         context,
         guard,
         started,
-        deadline: run.learning().then(|| started + Duration::from_secs(60)),
         marks: Mutex::default(),
         checked: Mutex::default(),
         failure: Mutex::default(),
-        traced: Mutex::default(),
         shown: Mutex::default(),
         engine: OnceLock::new(),
         id: OnceLock::new(),
         wait: Mutex::default(),
+        progress: Mutex::new(Progress::new(LIMITS)),
     };
     session.mark("config_ready");
     let result = exchange(&session).await;
@@ -1159,15 +1244,16 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
             .map(|native| native.remote_mcp.keys().cloned().collect())
             .unwrap_or_default(),
     };
-    let deadline = session
-        .deadline
-        .unwrap_or_else(|| Instant::now() + session.run.time());
-    let _ = session.engine.set((slot.clone(), deadline));
+    let _ = session.engine.set(slot.clone());
+    // Engine start and setup are behind the run: its standstill counts from here.
+    if let Ok(mut progress) = session.progress.lock() {
+        progress.moved();
+    }
     let message = crate::engine_response::exchange(
         &slot.engine,
         &setup,
         body,
-        deadline,
+        None,
         session,
         std::future::pending(),
     )
@@ -1361,13 +1447,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_check_of_one_infrastructure_system_has_its_own_longer_time() {
-        assert_eq!(Run::default().time(), Duration::from_secs(180));
-        let check = Run {
-            infrastructure_check: true,
-            ..Default::default()
+    fn steps_and_tokens_of_a_run_are_counted_once_per_message() {
+        let limits = Limits {
+            stall: Duration::from_secs(1),
+            steps: 3,
+            tokens: 100,
         };
-        assert_eq!(check.time(), Duration::from_secs(360));
+        let message = |id: &str, tokens: u64, steps: usize| {
+            let mut parts = vec![json!({"type":"step-start"}); steps];
+            parts.push(json!({"type":"text","text":"x"}));
+            json!({"info":{"id":id,"role":"assistant","tokens":{"input":tokens,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}},"parts":parts})
+        };
+        let user = json!({"info":{"id":"u","role":"user"},"parts":[]});
+        let mut progress = Progress::new(limits);
+        // The same messages polled again count once; a user message is no step.
+        let seen = json!([user, message("a", 40, 1), message("b", 60, 2)]);
+        assert_eq!(progress.messages(&seen), Ok(true));
+        assert_eq!(progress.messages(&seen), Ok(false));
+        assert_eq!(progress.messages(&json!([message("c", 0, 1)])), Err(STEPS));
+        let mut progress = Progress::new(limits);
+        assert_eq!(progress.messages(&json!([message("a", 100, 1)])), Ok(true));
+        // A message that grows replaces its earlier count.
+        assert_eq!(
+            progress.messages(&json!([message("a", 101, 1)])),
+            Err(TOKENS)
+        );
+        for text in [STALLED, STEPS, TOKENS] {
+            assert!(text.chars().count() <= 300, "the task shows 300 characters");
+        }
+        // The messages name the values of the rule.
+        assert!(LIMITS.stall == Duration::from_secs(600) && STALLED.contains("Zehn Minuten"));
+        assert!(STEPS.contains(&format!("nach {} Schritten", LIMITS.steps)));
+        assert!(LIMITS.tokens == 5_000_000 && TOKENS.contains("nach 5 Millionen Token"));
     }
 
     #[test]
