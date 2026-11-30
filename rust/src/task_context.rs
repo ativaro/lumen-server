@@ -35,7 +35,12 @@ async fn current(
     running: bool,
 ) -> Result<(RequestTransaction, Value), ApiError> {
     let mut tx = db.task_context(input.task).await?;
-    let task:Json<Value>=sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('lease_valid',lease_until>clock_timestamp()) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND tool_device_id IS NOT DISTINCT FROM $3 AND NOT dismissed FOR SHARE").bind(input.task).bind(input.generation).bind(input.device).fetch_optional(tx.connection()).await?.ok_or_else(ended)?;
+    // A call for the running task holds only a key lock, as every tool call does (access/tool.rs).
+    let task:Json<Value>=sqlx::query_scalar(if running {
+        "SELECT to_jsonb(t)||jsonb_build_object('lease_valid',lease_until>clock_timestamp()) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND tool_device_id IS NOT DISTINCT FROM $3 AND NOT dismissed FOR KEY SHARE"
+    } else {
+        "SELECT to_jsonb(t)||jsonb_build_object('lease_valid',lease_until>clock_timestamp()) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND tool_device_id IS NOT DISTINCT FROM $3 AND NOT dismissed FOR SHARE"
+    }).bind(input.task).bind(input.generation).bind(input.device).fetch_optional(tx.connection()).await?.ok_or_else(ended)?;
     if running && (task.0["state"] != "running" || task.0["lease_valid"] != true) {
         return Err(ended());
     }

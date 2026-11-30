@@ -11,6 +11,7 @@ from threading import Event, Thread
 import time
 from uuid import uuid4
 
+import psycopg
 import pytest
 
 import native_worker
@@ -137,6 +138,199 @@ def test_a_search_waiting_for_the_model_holds_no_lock_on_its_task(monkeypatch, t
     assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
     assert [row["id"] for row in seen["found"]] == [source["id"]]
     assert [(row["name"], row["state"]) for row in receipts(identity)] == [("lumen_notes_search", "completed")]
+
+
+NOTICE = dict(kind="result", title="Synthetic notice", body="Stored late")
+REVOKED = "Auftrag abgebrochen oder Berechtigung entzogen."
+
+
+def slow_notices(seconds):
+    """Storing a notification takes this long: its tool call keeps its transaction open inside one statement."""
+    with connection() as db:
+        db.execute(f"CREATE FUNCTION slow_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep({seconds}); RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER slow_notice BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION slow_notice()")
+
+
+def notify_late(native, seen):
+    """Start lumen_notification_send; return its thread once its transaction waits inside the slow statement."""
+    arguments = {"name": "lumen_notification_send", "arguments": NOTICE}
+    sending = Thread(target=lambda: seen.update(told=rpc(native, "tools/call", arguments, 2, timeout=20).json()["result"]))
+    sending.start()
+    until = time.monotonic() + 10
+    with connection() as db:
+        while not db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='PgSleep'").fetchone():
+            assert time.monotonic() < until, seen
+            db.rollback()  # the activity view is read once per transaction
+            time.sleep(0.05)
+    return sending
+
+
+def stored(identity):
+    with connection() as db:
+        task = db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
+        notices = db.execute("SELECT count(*) AS n FROM notifications WHERE title=%s", (NOTICE["title"],)).fetchone()["n"]
+    return task, notices
+
+
+def test_the_key_lock_of_a_tool_call_holds_state_and_generation_but_not_the_lease(isolated_database):
+    # The rule of PostgreSQL the tool calls rely on, on the real table: an UPDATE takes the full row lock only when
+    # it changes a column of a unique index. Since tasks_run_key those are generation and state, so a key lock
+    # (FOR KEY SHARE) makes every change of them wait and lets lease, progress and trace pass.
+    client, user = account()
+    task = native_worker.running_task(user)["id"]
+    writes = {
+        "lease": "UPDATE tasks SET lease_until=now()+interval '60 seconds' WHERE id=%s",
+        "progress": "UPDATE tasks SET result='Teil',updated=now() WHERE id=%s",
+        "trace": "UPDATE tasks SET engine_trace='{}' WHERE id=%s",
+        "stop": "UPDATE tasks SET state='cancelled' WHERE id=%s",
+        "interruption": "UPDATE tasks SET state='interrupted' WHERE id=%s",
+        "takeover": "UPDATE tasks SET generation=generation+1 WHERE id=%s",
+        "stop route": "SELECT id FROM tasks WHERE id=%s FOR UPDATE",
+    }
+
+    def waits(statement):
+        with connection() as db:
+            db.execute("SET LOCAL lock_timeout='300ms'")
+            try:
+                db.execute(statement, (task,))
+            except psycopg.errors.LockNotAvailable:
+                return True
+            finally:
+                db.rollback()
+        return False
+
+    def waiting():
+        with connection() as call:
+            call.execute("SELECT id FROM tasks WHERE id=%s FOR KEY SHARE", (task,))
+            return {name for name, statement in writes.items() if waits(statement)}
+
+    assert waiting() == {"stop", "interruption", "takeover", "stop route"}
+    # Without the index a key lock would let a stop through: the index is what keeps it out.
+    with connection() as db:
+        db.execute("DROP INDEX tasks_run_key")
+    assert waiting() == {"stop route"}
+
+
+def test_a_tool_call_that_keeps_its_transaction_open_does_not_fail_its_run(monkeypatch, isolated_database, rust_server):
+    # Storing the notification takes longer than the database waits for a lock (2 s), all of it inside the tool
+    # call's transaction. Meanwhile the run proves its lease and reports progress as its answer loop does: both
+    # write the task row. The call holds only a key lock on that row, which those writes do not wait for.
+    client, user = account()
+    slow_notices(3.5)
+    seen = {}
+
+    def respond(task, context, check, progress):
+        sending = notify_late(task["_native"], seen)
+        before = stored(task["id"])[0]["lease_until"]
+        progress("Teil")
+        seen["renewed"] = stored(task["id"])[0]["lease_until"] > before
+        seen["open"] = sending.is_alive()
+        while sending.is_alive():
+            progress("Teil")
+            time.sleep(0.25)
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    assert seen["renewed"] and seen["open"] and value(seen["told"])["title"] == NOTICE["title"]
+    assert stored(identity)[1] == 1
+    assert [(row["name"], row["state"]) for row in receipts(identity)] == [("lumen_notification_send", "completed")]
+
+
+def test_a_stop_during_an_open_tool_call_waits_for_the_call_and_keeps_its_record(monkeypatch, isolated_database, rust_server):
+    # A stop never overtakes a call: what the call did is stored before the run ends. While the call stays open
+    # longer than the database waits for a lock (2 s), the stop is refused as busy and may simply be repeated; a
+    # stop within that time of the call's end waits for it and then stops the run.
+    client, user = account()
+    slow_notices(3.5)
+    seen = {}
+
+    def respond(task, context, check, progress):
+        sending = notify_late(task["_native"], seen)
+        started = time.monotonic()
+        early = client.post(f"/api/tasks/{task['id']}/cancel")
+        seen["early"] = (early.status_code, early.headers.get("retry-after"), time.monotonic() - started, sending.is_alive(),
+                         stored(task["id"])[0]["state"])
+        check()  # the refused stop changed nothing: the run is still live
+        again = client.post(f"/api/tasks/{task['id']}/cancel")
+        seen["again"] = (again.status_code, sending.is_alive(), stored(task["id"]))
+        sending.join()
+        with pytest.raises(RuntimeError, match=REVOKED):
+            check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    run(identity)
+    status, retry, seconds, open_, state = seen["early"]
+    assert (status, retry, open_, state) == (503, "1", True, "running") and 1.9 < seconds < 3, seen["early"]
+    status, _, (task, notices) = seen["again"]
+    # When the repeated stop returns, the call has committed: its record is there and the task is stopped.
+    assert status == 200 and task["state"] == "cancelled" and notices == 1, seen["again"]
+    task, notices = stored(identity)
+    assert task["state"] == "cancelled" and task["result"] != "Never published" and not task["artifact_id"] and notices == 1
+    assert [(row["name"], row["state"]) for row in receipts(identity)] == [("lumen_notification_send", "completed")]
+
+
+def test_a_live_run_with_an_open_tool_call_is_not_taken_over(monkeypatch, isolated_database, rust_server):
+    # The lease is about to run out when the call opens its transaction. The run renews it while the call is open,
+    # so neither the recovery of expired leases nor a second delivery of the job touches the run.
+    client, user = account()
+    slow_notices(3.5)
+    seen, runs = {}, []
+
+    def respond(task, context, check, progress):
+        runs.append(task["id"])
+        with connection() as db:
+            db.execute("UPDATE tasks SET lease_until=now()+interval '1 second' WHERE id=%s", (task["id"],))
+        sending = notify_late(task["_native"], seen)
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            check()
+            time.sleep(0.25)
+        native_worker.recover_expired()
+        seen["second"] = native_worker.step(f"execute:{task['id']}:1")
+        seen["state"] = stored(task["id"])[0]["state"]
+        seen["open"] = sending.is_alive()
+        sending.join()
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    assert seen["open"] and seen["state"] == "running" and seen["second"] == {"ran": "native"} and len(runs) == 1
+    assert not seen["told"].get("isError") and stored(identity)[1] == 1
+
+
+def test_a_run_that_no_longer_renews_is_interrupted_once_its_lease_has_run_out(monkeypatch, isolated_database, rust_server):
+    # As after the death of a worker: nothing renews the lease, and it runs out while a call is open. That call
+    # stores nothing for a run without a lease, and the recovery interrupts the run as before.
+    client, user = account()
+    slow_notices(3.5)
+    seen = {}
+
+    def respond(task, context, check, progress):
+        sending = notify_late(task["_native"], seen)
+        with connection() as db:
+            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
+        seen["open"] = sending.is_alive()
+        sending.join()
+        native_worker.recover_expired()
+        with pytest.raises(RuntimeError, match=REVOKED):
+            check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    run(identity)
+    task, notices = stored(identity)
+    assert seen["open"] and seen["told"]["isError"] and notices == 0, seen
+    assert task["state"] == "interrupted" and task["error"].startswith("Ausführung unterbrochen.") and task["result"] != "Never published"
 
 
 MONTH = dict(start="2026-10-01", end="2026-11-01")
