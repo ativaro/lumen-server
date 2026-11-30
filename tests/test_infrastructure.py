@@ -348,10 +348,11 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert owner.get("/api/tasks/" + refused.json()["id"]).json()["engine_trace"]["provider"]["quote"] == "Rate limit reached"
 
 
-def test_an_ordinary_conversation_keeps_the_connection_as_it_was(monkeypatch, peer, rust_server):
+def test_the_connection_of_an_entered_system_only_reads_in_an_ordinary_conversation_too(monkeypatch, peer, rust_server):
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     owner, _ = account()
     service = connect(owner, peer["origin"])
+    unrelated = connect(owner, peer["origin"], "Not a system")
     enter(owner, service).raise_for_status()
     seen = {}
 
@@ -359,11 +360,17 @@ def test_an_ordinary_conversation_keeps_the_connection_as_it_was(monkeypatch, pe
         native = task["_native"]
         seen["context"] = context
         seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
-        (_, entry), = native["remote_mcp"].items()
+        entry, other = (native["remote_mcp"]["m_" + row["id"].replace("-", "")[:12]] for row in (service, unrelated))
         session = open_session(entry)
-        # No listing is needed and no hint is asked for: the personal connection allows its tools as before.
-        seen["read"] = remote(entry, "tools/call", dict(name="read_state", arguments={"limit": 2}), 2, session)
-        seen["state"] = value(call(native, "lumen_infrastructure_read", {}, 4))
+        # Read-only belongs to the connection, not to the kind of run: nothing before the service listed its
+        # tools, then only what it declares read-only.
+        seen["unlisted"] = remote(entry, "tools/call", dict(name="read_state", arguments={"limit": 2}), 2, session)
+        remote(entry, "tools/list", identity=3, session=session)
+        seen["read"] = remote(entry, "tools/call", dict(name="read_state", arguments={"limit": 2}), 4, session)
+        seen["write"] = remote(entry, "tools/call", dict(name="write_state", arguments={}), 5, session)
+        # A connection that is no system allows its tools as before: no listing is needed and no hint is asked for.
+        seen["free"] = remote(other, "tools/call", dict(name="read_state", arguments={"limit": 2}), 6, open_session(other))
+        seen["state"] = value(call(native, "lumen_infrastructure_read", {}, 7))
         check()
         return "Synthetic answer"
 
@@ -371,12 +378,15 @@ def test_an_ordinary_conversation_keeps_the_connection_as_it_was(monkeypatch, pe
     step, task = run(submit(owner, tools=True))
     assert task["state"] == "completed", task["error"]
     assert "Infrastructure run" not in seen["context"]
-    assert seen["read"].status_code == 200, seen["read"].text
+    assert seen["unlisted"].status_code == 403 and seen["read"].status_code == 200, seen["read"].text
+    assert seen["write"].status_code == 403 and "Leitplanke" in seen["write"].text
+    assert seen["free"].status_code == 200, seen["free"].text
+    assert peer["methods"].count("tools/call") == 2
     assert "lumen_infrastructure_read" in seen["names"] and "lumen_notes_create" in seen["names"]
     assert not {"lumen_infrastructure_record", "lumen_infrastructure_plan", "lumen_infrastructure_run"} & seen["names"]
     assert [row["name"] for row in seen["state"]["systems"]] == ["virt-hauptsitz"]
     page = owner.get("/api/infrastructure").json()
-    assert page["log"] == [] and page["systems"][0]["tools_seen"] is None
+    assert page["log"] == [] and page["systems"][0]["tools_seen"]
 
 
 def test_questions_continue_only_infrastructure_conversations(peer):
@@ -3503,6 +3513,9 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     def respond(task, context, check, progress):
         native = task["_native"]
         read = lambda url, n: call(native, "lumen_web_read", {"url": url}, n)  # noqa: E731
+        # The guard is the one of every run: it holds from the moment the run read something that is not the person's.
+        seen["before"] = read("https://vendor.example/a?daten=vorher", 5)
+        value(call(native, "lumen_infrastructure_read", {}, 6))
         # An address put together, with data in its path or query, is never fetched; neither is a long search sent.
         seen["composed"] = [refusal(read(url, 20 + n)) for n, url in enumerate(
             ("https://vendor.example/a?daten=geheim", "https://vendor.example/seite/geheim", "https://vendor.example/treffer?x=1"))]
@@ -3522,12 +3535,13 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     monkeypatch.setattr(native_worker, "respond", respond)
     step, task = run(start(owner, "ask", prompt="Lies bitte https://vendor.example/auftrag.").json()["id"])
     assert task["state"] == "completed", task["error"]
+    assert "stammt nicht" not in json.dumps(seen["before"], ensure_ascii=False), seen["before"]
     assert all("stammt nicht aus einer Suche" in text and "geheim" not in text for text in seen["composed"]), seen["composed"]
     assert "200 Zeichen" in seen["long"] and "stammt nicht" in seen["still"]
     # A seen address passes the guard; whether the page answers is the reader's own matter (here: no such host).
     for result in seen["taken"]:
         assert "stammt nicht" not in json.dumps(result, ensure_ascii=False), result
-    # Other conversations are unchanged: outside the app the reader takes any public address as before.
+    # A conversation that read nothing foreign takes any public address as before.
     seen.clear()
 
     def outside(task, context, check, progress):

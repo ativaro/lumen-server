@@ -969,17 +969,23 @@ selbst.“
 **Restrisiko über die Web-Schnittstelle.** Über einen Lesezugang gehen nur `GET` und `HEAD`; eine
 Schnittstelle, die bei `GET` ändert, und die tatsächlichen Rechte des Tokens erkennt der Server nicht.
 
-**Web-Werkzeuge in Infrastruktur-Läufen** (Entscheidung vom 25.11.2026,
-„Lumen ruft nur Adressen ab, die es gesehen hat, nie eine selbst zusammengesetzte“;
-`infrastructure::web`, für alle Infrastruktur-Läufe, nicht nur bei Lesezugang): `lumen_web_read` nimmt
-eine Adresse nur, wenn sie wortgleich (geparst, ohne Fragment) Treffer einer `lumen_web_search`
-desselben Gesprächs ist, als Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert)
-einer in diesem Gespräch gelesenen Seite vorkommt oder im Auftragstext des Gesprächs steht;
-Weiterleitungen wie bisher. Sonst: „Diese Adresse stammt nicht aus einer Suche, einer gelesenen Seite
-oder dem Auftrag dieses Gesprächs …“, ohne die Adresse zu wiederholen, und nichts wird abgerufen.
-`lumen_web_search` nimmt dort höchstens 200 Zeichen. Offen bleibt: die Suchanfrage selbst (bis 200
-Zeichen) geht an den Suchanbieter; eine Adresse, die eine eingeschleuste Seite als Link führt, darf
-gelesen werden (sie ist gesehen, nicht zusammengesetzt). Andere Apps sind unverändert.
+**Web-Werkzeuge nach gelesenem Fremden** (Entscheidung vom 25.11.2026,
+„Lumen ruft nur Adressen ab, die es gesehen hat, nie eine selbst zusammengesetzte“; seit Stufe
+`abfluss-20261201` für alle Läufe gleich, `outflow::guard` im Dispatch, beschrieben in
+[assistant-tools.md](assistant-tools.md), Abschnitt „Outflow guard“). Ein Infrastruktur-Lauf ist
+dafür kein Sonderfall mehr: Die Prüfung gilt, sobald das Gespräch etwas gelesen hat, das nicht von
+der Person stammt, also ab dem ersten `lumen_infrastructure_read`, `lumen_infrastructure_run` oder
+Aufruf eines Systems über MCP. `lumen_web_read` nimmt dann eine Adresse nur, wenn sie wortgleich
+(geparst, ohne Fragment) im Auftragstext des Gesprächs steht, Treffer einer `lumen_web_search` ist,
+Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert) einer gelesenen Seite ist
+oder im Ergebnis eines anderen Werkzeugs des Gesprächs stand, bevor Lumen sie selbst in einen
+Aufruf schrieb; Weiterleitungen wie bisher. Sonst: „Diese Adresse stammt nicht aus einer Suche,
+einem gelesenen Inhalt oder dem Auftrag dieses Gesprächs …“, ohne die Adresse zu wiederholen, und
+nichts wird abgerufen. `lumen_web_search` nimmt dann höchstens 200 Zeichen. Offen bleibt: die
+Suchanfrage selbst (bis 200 Zeichen) geht an den Suchanbieter; eine Adresse, die ein
+eingeschleuster Inhalt als Link führt, darf gelesen werden (sie ist gesehen, nicht
+zusammengesetzt); vor dem ersten Lesen gilt die Prüfung nicht, obwohl der Regeltext des Laufs schon
+Namen von Bausteinen nennt, die ein System geliefert hat.
 `lumen_web_read` liest (in allen Gesprächen) neben HTML und Text auch Markdown, JSON und YAML als Text,
 so wie sie stehen: Viele Hersteller veröffentlichen ihre Schnittstellen so (etwa UniFi unter
 `developer.ui.com/llms.txt` und `…/openapi.json`), während ihre HTML-Seiten erst mit JavaScript Text
@@ -1134,9 +1140,13 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    diesen Regeln und dem gelesenen Stand.
 
 Die Kopfzeile `Mcp-Name` eines weitergeleiteten `tools/call` muss dem Namen im Rumpf entsprechen;
-das gilt für alle Remote-MCP-Verbindungen. Sonst bleibt die Bedeutung einer Verbindung
-**unverändert**: In gewöhnlichen Gesprächen, Projekten, Code und Routinen erlaubt sie weiterhin
-alle veröffentlichten Werkzeuge. Wer ein System dort anspricht, arbeitet ohne diese Leitplanke.
+das gilt für alle Remote-MCP-Verbindungen. Punkt 2 hängt an der Verbindung, nicht an der Art des
+Laufs (seit Stufe `abfluss-20261201`, `infrastructure::system`): Eine Verbindung, die als System
+eingetragen ist, führt in jedem Lauf nur Werkzeuge aus, die ihr Dienst als lesend ausweist, auch im
+gewöhnlichen Gespräch, im Projekt, in Code und in Routinen. Wer über dieselbe Verbindung ändern
+will, trägt sie nicht als System ein. Eine Verbindung, die kein System ist, erlaubt dort weiterhin
+alle veröffentlichten Werkzeuge. Die Punkte 1 und 5 (welche Verbindungen und Werkzeuge ein Lauf
+sieht) hängen weiter an der Art des Laufs.
 
 Grenzen beim Ändern: Der Besitzer bestätigt eine Zeile; was sie am System bewirkt, prüft der Server
 nicht. Lumens Begründung ist ungeprüft. Ein Befehl, der die Verbindung beendet (Neustart), endet
@@ -1169,7 +1179,7 @@ lesend ausweist, wird nicht erkannt; ein eingeschränktes Lesekonto am System bl
 Werkzeuglisten mehrerer Seiten werden zusammengeführt; ein Werkzeug, das der Dienst nicht mehr
 listet, bleibt bis zur nächsten Angabe mit seinem letzten Stand vermerkt. Andere MCP-Methoden
 als `tools/call` (etwa `resources/read`) werden wie bisher durchgereicht. Die Web-Werkzeuge rufen
-in Infrastruktur-Läufen nur Adressen ab, die Lumen gesehen hat (Abschnitt „Lesezugang“, „Web-Werkzeuge“).
+nach gelesenem Fremden nur Adressen ab, die Lumen gesehen hat (Abschnitt „Lesezugang“, „Web-Werkzeuge“).
 
 ## Gruppen
 

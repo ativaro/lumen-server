@@ -233,6 +233,51 @@ transaction; the old Python send implementation has been removed.
 - Existing queued tasks and scheduled routines retain their previous tool scope;
   enabling this feature does not silently expand an existing automatic schedule.
 
+## Outflow guard
+
+One guard for every run, whatever started it (`rust/src/outflow.rs`, called from
+`tool_dispatch::Tools::run` before a tool runs; stage `abfluss-20261201`). It replaces the
+special case that held only in runs of the Infrastructure app.
+
+Every tool in `server/tool_contract.json` states two things. `external` keeps its own meaning
+(a write outside Lumen's data, left out of the replay rules).
+
+- `reads_foreign`: its result can carry content that is not the person's: mail, web pages,
+  files, notes, calendar entries, answers of services and systems, and what Lumen recorded from
+  those (earlier turns, notifications, the state of a Vorhaben or of the Infrastructure app).
+- `carries_out`: the tool itself can bring text Lumen chose to a place outside Lumen.
+
+A conversation has read foreign content once one of its tasks has a completed receipt of a
+`reads_foreign` tool or an answer of a remote MCP service in `assistant_tool_calls`, or was started
+by an external event (`routine_events`). From then on, for a `carries_out` tool:
+
+- an argument `url` must be an address the conversation has seen, compared parsed and without
+  its fragment: an address in a request of the conversation (also written without `https://`), a hit of `lumen_web_search`, the
+  address or a link of a page read with `lumen_web_read`, or an address in the result of any other
+  call, unless Lumen itself had written that address into the arguments of a call before (a tool
+  that repeats or stores what it was given shows nothing new);
+- an argument `query` has at most 200 characters.
+
+A refusal is the answer of that one call („Leitplanke Abfluss: …“, what was refused and what to
+do instead); the run goes on. A conversation that has read nothing foreign is unchanged.
+
+Not covered, by decision or still open:
+
+- The guard knows an address as `url` and a search as `query` (`lumen_web_read`,
+  `lumen_web_search`, `lumen_weather_places`); a unit test fails when another `carries_out` tool
+  gains either. The other `carries_out` tools keep their own guard: `lumen_house_read` and
+  `lumen_infrastructure_run` only read, `lumen_vault_request` and `lumen_vault_http_request` wait
+  for the person's Yes on the exact request, `lumen_act` follows the level of its area.
+  `lumen_browser_call` has none: a browser session can still be sent to any address.
+- Remote MCP connections: a changing call after foreign content is not refused, except on a
+  connection entered as an Infrastructure system, which only reads in every run
+  ([infrastructure.md](infrastructure.md)).
+- A search of up to 200 characters still reaches the search provider. A link inside foreign
+  content may be opened: it was seen, not put together.
+- Encrypted receipts (remote MCP answers, `lumen_conversation_read`) are not searched for
+  addresses. Attachments and context a run gets without a tool call do not count as read.
+- A Code turn's own shell and network are outside this guard.
+
 ## Vault discovery and service decisions
 
 `lumen_vault_entries` searches published labels, not decrypted Vault contents.

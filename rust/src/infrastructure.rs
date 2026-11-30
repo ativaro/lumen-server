@@ -637,98 +637,6 @@ async fn rows(tx: &mut RequestTransaction, query: &'static str) -> Result<Vec<Va
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-const UNSEEN: ApiError = ApiError(
-    StatusCode::FORBIDDEN,
-    "Leitplanke Infrastruktur: Diese Adresse stammt nicht aus einer Suche, einer gelesenen Seite oder dem Auftrag dieses Gesprächs. Suche zuerst mit lumen_web_search und lies dann einen Treffer oder einen Link einer gelesenen Seite. Nichts wurde abgerufen.",
-);
-const LONG_SEARCH: ApiError = ApiError(
-    StatusCode::FORBIDDEN,
-    "Leitplanke Infrastruktur: Eine Suche hat in der Infrastruktur-App höchstens 200 Zeichen. Suche nach Hersteller, Produkt und Thema, ohne Daten eines Systems. Nichts wurde gesendet.",
-);
-
-/// An address as the guard compares it: parsed, without its fragment. `None` if it is none.
-fn address(raw: &str) -> Option<String> {
-    let mut url = reqwest::Url::parse(raw.trim()).ok()?;
-    url.set_fragment(None);
-    matches!(url.scheme(), "https" | "http").then(|| url.to_string())
-}
-
-/// The addresses a text names: each run of characters from `https://` or `http://` up to a space,
-/// a quote or a bracket, without trailing punctuation.
-fn addresses(text: &str) -> Vec<String> {
-    let mut found = vec![];
-    let mut rest = text;
-    while let Some(at) = rest.find("http") {
-        let tail = &rest[at..];
-        let end = tail
-            .find(|c: char| c.is_whitespace() || "\"'<>()[]{}`".contains(c))
-            .unwrap_or(tail.len());
-        let word = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        if (word.starts_with("https://") || word.starts_with("http://"))
-            && let Some(seen) = address(word)
-        {
-            found.push(seen);
-        }
-        rest = &tail[end.max(4)..];
-    }
-    found
-}
-
-/// In a conversation of the app Lumen fetches only addresses it has seen, never one it put
-/// together: a hit of `lumen_web_search`, a link (or the address) of a page read with
-/// `lumen_web_read`, or an address in a request of this conversation. A search has at most 200
-/// characters. So what Lumen read from a system cannot travel out in a path or a query. Other
-/// conversations are unchanged.
-pub(crate) async fn web(call: &mut ToolCall) -> Result<(), ApiError> {
-    let Some(task) = call.task_id() else {
-        return Ok(());
-    };
-    if !matches!(call.name.as_str(), "lumen_web_search" | "lumen_web_read")
-        || !run(&mut call.request, task).await?
-    {
-        return Ok(());
-    }
-    if call.name == "lumen_web_search" {
-        let short = call.arguments["query"]
-            .as_str()
-            .is_some_and(|query| query.chars().count() <= 200);
-        return if short { Ok(()) } else { Err(LONG_SEARCH) };
-    }
-    let wanted = call.arguments["url"]
-        .as_str()
-        .and_then(address)
-        .ok_or(UNSEEN)?;
-    let tx = &mut call.request;
-    let results: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT c.result FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 AND c.state='completed' AND c.name IN ('lumen_web_search','lumen_web_read') AND jsonb_typeof(c.result)='object'")
-        .bind(task)
-        .fetch_all(tx.connection())
-        .await?;
-    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1")
-        .bind(task)
-        .fetch_all(tx.connection())
-        .await?;
-    let seen = results
-        .iter()
-        .flat_map(|SqlJson(result)| {
-            let mut names: Vec<String> = ["url", "requested_url"]
-                .iter()
-                .filter_map(|key| result[*key].as_str().and_then(address))
-                .collect();
-            names.extend(
-                result["links"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|link| link.as_str().and_then(address)),
-            );
-            names.extend(addresses(result["text"].as_str().unwrap_or_default()));
-            names
-        })
-        .chain(requests.iter().flat_map(|text| addresses(text)))
-        .any(|seen| seen == wanted);
-    if seen { Ok(()) } else { Err(UNSEEN) }
-}
-
 /// Whether the task belongs to a conversation that was started in the app.
 pub(crate) async fn run(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id JOIN infrastructure_tasks i ON i.task_id=c.id WHERE t.id=$1)")
@@ -770,26 +678,27 @@ pub(crate) async fn connections(
     ))
 }
 
-/// The relay's question for one connection of one task: `None` outside the app, otherwise the
-/// system the connection is entered as. Any other connection is closed to such a run.
+/// The relay's question for one connection of one task: the system the connection is entered
+/// as, in any run. Such a connection only reads, whoever asks. A run of the app is closed to
+/// any other connection.
 pub(crate) async fn system(
     tx: &mut RequestTransaction,
     task: Uuid,
     connection: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {
-    if !run(tx, task).await? {
-        return Ok(None);
-    }
     let system: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM infrastructure_systems WHERE user_id=lumen_uid() AND connection_id=$1",
     )
     .bind(connection)
     .fetch_optional(tx.connection())
     .await?;
-    system.map(Some).ok_or(ApiError(
-        StatusCode::FORBIDDEN,
-        "Leitplanke Infrastruktur: Diese Verbindung ist kein eingetragenes System.",
-    ))
+    if system.is_none() && run(tx, task).await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Leitplanke Infrastruktur: Diese Verbindung ist kein eingetragenes System.",
+        ));
+    }
+    Ok(system)
 }
 
 /// What the service just listed, as seen by the relay: tool name -> declared read-only. A name
@@ -1127,7 +1036,7 @@ pub(crate) async fn page(
         }));
     }
     value["objects"] = json!(objects);
-    value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused' OR coalesce(c.error,'') LIKE 'Leitplanke Infrastruktur:%','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id','system_id',CASE WHEN c.name='lumen_infrastructure_run' THEN c.arguments->>'system_id' END,'command',CASE WHEN c.name='lumen_infrastructure_run' THEN left(c.arguments->>'command',500) END,'error',CASE WHEN c.name='lumen_infrastructure_run' THEN c.error END,'http',CASE WHEN c.name='lumen_infrastructure_run' THEN c.result->'http_status' END) FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
+    value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused' OR coalesce(c.error,'') LIKE 'Leitplanke %','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id','system_id',CASE WHEN c.name='lumen_infrastructure_run' THEN c.arguments->>'system_id' END,'command',CASE WHEN c.name='lumen_infrastructure_run' THEN left(c.arguments->>'command',500) END,'error',CASE WHEN c.name='lumen_infrastructure_run' THEN c.error END,'http',CASE WHEN c.name='lumen_infrastructure_run' THEN c.result->'http_status' END) FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
     tx.commit().await?;
     Ok(Json(value))
 }
@@ -3409,29 +3318,6 @@ pub(crate) async fn tool(
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn the_guard_finds_the_addresses_a_text_names_as_they_were_written() {
-        let text = "Treffer: URL: https://pve.example/wiki/Upgrade (Abschnitt), siehe auch <https://docs.example/a?b=1#teil>. Kein Link: httpx und http-Status.";
-        assert_eq!(
-            addresses(text),
-            [
-                "https://pve.example/wiki/Upgrade",
-                "https://docs.example/a?b=1"
-            ]
-        );
-        assert_eq!(
-            address("https://Pve.Example/wiki/Upgrade#x").as_deref(),
-            Some("https://pve.example/wiki/Upgrade")
-        );
-        assert_eq!(address("ftp://pve.example/"), None);
-        // Another path or another query is another address.
-        assert_ne!(
-            address("https://pve.example/wiki/Upgrade?d=secret"),
-            address("https://pve.example/wiki/Upgrade")
-        );
-    }
-
     use super::*;
 
     #[test]

@@ -346,7 +346,8 @@ def test_bound_desktop_can_read_export_and_loses_it_with_source_grant(rust_serve
 @pytest.mark.parametrize("completion", [{"action":"answer","text":"ready"}, {"action":"answer","body":"malformed","text":"ignored"}],ids=["ready","invalid-envelope"])
 def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch,completion):
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
-    owner,user,project,note=setup();task=start(rust_server,owner,project,note,'research')
+    # The request names the page: after the search answered, the reader takes only an address the conversation has seen.
+    owner,user,project,note=setup();task=start(rust_server,owner,project,note,'research',question='What does https://example.com/ say about itself?')
     document=output('research',note);document['citations']=[{'kind':'web','url':'https://example.com/','title':'Example Domain'}]
     document['content']['sections'][0]['text']='The opened page identifies itself as Example Domain.'
     steps=iter([{'action':'tool','tool':'lumen_web_search','arguments':{'query':'IANA example domains public documentation'}},{'action':'tool','tool':'lumen_web_read','arguments':{'url':'https://example.com/'}},completion,document])

@@ -131,9 +131,14 @@ rest_command:
     payload: '{"event":"haustuer_offen","data":{"zustand":"{{ states(''binary_sensor.haustuer'') }}"}}'
 ```
 
-Aufträge aus der App **Infrastruktur** sind die Ausnahme von „alle veröffentlichten Werkzeuge“: Sie
-erreichen nur die dort eingetragenen Verbindungen und nur Werkzeuge, die der Dienst als lesend
-ausweist ([Infrastruktur](infrastructure.md)). Für alle anderen Aufträge gilt das Obige unverändert.
+Eine Verbindung, die in der App **Infrastruktur** als System eingetragen ist, ist die Ausnahme von
+„alle veröffentlichten Werkzeuge“: Über sie gehen in jedem Auftrag nur Werkzeuge, die der Dienst als
+lesend ausweist ([Infrastruktur](infrastructure.md)). Aufträge aus dieser App erreichen außerdem nur
+die dort eingetragenen Verbindungen. Für alle anderen Verbindungen gilt das Obige unverändert. Was
+ein Dienst antwortet, zählt als fremder Inhalt: Danach gilt für die Web-Werkzeuge die
+Abfluss-Leitplanke ([assistant-tools.md](assistant-tools.md), „Outflow guard“). Ändernde Aufrufe
+eines Dienstes nach gelesenem Fremden schränkt sie nicht ein; das gehört zu den Stufen für
+Schreibwerkzeuge.
 
 Lernläufe erhalten keine privaten Dienstverbindungen. `rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
 `rust/src/engine_process.rs` übergibt sie an den normalen OpenCode-MCP-Client. Seine

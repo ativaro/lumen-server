@@ -218,7 +218,7 @@ struct Access {
     connection: Value,
     config: Value,
     grant: Option<Arc<grants::Grant>>,
-    /// The Infrastructure system this connection is for a run of that app: read only.
+    /// The Infrastructure system this connection is entered as: read only, in any run.
     system: Option<Uuid>,
 }
 

@@ -682,6 +682,8 @@ impl Tools {
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
         self.phase(&mut tx, name).await?;
+        // Every run alike: after foreign content only seen addresses and short searches go out.
+        crate::outflow::guard(&mut tx, self.task, name, arguments).await?;
         tx.commit().await?;
         if let Err(why) = crate::mcp_schema::check(&spec["inputSchema"], arguments) {
             return Err(Fault::Told(
