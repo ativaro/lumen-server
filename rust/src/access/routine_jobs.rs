@@ -67,6 +67,13 @@ impl Database {
             .await?)
     }
 
+    /// Checks of a group or of all systems that go on, across accounts, oldest first.
+    pub(crate) async fn infrastructure_checks_open(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("SELECT c.id,c.user_id FROM infrastructure_checks c JOIN users u ON u.id=c.user_id WHERE u.active AND c.ended IS NULL ORDER BY c.created,c.id LIMIT 50")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     /// Proposals taken without asking that wait to be sent, across accounts, oldest first.
     pub(crate) async fn infrastructure_unasked(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
         Ok(sqlx::query_as("SELECT p.id,p.user_id FROM infrastructure_proposals p JOIN users u ON u.id=p.user_id WHERE u.active AND p.unasked AND p.state='executing' AND p.started IS NULL ORDER BY p.created,p.id LIMIT 20")

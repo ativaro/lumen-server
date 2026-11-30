@@ -37,6 +37,9 @@ async (page, screenshot) => {
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [...open, ...ran], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
+  // The check of the group goes on with the check of the next system; the Lumen column follows it.
+  const next = {...task, id: id("7", 2), prompt: "Zustandsprüfung nur des Systems „web-02“"};
+  const fetched = [];
   const preview = {object_id: null, itself: true, action: "restart", word: "Neu starten", name: "sw-01", kind: "System", system_id: sw1.id, system: "sw-01", guide: "Steuern", approved: earlier,
     line: "reload", check: "show system status", hash: "d".repeat(64), expected: "running", stopped: false,
     steps: [{kind: "changes", line: "reload", guide: "Steuern", role: "action"}, {kind: "reads", line: "show system status", guide: "Steuern", role: "check"}], points: [], can_save: false, before: ""};
@@ -46,12 +49,14 @@ async (page, screenshot) => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method();
     const send = (json, status = 200) => route.fulfill({status, json});
     const input = method === "GET" || method === "DELETE" ? null : request.postDataJSON();
-    if (method !== "GET") calls.push({method, path, input});
+    if (method !== "GET") calls.push({method, path, input}); else fetched.push(path);
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") return send(state);
     if (path === "/infrastructure/tasks" && method === "POST") return send(task);
     if (path === "/tasks/" + task.id) return send(task);
     if (path === "/tasks/" + task.id + "/tools") return send([]);
+    if (path === "/tasks/" + next.id) return send(next);
+    if (path === "/tasks/" + next.id + "/tools") return send([]);
     if (path === "/infrastructure/actions" && method === "POST") return send(input.line ? {id: id("5", 30)} : preview);
     const general = /^\/infrastructure\/systems\/([^/]+)\/general$/.exec(path);
     if (general) { const row = systems.find(item => item.id === general[1]); row.groups = input.groups; return send({location: input.location, kind: input.kind, groups: input.groups}); }
@@ -98,6 +103,21 @@ async (page, screenshot) => {
   await page.waitForTimeout(300);
   const asked = calls.slice(before).find(row => row.path === "/infrastructure/tasks");
   assert(asked && asked.input.kind === "check" && asked.input.group === "Webserver" && !asked.input.system_id, "„Gruppe prüfen“ checks the group: " + JSON.stringify(asked));
+  // One system after the other: the head says how far it is, and the Lumen column goes on with the next system's check.
+  state.check = {group: "Webserver", task_id: task.id, at: 1, of: 2, summary: false};
+  const head = page.locator(".infra-checked");
+  await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft: 1 von 2"));
+  await everyTheme("pruefung-laeuft", false);
+  assert(await chips.getByRole("button", {name: "Gruppe prüfen"}).isDisabled(), "No second check while one goes on");
+  task.state = "completed"; state.check = {...state.check, task_id: next.id, at: 2};
+  await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft: 2 von 2"));
+  for (let n = 0; n < 40 && !fetched.includes("/tasks/" + next.id); n++) await page.waitForTimeout(100);
+  assert(fetched.includes("/tasks/" + next.id), "The Lumen column follows the check to the next system");
+  next.state = "completed"; state.check = {...state.check, summary: true};
+  await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft: Zusammenschau"));
+  state.check = null;
+  await page.waitForFunction(() => !document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft"));
+  assert(!(await head.innerText()).includes("…"), "The check has ended");
 
   // A system's page: its groups lead to the group; a switch that restarts itself, with its check afterwards.
   await chips.getByRole("button", {name: "Alle Gruppen"}).click();

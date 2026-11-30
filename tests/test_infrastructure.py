@@ -295,7 +295,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[], templates=empty["templates"],
-                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[])
+                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[], check=None)
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
     # and so does a repeated run.
@@ -2263,15 +2263,65 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
         assert next(row for row in owner.get("/api/infrastructure").json()["systems"] if row["name"] == "eins")["operation"] == expected
     assert owner.post(ACTIONS, json=dict(system_id=ids["eins"], action="delete")).status_code == 422
     assert owner.post(ACTIONS, json=dict(system_id=ids["vier"], action="restart")).status_code == 403   # „nur lesen“
-    # A check of a group: exactly its systems, as the group stands now.
+    # A check of a group: exactly its systems, as the group stands now, each in a check of its own.
     assert start(owner, "check", group="Niemand").status_code == 404
     assert start(owner, "check", group="Webserver", system_id=ids["eins"]).status_code == 422
     checked = start(owner, "check", group="webserver")
     assert checked.status_code == 200, checked.text
-    assert "der Gruppe „webserver“: nur der Systeme „drei“, „eins“, „zwei“, an keinem anderen System" in checked.json()["prompt"]
+    assert "Zustandsprüfung nur des Systems „eins“, an keinem anderen System" in checked.json()["prompt"]
     with connection() as db:
-        within = db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (checked.json()["id"],)).fetchone()["systems"]
-    assert sorted(map(str, within)) == sorted(ids[name] for name in names[:3])
+        waiting = db.execute("SELECT systems FROM infrastructure_checks WHERE tasks[1]=%s", (checked.json()["id"],)).fetchone()["systems"]
+    assert list(map(str, waiting)) == [ids["zwei"], ids["drei"]]
+
+
+def test_a_check_of_a_group_is_a_check_per_system_then_a_zusammenschau(target):
+    owner, _ = administrator()
+    for name in ("eins", "zwei", "drei", "vier"):
+        assert enter_ssh(owner, target, name=name)[1].status_code == 200
+    ids = {row["name"]: row["id"] for row in owner.get("/api/infrastructure").json()["systems"]}
+    for name in ("eins", "zwei", "drei"):
+        owner.post(f"/api/infrastructure/systems/{ids[name]}/general", json=dict(location="Außenstelle", kind="server", groups=["Webserver"])).raise_for_status()
+    page = lambda: owner.get("/api/infrastructure").json()["check"]  # noqa: E731
+    prompt = lambda task: owner.get("/api/tasks/" + task).json()["prompt"]  # noqa: E731
+
+    def ended(task, state="completed", result=""):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state=%s,result=%s WHERE id=%s", (state, result, task))
+        native_worker.routine_tick()
+
+    first = start(owner, "check", group="Webserver")
+    assert first.status_code == 200, first.text
+    first = first.json()["id"]
+    assert "Zustandsprüfung nur des Systems „eins“, an keinem anderen System" in prompt(first)
+    assert page() == dict(group="Webserver", task_id=first, at=1, of=3, summary=False)
+    # One check at a time, also of one system; the clock waits while the check of a system runs.
+    assert start(owner).status_code == 409 and start(owner, "check", system_id=ids["vier"]).status_code == 409
+    native_worker.routine_tick()
+    assert page()["task_id"] == first
+    ended(first, result="Alles in Ordnung.\nNichts wartet.")
+    second = page()
+    assert (second["at"], second["of"], second["summary"]) == (2, 3, False) and "„zwei“" in prompt(second["task_id"])
+    # A check that failed does not hold up the others; a system removed meanwhile is left out.
+    assert owner.delete("/api/infrastructure/systems/" + ids["drei"]).status_code == 200
+    ended(second["task_id"], "failed")
+    native_worker.routine_tick()
+    summary = page()
+    assert (summary["at"], summary["of"], summary["summary"]) == (2, 2, True)
+    said = prompt(summary["task_id"])
+    assert said.startswith("Zusammenschau der Zustandsprüfung der Gruppe „Webserver“.") and "Lies kein System" in said
+    assert "- „eins“: Alles in Ordnung. Nichts wartet.\n- „zwei“: Diese Prüfung ist nicht fertig geworden.\n" in said and "drei" not in said
+    with connection() as db:
+        kinds = db.execute("SELECT task_id::text,kind,system_id::text FROM infrastructure_tasks WHERE task_id::text=ANY(%s)",
+                           ([first, second["task_id"], summary["task_id"]],)).fetchall()
+    assert sorted((row["kind"], row["system_id"]) for row in kinds) == sorted([("check", ids["eins"]), ("check", ids["zwei"]), ("ask", None)])
+    ended(summary["task_id"], result="Zwei Systeme geprüft.")
+    assert page() is None
+    # All systems, the same request twice is the same check; stopping one of its checks stops it.
+    key = str(uuid4())
+    begun = [owner.post("/api/infrastructure/tasks", json=dict(kind="check", idempotency_key=key)).json()["id"] for _ in range(2)]
+    assert begun[0] == begun[1] and "„eins“" in prompt(begun[0]) and page()["of"] == 3
+    ended(begun[0], "cancelled")
+    assert page() is None and start(owner).status_code == 200
 
 
 ACTIONS = "/api/infrastructure/actions"
@@ -2592,6 +2642,12 @@ def test_three_states_a_standard_and_a_check_of_one_system(monkeypatch, peer, ru
     monkeypatch.setattr(native_worker, "respond", respond)
     step, task = run(start(owner).json()["id"])
     assert task["state"] == "completed", task["error"]
+    # The check of all goes on with b in a check of its own; the owner stops it, and with it the whole check.
+    native_worker.routine_tick()
+    going = owner.get("/api/infrastructure").json()["check"]
+    assert going["at"] == 2 and owner.post("/api/tasks/" + going["task_id"] + "/cancel").status_code == 200
+    native_worker.routine_tick()
+    assert owner.get("/api/infrastructure").json()["check"] is None
     # The standard reaches the model with the systems; it is what Lumen grades by.
     assert "Hinweis ab 70 %." in seen["context"] and default in seen["context"]
     after = owner.get("/api/infrastructure").json()

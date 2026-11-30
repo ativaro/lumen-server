@@ -4,8 +4,9 @@
 -- history. Older values are condensed: single values for two days, hours for 30 days, days for
 -- 400 days. A Schwelle holds for a Messwert of one system or, by its name, for every system of a
 -- group; Lumen proposes one, the owner sets it. A value beyond the Schwelle that holds is a
--- breach: one notice and one run of Lumen, until the value is back. Additive: three new tables,
--- no existing row changes.
+-- breach: one notice and one run of Lumen, until the value is back. A check of a group or of all
+-- systems is one task per system, one after the other, and a Zusammenschau at the end. Additive:
+-- four new tables, no existing row changes.
 CREATE TABLE infrastructure_metrics (
  id uuid PRIMARY KEY,
  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -65,3 +66,21 @@ ALTER TABLE infrastructure_thresholds ENABLE ROW LEVEL SECURITY;
 CREATE POLICY own_infrastructure_thresholds ON infrastructure_thresholds
  USING(user_id=lumen_uid()) WITH CHECK(user_id=lumen_uid());
 GRANT SELECT,INSERT,UPDATE,DELETE ON infrastructure_thresholds TO lumen_app;
+
+-- A check of a group (`group_name`) or of all systems (NULL): `systems` waits, in its order;
+-- `tasks` holds the check of each system that has begun, `summary` the Zusammenschau.
+CREATE TABLE infrastructure_checks (
+ id uuid PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ group_name text CHECK(length(group_name) BETWEEN 1 AND 40),
+ systems uuid[] NOT NULL DEFAULT '{}',
+ tasks uuid[] NOT NULL DEFAULT '{}',
+ summary uuid REFERENCES tasks(id) ON DELETE SET NULL,
+ created timestamptz NOT NULL DEFAULT now(),
+ ended timestamptz
+);
+CREATE INDEX infrastructure_checks_open ON infrastructure_checks(created) WHERE ended IS NULL;
+ALTER TABLE infrastructure_checks ENABLE ROW LEVEL SECURITY;
+CREATE POLICY own_infrastructure_checks ON infrastructure_checks
+ USING(user_id=lumen_uid()) WITH CHECK(user_id=lumen_uid());
+GRANT SELECT,INSERT,UPDATE,DELETE ON infrastructure_checks TO lumen_app;

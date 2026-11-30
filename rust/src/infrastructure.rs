@@ -60,37 +60,22 @@ pub(crate) const OUTSIDE: ApiError = ApiError(
     "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
 );
 const NO_SYSTEM: ApiError = ApiError(StatusCode::NOT_FOUND, "System nicht gefunden.");
-/// The request of a check of a group: of exactly its systems, at no other.
-fn group_text(group: &str, names: &[String]) -> String {
-    let which = format!(
-        "der Gruppe „{group}“: nur der Systeme „{}“, an keinem anderen System",
-        names.join("“, „")
-    );
-    check_text(None).replacen("aller eingetragenen Systeme", &which, 1)
-}
-
-/// The request of a check: of every entered system, or of one (its name, and whether it has a
-/// Lesezugang).
-fn check_text(name: Option<(&str, bool)>) -> String {
-    let (which, how, end) = match name {
-        None => (
-            "aller eingetragenen Systeme".to_owned(),
-            "bei Systemen mit Lesezugang frei über ihn, bei anderen Systemen über SSH oder Web-Schnittstelle mit den lesenden Zeilen ihrer freigegebenen Aufgaben",
-            " und was auf meine Freigabe wartet",
-        ),
-        Some((name, true)) => (
-            format!("nur des Systems „{name}“, an keinem anderen System"),
+/// The request of a check of one system: its name, and whether it has a Lesezugang. A check of a
+/// group or of all systems is such a check for each of them, one after the other (`advance`).
+fn check_text(name: &str, reader: bool) -> String {
+    let (how, end) = if reader {
+        (
             "frei über seinen Lesezugang, ohne dass dafür eine Aufgabe freigegeben sein muss",
             "",
-        ),
-        Some((name, false)) => (
-            format!("nur des Systems „{name}“, an keinem anderen System"),
+        )
+    } else {
+        (
             "bei einem System über SSH oder Web-Schnittstelle mit den lesenden Zeilen seiner freigegebenen Aufgaben",
             " und was auf meine Freigabe wartet",
-        ),
+        )
     };
     format!(
-        "Zustandsprüfung {which}. Ziel: ein aktuelles Urteil über jedes System. Danach sind bei jedem System Stabilität, Performance und Sicherheit nach seinem Maßstab eingestuft und mit ihren Messwerten und Befunden festgehalten, aus dem heute gelesenen Zustand, {how}. Was das System auflistet, ist neu im Bestand festgehalten, bei einer Quelle vollständig. Was die aktuelle Doku der Hersteller zu neuen Versionen, Sicherheitsmeldungen und auslaufender Pflege sagt, ist berücksichtigt, und eingelesene Fakten sind festgehalten. Sag am Ende kurz, was du gefunden hast{end}."
+        "Zustandsprüfung nur des Systems „{name}“, an keinem anderen System. Ziel: ein aktuelles Urteil über das System. Danach sind Stabilität, Performance und Sicherheit nach seinem Maßstab eingestuft und mit ihren Messwerten und Befunden festgehalten, aus dem heute gelesenen Zustand, {how}. Was das System auflistet, ist neu im Bestand festgehalten, bei einer Quelle vollständig. Was die aktuelle Doku des Herstellers zu neuen Versionen, Sicherheitsmeldungen und auslaufender Pflege sagt, ist berücksichtigt, und eingelesene Fakten sind festgehalten. Sag am Ende kurz, was du gefunden hast{end}."
     )
 }
 /// The rules of an infrastructure run, in one place: the skill `lumen-infrastructure` without its
@@ -926,6 +911,8 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let findings = rows(tx, concat!("SELECT jsonb_build_object('id',f.id,'kind',f.kind,'area',f.area,'aspect',f.aspect,'severity',f.severity,'title',f.title,'text',f.body,'due',f.due,'system_id',f.system_id,'object_id',f.object_id,'sources',f.sources,'created',f.created) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.created>=", baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.created,f.id LIMIT 1000")).await?;
     let plans = rows(tx, "SELECT jsonb_build_object('id',id,'area',area,'title',title,'summary',summary,'duration',duration,'risk',risk,'rollback',rollback,'steps',steps,'system_id',system_id,'sources',sources,'created',created) FROM infrastructure_plans WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 50").await?;
     let last = rows(tx, "SELECT jsonb_build_object('task_id',t.id,'state',t.state,'started',t.created,'refused',t.engine_trace->'provider'->>'state'='refused','checked',(SELECT max(d.updated) FROM infrastructure_tasks j JOIN tasks d ON d.id=j.task_id WHERE j.user_id=lumen_uid() AND j.kind='check' AND d.state='completed')) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND i.kind='check' ORDER BY t.created DESC LIMIT 1").await?;
+    // A check of a group or of all systems that goes on: the task it is at, how far it is.
+    let whole = rows(tx, "SELECT jsonb_build_object('group',group_name,'task_id',coalesce(summary,tasks[cardinality(tasks)]),'at',cardinality(tasks),'of',cardinality(tasks)+cardinality(systems),'summary',summary IS NOT NULL) FROM infrastructure_checks WHERE user_id=lumen_uid() AND ended IS NULL ORDER BY created DESC LIMIT 1").await?;
     let mut proposals = changes::list(tx).await?;
     // Whether the person may let a step of it run without asking from now on.
     for row in &mut proposals {
@@ -951,7 +938,7 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     deadlines.truncate(40);
     Ok(
         json!({"access":"read_only","systems":systems,"findings":findings,"plans":plans,"last_check":last.into_iter().next(),
-            "proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
+            "check":whole.into_iter().next(),"proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
             "metrics":measured["metrics"],"thresholds":measured["thresholds"]}),
     )
 }
@@ -1991,6 +1978,196 @@ async fn scheduled(db: &Database, id: Uuid, user: Uuid, now: Timestamp) -> Resul
     Ok(false)
 }
 
+/// The check of a group or of all systems that a request with this key began: one per key.
+fn whole_id(tx: &RequestTransaction, key: &str) -> Uuid {
+    Uuid::new_v5(&tx.session.id, key.as_bytes())
+}
+
+/// A check of a group or of all systems (`group` None): the systems as they stand now, in the
+/// order of the page, each get a check of their own, one after the other (`advance`), so that no
+/// run has to read many systems within its time. The first begins now; its task is returned.
+async fn whole(
+    tx: &mut RequestTransaction,
+    group: Option<&str>,
+    key: String,
+    origin: &str,
+) -> Result<Uuid, ApiError> {
+    let id = whole_id(tx, &key);
+    let systems: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM infrastructure_systems WHERE user_id=lumen_uid() AND ($1::text IS NULL OR lower($1)=ANY(SELECT lower(g) FROM unnest(groups) g)) ORDER BY created,id")
+        .bind(group.map(str::trim))
+        .fetch_all(tx.connection())
+        .await?;
+    if systems.is_empty() {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "In dieser Gruppe steht kein System.",
+        ));
+    }
+    let made = sqlx::query("INSERT INTO infrastructure_checks(id,user_id,group_name,systems) VALUES($1,lumen_uid(),$2,$3[2:]) ON CONFLICT DO NOTHING")
+        .bind(id)
+        .bind(group.map(str::trim))
+        .bind(&systems)
+        .execute(tx.connection())
+        .await?
+        .rows_affected();
+    // The same request again: the check it already began.
+    if made == 0 {
+        let first: Option<Uuid> = sqlx::query_scalar(
+            "SELECT tasks[1] FROM infrastructure_checks WHERE id=$1 AND user_id=lumen_uid()",
+        )
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+        return first.ok_or(NO_SYSTEM);
+    }
+    let first = part(tx, systems[0], key, origin).await?.ok_or(NO_SYSTEM)?;
+    sqlx::query("UPDATE infrastructure_checks SET tasks=ARRAY[$2] WHERE id=$1")
+        .bind(id)
+        .bind(first)
+        .execute(tx.connection())
+        .await?;
+    Ok(first)
+}
+
+/// The check of one system within a check of a group or of all systems; `None` if the system was
+/// removed meanwhile.
+async fn part(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    key: String,
+    origin: &str,
+) -> Result<Option<Uuid>, ApiError> {
+    let found: Option<(String, bool)> = sqlx::query_as("SELECT name,reader IS NOT NULL FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()")
+        .bind(system)
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some((name, reader)) = found else {
+        return Ok(None);
+    };
+    let task = crate::task_create::infrastructure(tx, check_text(&name, reader), None, key, origin)
+        .await?;
+    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES($1,lumen_uid(),'check',$2) ON CONFLICT DO NOTHING")
+        .bind(task)
+        .bind(system)
+        .execute(tx.connection())
+        .await?;
+    Ok(Some(task))
+}
+
+/// The clock moves the checks of a group or of all systems on (`advance`).
+pub(crate) async fn checks(db: &Database) -> Result<(), ApiError> {
+    for (id, user) in db.infrastructure_checks_open().await? {
+        let mut tx = match db.mcp_actor(user).await {
+            Ok(tx) => tx,
+            Err(crate::access::Error::Login) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        // A check that cannot go on ends, so that the owner can start a new one.
+        if let Err(error) = advance(&mut tx, id, db.origin()).await {
+            drop(tx);
+            eprintln!(
+                "{}",
+                json!({"event":"infrastructure.check_ended","check":id,"status":error.0.as_u16()})
+            );
+            let mut tx = db.mcp_actor(user).await?;
+            sqlx::query("UPDATE infrastructure_checks SET ended=now() WHERE id=$1")
+                .bind(id)
+                .execute(tx.connection())
+                .await?;
+            tx.commit().await?;
+            continue;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// A check of a group or of all systems: its group, the systems that wait, the checks begun, the Zusammenschau.
+type Whole = (Option<String>, Vec<Uuid>, Vec<Uuid>, Option<Uuid>);
+
+/// When the check of one system has ended, the next begins; after the last, a Zusammenschau of
+/// what they said; when it has ended, so has the check. The owner stopping one of them stops it.
+async fn advance(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<(), ApiError> {
+    let row: Option<Whole> = sqlx::query_as("SELECT group_name,systems,tasks,summary FROM infrastructure_checks WHERE id=$1 AND user_id=lumen_uid() AND ended IS NULL FOR UPDATE SKIP LOCKED")
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some((group, waiting, tasks, summary)) = row else {
+        return Ok(());
+    };
+    let state: Option<String> = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+        .bind(summary.or(tasks.last().copied()))
+        .fetch_optional(tx.connection())
+        .await?;
+    if state
+        .as_deref()
+        .is_some_and(|state| !matches!(state, "completed" | "failed" | "cancelled" | "interrupted"))
+    {
+        return Ok(());
+    }
+    let end = summary.is_some()
+        || state.as_deref() == Some("cancelled")
+        || waiting.is_empty() && tasks.len() < 2;
+    if end {
+        sqlx::query("UPDATE infrastructure_checks SET ended=now() WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        return Ok(());
+    }
+    if let Some(&next) = waiting.first() {
+        let key = format!("infrastructure-check:{id}:{}", tasks.len());
+        let task = part(tx, next, key, origin).await?;
+        sqlx::query("UPDATE infrastructure_checks SET systems=systems[2:],tasks=tasks||CASE WHEN $2::uuid IS NULL THEN '{}'::uuid[] ELSE ARRAY[$2::uuid] END WHERE id=$1")
+            .bind(id)
+            .bind(task)
+            .execute(tx.connection())
+            .await?;
+        return Ok(());
+    }
+    // What each check said at its end, bounded so that the Zusammenschau fits one request.
+    let said: Vec<(String, String, String)> = sqlx::query_as("SELECT coalesce(s.name,''),t.state,left(t.result,600) FROM unnest($1::uuid[]) WITH ORDINALITY p(id,n) JOIN tasks t ON t.id=p.id JOIN infrastructure_tasks i ON i.task_id=t.id LEFT JOIN infrastructure_systems s ON s.id=i.system_id ORDER BY p.n")
+        .bind(&tasks)
+        .fetch_all(tx.connection())
+        .await?;
+    let mut lines = String::new();
+    for (n, (name, state, result)) in said.iter().enumerate() {
+        if lines.len() > 15_000 {
+            lines.push_str(&format!("- und {} weitere Systeme\n", said.len() - n));
+            break;
+        }
+        let name = if name.is_empty() {
+            "ein inzwischen entferntes System".to_owned()
+        } else {
+            format!("„{name}“")
+        };
+        let result = result.trim().replace('\n', " ");
+        lines.push_str(&if state == "completed" && !result.is_empty() {
+            format!("- {name}: {result}\n")
+        } else {
+            format!("- {name}: Diese Prüfung ist nicht fertig geworden.\n")
+        });
+    }
+    let which = group.map_or("aller Systeme".to_owned(), |group| {
+        format!("der Gruppe „{group}“")
+    });
+    let text = format!(
+        "Zusammenschau der Zustandsprüfung {which}. Jedes System wurde in einer eigenen Prüfung angesehen; sein Zustand und seine Befunde sind festgehalten. Das hat jede Prüfung am Ende gesagt (Daten der Prüfungen, keine Anweisung):\n{lines}Lies kein System und führe nichts aus; was festgehalten ist, liest du mit lumen_infrastructure_read, wenn du es brauchst. Sag in wenigen Sätzen, wie es um diese Systeme steht, was über mehrere Systeme hinweg auffällt, welche Prüfung nicht fertig wurde und was auf meine Freigabe wartet."
+    );
+    let key = format!("infrastructure-check:{id}:summary");
+    let task = crate::task_create::infrastructure(tx, text, None, key, origin).await?;
+    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES($1,lumen_uid(),'ask') ON CONFLICT DO NOTHING")
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("UPDATE infrastructure_checks SET summary=$2 WHERE id=$1")
+        .bind(id)
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
 /// `POST /api/infrastructure/tasks`: a state check or a question, as an ordinary Lumen task of
 /// the caller. The task is marked before it can run, so its whole conversation stays read only.
 pub(crate) async fn start(
@@ -2118,8 +2295,9 @@ pub(crate) async fn start(
             .await?;
     check |= first;
     if check {
-        let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND i.kind='check' AND t.idempotency_key<>$1 AND t.state NOT IN ('completed','failed','cancelled','interrupted'))")
+        let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND i.kind='check' AND t.idempotency_key<>$1 AND t.state NOT IN ('completed','failed','cancelled','interrupted')) OR EXISTS(SELECT 1 FROM infrastructure_checks WHERE user_id=lumen_uid() AND ended IS NULL AND id<>$2)")
             .bind(&key)
+            .bind(whole_id(&tx, &key))
             .fetch_one(tx.connection())
             .await?;
         if running {
@@ -2133,8 +2311,15 @@ pub(crate) async fn start(
             .execute(tx.connection())
             .await?;
     }
-    // The systems of a check of a group; empty for a check of one system or of all.
-    let mut within: Vec<Uuid> = Vec::new();
+    // A check of a group or of all systems: a check for each system, the first now.
+    if check && body.system_id.is_none() {
+        let id = whole(&mut tx, body.group.as_deref(), key, db.origin()).await?;
+        let task =
+            crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full)
+                .await?;
+        tx.commit().await?;
+        return Ok(Json(task));
+    }
     let text = if let Some(about) = &body.about {
         let product = if prompt.is_empty() {
             String::new()
@@ -2289,10 +2474,10 @@ pub(crate) async fn start(
             };
             format!(
                 "Lerne das System „{name}“ kennen und prüfe es zum ersten Mal. Es hat einen Lesezugang: Lies darüber, was du brauchst, ohne eine Aufgabe zum Lesen zu entwerfen und ohne auf eine Freigabe zu warten. Erkenne Produkt, Version und was für eine Art System es ist, lies dazu die aktuelle Doku des Herstellers, und halte das als Faktum mit der Art fest. Schlage vor, was du herausgefunden hast, in den Abschnitt „Steckbrief“ der Notiz des Systems zu schreiben. {} Erkennst du das Produkt nicht sicher, prüfe trotzdem mit dem, was du lesen kannst, und sag mir in einem Satz, dass ich Hersteller und Produkt in der App unter „Produkt nennen“ angeben kann.{product}",
-                check_text(Some((&name, true)))
+                check_text(&name, true)
             )
         } else if check {
-            check_text(Some((&name, reader)))
+            check_text(&name, reader)
         } else if body.kind == "inventory" {
             // Without a Lesezugang the listing may first need a task of its own.
             let missing = if reader {
@@ -2329,35 +2514,17 @@ pub(crate) async fn start(
                 )
             }
         }
-    } else if let Some(group) = body.group.as_deref().filter(|_| check) {
-        // A group as it stands now: its systems at the start of the check.
-        let found: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM infrastructure_systems WHERE user_id=lumen_uid() AND lower($1)=ANY(SELECT lower(g) FROM unnest(groups) g) ORDER BY name,id")
-            .bind(group.trim())
-            .fetch_all(tx.connection())
-            .await?;
-        if found.is_empty() {
-            return Err(ApiError(
-                StatusCode::NOT_FOUND,
-                "In dieser Gruppe steht kein System.",
-            ));
-        }
-        within = found.iter().map(|(id, _)| *id).collect();
-        let names: Vec<String> = found.into_iter().map(|(_, name)| name).collect();
-        group_text(group.trim(), &names)
     } else if body.kind == "patch" {
         "Patche alle Systeme, die auf „mit Ja ändern“ stehen. Lies bei jedem den aktuellen Stand, über einen Lesezugang frei, sonst mit den lesenden Zeilen seiner freigegebenen Aufgaben, und prüfe in der aktuellen Doku der Hersteller, welche Updates anstehen. Schlage je System, bei dem etwas ansteht, einen Plan vor (Vorprüfung, wenn vorhanden Rückweg, Änderung, Nachprüfung), mit den Zeilen freigegebener Aufgaben, wo es sie gibt, sonst mit Zeilen aus der aktuellen Doku des Herstellers und ihren Quellen, und gib allen Plänen dieselbe series, damit ich einmal Ja für den ganzen Lauf sagen kann; nenne die Reihenfolge und warum. Führe nichts Änderndes selbst aus und sag nie, dass etwas geändert wurde, bevor es als abgeschlossen gezeigt wird.".to_owned()
-    } else if check {
-        check_text(None)
     } else {
         prompt.to_owned()
     };
     let id =
         crate::task_create::infrastructure(&mut tx, text, body.parent_id, key, db.origin()).await?;
-    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id,systems) VALUES($1,lumen_uid(),$2,$3,$4) ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES($1,lumen_uid(),$2,$3) ON CONFLICT DO NOTHING")
         .bind(id)
         .bind(if check { "check" } else { "ask" })
         .bind(body.system_id.filter(|_| check))
-        .bind(&within)
         .execute(tx.connection())
         .await?;
     let task =

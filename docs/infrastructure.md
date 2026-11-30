@@ -85,7 +85,9 @@ klappen auf Wunsch auf.
   unter „Heute“ und auf der Seite des Systems, beim Befund, den er behebt; ein Klick zeigt die Vorschau. „Mit Lumen
   besprechen“ öffnet die Lumen-Spalte bei der Frage; in schmalen Fenstern ist das ihr Zugang.
 - **Lumen-Spalte:** „Jetzt prüfen“ in der Kopfzeile startet eine Zustandsprüfung aller Systeme, darunter Fragen an Lumen. Beides
-  sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen.
+  sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen. Eine Prüfung aller Systeme oder
+  einer Gruppe ist eine Prüfung je System, eine nach der anderen, und am Ende eine Zusammenschau; die Kopfzeile sagt
+  „Prüfung läuft: 2 von 5 …“, und die Lumen-Spalte folgt ihr bis zur Zusammenschau.
 
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
@@ -1160,11 +1162,10 @@ Der Bestand zeigt unter der Suche je Gruppe einen Knopf mit der Zahl ihrer Syste
 nur ihre Systeme und was darunter liegt, dazu „Gruppe prüfen“. Die Systemseite nennt die Gruppen im
 Kopf; ein Klick zeigt die Gruppe im Bestand. „Gruppe prüfen“ ist eine Zustandsprüfung mit `group`
 (`POST /api/infrastructure/tasks` mit `kind:"check"` und `group`, nicht zusammen mit `system_id`):
-Der Server nimmt die Systeme, die beim Start in der Gruppe stehen (keins: 404), nennt sie im
-Auftragstext („Zustandsprüfung der Gruppe „…“: nur der Systeme „…“, an keinem anderen System“) und
-vermerkt sie am Auftrag (`infrastructure_tasks.systems`). Was die Prüfung festhält, gilt für diese
-Systeme ab ihrem Abschluss; Befunde anderer Systeme bleiben (`baseline!`), Mitteilungen gehen je
-geprüftem System. Lumen liest die Gruppen in seinen Regeln mit (`groups` je System) und versteht
+Der Server nimmt die Systeme, die beim Start in der Gruppe stehen (keins: 404), und prüft sie wie
+alle Systeme einzeln nacheinander (Abschnitt „Zustandsprüfung und Fragen“). Was eine Prüfung
+festhält, gilt für ihr System ab ihrem Abschluss; Befunde anderer Systeme bleiben (`baseline!`),
+Mitteilungen gehen je geprüftem System. Lumen liest die Gruppen in seinen Regeln mit (`groups` je System) und versteht
 „die Webserver“ als genau deren Systeme; anlegen oder ändern kann Lumen keine Gruppe. Ein Plan über
 die Systeme einer Gruppe ist ein Plan über mehrere Systeme (oben).
 
@@ -1229,7 +1230,25 @@ Messwert; Systeme über MCP haben keine Messwerte.
 `POST /api/infrastructure/tasks` mit
 `{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
-Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine. Eine Frage trägt
+Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
+
+**Prüfung aller Systeme oder einer Gruppe.** Ein Lauf hat für seinen Modellzug eine feste Frist
+(180 s, `taskexec_engine`); viele Systeme in einem Lauf schafft er nicht. Deshalb ist eine Prüfung
+ohne `system_id` eine Prüfung je System mit dem Text der Prüfung eines Systems, eine nach der
+anderen: `infrastructure_checks` hält die Systeme beim Start in der Reihenfolge der Seite
+(`systems`, die noch warten), die begonnenen Prüfungen (`tasks`) und die Zusammenschau (`summary`).
+Die erste beginnt mit der Anfrage (ihre Aufgabe ist die Antwort); den Rest schaltet der Takt der
+Routinen (`infrastructure::checks`, alle zwei Sekunden): Ist die Prüfung eines Systems zu Ende,
+beginnt die nächste, gleich ob die vorige abgeschlossen, fehlgeschlagen oder unterbrochen ist; ein
+inzwischen entferntes System wird übersprungen. Nach der letzten fasst ein Lauf der App zusammen,
+was jede Prüfung am Ende gesagt hat (fremde Daten, je Prüfung höchstens 600 Zeichen), ohne ein
+System zu lesen; bei nur einem System entfällt sie. Hält der Besitzer eine der Prüfungen an, endet
+die ganze; kann der Takt keine Prüfung anlegen, ebenfalls, damit eine neue beginnen kann. So belegt
+eine Prüfung vieler Systeme die Warteschlange der Aufträge nie mit mehr als einer Aufgabe. Die Seite
+trägt `check` (`group`, `task_id` der laufenden Aufgabe, `at` von `of`, `summary`); solange es steht,
+läuft keine zweite Prüfung (409).
+
+Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
 `inventory` (Bestand einer Quelle einlesen) und `patch` (Updates als Plan vorschlagen)
 gelten einem System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Aufgabe entwerfen)
@@ -1357,10 +1376,14 @@ Migration `228_infrastructure_call_bodies.sql`: `command` und `line` eines Vorsc
 hat; nur die Grenzen wachsen, keine Zeile wird umgeschrieben.
 Migration `230_infrastructure_groups.sql`, additiv: je System `groups` (höchstens acht) und
 `operation` (Betrieb des Systems selbst, `unknown` bei allen bestehenden), je Auftrag `systems` (die
-Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle).
-Migration `233_infrastructure_metrics.sql`, additiv: drei neue Tabellen `infrastructure_metrics`
-(Messwerte), `infrastructure_samples` (ihr Verlauf) und `infrastructure_thresholds` (Schwellen und
-Lumens Vorschläge), jede mit RLS wie die übrigen; keine bestehende Zeile ändert sich.
+Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle). Seit
+Migration 233 legt der Server keine Prüfung mehrerer Systeme mehr in einem Auftrag an; `systems` und
+Prüfungen ohne System bleiben für die so gespeicherten Prüfungen von 2a gültig, denn `baseline!`
+liest an ihnen, welche Befunde sie abgelöst haben.
+Migration `233_infrastructure_metrics.sql`, additiv: vier neue Tabellen `infrastructure_metrics`
+(Messwerte), `infrastructure_samples` (ihr Verlauf), `infrastructure_thresholds` (Schwellen und
+Lumens Vorschläge) und `infrastructure_checks` (Prüfung aller Systeme oder einer Gruppe), jede mit
+RLS wie die übrigen; keine bestehende Zeile ändert sich.
 Alle sieben Tabellen
 haben RLS mit `user_id = lumen_uid()` wie andere persönliche Daten und hängen mit
 `ON DELETE CASCADE` an Konto, Verbindung, System, Notiz beziehungsweise Auftrag. Bestehende Daten
@@ -1423,8 +1446,11 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   falschen Hash für eins der Systeme 409, nichts lief; nach dem einen Ja: erstes System ausgeführt
   (Rückweg übersprungen), zweites fehlgeschlagen und zurückgenommen, drittes nicht begonnen; „Neu
   starten“ und „Stoppen“ am System selbst mit Nachprüfung, Betrieb am System; „Löschen“ am System 422,
-  ein System auf „nur lesen“ 403; Prüfung einer Gruppe: unbekannte Gruppe 404, mit `system_id` 422,
-  Auftragstext nennt genau ihre Systeme, `infrastructure_tasks.systems`. Rust:
+  ein System auf „nur lesen“ 403; Prüfung einer Gruppe: unbekannte Gruppe 404, mit `system_id` 422.
+  `tests/test_infrastructure.py::test_a_check_of_a_group_is_a_check_per_system_then_a_zusammenschau`:
+  eine Prüfung je System nacheinander, eine zweite Prüfung 409, ein entferntes System übersprungen,
+  eine fehlgeschlagene Prüfung hält die übrigen nicht auf, die Zusammenschau nennt, was jede sagte,
+  danach ist die Prüfung zu Ende; anhalten beendet die ganze. Rust:
   `infrastructure_settings::tests` (Gruppennamen), `infrastructure_changes::tests` (Rolle im Hash,
   gespeichertes `back` und gelistete Rolle `back` ergeben denselben Hash). Browser:
   `web/tests/infrastructure-groups.browser.js` (Gruppen im Bestand, „Gruppe prüfen“, Gruppen auf der
