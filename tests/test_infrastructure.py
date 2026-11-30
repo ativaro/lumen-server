@@ -13,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import time
+from threading import Thread
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -3193,7 +3194,9 @@ def account_as(target, tmp_path, uid="1001", sudo="1"):
     (answers / "groups").write_text("lesen adm\n")
     wrapper = tmp_path / "account.sh"
     wrapper.write_text("#!/bin/sh\n"
-                       f'case "$SSH_ORIGINAL_COMMAND" in\n  "id -u") cat {answers}/uid;;\n  "id -Gn") cat {answers}/groups;;\n'
+                       # With a file `slow` the account answers late and leaves `asked` when it was asked.
+                       f'case "$SSH_ORIGINAL_COMMAND" in\n  "id -u") [ -e {answers}/slow ] && touch {answers}/asked && sleep 3; cat {answers}/uid;;\n'
+                       f'  "id -Gn") cat {answers}/groups;;\n'
                        f'  "sudo -n -l") exit "$(cat {answers}/sudo)";;\n'
                        '  "doas -n true") exit 127;;\n  *) exec /bin/sh -c "$SSH_ORIGINAL_COMMAND";;\nesac\n')
     wrapper.chmod(0o755)
@@ -3251,8 +3254,19 @@ def test_a_lesezugang_over_ssh_reads_freely_and_never_changes(monkeypatch, targe
         seen["context"] = context
         number = iter(range(20, 200))
         run_ = lambda command: call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=command), next(number))  # noqa: E731
+        # Before its first line the run asks the account again. It answers late here, and meanwhile the run reports
+        # progress: that writes its task row, which the tool must not keep locked while it waits for the system.
+        (answers / "slow").touch()
+        first = Thread(target=lambda: seen.update(piped=run_("uname -s | tr a-z A-Z")))
+        first.start()
+        while not (answers / "asked").exists():
+            assert first.is_alive(), seen
+            time.sleep(.05)
+        progress("Teil")
+        first.join()
+        (answers / "slow").unlink()
         # Any reading line, pipes included, and none of it stands in an approved task.
-        seen["piped"] = value(run_("uname -s | tr a-z A-Z"))
+        seen["piped"] = value(seen["piped"])
         seen["unlisted"] = value(run_("id -un"))
         seen["option"] = refusal(run_("-oProxyCommand=x"))
         # Nothing that changes is proposed through it, not even a changing line of an approved task.

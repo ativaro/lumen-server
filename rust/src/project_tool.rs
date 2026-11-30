@@ -166,7 +166,7 @@ struct ArchiveTask {
     archived: bool,
 }
 
-async fn scope(
+pub(crate) async fn scope(
     call: &mut ToolCall,
     project: Option<Uuid>,
     read: bool,
@@ -197,6 +197,52 @@ async fn scope(
     Ok(())
 }
 
+/// `lumen_observation_propose` and `lumen_project_watch_propose`: each asks the proposed sources'
+/// own servers and ends the call's transaction before it does.
+pub(crate) async fn propose(
+    db: &crate::access::Database,
+    mut call: ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proposal {
+        configuration: Value,
+        id: Option<Uuid>,
+        project_id: Option<Uuid>,
+    }
+    let args: Proposal = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    if call.name == "lumen_observation_propose" {
+        if args.project_id.is_some() {
+            return Err(invalid());
+        }
+        scope(&mut call, None, false, db.origin()).await?;
+        let operation = operation.ok_or_else(invalid)?;
+        let id = args.id.unwrap_or_else(|| {
+            Uuid::new_v5(
+                &call.request.session.id,
+                format!("observation:{operation}").as_bytes(),
+            )
+        });
+        let mut value =
+            crate::project_watch::propose_personal(db, call, proof, id, args.configuration).await?;
+        value["review_url"] = json!(format!("/?app=home&observe_proposal={operation}"));
+        return Ok(value);
+    }
+    let project = args
+        .project_id
+        .filter(|_| args.id.is_none())
+        .ok_or_else(invalid)?;
+    let mut value =
+        crate::project_watch::proposal(db, call, proof, project, args.configuration).await?;
+    value["review_url"] = json!(format!(
+        "/?app=projects&project={project}&watch_proposal={}",
+        operation.ok_or_else(invalid)?
+    ));
+    Ok(value)
+}
+
 pub(crate) async fn execute(
     db: &crate::access::Database,
     call: &mut ToolCall,
@@ -204,28 +250,6 @@ pub(crate) async fn execute(
     origin: &str,
 ) -> Result<Value, ApiError> {
     match call.name.as_str() {
-        "lumen_observation_propose" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Proposal {
-                configuration: Value,
-                id: Option<Uuid>,
-            }
-            let args: Proposal =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(call, None, false, origin).await?;
-            let operation = operation.ok_or_else(invalid)?;
-            let id = args.id.unwrap_or_else(|| {
-                Uuid::new_v5(
-                    &call.request.session.id,
-                    format!("observation:{operation}").as_bytes(),
-                )
-            });
-            let mut value =
-                crate::project_watch::propose_personal(db, call, id, args.configuration).await?;
-            value["review_url"] = json!(format!("/?app=home&observe_proposal={operation}"));
-            Ok(value)
-        }
         "lumen_observations_list" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -276,26 +300,6 @@ pub(crate) async fn execute(
                 args.next_review_at.as_deref(),
             )
             .await
-        }
-        "lumen_project_watch_propose" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Proposal {
-                project_id: Uuid,
-                configuration: Value,
-            }
-            let args: Proposal =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(call, Some(args.project_id), true, origin).await?;
-            let mut value =
-                crate::project_watch::proposal(db, call, args.project_id, args.configuration)
-                    .await?;
-            value["review_url"] = json!(format!(
-                "/?app=projects&project={}&watch_proposal={}",
-                args.project_id,
-                operation.ok_or_else(invalid)?
-            ));
-            Ok(value)
         }
         "lumen_projects_list" => {
             let args: List =

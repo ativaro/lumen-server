@@ -137,6 +137,9 @@ pub(crate) enum Principal<'a> {
     Tool(&'a [u8]),
     /// A paired device with its bearer token; every transaction proves its `inbox` grant again.
     Paired(&'a HeaderMap),
+    /// A tool call whose own transaction has ended: it is proven again before every transaction,
+    /// which then reads as the call's owner and holds no lock on its task.
+    Call(&'a [u8]),
 }
 impl Principal<'_> {
     pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
@@ -186,6 +189,12 @@ impl Principal<'_> {
                 // Boxed: the workflow fence may itself read mail for a saved Code step.
                 Box::pin(call.workflow(db)).await?;
                 Ok(call.request)
+            }
+            Self::Call(proof) => {
+                let (call, _) = crate::tool::authorize(db, proof).await?;
+                let actor = call.request.session.id;
+                call.finish().await?;
+                Ok(db.mcp_actor(actor).await?)
             }
             Self::Observation(actor, project) => {
                 let mut tx = db.mcp_actor(*actor).await?;

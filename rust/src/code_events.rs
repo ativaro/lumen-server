@@ -261,6 +261,21 @@ fn calendar_items(rows: &[Value], trigger: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// What a step of the source picker asks a mailbox or a calendar's server: the calendar or the
+/// connection; the mailbox and the calendar's path are the selection's.
+#[derive(PartialEq)]
+enum Remote {
+    Unified(Uuid),
+    Folders(Uuid),
+    Messages(Uuid),
+    Calendars(Uuid),
+    Events(Uuid),
+}
+enum Step {
+    Told(Value),
+    Asks(Remote),
+}
+
 /// One step of the source picker; remote reads use the native Inbox and calendar readers.
 async fn picker(
     db: &Database,
@@ -268,12 +283,27 @@ async fn picker(
     principal: Principal,
     q: &Selection,
 ) -> Result<Value, ApiError> {
+    match step(tx, principal, q).await? {
+        Step::Told(value) => Ok(value),
+        Step::Asks(remote) => {
+            let actor = tx.session.id;
+            let reader = crate::mail_folders::Principal::Observation(actor, None);
+            asked(db, reader, actor, q, &remote).await
+        }
+    }
+}
+
+/// The picker's checks and what it reads in Lumen itself.
+async fn step(
+    tx: &mut RequestTransaction,
+    principal: Principal,
+    q: &Selection,
+) -> Result<Step, ApiError> {
     let category = q.category.as_str();
     let mut allowed = selections(tx, category, principal).await?;
     if !permitted(tx, principal, area(category)?).await? {
         return Err(AREA_DENIED);
     }
-    let reader = crate::mail_folders::Principal::Observation(tx.session.id, None);
     if category == "calendar" && (q.unified || q.calendar_id.is_some()) {
         let choices = calendars(tx).await?;
         let Some(id) = q.calendar_id else {
@@ -281,16 +311,12 @@ async fn picker(
                 .iter()
                 .map(|r| json!({"id":r["id"],"title":r["title"]}))
                 .collect::<Vec<_>>();
-            return Ok(json!({"step":"calendar","items":items}));
+            return Ok(Step::Told(json!({"step":"calendar","items":items})));
         };
         if !choices.iter().any(|r| r["id"] == json!(id)) {
             return Err(missing("Kalender nicht verfügbar."));
         }
-        let rows =
-            crate::code_workflow::calendar_rows(db, tx.session.id, &json!({"calendar_id":id}))
-                .await?;
-        let trigger = json!({"kind":"calendar","calendar_id":id,"timezone":"UTC","event":"upcoming","minutes":30});
-        return Ok(json!({"step":"sample","items":calendar_items(&rows,&trigger)}));
+        return Ok(Step::Asks(Remote::Unified(id)));
     }
     if matches!(category, "file" | "note" | "project") {
         let (mut folders, mut folder) = (vec![], None);
@@ -346,17 +372,54 @@ async fn picker(
             };
             items.push(json!({"id":row["id"],"title":row["title"],"config":value}));
         }
-        return Ok(json!({"step":"sample","items":items,"folders":folders}));
+        return Ok(Step::Told(
+            json!({"step":"sample","items":items,"folders":folders}),
+        ));
     }
     let Some(account) = q.account_id else {
-        return Ok(json!({"step":"connection","items":allowed}));
+        return Ok(Step::Told(json!({"step":"connection","items":allowed})));
     };
     let connection = allowed
         .iter()
         .find(|v| v["id"] == json!(account))
         .ok_or(missing("Verbindung nicht verfügbar."))?;
-    match category {
-        "message" if q.mailbox.is_empty() => {
+    Ok(match category {
+        "message" if q.mailbox.is_empty() => Step::Asks(Remote::Folders(account)),
+        "message" => Step::Asks(Remote::Messages(account)),
+        "calendar" if q.calendar.is_empty() => Step::Asks(Remote::Calendars(account)),
+        "calendar" => Step::Asks(Remote::Events(account)),
+        _ => {
+            let revision = connection["revision"].as_i64().ok_or_else(invalid)?;
+            let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'event',e.event) FROM code_service_events e JOIN code_service_inputs i ON i.service_id=e.service_id WHERE e.service_id=$1 AND e.service_revision=$2 AND e.input_revision=i.revision AND i.service_revision=e.service_revision ORDER BY e.sequence DESC LIMIT 100")
+                .bind(account).bind(revision as i32).fetch_all(tx.connection()).await?;
+            let items=rows.into_iter().map(|SqlJson(v)| {
+                let event = text(&v, "event");
+                json!({"id":v["id"],"title":if event.is_empty() {"Dienstmeldung"} else {event},"config":{"kind":"text","text":"","trigger":{"kind":"service","service_id":account,"revision":revision,"event":v["event"],"sample_id":v["id"]}}})
+            }).collect::<Vec<_>>();
+            Step::Told(
+                json!({"step":if items.is_empty() {"setup"} else {"sample"},"setup":format!("/api/code-library/service-inputs/{account}"),"items":items}),
+            )
+        }
+    })
+}
+
+/// What the mailbox or the calendar's server answers to a step; no transaction of the caller
+/// waits on it.
+async fn asked(
+    db: &Database,
+    reader: crate::mail_folders::Principal<'_>,
+    actor: Uuid,
+    q: &Selection,
+    remote: &Remote,
+) -> Result<Value, ApiError> {
+    match *remote {
+        Remote::Unified(id) => {
+            let rows =
+                crate::code_workflow::calendar_rows(db, actor, &json!({"calendar_id":id})).await?;
+            let trigger = json!({"kind":"calendar","calendar_id":id,"timezone":"UTC","event":"upcoming","minutes":30});
+            Ok(json!({"step":"sample","items":calendar_items(&rows,&trigger)}))
+        }
+        Remote::Folders(account) => {
             let (read, _, value) = crate::mail_folders::request_as(
                 db,
                 reader,
@@ -373,7 +436,7 @@ async fn picker(
                 .collect::<Vec<_>>();
             Ok(json!({"step":"mailbox","items":items,"truncated":value["truncated"]}))
         }
-        "message" => {
+        Remote::Messages(account) => {
             let (_, value) = crate::mail_watch::fetch(
                 db,
                 reader,
@@ -392,7 +455,7 @@ async fn picker(
             }).collect::<Vec<_>>();
             Ok(json!({"step":"sample","items":items}))
         }
-        "calendar" if q.calendar.is_empty() => {
+        Remote::Calendars(account) => {
             let value = crate::calendar_remote::read(db, reader, account, None).await?;
             let items = value
                 .as_array()
@@ -408,7 +471,7 @@ async fn picker(
                 .collect::<Vec<_>>();
             Ok(json!({"step":"calendar","items":items}))
         }
-        "calendar" => {
+        Remote::Events(account) => {
             let today = jiff::Timestamp::now()
                 .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                 .date();
@@ -427,18 +490,6 @@ async fn picker(
             let trigger = json!({"kind":"calendar","account_id":account,"calendar":q.calendar,"event":"upcoming","minutes":30});
             let rows = value.as_array().ok_or_else(invalid)?;
             Ok(json!({"step":"sample","items":calendar_items(rows,&trigger)}))
-        }
-        _ => {
-            let revision = connection["revision"].as_i64().ok_or_else(invalid)?;
-            let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'event',e.event) FROM code_service_events e JOIN code_service_inputs i ON i.service_id=e.service_id WHERE e.service_id=$1 AND e.service_revision=$2 AND e.input_revision=i.revision AND i.service_revision=e.service_revision ORDER BY e.sequence DESC LIMIT 100")
-                .bind(account).bind(revision as i32).fetch_all(tx.connection()).await?;
-            let items=rows.into_iter().map(|SqlJson(v)| {
-                let event = text(&v, "event");
-                json!({"id":v["id"],"title":if event.is_empty() {"Dienstmeldung"} else {event},"config":{"kind":"text","text":"","trigger":{"kind":"service","service_id":account,"revision":revision,"event":v["event"],"sample_id":v["id"]}}})
-            }).collect::<Vec<_>>();
-            Ok(
-                json!({"step":if items.is_empty() {"setup"} else {"sample"},"setup":format!("/api/code-library/service-inputs/{account}"),"items":items}),
-            )
         }
     }
 }
@@ -473,20 +524,16 @@ struct ToolInput {
 /// `lumen_inbox_rule_sources`: message or calendar sources of the calling task or device.
 pub(crate) async fn tool(
     db: &Database,
-    tx: &mut RequestTransaction,
-    arguments: Value,
+    mut call: crate::access::ToolCall,
+    proof: &[u8],
 ) -> Result<Value, ApiError> {
-    let input: ToolInput = serde_json::from_value(arguments).map_err(|_| invalid())?;
+    let input: ToolInput = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     if !matches!(input.category.as_str(), "message" | "calendar")
         || input.mailbox.chars().count() > 200
         || input.calendar.chars().count() > 200
     {
         return Err(invalid());
     }
-    let principal = Principal {
-        device: crate::task_read::device(tx),
-        bound: false,
-    };
     let unified = input.category == "calendar";
     let selected = Selection {
         category: input.category,
@@ -498,7 +545,31 @@ pub(crate) async fn tool(
         mailbox: input.mailbox,
         calendar: input.calendar,
     };
-    picker(db, tx, principal, &selected).await
+    let step = async |call: &mut crate::access::ToolCall| {
+        let principal = Principal {
+            device: crate::task_read::device(&call.request),
+            bound: false,
+        };
+        step(&mut call.request, principal, &selected).await
+    };
+    let remote = match step(&mut call).await? {
+        Step::Told(value) => {
+            call.finish().await?;
+            return Ok(value);
+        }
+        Step::Asks(remote) => remote,
+    };
+    // The mailbox or the calendar's server answers while no lock is held on the task; after it
+    // the call is proven again and must still ask the same.
+    let actor = call.request.session.id;
+    let reader = crate::mail_folders::Principal::Call(proof);
+    let answer = asked(db, reader, actor, &selected, &remote);
+    let (mut call, value) = crate::tool::unlocked(db, call, proof, answer).await?;
+    if !matches!(step(&mut call).await?, Step::Asks(again) if again == remote) {
+        return Err(crate::access::Error::Scope.into());
+    }
+    call.finish().await?;
+    Ok(value)
 }
 
 /// The selected event source is complete and currently owned, with the established messages.

@@ -164,6 +164,19 @@ pub(crate) async fn authorize(
     })
 }
 
+/// A wait on something outside the database holds no task or source lock: the call's transaction
+/// ends before it, and the call is proven again before anything more is read or written.
+pub(crate) async fn unlocked<T>(
+    database: &Database,
+    call: crate::access::ToolCall,
+    proof: &[u8],
+    wait: impl Future<Output = Result<T, ApiError>>,
+) -> Result<(crate::access::ToolCall, T), ApiError> {
+    call.finish().await?;
+    let value = wait.await?;
+    Ok((authorize(database, proof).await?.0, value))
+}
+
 async fn execute(input: &[u8]) -> Result<(Value, usize), ApiError> {
     if input.len() > INPUT_LIMIT {
         return Err(invalid());
@@ -232,7 +245,7 @@ pub(crate) async fn execute_with(
     if call.name == "lumen_infrastructure_run" {
         // The guard decides and ends the transaction before the system is contacted.
         call.workflow(database).await?;
-        return crate::infrastructure_guides::run(call)
+        return crate::infrastructure_guides::run(database, call, input)
             .await
             .map(|value| (value, limit));
     }
@@ -312,6 +325,56 @@ pub(crate) async fn execute_with(
             .await
             .map(|value| (value, limit));
     }
+    if matches!(
+        call.name.as_str(),
+        "lumen_inbox_calendars"
+            | "lumen_calendar_accounts"
+            | "lumen_calendars_list"
+            | "lumen_calendar_events"
+            | "lumen_inbox_calendar_events"
+            | "lumen_inbox_calendar_search"
+            | "lumen_inbox_calendar_availability"
+            | "lumen_inbox_calendar_propose"
+            | "lumen_inbox_calendar_edit"
+            | "lumen_calendar_propose"
+    ) {
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(40),
+            crate::calendar_tool::execute(database, call, operation, input),
+        )
+        .await
+        .map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                "Die Kalenderanfrage hat zu lange gedauert.",
+            )
+        })?
+        .map(|value| (value, limit));
+    }
+    // These wait on a calendar, the house, a mailbox or a system: each ends its own transaction.
+    match call.name.as_str() {
+        "lumen_news_since" => {
+            return crate::news::execute(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
+        "lumen_house_read" => {
+            return crate::acts_house::read(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
+        "lumen_inbox_rule_sources" => {
+            return crate::code_events::tool(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
+        "lumen_project_watch_propose" | "lumen_observation_propose" => {
+            return crate::project_tool::propose(database, call, operation, input)
+                .await
+                .map(|value| (value, limit));
+        }
+        _ => {}
+    }
     let result = match call.name.as_str() {
         "lumen_routine_preview"
         | "lumen_routine_prepare"
@@ -332,7 +395,6 @@ pub(crate) async fn execute_with(
             crate::notification_tool::execute(database, &mut call, operation).await?
         }
         "lumen_about" => crate::about::execute(&mut call).await?,
-        "lumen_news_since" => crate::news::execute(database, &mut call).await?,
         "lumen_initiative_propose"
         | "lumen_initiative_read"
         | "lumen_initiative_plan_propose"
@@ -346,7 +408,6 @@ pub(crate) async fn execute_with(
         "lumen_act" => {
             crate::acts::execute(database, &mut call, operation.ok_or_else(invalid)?).await?
         }
-        "lumen_house_read" => crate::acts_house::read(database, &mut call).await?,
         "lumen_system_status"
         | "lumen_app_diagnose"
         | "lumen_devices_list"
@@ -396,26 +457,6 @@ pub(crate) async fn execute_with(
             call.workflow(database).await?;
             crate::inbox_contact_tool::execute(&mut call, operation).await?
         }
-        "lumen_inbox_calendars"
-        | "lumen_calendar_accounts"
-        | "lumen_calendars_list"
-        | "lumen_calendar_events"
-        | "lumen_inbox_calendar_events"
-        | "lumen_inbox_calendar_search"
-        | "lumen_inbox_calendar_availability"
-        | "lumen_inbox_calendar_propose"
-        | "lumen_inbox_calendar_edit"
-        | "lumen_calendar_propose" => tokio::time::timeout(
-            std::time::Duration::from_secs(40),
-            crate::calendar_tool::execute(database, &mut call, operation),
-        )
-        .await
-        .map_err(|_| {
-            ApiError(
-                axum::http::StatusCode::GATEWAY_TIMEOUT,
-                "Die Kalenderanfrage hat zu lange gedauert.",
-            )
-        })??,
         "lumen_inbox_rule_prepare" => {
             crate::inbox_rules::prepare(
                 &mut call.request,
@@ -426,10 +467,6 @@ pub(crate) async fn execute_with(
         }
         "lumen_inbox_rule_templates" => {
             crate::inbox_templates::tool(&mut call.request, call.arguments.clone()).await?
-        }
-        // code-events
-        "lumen_inbox_rule_sources" => {
-            crate::code_events::tool(database, &mut call.request, call.arguments.clone()).await?
         }
         "lumen_inbox_organize" => {
             let args: Organize =
@@ -452,11 +489,9 @@ pub(crate) async fn execute_with(
         | "lumen_project_task_result"
         | "lumen_project_task_actions"
         | "lumen_project_watch_read"
-        | "lumen_project_watch_propose"
         | "lumen_project_watch_control"
         | "lumen_observations_list"
         | "lumen_observation_read"
-        | "lumen_observation_propose"
         | "lumen_observation_control"
         | "lumen_project_read"
         | "lumen_project_link"

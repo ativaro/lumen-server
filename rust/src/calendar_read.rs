@@ -45,20 +45,19 @@ fn detail_window(day: Date) -> Result<(Date, Date), ApiError> {
     Ok((start, end))
 }
 
-pub(crate) async fn detail_value(
-    db: &Database,
+fn missing() -> ApiError {
+    ApiError(
+        StatusCode::NOT_FOUND,
+        "Dieses Vorkommen ist nicht mehr verfügbar.",
+    )
+}
+
+/// The day of an occurrence in a connected calendar; `None` for an event Lumen keeps itself.
+pub(crate) async fn external_day(
     tx: &mut RequestTransaction,
     calendar: Uuid,
     id: Uuid,
-    occurrence: Option<&str>,
-) -> Result<Value, ApiError> {
-    use jiff::{Timestamp, tz::Offset};
-    let missing = || {
-        ApiError(
-            StatusCode::NOT_FOUND,
-            "Dieses Vorkommen ist nicht mehr verfügbar.",
-        )
-    };
+) -> Result<Option<Date>, ApiError> {
     let external: Option<String> = sqlx::query_scalar(
         "SELECT day::text FROM calendar_external_refs WHERE id=$1 AND collection_id=$2",
     )
@@ -66,40 +65,84 @@ pub(crate) async fn detail_value(
     .bind(calendar)
     .fetch_optional(tx.connection())
     .await?;
-    if let Some(day) = external {
-        let date = day.parse::<Date>().map_err(|_| invalid())?;
-        let (start, end) = detail_window(date)?;
-        let page = crate::calendar_view::read(
-            db,
-            crate::mail_folders::Principal::Observation(tx.session.id, None),
-            calendar,
-            crate::calendar_view::Window {
-                start: start.to_string(),
-                end: end.to_string(),
-                after: None,
-                timezone: "UTC".into(),
-                fresh: Some("true".into()),
-            },
-        )
-        .await?;
-        // The native reader updates its own reference cache; hold authority after that write.
-        crate::calendar_view::collection(tx, calendar)
-            .await?
-            .ok_or_else(missing)?;
-        return page["items"]
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| {
-                        row["id"] == json!(id)
-                            && occurrence.is_none_or(|key| {
-                                row.get("occurrence_key").unwrap_or(&row["start"]) == key
-                            })
-                    })
-                    .cloned()
-            })
-            .ok_or_else(missing);
+    external
+        .map(|day| day.parse::<Date>().map_err(|_| invalid()))
+        .transpose()
+}
+
+/// The days around an occurrence as the connected calendar's server tells them now; it is
+/// asked as `actor`, in the reader's own transactions.
+pub(crate) async fn external_page(
+    db: &Database,
+    actor: Uuid,
+    calendar: Uuid,
+    day: Date,
+) -> Result<Value, ApiError> {
+    let (start, end) = detail_window(day)?;
+    crate::calendar_view::read(
+        db,
+        crate::mail_folders::Principal::Observation(actor, None),
+        calendar,
+        crate::calendar_view::Window {
+            start: start.to_string(),
+            end: end.to_string(),
+            after: None,
+            timezone: "UTC".into(),
+            fresh: Some("true".into()),
+        },
+    )
+    .await
+}
+
+/// The occurrence in a page of its connected calendar, for a caller who may still read it.
+pub(crate) async fn external_value(
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    occurrence: Option<&str>,
+    page: &Value,
+) -> Result<Value, ApiError> {
+    // The native reader updates its own reference cache; hold authority after that write.
+    crate::calendar_view::collection(tx, calendar)
+        .await?
+        .ok_or_else(missing)?;
+    page["items"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| {
+                    row["id"] == json!(id)
+                        && occurrence.is_none_or(|key| {
+                            row.get("occurrence_key").unwrap_or(&row["start"]) == key
+                        })
+                })
+                .cloned()
+        })
+        .ok_or_else(missing)
+}
+
+pub(crate) async fn detail_value(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    occurrence: Option<&str>,
+) -> Result<Value, ApiError> {
+    if let Some(day) = external_day(tx, calendar, id).await? {
+        let page = external_page(db, tx.session.id, calendar, day).await?;
+        return external_value(tx, calendar, id, occurrence, &page).await;
     }
+    local_value(tx, calendar, id, occurrence).await
+}
+
+/// An event Lumen keeps itself, or one occurrence of its series.
+pub(crate) async fn local_value(
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    occurrence: Option<&str>,
+) -> Result<Value, ApiError> {
+    use jiff::{Timestamp, tz::Offset};
     guard(tx, calendar).await?;
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE id=$1 AND calendar_id=$2 AND NOT coalesce((payload->>'_trashed')::boolean,false) FOR SHARE")
         .bind(id).bind(calendar).fetch_optional(tx.connection()).await?;

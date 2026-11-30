@@ -287,14 +287,20 @@ pub(crate) async fn source(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Kalender zum Termin auswählen.",
             ))?;
-            value = crate::calendar_read::detail_value(
-                db,
-                &mut tx,
-                calendar,
-                id,
-                scope.occurrence.as_deref(),
-            )
-            .await?;
+            use crate::calendar_read as read;
+            let occurrence = scope.occurrence.as_deref();
+            value = match read::external_day(&mut tx, calendar, id).await? {
+                // A connected calendar's server answers without a transaction of the reader,
+                // who is proven again afterwards.
+                Some(day) => {
+                    let actor = tx.session.id;
+                    tx.commit().await?;
+                    let page = read::external_page(db, actor, calendar, day).await?;
+                    tx = who.begin(db).await?;
+                    read::external_value(&mut tx, calendar, id, occurrence, &page).await?
+                }
+                None => read::local_value(&mut tx, calendar, id, occurrence).await?,
+            };
             title = text(&value, "title");
         }
         ("calendar", None) if !metadata => {

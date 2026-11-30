@@ -104,6 +104,10 @@ def dav_server(monkeypatch, tmp_path):
         def do_PROPFIND(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             data["requests"].append(("PROPFIND", self.path, body))
+            if data.get("blocked_discovery"):
+                data["ready"].set()
+                if not data["release"].wait(5):
+                    return
             props = {
                 "/dav": (
                     "<d:current-user-principal><d:href>/principal</d:href></d:current-user-principal>",

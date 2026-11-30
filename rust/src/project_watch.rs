@@ -911,12 +911,16 @@ fn parse_config(mut value: Value) -> Result<WatchConfig, ApiError> {
     Ok(body)
 }
 
+/// `lumen_project_watch_propose`. The sources' own servers answer while no lock is held on the
+/// task; the call is proven again after, and everything it reads in Lumen is read then.
 pub(crate) async fn proposal(
     db: &Database,
-    call: &mut crate::access::ToolCall,
+    mut call: crate::access::ToolCall,
+    proof: &[u8],
     project: Uuid,
     value: Value,
 ) -> Result<Value, ApiError> {
+    crate::project_tool::scope(&mut call, Some(project), true, db.origin()).await?;
     let config = parse_config(value)?;
     if !config.enabled || config.prompt.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err(ApiError(
@@ -924,6 +928,24 @@ pub(crate) async fn proposal(
             "Bitte ein Ziel für die Beobachtung angeben.",
         ));
     }
+    proposable(&mut call, project, &config).await?;
+    let principal =
+        crate::mail_folders::Principal::Observation(call.request.session.id, Some(project));
+    let asked = external(db, principal, Some(project), &config);
+    let (mut call, remote) = crate::tool::unlocked(db, call, proof, asked).await?;
+    crate::project_tool::scope(&mut call, Some(project), true, db.origin()).await?;
+    proposable(&mut call, project, &config).await?;
+    let value = previewed(&mut call.request, project, config, &remote).await?;
+    call.finish().await?;
+    Ok(value)
+}
+
+/// The sources a project conversation may propose, and what a preview checks before it asks.
+async fn proposable(
+    call: &mut crate::access::ToolCall,
+    project: Uuid,
+    config: &WatchConfig,
+) -> Result<(), ApiError> {
     if let Some(task) = call.task_id() {
         let bound: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1)",
@@ -945,19 +967,48 @@ pub(crate) async fn proposal(
             }
         }
     }
-    let principal =
-        crate::mail_folders::Principal::Observation(call.request.session.id, Some(project));
-    preview(db, &mut call.request, project, config, principal).await
+    previewable(&mut call.request, project, config).await
+}
+
+/// The sources' own servers, asked with no transaction of the caller waiting on them.
+async fn external(
+    db: &Database,
+    principal: crate::mail_folders::Principal<'_>,
+    project: Option<Uuid>,
+    config: &WatchConfig,
+) -> Result<ExternalSnapshots, ApiError> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        ExternalSnapshots::read(db, principal, project, config),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Die Quellen antworten nicht rechtzeitig.",
+        )
+    })?
 }
 
 async fn preview(
     db: &Database,
     tx: &mut RequestTransaction,
     project: Uuid,
-    mut config: WatchConfig,
+    config: WatchConfig,
     principal: crate::mail_folders::Principal<'_>,
 ) -> Result<Value, ApiError> {
     // Preview holds read locks; the originating desktop worker already guards this project.
+    previewable(tx, project, &config).await?;
+    let remote = external(db, principal, Some(project), &config).await?;
+    previewed(tx, project, config, &remote).await
+}
+
+/// What a preview checks before the sources' servers are asked.
+async fn previewable(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    config: &WatchConfig,
+) -> Result<(), ApiError> {
     let row = project_collections::current(tx, project).await?;
     if !matches!(row["role"].as_str(), Some("manager" | "editor")) {
         return Err(ApiError(
@@ -972,19 +1023,18 @@ async fn preview(
             "Mitdenken wurde inzwischen geändert. Bitte neu lesen.",
         ));
     }
-    selected_sources(tx, Some(project), &config, true, None, None).await?;
-    let remote = tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        ExternalSnapshots::read(db, principal, Some(project), &config),
-    )
-    .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Die Quellen antworten nicht rechtzeitig.",
-        )
-    })??;
-    let selected = selected_sources(tx, Some(project), &config, false, Some(&remote), None).await?;
+    selected_sources(tx, Some(project), config, true, None, None).await?;
+    Ok(())
+}
+
+/// The preview of a configuration with what its sources' servers answered.
+async fn previewed(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    mut config: WatchConfig,
+    remote: &ExternalSnapshots,
+) -> Result<Value, ApiError> {
+    let selected = selected_sources(tx, Some(project), &config, false, Some(remote), None).await?;
     config.source_ids = selected.ids;
     let sources = selected
         .sources
@@ -1601,9 +1651,20 @@ async fn personal_preview(
     tx: &mut RequestTransaction,
     id: Uuid,
     title: String,
-    mut config: WatchConfig,
+    config: WatchConfig,
     principal: crate::mail_folders::Principal<'_>,
 ) -> Result<Value, ApiError> {
+    personal_previewable(tx, id, &config).await?;
+    let remote = external(db, principal, None, &config).await?;
+    personal_previewed(tx, id, title, config, &remote).await
+}
+
+/// What the preview of a personal topic checks before the sources' servers are asked.
+async fn personal_previewable(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    config: &WatchConfig,
+) -> Result<(), ApiError> {
     if !config.enabled {
         return Err(invalid());
     }
@@ -1614,19 +1675,19 @@ async fn personal_preview(
             "Das Thema wurde inzwischen geändert.",
         ));
     }
-    selected_sources(tx, None, &config, true, None, None).await?;
-    let remote = tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        ExternalSnapshots::read(db, principal, None, &config),
-    )
-    .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Die Quellen antworten nicht rechtzeitig.",
-        )
-    })??;
-    let selected = selected_sources(tx, None, &config, false, Some(&remote), None).await?;
+    selected_sources(tx, None, config, true, None, None).await?;
+    Ok(())
+}
+
+/// The preview of a personal topic with what its sources' servers answered.
+async fn personal_previewed(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    title: String,
+    mut config: WatchConfig,
+    remote: &ExternalSnapshots,
+) -> Result<Value, ApiError> {
+    let selected = selected_sources(tx, None, &config, false, Some(remote), None).await?;
     config.source_ids = selected.ids;
     let mut value = serde_json::to_value(config).map_err(|_| invalid())?;
     let fields = value.as_object_mut().ok_or_else(invalid)?;
@@ -1643,15 +1704,25 @@ async fn personal_preview(
     )
 }
 
+/// `lumen_observation_propose`. As for a project: the sources' own servers answer while no lock
+/// is held on the task, and the call is proven again before the proposal is read in Lumen.
 pub(crate) async fn propose_personal(
     db: &Database,
-    call: &mut crate::access::ToolCall,
+    mut call: crate::access::ToolCall,
+    proof: &[u8],
     id: Uuid,
     value: Value,
 ) -> Result<Value, ApiError> {
     let (title, config) = personal_config(value)?;
+    personal_previewable(&mut call.request, id, &config).await?;
     let principal = crate::mail_folders::Principal::Observation(call.request.session.id, None);
-    personal_preview(db, &mut call.request, id, title, config, principal).await
+    let asked = external(db, principal, None, &config);
+    let (mut call, remote) = crate::tool::unlocked(db, call, proof, asked).await?;
+    crate::project_tool::scope(&mut call, None, false, db.origin()).await?;
+    personal_previewable(&mut call.request, id, &config).await?;
+    let value = personal_previewed(&mut call.request, id, title, config, &remote).await?;
+    call.finish().await?;
+    Ok(value)
 }
 
 pub(crate) async fn personal_proposal(

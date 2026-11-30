@@ -230,18 +230,25 @@ async fn mail(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     Ok(value)
 }
 
-/// The day's appointments in every calendar the caller sees in the Calendar app, and where two of
-/// them overlap. All-day entries never overlap.
-async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let calendars: Vec<Value> = crate::calendar_shared::overview_in(&mut call.request, false)
-        .await?
-        .into_iter()
-        .filter(|row| row["role"] != "invited" && row["archived"] != true)
-        .take(50)
-        .collect();
-    if calendars.is_empty() {
-        return Ok(page(vec![], json!({"overlaps":[]})));
-    }
+/// The calendars the caller sees in the Calendar app.
+async fn calendars(call: &mut ToolCall) -> Result<Vec<Value>, ApiError> {
+    Ok(
+        crate::calendar_shared::overview_in(&mut call.request, false)
+            .await?
+            .into_iter()
+            .filter(|row| row["role"] != "invited" && row["archived"] != true)
+            .take(50)
+            .collect(),
+    )
+}
+
+/// The day's appointments in `calendars`, asked of their servers; `proof` is the call asking.
+async fn appointments(
+    db: &Database,
+    proof: &[u8],
+    calendars: &[Value],
+    w: &Window,
+) -> Result<Value, ApiError> {
     let search: crate::calendar_search::Search = serde_json::from_value(json!({
         "calendars": calendars.iter().map(|row| &row["id"]).collect::<Vec<_>>(),
         "start": w.day.to_string(),
@@ -249,10 +256,9 @@ async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Valu
         "timezone": w.timezone,
     }))
     .map_err(|_| invalid())?;
-    let principal = crate::mail_folders::Principal::Observation(call.request.session.id, None);
-    let found = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(40),
-        crate::calendar_search::search_in(db, principal, search),
+        crate::calendar_search::search_in(db, crate::mail_folders::Principal::Call(proof), search),
     )
     .await
     .map_err(|_| {
@@ -260,7 +266,30 @@ async fn calendar(db: &Database, call: &mut ToolCall, w: &Window) -> Result<Valu
             StatusCode::GATEWAY_TIMEOUT,
             "Der Kalender hat nicht rechtzeitig geantwortet.",
         )
-    })??;
+    })?
+}
+
+/// The day's appointments as they were asked before the areas are read: the calendars asked and
+/// their servers' answer.
+type Today = Option<(Vec<Value>, Result<Value, ApiError>)>;
+
+/// The day's appointments in every calendar the caller sees in the Calendar app, and where two of
+/// them overlap. All-day entries never overlap.
+async fn calendar(call: &mut ToolCall, w: &Window, today: &mut Today) -> Result<Value, ApiError> {
+    let calendars = calendars(call).await?;
+    if calendars.is_empty() {
+        return Ok(page(vec![], json!({"overlaps":[]})));
+    }
+    let ids = |rows: &[Value]| rows.iter().map(|row| row["id"].clone()).collect::<Vec<_>>();
+    let found = match today.take() {
+        Some((asked, found)) if ids(&asked) == ids(&calendars) => found?,
+        _ => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Kalender haben sich während des Lesens geändert. Bitte erneut lesen.",
+            ));
+        }
+    };
     let titles: std::collections::HashMap<String, &Value> = calendars
         .iter()
         .map(|row| {
@@ -473,14 +502,14 @@ async fn decisions(call: &mut ToolCall) -> Result<Value, ApiError> {
 }
 
 async fn area(
-    db: &Database,
     call: &mut ToolCall,
     w: &Window,
     area: &str,
+    today: &mut Today,
 ) -> Result<Value, ApiError> {
     match area {
         "mail" => mail(call, w).await,
-        "calendar" => calendar(db, call, w).await,
+        "calendar" => calendar(call, w, today).await,
         "tasks" => tasks(call, w).await,
         "notes" => notes(call, w).await,
         "projects" => projects(call, w).await,
@@ -494,9 +523,48 @@ async fn area(
     }
 }
 
-pub(crate) async fn execute(db: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
+pub(crate) async fn execute(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
     let input: Input = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let w = window(call, &input).await?;
+    let w = window(&mut call, &input).await?;
+    // The calendars' servers answer while no lock is held on the task; the areas are read after.
+    let mut today = None;
+    if input.area.as_deref().is_none_or(|name| name == "calendar") && readable(&call, "calendar") {
+        // A calendar list that cannot be read now is said where the area is read.
+        sqlx::query("SAVEPOINT news_area")
+            .execute(call.request.connection())
+            .await?;
+        let listed = calendars(&mut call).await;
+        sqlx::query(if listed.is_ok() {
+            "RELEASE SAVEPOINT news_area"
+        } else {
+            "ROLLBACK TO SAVEPOINT news_area"
+        })
+        .execute(call.request.connection())
+        .await?;
+        if let Ok(calendars) = listed
+            && !calendars.is_empty()
+        {
+            let asked = async { Ok(appointments(db, proof, &calendars, &w).await) };
+            let (again, found) = crate::tool::unlocked(db, call, proof, asked).await?;
+            call = again;
+            today = Some((calendars, found));
+        }
+    }
+    let value = told(&mut call, &input, &w, &mut today).await?;
+    call.finish().await?;
+    Ok(value)
+}
+
+async fn told(
+    call: &mut ToolCall,
+    input: &Input,
+    w: &Window,
+    today: &mut Today,
+) -> Result<Value, ApiError> {
     let mut value = json!({"since":crate::calendar_recurrence::iso(w.since, jiff::tz::Offset::UTC),
         "now":crate::calendar_recurrence::iso(w.now, jiff::tz::Offset::UTC),"timezone":w.timezone,"today":w.today.to_string(),"day":w.day.to_string(),
         "day_starts":crate::calendar_recurrence::iso(midnight(w.today, &w.zone)?, jiff::tz::Offset::UTC)});
@@ -510,7 +578,7 @@ pub(crate) async fn execute(db: &Database, call: &mut ToolCall) -> Result<Value,
                 "Diesen Bereich darf Lumen hier nicht lesen.",
             ));
         }
-        value[name.as_str()] = area(db, call, &w, name).await?;
+        value[name.as_str()] = area(call, w, name, today).await?;
         return Ok(value);
     }
     // The overview: how many items each readable area has. An area that cannot be read now
@@ -523,7 +591,7 @@ pub(crate) async fn execute(db: &Database, call: &mut ToolCall) -> Result<Value,
         sqlx::query("SAVEPOINT news_area")
             .execute(call.request.connection())
             .await?;
-        let counted = area(db, call, &w, name).await;
+        let counted = area(call, w, name, today).await;
         sqlx::query(if counted.is_ok() {
             "RELEASE SAVEPOINT news_area"
         } else {

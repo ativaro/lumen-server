@@ -150,7 +150,8 @@ def house(monkeypatch, tmp_path):
     from service_keys import service_cipher
 
     service_cipher()
-    state = dict(temperature=21, light="off", calls=[], fail=False)
+    # `hold`: an event the house waits for before it answers a call; `asked` tells that it is waiting.
+    state = dict(temperature=21, light="off", calls=[], fail=False, hold=None, asked=threading.Event())
     tools = [
         dict(name="GetLiveContext", description="Current states", inputSchema=dict(type="object", properties={}, additionalProperties=False),
              annotations=dict(readOnlyHint=True)),
@@ -178,6 +179,9 @@ def house(monkeypatch, tmp_path):
             elif method == "tools/call":
                 name, arguments = value["params"]["name"], value["params"]["arguments"]
                 state["calls"].append((name, arguments))
+                if state["hold"]:
+                    state["asked"].set()
+                    state["hold"].wait(10)
                 if state["fail"] and name != "GetLiveContext":
                     self.connection.close()
                     return
@@ -267,6 +271,38 @@ def test_a_house_step_runs_with_yes_and_its_own_call_takes_it_back(house):
     assert client.post(f"/api/acts/{stale}/decision", json=dict(allow=True)).json()["state"] == "failed"
     assert [name for name, _ in house["calls"]].count("HassTurnOn") == 1
 
+
+
+def test_a_house_answering_late_holds_no_lock_on_the_run(monkeypatch, house):
+    # The house holds its answer back until the run has proven its lease: that writes the run's task row and waits at
+    # most 2 s for it. A read that kept the row locked while the house answers would fail the run.
+    from test_day_watch import event
+
+    client, user, service = connected_house(house)
+    quiet(client)
+    routine = switch_on(client)
+    look(routine)
+    calendar = client.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Kalender")).json()["id"]
+    event(client, calendar, "Termin")
+    seen = {}
+
+    def run(task, context, check):
+        house["hold"] = threading.Event()
+        reading = threading.Thread(target=lambda: seen.update(read=called(task["_native"], "lumen_house_read", dict(tool="GetLiveContext"), 2)))
+        reading.start()
+        assert house["asked"].wait(10)
+        check()
+        house["hold"].set()
+        reading.join()
+        return answer()
+
+    monkeypatch.setattr(native_worker, "run", run)
+    queued = look(routine, 20)
+    assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
+    with connection() as db:
+        task = db.execute("SELECT state,error FROM tasks WHERE id=%s", (queued["id"],)).fetchone()
+    assert task["state"] == "completed", task["error"]
+    assert seen["read"].get("tool") == "GetLiveContext" and "licht" in seen["read"]["text"], seen
 
 
 def test_a_removed_house_is_no_house_while_its_choice_stays(monkeypatch, house):

@@ -61,14 +61,11 @@ def test_native_mail_activation_uses_live_sources_and_permissions(imap_server,ru
         assert db.execute('SELECT revision FROM routines WHERE id=%s',(identity,)).fetchone()['revision']==personal['revision']
 
 
-@pytest.mark.parametrize('personal',[False,True])
-def test_native_mail_proposal_reads_sources_before_review(imap_server,rust_server,monkeypatch,tmp_path,personal):
+def mail_proposal(imap_server,monkeypatch,tmp_path,personal):
+    """A running task and the proposal it makes of a mailbox folder as a source: for a personal topic or a project."""
     from test_projects import save
-    from test_rust_mail_body import mixed,leaf
+    from test_rust_mail_body import mixed
     from rust_tool_fixture import running
-    import tool_dispatch as assistant_tools
-    from database import connection
-    from uuid import uuid4
     mixed(imap_server)
     owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
     no_quiet(user)
@@ -77,13 +74,43 @@ def test_native_mail_proposal_reads_sources_before_review(imap_server,rust_serve
     task=running(owner,user)
     if personal:
         config['title']='Mail watch'
-        name='lumen_observation_propose';args={'configuration':config}
-    else:
-        project=collection(owner)['id']
-        root=owner.get('/api/projects/'+project).json()['project']
-        root=save(owner,project,root,goal='Notice changes in selected mail.').json()
-        config['project_revision']=root['revision']
-        name='lumen_project_watch_propose';args={'project_id':project,'configuration':config}
+        return owner,user,task,None,'lumen_observation_propose',{'configuration':config}
+    project=collection(owner)['id']
+    root=owner.get('/api/projects/'+project).json()['project']
+    root=save(owner,project,root,goal='Notice changes in selected mail.').json()
+    config['project_revision']=root['revision']
+    return owner,user,task,project,'lumen_project_watch_propose',{'project_id':project,'configuration':config}
+
+
+@pytest.mark.parametrize('personal',[False,True])
+def test_a_proposal_waiting_for_the_mailbox_holds_no_lock_on_its_task(imap_server,rust_server,monkeypatch,tmp_path,personal):
+    # The mailbox holds its answer back. Meanwhile the run renews its lease as it does every 250 ms: it writes its own
+    # task row and waits at most 2 s for it. A proposal that kept the row locked while it waits would fail the run.
+    from concurrent.futures import ThreadPoolExecutor
+    import tool_dispatch as assistant_tools
+    from database import connection
+    from uuid import uuid4
+    _,_,task,_,name,args=mail_proposal(imap_server,monkeypatch,tmp_path,personal)
+    imap_server['blocked']=True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(assistant_tools.execute,task,name,args,uuid4(),lambda:None)
+        assert imap_server['ready'].wait(10)
+        with connection() as db:
+            db.execute("SET lock_timeout='2s'")
+            db.execute("UPDATE tasks SET lease_until=now()+interval '60 seconds' WHERE id=%s",(task['id'],))
+        imap_server['release'].set()
+        result=pending.result(timeout=20)
+    assert result.get('active') is False,result
+    assert result['snapshot']['external'][0]['entries']
+
+
+@pytest.mark.parametrize('personal',[False,True])
+def test_native_mail_proposal_reads_sources_before_review(imap_server,rust_server,monkeypatch,tmp_path,personal):
+    from test_rust_mail_body import leaf
+    import tool_dispatch as assistant_tools
+    from database import connection
+    from uuid import uuid4
+    owner,user,task,project,name,args=mail_proposal(imap_server,monkeypatch,tmp_path,personal)
     call=uuid4()
     result=assistant_tools.execute(task,name,args,call,lambda:None)
     assert result.get('active') is False,result

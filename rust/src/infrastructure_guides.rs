@@ -132,6 +132,9 @@ const OUTSIDE: ApiError =
 const READER_CHANGES: ApiError = refused(
     "Leitplanke Infrastruktur: Dieses System hat nur einen Lesezugang. Darüber schlägt Lumen nichts vor, das ändert, und führt nichts davon aus.",
 );
+const READER_MOVED: ApiError = refused(
+    "Leitplanke Infrastruktur: Der Lesezugang wurde während seiner Prüfung geändert. Nichts wurde ausgeführt. Versuche es noch einmal.",
+);
 const FREE_SSH: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Befehl über den Lesezugang ist eine Zeile mit höchstens 1000 Zeichen, ohne Steuerzeichen, und beginnt nicht mit „-“. Nichts wurde ausgeführt.",
 );
@@ -1124,17 +1127,43 @@ pub(crate) async fn recheck(
     system: Uuid,
     reader: &Value,
 ) -> Result<Option<ApiError>, ApiError> {
+    let Some((access, host, port)) = unasked(reader, task)? else {
+        return Ok(None);
+    };
+    let asked =
+        crate::infrastructure_settings::read_only(tx.session.id, &access, &host, port).await;
+    kept(tx, task, system, &access, asked).await
+}
+
+/// The account, host and port of an SSH Lesezugang this run has not asked yet.
+fn unasked(reader: &Value, task: Uuid) -> Result<Option<(String, String, u16)>, ApiError> {
     if reader["task"] == json!(task) {
         return Ok(None);
     }
-    let access = reader["access"].as_str().ok_or_else(invalid)?;
-    let host = reader["hostname"].as_str().ok_or_else(invalid)?;
     let port = reader["port"]
         .as_u64()
-        .and_then(|port| u16::try_from(port).ok())
+        .and_then(|port| u16::try_from(port).ok());
+    let (access, host) = reader["access"]
+        .as_str()
+        .zip(reader["hostname"].as_str())
         .ok_or_else(invalid)?;
-    let owner = tx.session.id;
-    match crate::infrastructure_settings::read_only(owner, access, host, port).await {
+    Ok(Some((
+        access.to_owned(),
+        host.to_owned(),
+        port.ok_or_else(invalid)?,
+    )))
+}
+
+/// Keeps what the Lesezugang `access` answered when it was asked: the run that passed, or the
+/// Lesezugang dropped and the refusal.
+async fn kept(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    system: Uuid,
+    access: &str,
+    asked: Result<Result<crate::infrastructure_settings::Account, String>, String>,
+) -> Result<Option<ApiError>, ApiError> {
+    match asked {
         Ok(Ok(account)) => {
             sqlx::query("UPDATE infrastructure_systems SET reader=reader||jsonb_build_object('task',$2::uuid,'uid',$3::bigint,'groups',$4::jsonb) WHERE id=$1 AND reader IS NOT NULL")
                 .bind(system)
@@ -1512,25 +1541,50 @@ pub(crate) async fn send(
 /// Over a Lesezugang it is any reading line (`free`), sent through that access. Otherwise it is
 /// sent only if a guide approved for this system, unchanged since, lists it word for word as
 /// reading and the access is not locked. The ledger of tool calls keeps the call either way.
-pub(crate) async fn run(mut call: ToolCall) -> Result<Value, ApiError> {
+pub(crate) async fn run(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
     let task = call.task_id().ok_or(OUTSIDE)?;
     let body: Run = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let tx = &mut call.request;
-    if !crate::infrastructure::run(tx, task).await? {
-        return Err(OUTSIDE);
-    }
-    let resolved = reading(tx, body.system_id, &body.command, &body.values, Some(task)).await?;
+    let checked = async |call: &mut ToolCall| {
+        let tx = &mut call.request;
+        if !crate::infrastructure::run(tx, task).await? {
+            return Err(OUTSIDE);
+        }
+        let resolved = reading(tx, body.system_id, &body.command, &body.values, Some(task)).await?;
+        let reach = reach(tx, &resolved, false).await?;
+        Ok((resolved, reach))
+    };
+    let (mut resolved, mut reach) = checked(&mut call).await?;
     let free = resolved.guide.is_empty();
-    let reach = reach(tx, &resolved, false).await?;
-    let owner = tx.session.id;
-    // An SSH Lesezugang is asked again before its first line in each run; one that turned out
-    // to be root or to run something through sudo without a password goes, and nothing is sent.
-    if free
-        && let Some(ssh) = &resolved.ssh
-        && let Some(failure) = recheck(tx, task, body.system_id, ssh).await?
-    {
-        call.finish().await?;
-        return Err(failure);
+    let owner = call.request.session.id;
+    // An SSH Lesezugang is asked again before its first line in each run; one that turned out to
+    // be root or to run something through sudo without a password goes, and nothing is sent.
+    // The system is asked while no lock is held on the task; the call is proven again after, and
+    // the answer is kept only for the Lesezugang that was asked.
+    let unasked = |resolved: &Resolved| match &resolved.ssh {
+        Some(ssh) if free => unasked(ssh, task),
+        _ => Ok(None),
+    };
+    if let Some(reader) = unasked(&resolved)? {
+        let asked = async {
+            let (access, host, port) = &reader;
+            Ok(crate::infrastructure_settings::read_only(owner, access, host, *port).await)
+        };
+        let (again, asked) = crate::tool::unlocked(db, call, proof, asked).await?;
+        call = again;
+        call.workflow(db).await?;
+        (resolved, reach) = checked(&mut call).await?;
+        if unasked(&resolved)?.as_ref() != Some(&reader) {
+            return Err(READER_MOVED);
+        }
+        let kept = kept(&mut call.request, task, body.system_id, &reader.0, asked).await?;
+        if let Some(failure) = kept {
+            call.finish().await?;
+            return Err(failure);
+        }
     }
     // The checks are done; no transaction waits on the system.
     call.finish().await?;

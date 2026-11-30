@@ -16,7 +16,10 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
+from test_calendar import dav_server as dav_server  # noqa: F401  (fixture: a synthetic CalDAV server)
 from test_native_tools import rpc
+from test_rust_api import auth
+from test_rust_calendar_remote import calendar_account as calendar_account  # noqa: F401  (fixture)
 from test_rust_memory_support import bundle
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_taskexec import note, submit
@@ -134,6 +137,53 @@ def test_a_search_waiting_for_the_model_holds_no_lock_on_its_task(monkeypatch, t
     assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
     assert [row["id"] for row in seen["found"]] == [source["id"]]
     assert [(row["name"], row["state"]) for row in receipts(identity)] == [("lumen_notes_search", "completed")]
+
+
+MONTH = dict(start="2026-10-01", end="2026-11-01")
+CALENDAR_TOOLS = {
+    # What each tool asks, given the connected account, its calendar in Lumen and an appointment in it.
+    "lumen_calendars_list": lambda account, calendar, event: dict(account_id=account),
+    "lumen_inbox_calendar_events": lambda account, calendar, event: dict(calendar_id=calendar, **MONTH),
+    "lumen_inbox_calendar_search": lambda account, calendar, event: dict(filters=dict(calendars=[calendar], **MONTH)),
+    "lumen_inbox_calendar_availability": lambda account, calendar, event: dict(filters=dict(calendars=[calendar], **MONTH)),
+    "lumen_news_since": lambda account, calendar, event: dict(area="calendar"),
+    "lumen_inbox_rule_sources": lambda account, calendar, event: dict(category="calendar", calendar_id=calendar),
+    "lumen_inbox_read": lambda account, calendar, event: dict(area="calendar", resource=event, calendar=calendar),
+}
+
+
+@pytest.mark.parametrize("name", CALENDAR_TOOLS)
+def test_a_tool_waiting_for_a_calendar_server_holds_no_lock_on_its_task(monkeypatch, isolated_database, calendar_account, rust_server, name):
+    # The calendar's server holds its answer back until the run has proven its lease and reported progress: both write
+    # the task row, and wait at most 2 s for it. A tool that kept the row locked while it waits would fail the run.
+    client, user, saved, peer = calendar_account
+    client.post(f"/api/calendar/accounts/{saved['id']}/sync").raise_for_status()
+    calendar = next(row["id"] for row in client.get("/api/calendar/overview").json() if row.get("account_id") == saved["id"])
+    shown = rust_server.get(f"/api/calendar/view/{calendar}/events", headers=auth(client), params=MONTH)
+    assert shown.status_code == 200, shown.text
+    arguments = CALENDAR_TOOLS[name](saved["id"], calendar, shown.json()["items"][0]["id"])
+    asked = peer["data"]
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        # The list of calendars is a discovery (PROPFIND), everything else reads appointments (REPORT).
+        asked["blocked_discovery" if name == "lumen_calendars_list" else "blocked"] = True
+        asking = Thread(target=lambda: seen.update(told=call(native, name, arguments, 2)))
+        asking.start()
+        assert asked["ready"].wait(10), seen
+        progress("Teil")
+        asked["release"].set()
+        asking.join()
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    assert not seen["told"].get("isError"), seen["told"]
+    assert [(row["name"], row["state"]) for row in receipts(identity)] == [(name, "completed")]
 
 
 def test_a_repeated_write_stops_the_connection_and_fails_the_run(monkeypatch, isolated_database, rust_server):
