@@ -1295,8 +1295,88 @@ Antwort 202; ein falscher Schlüssel, ein unbekanntes System und ein inaktives K
 Ansicht: „Heute“ → „Braucht dich“ nennt offene Störfälle; ihre Seite zeigt Zeitleiste, wartende
 Pläne, „Störfall schließen“ und danach „Abschlussbericht öffnen“
 (`GET /api/infrastructure/incidents/{id}`). Am System stehen seine Störfälle und der
-Ereignisschlüssel, im Verlauf alle Störfälle. Restgrenzen: keine Vertretung und kein Weckruf über
-die Ruhezeit hinaus (Dringend bricht die Ruhezeit nicht); keine Dauerfreigabe (Block 2e).
+Ereignisschlüssel, im Verlauf alle Störfälle. Restgrenzen: keine Vertretung; über die Ruhezeit
+hinaus weckt nur „Weckt dich“ (Abschnitt „Dauerfreigabe und Weckt dich“), sonst bricht auch
+„Dringend“ die Ruhezeit nicht.
+
+## Dauerfreigabe und Weckt dich
+
+Eine **Dauerfreigabe** (`infrastructure_standing.rs`, Migration `242_infrastructure_standing.sql`,
+Nutzerfreigabe vom 30.11.2026) ist das Ja der Person im Voraus für viele Läufe einer freigegebenen
+Aufgabe, die etwas ändert. Das ist eine bewusste Lockerung der Regel „nichts ohne dein Ja für genau
+diesen Vorschlag“; ihre Grenzen sind fest:
+
+- **Erteilen** geht nur im Browser durch die Person: `POST /api/infrastructure/standing` mit
+  `guides::person` (sonst 403), mit `read: true` („Ich habe den Inhalt der Aufgabe gelesen“, sonst
+  422) und je gewähltem System dem Hash seines Teils der Aufgabe, wie die Seite ihn zeigte (`content`;
+  ein anderer Inhalt: 409). Kein Werkzeug, kein Gespräch, kein Ereignis, kein Wunsch, kein Gerät und
+  nicht das Handy erteilen eine: Es gibt dafür keinen anderen Weg. Lumen kann eine in Worten
+  vorschlagen (Skill `lumen-infrastructure`), nie erteilen. Je Aufgabe gilt höchstens eine.
+- **Genau dieser Inhalt:** Sie hält Notiz und je System den Hash des gelesenen Teils (Kennung = die
+  ersten acht Zeichen des Hashes darüber). Ändert sich die Aufgabe an einem ihrer Systeme, ist sie
+  **erloschen** und wird neu erteilt.
+- **Wann:** ein Fenster (Tage, volle Stunden von/bis, in der Zeitzone der Person, z. B. sonntags 2 bis
+  4 Uhr) oder „bei einem Störfall“. **Wie viel:** im Fenster ein System zur Zeit und höchstens 1 bis 20
+  je Fenster; bei einem Störfall höchstens 1 Mal je Dienst (System und Zeile der Änderung) in 24
+  Stunden. **Wo:** die gewählten Systeme, jedes auf „mit Ja ändern“ und nicht gesperrt. **Gilt:** 30
+  oder 90 Tage.
+- **Nie per Dauerfreigabe** (`infrastructure_standing::barred`, beim Erteilen und bei jedem Vorschlag
+  im Server geprüft, beim Vorschlag auch an den Zeilen, wie sie mit eingesetzten Werten gesendet
+  würden; nicht nur in der Oberfläche): die Aufgaben „Steuern“ und „Bereitstellen“ und jede
+  Zeile mit Aktion (Aktionen im Bestand, Bereitstellen); Löschen (eine ändernde Zeile mit `DELETE`
+  oder einem Wort wie `rm`, `rmi`, `delete`, `destroy`, `drop`, `purge`, `remove`, `prune`, `down`, `dd`,
+  `mkfs…`); Aufgaben zu
+  Konten, Passwörtern, Zugriffen und Schlüsseln (feste Wörter in Name, Zweck oder Zeilen wie
+  `passwd`, `usermod`, `chmod`, `access`, `key`, `genkey`, `token`, `Konto`, `Benutzer`, `Zugriff`,
+  `Schlüssel`). Die Liste ist bewusst streng: Ein Wort wie `access` in `access.log` schließt eine
+  Aufgabe ebenfalls aus; sie läuft dann mit Ja. Restgrenze: Der
+  Server erkennt das an festen Wörtern, nicht an der Wirkung einer Zeile; die Person liest den Inhalt
+  vor dem Erteilen.
+
+**Ablauf.** Beginnt ein Fenster, startet der Takt eine Runde der Aufgabe über die gewählten Systeme
+(`infrastructure_rounds.standing_id`), ein System nach dem anderen, wie ein Zeitplan; ein Fenster,
+das schon vorbei ist, entfällt. Jeder Lauf liest sein System und schlägt den Plan aus Zeilen genau
+dieser Aufgabe vor. `lumen_infrastructure_propose` nimmt ihn an, statt auf das Ja zu warten
+(`infrastructure_standing::verdict`), wenn alles zutrifft: nur dieses System (keine Serie), die
+Dauerfreigabe ruht nicht, ist nicht abgelaufen und nicht erloschen, die Aufgabe ist nicht ausgenommen,
+jede Zeile steht in genau dieser Aufgabe mit genau dem gelesenen Inhalt, der Plan hat alle fünf Teile
+(Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung, Rückweg `back`), und im Fenster stammt
+er aus einem Lauf ihrer Runde für dieses System, solange das Fenster läuft und die Höchstzahl nicht
+erreicht ist; bei einem Störfall aus einem Lauf eines offenen Störfalls mit diesem System, mit genau
+einer Änderung, und keine ihrer ändernden Zeilen vor dem Rückweg (Änderung und Sicherungspunkt) lief
+unter ihr in den letzten 24 Stunden an diesem System („je Dienst“). Dann wird der Vorschlag wie eine Zeile „ohne
+Rückfrage“ übernommen (`unasked`, `standing_id`), und der Takt sendet ihn über den Weg eines Ja:
+erst, wenn kein anderer Lauf derselben Dauerfreigabe läuft, und nur, solange sie noch gilt und das
+Fenster läuft (bei einem Störfall: solange er offen ist). Sonst wartet der Plan auf das Ja wie jeder
+andere. Vor **jedem** Schritt, auch dem
+ersten, fragt der Server Not-Aus, Widerruf, Ruhen, Ablauf, Stufe, Sperre und Inhalt; ein Widerruf
+wirkt also vor dem nächsten Schritt, und nichts weiter wird gesendet (auch kein Rückweg, wie beim
+Not-Aus). Nur der Ablauf des letzten Tages mitten in einem Lauf hält den fälligen Rückweg nicht auf.
+
+**Fehlschlag.** Endet ein Schritt ab der Änderung nicht gut, laufen die Zeilen des Rückwegs, der Lauf
+endet „fehlgeschlagen … Rückweg: zurückgenommen“, die Dauerfreigabe **ruht**, ihre Runde endet, und
+die Person bekommt eine Mitteilung („Allein gelaufen – angehalten“, Art `problem`). Ein Lauf, den die
+Schranke nicht mehr zulässt oder dessen Ausgang unklar blieb (die API lief neu an), lässt sie ebenso
+ruhen. Nur die Person nimmt sie wieder auf
+(`POST /api/infrastructure/standing/{id}/resume`, nur im Browser, nur mit unverändertem Inhalt).
+Ein Lauf, der gut endet, steht im Verlauf, im Änderungsprotokoll („Allein gelaufen, in den Grenzen
+der Dauerfreigabe: erteilt von … am …“) und als Mitteilung nur in Lumen, ohne Push.
+**Widerrufen** (`DELETE /api/infrastructure/standing/{id}`, nur im Browser) wirkt sofort; die
+Dauerfreigabe bleibt als Verlauf stehen.
+
+**Im Störfall** schreibt der Server in die Zeitleiste, was die Grenzen sagen („Grenzen:
+Dauerfreigabe „Dienst neu starten“: bei einem Störfall, höchstens 1 Mal je Dienst in 24 Stunden. In
+den letzten 24 Stunden 0 Mal für diesen Dienst. Not-Aus ist aus. Erlaubt.“, oder warum der Plan
+wartet), und jeden Schritt als „Dauerfreigabe: …“.
+
+**Weckt dich.** Eine Einstellung der Person je System (`POST /api/infrastructure/systems/{id}/wake`)
+oder Gruppe (`POST /api/infrastructure/groups/wake`), Standard aus, nur im Browser. Ist sie für ein
+System eines offenen Störfalls an, prüft der Takt nach 15 Minuten einmal: Ist der Störfall nicht
+behoben (seine letzte Marke ist nicht „in Ordnung“: keine bestandene Nachprüfung, kein Wert wieder
+innerhalb) und seine Mitteilung ungelesen, kommt eine eigene Mitteilung „Weckt dich“ sofort, auch in
+der Ruhezeit (`infrastructure-incident-wake:<id>`), und die Zeitleiste sagt es. Ohne diese
+Einstellung bleibt jede Mitteilung, auch „Dringend“, an die Ruhezeit gebunden. Restgrenze: Ein
+Fenster ist von/bis in vollen Stunden; am Tag der Zeitumstellung kann es eine Stunde abweichen.
 
 ## Im Morgenüberblick
 

@@ -215,6 +215,74 @@ pub(crate) async fn notify(
     .await
 }
 
+/// „Weckt dich“: a Störfall at a system or group the owner set so, open for 15 minutes and not
+/// settled by then (its latest mark is not „in Ordnung“), while its Mitteilung is unread, reaches the
+/// owner at once with a Mitteilung of its own, also in the quiet hours. Once per Störfall. Without
+/// that setting the quiet hours hold for every Dringlichkeit.
+pub(crate) async fn wake(db: &Database) -> Result<(), ApiError> {
+    for (id, user) in db.infrastructure_wake_due().await? {
+        let mut tx = match db.mcp_actor(user).await {
+            Ok(tx) => tx,
+            Err(crate::access::Error::Login) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let row: Option<(String, Uuid, bool)> = sqlx::query_as("SELECT i.title,i.systems[1],coalesce((SELECT e.mark='ok' FROM infrastructure_incident_entries e WHERE e.incident_id=i.id AND e.mark IS NOT NULL ORDER BY e.at DESC,e.id DESC LIMIT 1),false) OR EXISTS(SELECT 1 FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key=$2 AND (n.read OR n.resolved)) FROM infrastructure_incidents i WHERE i.id=$1 AND i.state='open' AND i.woken IS NULL FOR UPDATE SKIP LOCKED")
+            .bind(id)
+            .bind(key(id))
+            .fetch_optional(tx.connection())
+            .await?;
+        let Some((title, system, settled)) = row else {
+            continue;
+        };
+        // Settled by Lumen, or seen by the owner: nothing to wake for, now or later.
+        sqlx::query("UPDATE infrastructure_incidents SET woken=now() WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        if settled {
+            tx.commit().await?;
+            continue;
+        }
+        let prefs = delivery::settings(&mut tx).await?;
+        let notice = delivery::publish_as(
+            &mut tx,
+            Notice {
+                task_id: None,
+                title: &format!("Infrastruktur: Weckt dich – {title}"),
+                body: "Lumen hat den Störfall seit 15 Minuten nicht selbst behoben. Öffne die Infrastruktur-App und sieh dir die Zeitleiste an.",
+                kind: "problem",
+                key: &format!("infrastructure-incident-wake:{id}"),
+                origin: json!({"kind":"infrastructure","id":system,"item_id":format!("incident:{id}")}),
+                attention: true,
+                proactive: true,
+                visible: Timestamp::now(),
+            },
+            &prefs,
+            Mode::Immediate,
+        )
+        .await?;
+        // The quiet hours do not hold it back: out at once.
+        sqlx::query("UPDATE notifications SET push_pending=true,push_after=visible_after,push_mode='immediate' WHERE id=$1")
+            .bind(notice)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("SELECT pg_notify('lumen_push','')")
+            .execute(tx.connection())
+            .await?;
+        entry(
+            &mut tx,
+            id,
+            "notice",
+            "An dich, Dringlichkeit „Weckt dich“: seit 15 Minuten nicht behoben, sofort und auch in deiner Ruhezeit.",
+            None,
+            Some("wake"),
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
 /// The Störfall a task belongs to through its conversation, the open one first.
 pub(crate) async fn of_task(
     tx: &mut RequestTransaction,
@@ -255,7 +323,7 @@ async fn of_proposal(
     tx: &mut RequestTransaction,
     proposal: Uuid,
 ) -> Result<Option<(Uuid, Value)>, ApiError> {
-    let row: Option<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT i.id,jsonb_build_object('plan',CASE WHEN p.guide='' THEN 'Plan von Lumen' ELSE p.guide END,'system',s.name,'unasked',p.unasked,'steps',p.steps) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id JOIN tasks t ON t.id=p.task_id JOIN infrastructure_incidents i ON i.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM tasks c WHERE c.conversation_id=t.conversation_id AND c.id=ANY(i.tasks)) WHERE p.id=$1 ORDER BY i.state='open' DESC,i.opened DESC LIMIT 1")
+    let row: Option<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT i.id,jsonb_build_object('plan',CASE WHEN p.guide='' THEN 'Plan von Lumen' ELSE p.guide END,'system',s.name,'unasked',p.unasked,'standing',p.standing_id IS NOT NULL,'steps',p.steps) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id JOIN tasks t ON t.id=p.task_id JOIN infrastructure_incidents i ON i.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM tasks c WHERE c.conversation_id=t.conversation_id AND c.id=ANY(i.tasks)) WHERE p.id=$1 ORDER BY i.state='open' DESC,i.opened DESC LIMIT 1")
         .bind(proposal)
         .fetch_optional(tx.connection())
         .await?;
@@ -311,7 +379,8 @@ pub(crate) async fn declined(
 /// outcome. Steps that were not sent give none.
 fn steps_said(
     steps: &[Value],
-    unasked: bool,
+    // How a change ran without the yes: „Ohne Rückfrage: “, „Dauerfreigabe: “ or nothing.
+    way: &str,
 ) -> Vec<(usize, &'static str, Option<&'static str>, String)> {
     let mut changed = false;
     let mut said = vec![];
@@ -345,10 +414,8 @@ fn steps_said(
             changed = true;
             let way = if step["back"] == true {
                 "Rückweg: "
-            } else if unasked {
-                "Ohne Rückfrage: "
             } else {
-                ""
+                way
             };
             (index, "changes", None, format!("{way}{line} – {outcome}"))
         });
@@ -362,7 +429,12 @@ pub(crate) async fn finished(tx: &mut RequestTransaction, proposal: Uuid) -> Res
         return Ok(());
     };
     let steps = row["steps"].as_array().cloned().unwrap_or_default();
-    for (index, kind, mark, text) in steps_said(&steps, row["unasked"] == true) {
+    let way = match (row["standing"] == true, row["unasked"] == true) {
+        (true, _) => "Dauerfreigabe: ",
+        (_, true) => "Ohne Rückfrage: ",
+        _ => "",
+    };
+    for (index, kind, mark, text) in steps_said(&steps, way) {
         let source = format!("step:{proposal}:{index}");
         entry(tx, incident, kind, &text, mark, Some(&source)).await?;
     }
@@ -446,8 +518,9 @@ pub(crate) async fn close(
         None,
     )
     .await?;
-    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved")
+    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key IN ($1,$2) AND NOT resolved")
         .bind(key(id))
+        .bind(format!("infrastructure-incident-wake:{id}"))
         .execute(tx.connection())
         .await?;
     let text = format!(
@@ -833,7 +906,7 @@ mod tests {
             json!({"kind":"changes","line":"zfs rollback d@vor","state":"completed","detail":"","back":true}),
             step("reads", "never sent", "skipped"),
         ];
-        let said = steps_said(&steps, false);
+        let said = steps_said(&steps, "");
         let shape: Vec<_> = said
             .iter()
             .map(|(index, kind, mark, _)| (*index, *kind, *mark))
@@ -856,7 +929,7 @@ mod tests {
                 step("changes", "systemctl restart mail", "completed"),
                 step("reads", "systemctl is-active mail", "completed"),
             ],
-            true,
+            "Ohne Rückfrage: ",
         );
         assert_eq!(
             unasked[0].3,

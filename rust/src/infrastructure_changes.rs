@@ -369,9 +369,13 @@ async fn close(
 /// restarted) is of unknown outcome. Called before proposals are shown or decided.
 pub(crate) async fn expire(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     close(tx, false, None, "Nicht rechtzeitig entschieden.").await?;
-    sqlx::query("UPDATE infrastructure_proposals SET state='uncertain',finished=now(),detail='Die Ausführung hat sich nicht zurückgemeldet. Ob der Befehl lief, ist unklar: Prüfe das System.' WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '12 minutes'")
-        .execute(tx.connection())
+    let unsettled: Vec<(Uuid, String)> = sqlx::query_as("UPDATE infrastructure_proposals SET state='uncertain',finished=now(),detail='Die Ausführung hat sich nicht zurückgemeldet. Ob der Befehl lief, ist unklar: Prüfe das System.' WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '12 minutes' RETURNING id,detail")
+        .fetch_all(tx.connection())
         .await?;
+    // A run under a Dauerfreigabe that never reported back lets it rest, as one that did not end well.
+    for (id, detail) in unsettled {
+        crate::infrastructure_standing::ended(tx, id, "uncertain", &detail).await?;
+    }
     // A plan of a run that never got its turn (the API was restarted) was not sent.
     sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail='Nicht ausgeführt: Der Lauf wurde unterbrochen, bevor dieser Plan an der Reihe war.' WHERE user_id=lumen_uid() AND state='executing' AND started IS NULL AND decided<now()-interval '4 hours'")
         .execute(tx.connection())
@@ -403,7 +407,7 @@ pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiE
 }
 
 async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'standing_id',standing_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -691,13 +695,42 @@ pub(crate) async fn unasked(db: &Database) -> Result<(), ApiError> {
         if busy {
             continue;
         }
+        // Under a Dauerfreigabe: one system at a time, and only while it holds.
+        let standing = row["standing_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok());
+        if let Some(standing) = standing {
+            let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE standing_id=$1 AND state='executing' AND started IS NOT NULL AND id<>$2)")
+                .bind(standing)
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await?;
+            if other {
+                continue;
+            }
+            if let Some(reason) =
+                crate::infrastructure_standing::held(&mut tx, standing, id).await?
+            {
+                sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(reason)
+                    .execute(tx.connection())
+                    .await?;
+                tx.commit().await?;
+                continue;
+            }
+        }
         // The allowance must still hold now: taken back or resting in the meantime, nothing is
         // sent. Held for this transaction, so that taking it back waits until the step is taken.
-        let held: Option<bool> = sqlx::query_scalar("SELECT coalesce((SELECT p.state NOT IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted AND p.id<>$2 ORDER BY p.created DESC LIMIT 1),true) FROM infrastructure_allowances a WHERE a.id=$1 FOR SHARE")
+        let held: Option<bool> = if standing.is_some() {
+            Some(true)
+        } else {
+            sqlx::query_scalar("SELECT coalesce((SELECT p.state NOT IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted AND p.id<>$2 ORDER BY p.created DESC LIMIT 1),true) FROM infrastructure_allowances a WHERE a.id=$1 FOR SHARE")
             .bind(row["allowance_id"].as_str().and_then(|id| id.parse::<Uuid>().ok()))
             .bind(id)
             .fetch_optional(tx.connection())
-            .await?;
+            .await?
+        };
         if held != Some(true) {
             sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail=$2 WHERE id=$1")
                 .bind(id)
@@ -719,9 +752,11 @@ pub(crate) async fn unasked(db: &Database) -> Result<(), ApiError> {
                     .await?;
                 tx.commit().await?;
                 let db = db.clone();
+                // Under a Dauerfreigabe the first step asks the guard again too.
+                let later = standing.is_some();
                 tokio::spawn(async move {
                     if let Err(error) =
-                        execute(&db, user, system, id, "", steps, reach, false).await
+                        execute(&db, user, system, id, "", steps, reach, later).await
                     {
                         eprintln!(
                             "{}",
@@ -736,7 +771,17 @@ pub(crate) async fn unasked(db: &Database) -> Result<(), ApiError> {
                     .bind(format!("Nicht ausgeführt: {}", error.1))
                     .execute(tx.connection())
                     .await?;
-                announce(&mut tx, id, "refused", error.1).await?;
+                if standing.is_some() {
+                    crate::infrastructure_standing::ended(
+                        &mut tx,
+                        id,
+                        "failed",
+                        &format!("Nicht ausgeführt: {}", error.1),
+                    )
+                    .await?;
+                } else {
+                    announce(&mut tx, id, "refused", error.1).await?;
+                }
                 tx.commit().await?;
             }
             Err(error) => return Err(error),
@@ -1006,6 +1051,33 @@ pub(crate) async fn propose(
     } else {
         None
     };
+    // A plan of a run the person gave a Dauerfreigabe for, within all its limits: taken at once like
+    // a line without asking. Where a limit stops it, a Störfall's Zeitleiste says which.
+    let standing = if unasked.is_none() && made[0].1 && !several {
+        crate::infrastructure_standing::verdict(tx, task, systems[0], &series, steps).await?
+    } else {
+        crate::infrastructure_standing::Verdict::Nothing
+    };
+    let incident = crate::infrastructure_incidents::of_task(tx, task).await?;
+    if let (
+        crate::infrastructure_standing::Verdict::Take(_, said)
+        | crate::infrastructure_standing::Verdict::Wait(said),
+        Some(incident),
+    ) = (&standing, incident)
+    {
+        crate::infrastructure_incidents::entry(tx, incident, "limits", said, None, None).await?;
+    }
+    if let crate::infrastructure_standing::Verdict::Take(standing, _) = standing {
+        sqlx::query("UPDATE infrastructure_proposals SET standing_id=$2,unasked=true,state='executing',decided=now(),decided_name='' WHERE id=$1")
+            .bind(id)
+            .bind(standing)
+            .execute(tx.connection())
+            .await?;
+        return Ok(
+            json!({"id":id,"status":"running_under_standing","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,
+                "note":"The user gave a Dauerfreigabe for this task, and the plan lies within all its limits. The server runs it now, step by step with its checks, and tells the user; a step that does not end well takes the way back and stops it. lumen_infrastructure_read shows what became of it; never say the change was made unless its state there is completed."}),
+        );
+    }
     if let Some(allowance) = unasked {
         sqlx::query("UPDATE infrastructure_proposals SET allowance_id=$2,unasked=true,state='executing',decided=now(),decided_name='' WHERE id=$1")
             .bind(id)
@@ -1824,6 +1896,10 @@ async fn execute(
             let mut tx = db.mcp_actor(owner).await?;
             let still = if stopped(&mut tx).await? {
                 Err(STOPPED)
+            } else if let Err(error) =
+                crate::infrastructure_standing::still(&mut tx, id, back && step.back).await
+            {
+                Err(error)
             } else {
                 match guides::again(
                     &mut tx,
@@ -2274,7 +2350,7 @@ async fn finish(
     report: Vec<String>,
 ) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',a.granted_name,'granted',to_char(a.granted AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id WHERE p.id=$1 AND p.state='executing'")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',coalesce(d.granted_name,a.granted_name),'granted',to_char(coalesce(d.granted,a.granted) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'standing',d.guide) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id LEFT JOIN infrastructure_standing d ON d.id=p.standing_id WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
@@ -2291,7 +2367,17 @@ async fn finish(
         .unwrap_or("Plan von Lumen");
     let unasked = row["unasked"] == true;
     // A run without asking names who allowed it and when, instead of a yes.
-    let consent = if unasked {
+    let standing = row["standing"].is_string();
+    let consent = if standing {
+        format!(
+            "Allein gelaufen, in den Grenzen der Dauerfreigabe: erteilt von {} am {} UTC (im Browser)",
+            row["granted_name"]
+                .as_str()
+                .unwrap_or_default()
+                .replace(['\n', '`'], " "),
+            row["granted"].as_str().unwrap_or("?")
+        )
+    } else if unasked {
         format!(
             "Ohne Rückfrage: erlaubt von {} am {} UTC (im Browser)",
             row["granted_name"]
@@ -2356,7 +2442,9 @@ async fn finish(
         .bind(SqlJson(&result))
         .execute(tx.connection())
         .await?;
-    if unasked {
+    if standing {
+        crate::infrastructure_standing::ended(&mut tx, id, state, &detail).await?;
+    } else if unasked {
         announce(&mut tx, id, state, &detail).await?;
     }
     crate::infrastructure_incidents::finished(&mut tx, id).await?;

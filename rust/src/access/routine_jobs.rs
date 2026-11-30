@@ -74,6 +74,25 @@ impl Database {
             .await?)
     }
 
+    /// Dauerfreigaben whose next window has come, across accounts.
+    pub(crate) async fn infrastructure_standing_due(
+        &self,
+        now: &str,
+    ) -> Result<Vec<(Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("SELECT s.id,s.user_id FROM infrastructure_standing s JOIN users u ON u.id=s.user_id WHERE u.active AND s.revoked IS NULL AND s.resting IS NULL AND NOT s.incident AND s.until>now() AND s.next_start<=$1::text::timestamptz ORDER BY s.next_start,s.id LIMIT 50")
+            .bind(now)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Open Störfälle older than 15 minutes that have not woken their owner yet, at a system or a
+    /// group set to „Weckt dich“, across accounts.
+    pub(crate) async fn infrastructure_wake_due(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("SELECT i.id,i.user_id FROM infrastructure_incidents i JOIN users u ON u.id=i.user_id WHERE u.active AND i.state='open' AND i.woken IS NULL AND i.opened<=now()-interval '15 minutes' AND EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.id=ANY(i.systems) AND (s.wake OR EXISTS(SELECT 1 FROM infrastructure_wake_groups g WHERE g.user_id=i.user_id AND g.name=ANY(s.groups)))) ORDER BY i.opened,i.id LIMIT 50")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     /// Proposals taken without asking that wait to be sent, across accounts, oldest first.
     pub(crate) async fn infrastructure_unasked(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
         Ok(sqlx::query_as("SELECT p.id,p.user_id FROM infrastructure_proposals p JOIN users u ON u.id=p.user_id WHERE u.active AND p.unasked AND p.state='executing' AND p.started IS NULL ORDER BY p.created,p.id LIMIT 20")

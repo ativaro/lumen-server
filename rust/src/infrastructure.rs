@@ -922,7 +922,7 @@ fn settle(part: &mut Value, systems: &[Value]) {
     part["states"] = Value::Object(states);
 }
 
-const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'groups',groups,'operation',operation,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'note_id',note_id,'old',collection<>'Infrastruktur','locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'standard',standard,'product',product,'access_check',access_check,'notify',notify,'reader',reader,'without_asking',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'guide',a.guide,'line',a.line,'object_id',a.object_id,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=a.object_id),'granted',a.granted,'last',(SELECT max(p.created) FROM infrastructure_proposals p WHERE p.allowance_id=a.id),'resting',coalesce((SELECT p.state IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted ORDER BY p.created DESC LIMIT 1),false)) ORDER BY a.granted,a.id),'[]'::jsonb) FROM infrastructure_allowances a WHERE a.system_id=infrastructure_systems.id),'states',(SELECT coalesce(jsonb_object_agg(s.aspect,jsonb_build_object('grade',s.grade,'summary',s.summary,'readings',s.readings,'at',s.created)),'{}'::jsonb) FROM infrastructure_states s WHERE s.system_id=infrastructure_systems.id AND s.object_id IS NULL),'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
+const SYSTEMS: &str = "SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'location',location,'groups',groups,'operation',operation,'connection_id',connection_id,'via',CASE WHEN ssh IS NOT NULL THEN 'ssh' WHEN service_id IS NOT NULL THEN 'api' ELSE 'mcp' END,'ssh',ssh,'service_id',service_id,'collection',collection,'note_id',note_id,'old',collection<>'Infrastruktur','locked',locked,'level',level,'source',source,'pin',pin,'access',CASE WHEN level='confirm' THEN 'confirm' ELSE 'read_only' END,'tools_seen',tools_seen,'standard',standard,'product',product,'access_check',access_check,'notify',notify,'wake',wake,'reader',reader,'without_asking',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'guide',a.guide,'line',a.line,'object_id',a.object_id,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=a.object_id),'granted',a.granted,'last',(SELECT max(p.created) FROM infrastructure_proposals p WHERE p.allowance_id=a.id),'resting',coalesce((SELECT p.state IN ('failed','uncertain') FROM infrastructure_proposals p WHERE p.allowance_id=a.id AND p.created>a.granted ORDER BY p.created DESC LIMIT 1),false)) ORDER BY a.granted,a.id),'[]'::jsonb) FROM infrastructure_allowances a WHERE a.system_id=infrastructure_systems.id),'states',(SELECT coalesce(jsonb_object_agg(s.aspect,jsonb_build_object('grade',s.grade,'summary',s.summary,'readings',s.readings,'at',s.created)),'{}'::jsonb) FROM infrastructure_states s WHERE s.system_id=infrastructure_systems.id AND s.object_id IS NULL),'reading',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value='true'),'changing',(SELECT count(*) FROM jsonb_each(tools) t WHERE t.value<>'true')) FROM infrastructure_systems WHERE user_id=lumen_uid() ORDER BY created,id";
 
 /// The systems with the notes of their collections: profile, guides and their approvals.
 async fn systems(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
@@ -983,6 +983,13 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let advisories = crate::infrastructure_advisories::listed(tx).await?;
     // Wünsche from mail and conversations, with how the server sees each sender now.
     let wishes = crate::infrastructure_wishes::listed(tx).await?;
+    // The Dauerfreigaben, and the groups whose Störfälle wake the owner.
+    let standing = crate::infrastructure_standing::listed(tx).await?;
+    let wake_groups: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM infrastructure_wake_groups WHERE user_id=lumen_uid() ORDER BY name",
+    )
+    .fetch_all(tx.connection())
+    .await?;
     // The inventory as numbers: how many parts of which kind each system lists, and how many of
     // them are not in order. The parts themselves are the page's (`page`).
     let inventory = rows(tx, "SELECT jsonb_build_object('system_id',o.system_id,'area',o.area,'role',o.role,'kind',o.kind,'count',count(*),'not_ok',count(*) FILTER (WHERE EXISTS(SELECT 1 FROM infrastructure_states s WHERE s.object_id=o.id AND s.grade IN ('notice','important')))) FROM infrastructure_objects o WHERE o.user_id=lumen_uid() GROUP BY o.system_id,o.area,o.role,o.kind ORDER BY o.area,o.kind,o.system_id").await?;
@@ -999,7 +1006,7 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
             "metrics":measured["metrics"],"thresholds":measured["thresholds"],
             "incidents":incidents["incidents"],"events":incidents["events"],
             "desired":desired["desired"],"desired_results":desired["results"],"advisories":advisories,
-            "wishes":wishes}),
+            "wishes":wishes,"standing":standing,"wake_groups":wake_groups}),
     )
 }
 
@@ -2028,7 +2035,7 @@ async fn scheduled(db: &Database, id: Uuid, user: Uuid, now: Timestamp) -> Resul
 }
 
 /// What is left of the account's budget for automatic runs, under the lock of its tasks.
-async fn budget(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
+pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-user:{}", tx.session.id))
         .execute(tx.connection())
@@ -2106,6 +2113,7 @@ async fn round(
         systems[0],
         key,
         origin,
+        false,
     )
     .await?
     .ok_or(NO_SYSTEM)?;
@@ -2125,6 +2133,7 @@ async fn part(
     system: Uuid,
     key: String,
     origin: &str,
+    standing: bool,
 ) -> Result<Option<Uuid>, ApiError> {
     let found: Option<(String, bool)> = sqlx::query_as("SELECT name,reader IS NOT NULL FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()")
         .bind(system)
@@ -2146,6 +2155,7 @@ async fn part(
         }
         (Kind::Patch, None) => patch_text(&name, reader),
         (Kind::Guide, _) => match guide_text(tx, guide, system, locked).await? {
+            Some(text) if standing => format!("{text}\n{STANDING_RUN}"),
             Some(text) => text,
             None => return Ok(None),
         },
@@ -2159,6 +2169,9 @@ async fn part(
         .await?;
     Ok(Some(task))
 }
+
+/// What a run of a round its Dauerfreigabe began is told beside the task.
+const STANDING_RUN: &str = "Für diese Aufgabe hat die Person eine Dauerfreigabe erteilt. Schlage den Plan nur aus Zeilen genau dieser Aufgabe vor, mit allen fünf Teilen in dieser Folge: Vorprüfung mit lesenden Zeilen, Sicherungspunkt (role before), Änderung, Nachprüfung mit lesenden Zeilen, Rückweg (role back). Liegt der Plan in allen Grenzen der Dauerfreigabe, führt der Server ihn ohne Rückfrage aus; sonst wartet er auf das Ja. Steht nichts an, schlage nichts vor.";
 
 /// The clock moves the rounds over several systems on (`advance`).
 pub(crate) async fn rounds(db: &Database) -> Result<(), ApiError> {
@@ -2198,19 +2211,26 @@ type Round = (
     Vec<Uuid>,
     Vec<Uuid>,
     Option<Uuid>,
+    Option<Uuid>,
 );
 
 /// When the run of one system has ended, the next begins; after the last, a Zusammenschau of
 /// what they said; when it has ended, so has the round. The owner stopping one of them stops it;
 /// a round of a schedule also ends when the account's budget for automatic runs is spent.
-async fn advance(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<(), ApiError> {
-    let row: Option<Round> = sqlx::query_as("SELECT kind,group_name,guide,schedule_id,systems,tasks,summary FROM infrastructure_rounds WHERE id=$1 AND user_id=lumen_uid() AND ended IS NULL FOR UPDATE SKIP LOCKED")
+pub(crate) async fn advance(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<(), ApiError> {
+    let row: Option<Round> = sqlx::query_as("SELECT kind,group_name,guide,schedule_id,systems,tasks,summary,standing_id FROM infrastructure_rounds WHERE id=$1 AND user_id=lumen_uid() AND ended IS NULL FOR UPDATE SKIP LOCKED")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
-    let Some((kind, group, guide, schedule, waiting, tasks, summary)) = row else {
+    let Some((kind, group, guide, schedule, waiting, tasks, summary, standing)) = row else {
         return Ok(());
     };
+    // A round its Dauerfreigabe began counts as a scheduled one.
+    let timed = schedule.is_some() || standing.is_some();
     let kind = match kind.as_str() {
         "check" => Kind::Check,
         "patch" => Kind::Patch,
@@ -2229,7 +2249,7 @@ async fn advance(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<
     let end = summary.is_some()
         || state.as_deref() == Some("cancelled")
         || waiting.is_empty() && tasks.len() < 2
-        || schedule.is_some() && budget(tx).await? < 1;
+        || timed && budget(tx).await? < 1;
     if end {
         sqlx::query("UPDATE infrastructure_rounds SET ended=now() WHERE id=$1")
             .bind(id)
@@ -2238,7 +2258,7 @@ async fn advance(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<
         return Ok(());
     }
     // The runs of a schedule count towards the budget for automatic runs by their key.
-    let prefix = if schedule.is_some() {
+    let prefix = if timed {
         "infrastructure-schedule"
     } else {
         "infrastructure-round"
@@ -2254,10 +2274,11 @@ async fn advance(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result<
         .await?;
         let task = part(
             tx,
-            (kind, &guide, schedule.is_none(), advisory),
+            (kind, &guide, !timed, advisory),
             next,
             key,
             origin,
+            standing.is_some(),
         )
         .await?;
         sqlx::query("UPDATE infrastructure_rounds SET systems=systems[2:],tasks=tasks||CASE WHEN $2::uuid IS NULL THEN '{}'::uuid[] ELSE ARRAY[$2::uuid] END WHERE id=$1")

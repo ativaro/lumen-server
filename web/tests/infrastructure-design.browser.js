@@ -97,7 +97,7 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], stopped: false,
+  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: [], stopped: false,
     templates: [{id: "morning", name: "Morgenrunde", goal: "Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes: false, every: "daily"},
       {id: "updates", name: "Offene Updates", goal: "Zeigt anstehende Pakete, Sicherheitsupdates und ob ein Neustart nötig ist.", changes: false, every: "weekly"},
       {id: "patch", name: "Patchen", goal: "Spielt die anstehenden Updates ein.", changes: true, every: "monthly"},
@@ -370,7 +370,7 @@ async (page, screenshot) => {
     assert(await page.locator(".infra-view button:disabled").count() === 0, name + " has no dead button");
   }
   await more(view, "Feste Regeln");
-  assert(await view.locator(".infra-rules li").count() === 18 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
+  assert(await view.locator(".infra-rules li").count() === 19 && (await view.innerText()).includes("12 lesende, 9 ändernde Werkzeuge")
     && (await view.innerText()).includes("Werkzeuge noch nicht eingelesen") && (await view.innerText()).includes("gibt es nicht")
     && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Aufgaben")
     && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Aufgaben"), "The rules name what is fixed and count each system's tools and approved commands and calls");

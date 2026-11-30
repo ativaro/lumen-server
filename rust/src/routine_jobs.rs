@@ -380,6 +380,21 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
             json!({"event":"infrastructure.rounds_failed","status":error.0.as_u16()})
         );
     }
+    // A Dauerfreigabe whose window has come begins its round on the same clock.
+    match crate::infrastructure_standing::due(db, now).await {
+        Ok(started) => count += started,
+        Err(error) => eprintln!(
+            "{}",
+            json!({"event":"infrastructure.standing_failed","status":error.0.as_u16()})
+        ),
+    }
+    // A Störfall not settled in 15 minutes wakes its owner where the owner asked for it.
+    if let Err(error) = crate::infrastructure_incidents::wake(db).await {
+        eprintln!(
+            "{}",
+            json!({"event":"infrastructure.wake_failed","status":error.0.as_u16()})
+        );
+    }
     // What the owner allowed to run without asking is sent on the same clock; it starts no task.
     if let Err(error) = crate::infrastructure_changes::unasked(db).await {
         eprintln!(

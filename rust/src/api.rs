@@ -544,6 +544,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_settings::notify),
         )
         .route(
+            "/api/infrastructure/systems/{id}/wake",
+            axum::routing::post(crate::infrastructure_settings::wake),
+        )
+        .route(
+            "/api/infrastructure/groups/wake",
+            axum::routing::post(crate::infrastructure_settings::wake_group),
+        )
+        .route(
+            "/api/infrastructure/standing",
+            axum::routing::post(crate::infrastructure_standing::grant),
+        )
+        .route(
+            "/api/infrastructure/standing/{id}",
+            axum::routing::delete(crate::infrastructure_standing::revoke),
+        )
+        .route(
+            "/api/infrastructure/standing/{id}/resume",
+            axum::routing::post(crate::infrastructure_standing::resume),
+        )
+        .route(
             "/api/infrastructure/allowances",
             axum::routing::post(crate::infrastructure_changes::allow),
         )

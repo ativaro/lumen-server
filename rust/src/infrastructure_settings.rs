@@ -1129,6 +1129,72 @@ pub(crate) async fn notify(
     Ok(Json(json!({"notify":body.notify})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wake {
+    /// For a group: its name; a system is named by the path.
+    #[serde(default)]
+    group: Option<String>,
+    wake: bool,
+}
+
+/// `POST /api/infrastructure/systems/{id}/wake`: „Weckt dich“ for a system, set by the person in
+/// the browser. A Störfall there that Lumen has not settled in 15 minutes then reaches the owner
+/// also in the quiet hours. Off unless set.
+pub(crate) async fn wake(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (_, value, mut tx) = input(&db, request).await?;
+    let body: Wake = serde_json::from_value(value).map_err(|_| invalid())?;
+    if body.group.is_some() {
+        return Err(invalid());
+    }
+    let changed = sqlx::query(
+        "UPDATE infrastructure_systems SET wake=$2 WHERE id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(id)
+    .bind(body.wake)
+    .execute(tx.connection())
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(NO_SYSTEM);
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"wake":body.wake})))
+}
+
+/// `POST /api/infrastructure/groups/wake`: „Weckt dich“ for every system of a group, as it stands
+/// now and later. Only a group one of the owner's systems is in.
+pub(crate) async fn wake_group(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (_, value, mut tx) = input(&db, request).await?;
+    let body: Wake = serde_json::from_value(value).map_err(|_| invalid())?;
+    let group = body.group.unwrap_or_default();
+    let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid() AND $1=ANY(groups))")
+        .bind(&group)
+        .fetch_one(tx.connection())
+        .await?;
+    if body.wake && !known {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Gruppe nicht gefunden."));
+    }
+    let query = if body.wake {
+        "INSERT INTO infrastructure_wake_groups(user_id,name) VALUES(lumen_uid(),$1) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM infrastructure_wake_groups WHERE user_id=lumen_uid() AND name=$1"
+    };
+    sqlx::query(query)
+        .bind(&group)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"group":group,"wake":body.wake})))
+}
+
 fn counted(count: i64, word: &str) -> String {
     format!(
         "{count} {} „{word}“",

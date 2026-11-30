@@ -408,3 +408,22 @@ a.infra-row:hover { background: var(--soft); }
   .infra-timeline li { grid-template-columns: 48px minmax(0, 1fr); gap: 2px 8px; }
   .infra-timeline li > :nth-child(3) { grid-column: 2; }
 }
+/* Dauerfreigabe: the fixed list, the window's days, taking it back; „Weckt dich“ beside a group. */
+.infra-fixed { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.infra-fixed li { display: flex; gap: 8px; font-size: 13px; line-height: 20px; }
+.infra-fixed span { flex: none; color: var(--success); }
+.infra-window { align-items: flex-start; }
+.infra-dialog .infra-window label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; }
+.infra-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.infra-days button { min-width: 36px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: calc(var(--infra-part) - 2px); }
+.infra-days button[aria-pressed=true] { color: var(--accent); background: var(--soft); border-color: var(--accent); }
+.infra-dialog footer .infra-revoke, .infra-revoke { color: var(--danger); border-color: var(--danger); }
+.infra-wake { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.infra-wake input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.infra-dialog label.infra-read { margin-top: 12px; }
+/* Narrow: a task's bars wrap, the text above, choice and button below, nothing cut off at the side. */
+@media (max-width: 520px) {
+  .infra-job .infra-bar { flex-wrap: wrap; }
+  .infra-job .infra-bar > p { flex-basis: 100%; }
+  .infra-job .infra-row { flex-wrap: wrap; }
+}

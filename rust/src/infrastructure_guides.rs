@@ -697,6 +697,20 @@ pub(crate) async fn notes(
             }
             // Lumen drafted it: a note made by its tool in a run and not edited since.
             note["drafted"] = json!(approval.is_null() && row["drafted"] == true);
+            // A task that changes and never gets a Dauerfreigabe says why, as the server checks it.
+            let barred = note["commands"]
+                .as_array()
+                .filter(|lines| lines.iter().any(|line| line["kind"] == "changes"))
+                .and_then(|commands| {
+                    crate::infrastructure_standing::barred(
+                        title,
+                        note["purpose"].as_str().unwrap_or_default(),
+                        commands,
+                    )
+                });
+            if let Some(error) = barred {
+                note["barred"] = json!(error.1);
+            }
             note["state"] = json!(if approval.is_null() {
                 "draft"
             } else if approval["hash"] == current {
