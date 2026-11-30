@@ -167,9 +167,10 @@ pub(crate) async fn settle(tx: &mut RequestTransaction) -> Result<(), ApiError> 
     Ok(())
 }
 
-/// The notices that fit a system now, each with its systems and the version read there.
+/// The notices that fit a system now, each with its systems and the version read there (the latest
+/// reading of each system, also when a later run of the app recorded it once more).
 pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',a.id,'title',a.title,'text',a.body,'severity',a.severity,'affects',a.affects,'fixed',a.fixed,'url',a.url,'source',a.source,'read',a.read,'dismissed',a.dismissed,'systems',(SELECT jsonb_agg(jsonb_build_object('system_id',f.system_id,'version',f.version,'at',f.created) ORDER BY f.created) FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", current!(), ")) FROM infrastructure_advisories a WHERE a.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", current!(), ") ORDER BY a.severity='important' DESC,a.updated DESC LIMIT 200"))
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',a.id,'title',a.title,'text',a.body,'severity',a.severity,'affects',a.affects,'fixed',a.fixed,'url',a.url,'source',a.source,'read',a.read,'dismissed',a.dismissed,'systems',(SELECT jsonb_agg(jsonb_build_object('system_id',l.system_id,'version',l.version,'at',l.created) ORDER BY l.created) FROM (SELECT DISTINCT ON (f.system_id) f.system_id,f.version,f.created FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", current!(), " ORDER BY f.system_id,f.created DESC) l)) FROM infrastructure_advisories a WHERE a.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", current!(), ") ORDER BY a.severity='important' DESC,a.updated DESC LIMIT 200"))
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
