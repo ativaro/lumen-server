@@ -215,6 +215,30 @@ def test_who_manages_a_bestand_brings_only_their_own_rights():
     assert manager.post("/api/infrastructure/systems" + at, json=dict(service_id=str(uuid4()), name="x", kind="server", location="")).status_code == 403
 
 
+def test_a_yes_reaches_a_system_by_the_right_of_the_person_the_bestand_belongs_to(monkeypatch, target, rust_server, tmp_path):
+    # An administrator entered her system by her own right; no target is approved for everyone. Bo, no administrator, says yes
+    # with „mit Ja ändern“ and the plan runs there, as her own runs do. (Found on Staging: the yes was refused as „Ziel nicht freigegeben“.)
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=system["collection"], ai_allowed=True, body=sectioned(
+        f"Zweck: Wartung.\n\n- liest: `uname -s`\n- ändert: `touch {tmp_path}/<name>`\n", system["name"]))).raise_for_status()
+    note = guide(owner.get("/api/infrastructure").json(), "Wartung")
+    owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"])).raise_for_status()
+    assert owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).status_code == 200
+    changer, changing = named("Bo Bauer")
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="change")).status_code == 200
+    at = f"?owner={user['id']}"
+    seen = propose_in_task(monkeypatch, owner, system, [(f"touch {tmp_path}/<name>", {"name": "von-bo"})])
+    first = value(seen["results"][0])["id"]
+    answer = changer.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": shown_plan(owner, first)})
+    assert answer.status_code == 200, answer.text
+    done = settled(owner, first)
+    assert (done["state"], done["decided_name"]) == ("completed", "Bo Bauer") and (tmp_path / "von-bo").exists(), done
+
+
 def test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_who_may_change(monkeypatch, target, rust_server, tmp_path):
     from test_infrastructure_standing import STANDING, content, maintenance, now_window, standing, systems, task_for
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))

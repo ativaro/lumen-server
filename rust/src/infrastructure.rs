@@ -1325,12 +1325,35 @@ pub(crate) async fn access_add(
 
 /// Whether the account may reach this SSH target right now: the administration approved it in
 /// the list of service targets (as `ssh://host:port`), the host configuration names it, or the
-/// account itself administers the server. Asked when an access is made, when the system is
-/// entered and at every run.
+/// account itself administers the server. Asked when an access is made or changed and when the
+/// system is entered: there a person in the browser counts with their own right as
+/// administrator, never with that of the person whose Bestand is shared with them (`enter`
+/// clears it).
 pub(crate) async fn ssh_permitted(
     tx: &mut RequestTransaction,
     host: &str,
     port: u16,
+) -> Result<bool, ApiError> {
+    let own = (tx.session.device == crate::access::Device::Browser).then_some(tx.session.admin);
+    permitted(tx, host, port, own).await
+}
+
+/// Whether a system that stands in the Bestand may still be reached, asked at every run and every
+/// yes: by the right of the person the Bestand belongs to, whoever of its people gives the yes.
+/// Its target was permitted when it was entered or changed (`ssh_permitted`).
+pub(crate) async fn ssh_reachable(
+    tx: &mut RequestTransaction,
+    host: &str,
+    port: u16,
+) -> Result<bool, ApiError> {
+    permitted(tx, host, port, None).await
+}
+
+async fn permitted(
+    tx: &mut RequestTransaction,
+    host: &str,
+    port: u16,
+    browser: Option<bool>,
 ) -> Result<bool, ApiError> {
     use crate::service_origins::{Purpose, managed};
     let origin = crate::service_config::ssh_origin(host, port);
@@ -1338,9 +1361,6 @@ pub(crate) async fn ssh_permitted(
         return Ok(true);
     }
     let account = tx.session.id;
-    // A person in the browser counts with their own right as administrator, never with that of the
-    // person whose Bestand is shared with them (`enter` clears it); a run, with its owner's.
-    let browser = (tx.session.device == crate::access::Device::Browser).then_some(tx.session.admin);
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let permitted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_origins WHERE origin=$1 AND purpose='service') OR coalesce($3,EXISTS(SELECT 1 FROM users WHERE id=$2 AND admin AND active))")
         .bind(&origin)

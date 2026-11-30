@@ -1518,7 +1518,7 @@ Gespräch weitergegebene Bitte prüft der Server nur am Namen.
 
 ## Mehrere Admins in einem Bestand
 
-Seit Block 2g (Stufe `infra-block2g-20261130`) lässt sich ein **Bestand**, also die Systeme einer
+Seit Block 2g (Stufe `infra-block2gb-20261130`) lässt sich ein **Bestand**, also die Systeme einer
 Person, mit weiteren aktiven Lumen-Konten teilen (`infrastructure_shares.rs`, Migration
 `246_infrastructure_shares.sql`). Jede Person bekommt genau eine Rolle:
 
@@ -1565,6 +1565,11 @@ sie gab. Die Mitteilung zu einem Lauf, der allein lief, nennt „die Dauerfreiga
 „Zugestimmt: <Name>“, der Verlauf zeigt den Namen, auch beim Klick auf eine Aktion, die Zeitleiste
 eines Störfalls „Ja von …“. Ein Ja mit „lesen“ lehnt der Server ab, bevor er den Vorschlag ansieht.
 
+**Ziele.** Ein SSH-Ziel braucht die Freigabe der Serververwaltung oder das eigene Recht als
+Administrator. Beim Anlegen oder Ändern eines Zugangs zählt das eigene Recht der Person im Browser,
+nie das der Person des Bestands (`ssh_permitted`). Ein System, das im Bestand steht, erreicht jedes
+Ja mit dem Recht der Person des Bestands (`ssh_reachable`), wie ihre eigenen Läufe.
+
 **Zugangsdaten.** SSH-Schlüssel bleiben in der Code-Laufzeit der Person, Dienstzugänge verschlüsselt;
 keine Antwort der App enthält sie. Wer verwaltet, ersetzt den Schlüssel eines Systems über die
 Web-Schnittstelle (`POST /api/infrastructure/systems/{id}/secret`, dieselbe Prüfung wie unter
@@ -1591,7 +1596,7 @@ laufen Dauerfreigaben in ihren Fenstern weiter.
 
 ## Außenposten
 
-Seit Block 2g (Stufe `infra-block2g-20261130`) erreicht Lumen Systeme in einem anderen Netz über einen
+Seit Block 2g (Stufe `infra-block2gb-20261130`) erreicht Lumen Systeme in einem anderen Netz über einen
 **Außenposten** (`infrastructure_outposts.rs`, Migration `247_infrastructure_outposts.sql`, Programm
 `rust/outpost`, `lumen-outpost`). Ein System steht entweder **direkt** oder **am Außenposten X**
 (`infrastructure_systems.outpost_id`).

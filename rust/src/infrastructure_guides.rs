@@ -1494,7 +1494,7 @@ pub(crate) async fn reach(
             plan: None,
         })));
     }
-    if !crate::infrastructure::ssh_permitted(tx, host, port).await? {
+    if !crate::infrastructure::ssh_reachable(tx, host, port).await? {
         return Err(TARGET);
     }
     Ok(Reach::Ssh {
