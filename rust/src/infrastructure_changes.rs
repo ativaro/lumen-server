@@ -403,7 +403,7 @@ pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiE
 }
 
 async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN (SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes') END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -1459,11 +1459,21 @@ async fn plan(tx: &mut RequestTransaction, body: &Act) -> Result<Planned, ApiErr
     }
     let mut values = named.clone();
     values.extend(body.values.clone());
+    // A line of the system itself may leave out its name; it then gets no value for it.
+    let fit = |command: &str, values: &Map<String, Value>| {
+        let mut values = values.clone();
+        if !command.contains("<name>") {
+            values.remove("name");
+        }
+        values
+    };
+    let values = fit(change, &values);
+    let reading = fit(read, &named);
     let changed = guides::resolve(tx, system, change, &values, false).await?;
     if changed.level != "confirm" {
         return Err(READ_ONLY);
     }
-    let checked = guides::resolve(tx, system, read, &named, true).await?;
+    let checked = guides::resolve(tx, system, read, &reading, true).await?;
     let step = |kind: &str,
                 command: &str,
                 values: &Map<String, Value>,
@@ -1499,7 +1509,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Act) -> Result<Planned, ApiErr
     };
     // The texts may name the part the way the line does: `<name>` stands for its name there too.
     let shown = |text: &Value| text.as_str().map(|text| text.replace("<name>", &name));
-    let mut after = step("reads", read, &named, &checked);
+    let mut after = step("reads", read, &reading, &checked);
     let itself = action != "create" && part.is_none();
     after["verify"] = json!({"part":part,"running":shown(&check["running"]),"stopped":shown(&check["stopped"]).unwrap_or_default(),
         "missing":shown(&check["missing"]),"expected":expected,"kind":kind,"name":name,"itself":itself});
@@ -2241,7 +2251,7 @@ async fn finish(
     report: Vec<String>,
 ) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',(SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',a.granted_name,'granted',to_char(a.granted AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id WHERE p.id=$1 AND p.state='executing'")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',a.granted_name,'granted',to_char(a.granted AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;

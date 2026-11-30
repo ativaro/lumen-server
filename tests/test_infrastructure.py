@@ -2184,9 +2184,10 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
     text = (f"Zweck: Wartung.\n\n- liest: `test -d {place}`\n- ändert: `touch {place}/punkt`\n- ändert: `{change}`\n"
             f"- liest: `test ! -e {place}/zweiter`\n- ändert: `rm -f {place}/zweiter`\n"
             f"- ändert: `test ! -e {place}/erster && touch {place}/dritter`\n- liest: `test -e {place}/dritter`\n- ändert: `touch {place}/zurueck`\n")
-    steer = (f"Zweck: Steuern.\n\n- ändert: `echo Betrieb: läuft > {place}/<name>.betrieb` · Aktion: Neu starten · Art: System\n"
-             f"- ändert: `echo Betrieb: gestoppt > {place}/<name>.betrieb` · Aktion: Stoppen · Art: System\n"
-             f"- liest: `cat {place}/<name>.betrieb` · Aktion: Betrieb lesen · Art: System · läuft: `Betrieb: läuft` · gestoppt: `Betrieb: gestoppt`\n")
+    # A device restarts itself without its name: the lines of the system itself may leave <name> out.
+    steer = (f"Zweck: Steuern.\n\n- ändert: `echo Betrieb: läuft > {place}/selbst.betrieb` · Aktion: Neu starten · Art: System\n"
+             f"- ändert: `echo Betrieb: gestoppt > {place}/selbst.betrieb` · Aktion: Stoppen · Art: System\n"
+             f"- liest: `cat {place}/selbst.betrieb` · Aktion: Betrieb lesen · Art: System · läuft: `Betrieb: läuft` · gestoppt: `Betrieb: gestoppt`\n")
     notes = [owner.post("/api/documents", json=dict(kind="note", title=title, body=sectioned(body, *names), collection=systems["eins"]["collection"], ai_allowed=True)).json()
              for title, body in (("Wartung", text), ("Steuern", steer))]
     for name in names:
@@ -2257,7 +2258,8 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
         assert preview["itself"] is True and preview["name"] == "eins" and [s["role"] for s in preview["steps"]] == ["action", "check"], preview
         made = owner.post(ACTIONS, json=dict(system_id=ids["eins"], action=action, line=preview["line"], hash=preview["hash"]))
         assert made.status_code == 200, made.text
-        assert settled(owner, made.json()["id"], 60)["state"] == "completed"
+        done = settled(owner, made.json()["id"], 60)
+        assert (done["state"], done["part"]) == ("completed", "eins"), done   # without <name> in its line, still named
         assert next(row for row in owner.get("/api/infrastructure").json()["systems"] if row["name"] == "eins")["operation"] == expected
     assert owner.post(ACTIONS, json=dict(system_id=ids["eins"], action="delete")).status_code == 422
     assert owner.post(ACTIONS, json=dict(system_id=ids["vier"], action="restart")).status_code == 403   # „nur lesen“
