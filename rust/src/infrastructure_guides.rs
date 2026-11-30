@@ -531,13 +531,14 @@ pub(crate) fn unseen(c: char) -> bool {
         || c.is_whitespace() && c != ' '
 }
 
-/// A placeholder name such as `host` or `test-vm`.
+/// A placeholder name such as `host`, `test-vm` or `siteId`, as vendors write the parameters of
+/// their paths. Only a name: its value is checked on its own.
 fn placeholder(name: &str) -> bool {
     (1..=32).contains(&name.len())
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
 /// The command with every `<name>` replaced by its value; `None` if a value is missing.
@@ -1787,7 +1788,8 @@ mod tests {
             "Zweck: x\n- liest: `get /api`",
             "Zweck: x\n- liest: `/api/v1/status`",
             "Zweck: x\n- liest: `uname -a`",
-            "Zweck: x\n- liest: `GET /api/<Host>`",
+            "Zweck: x\n- liest: `GET /api/<1host>`",
+            "Zweck: x\n- liest: `GET /api/<site id>`",
             "Zweck: x\n- ändert: `reboot`",
         ] {
             assert!(parse(unclear, Way::Api).is_err(), "{unclear}");
@@ -1801,6 +1803,20 @@ mod tests {
         assert_eq!(
             filled(line, &values("daten-02"), Way::Api, true).as_deref(),
             Some("GET /api/v1/volumes/daten-02/state")
+        );
+        // A name as the vendor's documentation writes the parameter of a path.
+        let site = "GET /proxy/network/integration/v1/sites/<siteId>/devices";
+        assert!(parse(&format!("Zweck: x\n- liest: `{site}`"), Way::Api).is_ok());
+        let mut map = Map::new();
+        map.insert(
+            "siteId".into(),
+            json!("88f7af54-98f8-306a-a1c7-c9349722b1f6"),
+        );
+        assert_eq!(
+            filled(site, &map, Way::Api, true).as_deref(),
+            Some(
+                "GET /proxy/network/integration/v1/sites/88f7af54-98f8-306a-a1c7-c9349722b1f6/devices"
+            )
         );
         // A value never adds a path step, a query, an encoding or a second address.
         for wrong in [

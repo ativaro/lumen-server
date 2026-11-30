@@ -1092,8 +1092,9 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    System gehört dem Konto und wird über SSH oder Web-Schnittstelle erreicht; der Zugang ist
    nicht gesperrt; die Zeile steht wörtlich, samt Platzhaltern, in einer Aufgabe dieses
    Systems, deren Freigabe zum aktuellen Inhalt der Notiz passt, und ist dort mit `liest:`
-   gekennzeichnet; jeder Platzhalter hat genau einen Wert aus höchstens 64 Buchstaben, Ziffern,
-   `.`, `:` und `-`, beginnend mit Buchstabe oder Ziffer; das Ziel ist noch freigegeben (SSH:
+   gekennzeichnet; ein Platzhalter heißt wie `<host>` oder, wie Hersteller Pfadparameter schreiben,
+   `<siteId>` (Buchstaben, Ziffern, `_`, `-`, erst ein Buchstabe, höchstens 32) und hat genau einen
+   Wert aus höchstens 64 Buchstaben, Ziffern, `.`, `:` und `-`, beginnend mit Buchstabe oder Ziffer; das Ziel ist noch freigegeben (SSH:
    `ssh://…` oder Verwalterkonto; Web-Schnittstelle: Ursprung des Dienstzugangs), bei der
    Web-Schnittstelle ist außerdem der Dienstzugang nicht widerrufen und für Aufträge freigegeben
    und die Methode `GET` oder `HEAD`. Dieselben Prüfungen gelten für das Vorschlagen und noch
