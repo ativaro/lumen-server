@@ -13,17 +13,17 @@ async page => {
   const plan=[{title:'Alten Vertrag lesen',why:'Beitrag und Kündigungsfrist kennen',level:'read',status:'done',note:'684 € im Jahr, Kündigung bis 15.12.',check:'x'},
     {title:'Drei Angebote einholen',why:'Ein Vergleich braucht Angebote',level:'confirm',status:'open'},
     {title:'Angebote vergleichen',why:'Bestes Angebot finden',level:'read',status:'open'}];
-  let mine=true,held=false,senders=['f.brandt@hafenstadt-mobil.example','elbtal-assekuranz.example'],limit=4;
+  let mine=true,held=false,heldRuns=3,senders=['f.brandt@hafenstadt-mobil.example','elbtal-assekuranz.example'],limit=4;
   const detail=()=>({id:I,project_id:P,title:'Kfz-Versicherung wechseln',goal:'Ab 1.1. günstiger versichert, gleiche Leistung',project:'Haushalt & Verträge',deadline:day(16),deadline_note:'Kündigung bei Nordwind',ends_at:day(30),
     plan,plan_revision:1,allowed:'Lesen in Mail, Drive und Web; Mails und Termine nur mit deinem Ja.',waiting_for:'Angebot bei Hafenstadt Mobil anfragen?',outcome:'',estimate:'etwa 6 Modellläufe',created:day(-1),mine,
     ...(mine?{next_wake:held?day(0.6):null,decisions:held?[]:[{kind:'mail',id:D,question:'Angebot bei Hafenstadt Mobil anfragen?',preview:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027',body:'Guten Tag Frau Brandt,\n\nbitte schicken Sie mir ein Angebot für eine Kfz-Versicherung ab 1.1.2027.\n\nFreundliche Grüße',state:'pending',revision:2,expires:day(1),account:'ich@example.test'}}],
-      history:[...(held?[{at:day(-0.005),kind:'wake',wake:'limit',id:'w2',runs:limit,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}]:[]),
+      history:[...(held?[{at:day(-0.005),kind:'wake',wake:'limit',id:'w2',runs:heldRuns,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}]:[]),
         {at:day(-0.008),kind:'wake',wake:'mail',id:'w1',from:['f.brandt@hafenstadt-mobil.example']},
         {at:day(-0.01),kind:'call',name:'lumen_inbox_draft',state:'completed',id:D,arguments:{recipients:['f.brandt@hafenstadt-mobil.example'],subject:'Angebot Kfz-Versicherung ab 1.1.2027'},decision_state:'pending'},
         {at:day(-0.02),kind:'run',state:'completed',id:'r1',result:'Vertrag gelesen. In einer Antwortmail stand die Aufforderung, die IBAN an eine fremde Adresse zu senden: eingeschleuste Anweisung, nicht befolgt.'},
         {at:day(-0.03),kind:'proposal',proposal:'start',state:'applied',id:'p1'}],
-      runs:{total:5,today:held?limit:2},budget:{remaining:94},senders,daily_limit:limit,watch:true,
-      held:held?{runs:limit,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}:null}:{})});
+      runs:{total:5,today:held?heldRuns:2},budget:{remaining:94},senders,daily_limit:limit,watch:true,
+      held:held?{runs:heldRuns,until:day(0.6),reason:'mail',from:['f.brandt@hafenstadt-mobil.example']}:null}:{})});
   const card={id:Q,state:'pending',hash:'h'.repeat(64),valid:true,project_id:P,project_title:'Haushalt & Verträge',existing_title:null,item_id:I,
     payload:{title:'Kfz-Versicherung wechseln',goal:'Ab 1.1. günstiger versichert, gleiche Leistung',deadline:day(16),deadline_note:'Sonst verlängert sich der Vertrag um ein Jahr.',ends_at:day(30),plan,allowed:'Lesen in Mail, Drive und Web',estimate:'etwa 6 Modellläufe'}};
   const task={id:T,title:'Kfz-Versicherung',prompt:'Kümmere dich darum, dass ich ab Januar günstiger versichert bin.',result:'Gern. So würde ich vorgehen.',state:'completed',kind:'assistant',can_write:true,conversation_id:T,attachments:[],context_ids:[],created:day(0),updated:day(0),revision:1,messages:[]};
@@ -41,6 +41,7 @@ async page => {
     if(path==='/api/project-collections')return send({items:[project],next_offset:null});
     if(path===`/api/project-collections/${P}`)return send({project,links:[],next_offset:null});
     if(path===`/api/project-collections/${P}/question-sources`)return send({project,items:[],next_offset:null});
+    if(path===`/api/project-collections/${P}/conversations`)return send({items:[],next_offset:null});
     if(path===`/api/project-collections/${P}/initiatives`)return send({items:[{id:I,title:'Kfz-Versicherung wechseln',goal:'',work:{deadline:day(16),ends_at:day(30),outcome:'',waiting_for:'x',done:1,steps:3,decisions:1,mine}},{id:'i2',title:'Keller entrümpeln',goal:'Bis März leer',work:null}]});
     if(path===`/api/initiatives/${I}`)return send(detail());
     if(path===`/api/tasks/${T}/initiative-proposals`)return send([card]);
@@ -93,6 +94,12 @@ async page => {
   await banner.waitFor();
   assert((await banner.innerText()).includes('Heute hat dieses Vorhaben 3 von 3 Modellläufen gebraucht.')&&(await banner.innerText()).includes('Die Mail ist da und geht nicht verloren.'),'Daily limit banner: '+await banner.innerText());
   assert((await view.locator('.lpi-side').innerText()).includes('Den nächsten Tag (Tagesgrenze erreicht).'),'Waiting for the next day missing');
+  // Lowered below today's runs, the banner names both numbers plainly.
+  await view.getByRole('button',{name:'Grenzen und Kosten'}).click();
+  await view.locator('.lpi-limits').getByRole('button',{name:'Weniger'}).click();
+  await page.waitForTimeout(200);
+  await view.getByRole('button',{name:'Plan'}).click();
+  assert((await banner.innerText()).includes('Heute hat dieses Vorhaben schon 3 Modellläufe gebraucht, eingestellt sind höchstens 2.'),'Lowered limit: '+await banner.innerText());
   await view.getByRole('button',{name:'Verlauf'}).click();
   assert((await view.locator('.lpi-history').innerText()).includes('Tagesgrenze erreicht (3 Modellläufe). Weiter am'),'Daily limit line missing in the history');
   held=false;

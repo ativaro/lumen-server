@@ -179,7 +179,7 @@ function View({ id }: { id: string }) {
     {tab === "plan" && <div className="lpi-plan">
       <div>
         {data.held && !data.outcome && <section className="lpi-banner" aria-label={tr("Tagesgrenze")}><h3><Clock size={15}/>{tr("Tagesgrenze erreicht")}</h3>
-          <p>{tr("Heute hat dieses Vorhaben")} {data.held.runs} {tr("von")} {limit} {tr("Modellläufen gebraucht.")} {tr("Weiter am")} {day(data.held.until, true)}: „{held(data.held)}“.{data.held.reason === "mail" ? " " + tr("Die Mail ist da und geht nicht verloren.") : ""}</p></section>}
+          <p>{data.held.runs > limit ? tr("Heute hat dieses Vorhaben schon") + " " + data.held.runs + " " + tr("Modellläufe gebraucht, eingestellt sind höchstens") + " " + limit + "." : tr("Heute hat dieses Vorhaben") + " " + data.held.runs + " " + tr("von") + " " + limit + " " + tr("Modellläufen gebraucht.")} {tr("Weiter am")} {day(data.held.until, true)}: „{held(data.held)}“.{data.held.reason === "mail" ? " " + tr("Die Mail ist da und geht nicht verloren.") : ""}</p></section>}
         {decisions.map(d => <DecisionCard key={d.id} decision={d} busy={busy} decide={allow => decide(d, allow)}/>)}
         <Plan steps={data.plan.map((s, i) => i === next && s.status !== "done" ? { ...s, status: "next" } : s)}/>
       </div>
@@ -189,7 +189,7 @@ function View({ id }: { id: string }) {
           {data.mine && <><h3>{tr("Meldet sich wieder")}</h3><p>{decisions.length ? tr("Sobald du entschieden hast.") : data.next_wake ? day(data.next_wake, true) : tr("Spätestens am Enddatum.")}{!decisions.length && !data.held && senders.length && data.watch ? " " + tr("Früher, wenn eine Mail eines Absenders kommt.") : ""}</p></>}
         </>}
         {data.runs && <><h3>{tr("Modellläufe heute")}</h3><div className="lpi-meter" role="img" aria-label={`${data.runs.today} ${tr("von")} ${limit}`}><i style={{ width: `${Math.min(100, data.runs.today / limit * 100)}%` }}/></div>
-          <p className="lpi-small">{data.runs.today} {tr("von höchstens")} {limit}. {tr("Insgesamt")} {data.runs.total}. {tr("Ausführen nach deinem Ja braucht keinen Modelllauf.")}</p></>}
+          <p className="lpi-small">{data.runs.today} {tr(data.runs.today > limit ? "Modellläufe, eingestellt sind höchstens" : "von höchstens")} {limit}. {tr("Insgesamt")} {data.runs.total}. {tr("Ausführen nach deinem Ja braucht keinen Modelllauf.")}</p></>}
         {data.mine && !data.outcome && <button disabled={busy} onClick={() => { if (confirm(tr("Vorhaben beenden? Lumen arbeitet dann nicht weiter daran; Plan und Verlauf bleiben."))) void act(() => api(`/initiatives/${id}/end`, {})); }}>{tr("Vorhaben beenden …")}</button>}
       </aside>
     </div>}
