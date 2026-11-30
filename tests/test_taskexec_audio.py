@@ -5,7 +5,9 @@ The engines are tiny scripts behind the real isolated launcher; no model weights
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 from uuid import uuid4
@@ -177,3 +179,36 @@ def test_recognizer_dies_with_the_worker_and_its_scratch_is_removed(isolated_dat
         if worker.poll() is None:
             worker.kill()
             worker.wait(timeout=5)
+
+
+# The real speaker model and a synthetic two-voice recording, when the host has them (the gate sets both); the
+# ONNX Runtime library comes from the memory search bundle, as for the encoder test.
+SPEAKER_MODEL, SPEAKER_SAMPLE = os.environ.get("LUMEN_TEST_SPEAKER_MODEL"), os.environ.get("LUMEN_TEST_SPEAKER_SAMPLE")
+ONNX_RUNTIME = Path(os.environ.get("LUMEN_TEST_MEMORY_HOME") or Path.home() / ".local/share/lumen/memory-search") / "runtime/libonnxruntime.so.1.30.0"
+
+
+@pytest.mark.skipif(not (SPEAKER_MODEL and SPEAKER_SAMPLE and ONNX_RUNTIME.is_file()), reason="speaker model, sample or ONNX Runtime missing")
+def test_two_voices_are_told_apart_within_the_recording_only(isolated_database, rust_server, media, monkeypatch):
+    """36 s of two synthetic voices taking turns, recognized in 3 s Stellen: each Stelle names its voice."""
+    client, user = account()
+    catalogue = json.loads((ROOT / "server/media_models.json").read_text())["speakers"]
+    shutil.copyfile(SPEAKER_MODEL, media / "speech-models" / catalogue["filename"])
+    monkeypatch.setenv("LUMEN_ONNX_RUNTIME", str(ONNX_RUNTIME))
+    stellen = ",".join('{"offsets":{"from":%d,"to":%d},"text":"Teil %d"}' % (i * 3000, (i + 1) * 3000, i) for i in range(12))
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "turns", "printf '%s' '{\"transcription\":[" + stellen + "]}' > transcript.json"))
+    task = finished(queued(user, kind="transcription", media_file=recording(client, Path(SPEAKER_SAMPLE).read_bytes()), speech_language="de"))
+    assert task["state"] == "completed", task["error"]
+    voices = [line.split("**")[1] for line in task["result"].split("\n\n")]
+    assert len(voices) == 12 and set(voices) == {"Stimme 1:", "Stimme 2:"}, task["result"]
+    assert voices[0] == voices[1] == voices[6] == voices[7] == "Stimme 1:" and voices[3] == voices[4] == voices[10] == "Stimme 2:", task["result"]
+    assert task["result"].startswith("[00:00] **Stimme 1:** Teil 0\n\n[00:03] **Stimme 1:** Teil 1")
+    # Nothing of the voices stays: no vector, no file beside the result.
+    assert not list((media / "speech-jobs").iterdir())
+    with connection() as db:
+        stored = db.execute("SELECT count(*) n FROM files WHERE (data_owner).user_id=%s AND purpose<>'user'", (user["id"],)).fetchone()["n"]
+    assert stored == 1, "only the text as the task's result"
+    # Without the speaker model the same recording is a text without voices.
+    (media / "speech-models" / catalogue["filename"]).unlink()
+    plain = finished(queued(user, kind="transcription", media_file=recording(client, Path(SPEAKER_SAMPLE).read_bytes()), speech_language="de"))
+    assert plain["result"].startswith("[00:00] Teil 0\n\n[00:03] Teil 1") and "**" not in plain["result"]
+

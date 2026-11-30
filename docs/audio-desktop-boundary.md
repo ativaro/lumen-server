@@ -163,5 +163,21 @@ Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert
   (`POST`/`DELETE /api/project-collections/{id}/links`, Art `file`); die Notiz kann im Dialog Material
   desselben Wegs werden (Art `note`). `GET /api/media/records/{id}/links` nennt die Notizen, die auf die
   Aufnahme verweisen, und die Projekte mit ihrer Tondatei, soweit die Person sie sehen darf (RLS).
-- Stimmen trennt die vorhandene Erkennung nicht (whisper.cpp kennt nur Stereo-Kanäle oder ein eigenes
-  englisches tdrz-Modell); dieser Teil ist nicht gebaut.
+- Stimmen: siehe Runde 4.
+
+## Stimmen (30.11.2026, Runde 4)
+
+- Nach der Erkennung unterscheidet `lumen-backend speakers` (Kind hinter `isolate`: liest nur den Arbeitsordner,
+  das Modell und die ONNX-Runtime des Abbilds, 2 Threads, 2 GiB, höchstens 600 s) die Sprecher je Stelle: Kaldi-
+  Merkmale wie bei WeSpeaker, Stimm-Vektor aus `voxceleb_resnet34_LM.onnx` (WeSpeaker ResNet34-LM, CC BY 4.0, 26,5 MB,
+  `server/media_models.json`), Gruppierung je Aufnahme (Average-Linkage, Kosinus ≥ 0,5, höchstens 9 Stimmen).
+  Stellen unter 1 s übernehmen die Stimme davor; von langen Stellen zählen die mittleren 10 s.
+- Mit mindestens zwei Stimmen steht im Text `[mm:ss] **Stimme N:** …` (N nach erstem Auftreten). Eine Stimme allein
+  (Diktat) bleibt ohne Namen. Die Vektoren gibt es nur im Kindprozess; gespeichert wird nur der Text.
+- „Stimmen“ über dem Text: Probe (längste Stelle), „Namen geben“ ersetzt den Namen in allen Stellen und speichert
+  die Aufnahme; derselbe Name für zwei Stimmen legt sie zusammen; beim Korrigieren lässt sich eine Stelle einer
+  anderen Stimme geben. Kein Stimmabdruck, kein Wiedererkennen über Aufnahmen hinweg.
+- Einrichtung: `POST /api/speech/setup` lädt neben dem Sprachmodell das Stimmen-Modell (fester Commit, Größe,
+  SHA-256); eine ältere Einrichtung holt nur dieses nach. `GET /api/speech/status` und `/api/media/processing`
+  nennen `speakers`. Ohne Modell bleibt der Text ohne Stimmen; scheitert die Unterscheidung, ebenso (Serverlog
+  `speakers.failed`).

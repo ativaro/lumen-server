@@ -159,7 +159,7 @@ pub(crate) async fn processing(
         crate::provider::text(&cfg, "model")
     };
     Ok(Json(json!({
-        "transcription": {"ready": speech["ready"], "model": speech["model"], "local": speech["local"]},
+        "transcription": {"ready": speech["ready"], "model": speech["model"], "local": speech["local"], "speakers": speech["speakers"]},
         "generation": {"provider": crate::provider::text(&cfg, "provider"), "model": model},
         "models": models.iter().map(|m| json!({"id": m["id"], "name": m["name"], "provider": m["provider"]})).collect::<Vec<_>>(),
     })))

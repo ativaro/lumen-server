@@ -20,7 +20,8 @@ wav.setUint32(28,rate*2,true);wav.setUint16(32,2,true);wav.setUint16(34,16,true)
 stellen.forEach(([start],index)=>{const end=stellen[index+1]?.[0]??seconds,pitch=[220,277,330][index%3];
  for(let i=start*rate;i<end*rate;i++){const t=(i-start*rate)/rate,left=end-i/rate;wav.setInt16(44+i*2,Math.sin(2*Math.PI*pitch*t)*2600*Math.min(1,t*8,left*2)*(.55+.45*Math.sin(t*5)),true);}});
 // Four states of a recording: with text, sound only, text being made, and what a new one goes through.
-const text=stellen.map(([start,text])=>mark(start)+text).join('\n\n'),audio=name=>({name,mime:'audio/wav',size:wav.byteLength,sha256:'0'.repeat(64)});
+// Two voices take turns, as the server marks them after the time mark.
+const voice=[1,2,1,2,1,2,1,2,2],text=stellen.map(([start,text],index)=>mark(start)+'**Stimme '+voice[index]+':** '+text).join('\n\n'),audio=name=>({name,mime:'audio/wav',size:wav.byteLength,sha256:'0'.repeat(64)});
 const file={id:'40000000-0000-4000-8000-000000000001',...audio('Küche Angebote.wav'),created:'2026-11-24T09:12:00Z'};
 let files=[file,{id:'41000000-0000-4000-8000-000000000001',...audio('Einkauf fürs Wochenende.wav'),created:'2026-11-23T17:40:00Z'},
  {id:'42000000-0000-4000-8000-000000000001',...audio('Planung Gartenhaus.wav'),created:'2026-11-22T11:05:00Z'}];

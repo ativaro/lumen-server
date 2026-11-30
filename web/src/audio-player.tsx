@@ -14,7 +14,8 @@ export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number
   // Only a Stelle chosen while this player is shown: one chosen in the recording opened before starts nothing here.
   const handled=useRef(seek);
   useEffect(()=>{if(!seek||seek===handled.current||!player.current)return;handled.current=seek;player.current.currentTime=Math.min(seek.seconds,duration||seek.seconds);
-    if(seek.play!==false)player.current.play().catch(()=>setError(tr('Die Wiedergabe konnte nicht gestartet werden.')));},[seek]);
+    // A pause right after the jump interrupts the start; that is no failure.
+    if(seek.play!==false)player.current.play().catch(failure=>{if((failure as Error).name!=='AbortError')setError(tr('Die Wiedergabe konnte nicht gestartet werden.'));});},[seek]);
   useEffect(()=>onClock({position,duration,playing}),[position,duration,playing]);
   useEffect(()=>{
     if(!src.startsWith('blob:')||duration<=0||duration>900) return;

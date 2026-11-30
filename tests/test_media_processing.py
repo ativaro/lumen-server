@@ -126,7 +126,7 @@ def test_processing_projects_existing_account_models_without_secrets(isolated_da
     response = audio_session.client.get('/api/media/processing')
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body['transcription']) == {'ready', 'model', 'local'}
+    assert set(body['transcription']) == {'ready', 'model', 'local', 'speakers'} and body['transcription']['speakers'] is False
     assert body['transcription']['model'] == 'small-q5_1' and body['transcription']['local'] is True
     assert body['generation'] == {'provider': 'fixture', 'model': 'fixture/one'}
     assert {row['id'] for row in body['models']} >= set(NATIVE)

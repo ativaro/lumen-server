@@ -69,6 +69,8 @@ zeroize = "=1.9.2"
 # encoder: the sentence encoder shared with the desktop (ONNX Runtime from the bundled library, `ort`
 # and `tokenizers` at the versions rust/Cargo.lock binds).
 lumen-sentence-encoder = { path = "shared/sentence-encoder" }
+# speakers: the speaker embedding of a recording on the same ONNX Runtime binding as the encoder.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
 # engine: the control of OpenCode shared with the desktop (client, reaping, reply loop, frames).
 lumen-engine = { path = "shared/engine" }
 # persona: catalogue, profile resolution, conversation preset and style text shared with the desktop.

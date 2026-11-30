@@ -12,6 +12,7 @@ import { AudioPlayer } from "./audio-player";
 import { AudioProcessing, type Processing } from "./media-processing";
 import { Answer } from "./answer";
 import { AudioLinks } from "./audio-links";
+import { AudioVoices } from "./audio-voices";
 import "./media.css";
 
 type Recording = { id: string; name: string; mime: string; size: number; created?:string };
@@ -57,7 +58,7 @@ export function Media({
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [records, setRecords] = useState<AudioRecord[]>([]), [record, setRecord] = useState<AudioRecord | null>(null);
-  const [recordTitle, setRecordTitle] = useState(""), [trash, setTrash] = useState(false);
+  const [recordTitle, setRecordTitle] = useState(""), [trash, setTrash] = useState(false), [heard, setHeard] = useState("");
   const visibleRecords = record && record.archived === trash && !records.some(row => row.id === record.id && row.revision >= record.revision) ? [record, ...records.filter(row => row.id !== record.id)] : records;
   const newId = useRef(crypto.randomUUID()), savedDraft = useRef(""), baseTitle = useRef("");
   // The task that turns the open recording into text, and whether its result is taken over without a further click.
@@ -217,7 +218,7 @@ export function Media({
   }, [trash]);
   function clearRecord() {
     setRecord(null); setRecordTitle(""); setInstruction(""); setText(""); setAttachments([]); setFile(null); setAudio("");
-    newId.current = crypto.randomUUID(); baseTitle.current = ""; setAdopt(""); setFileJob("");
+    newId.current = crypto.randomUUID(); baseTitle.current = ""; setAdopt(""); setFileJob(""); setHeard("");
   }
   async function loadRecord(id: string, ask = true) {
     if (recordingDirty || ask && dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
@@ -237,7 +238,7 @@ export function Media({
     savedDraft.current = JSON.stringify([row.title, row.mode, row.text, row.attachments, row.recording]);
     setRecord(row); setRecordTitle(row.title); setText(row.text); setAttachments(row.attachments);
     setFile(recording); setAudio(url); setInstruction(""); setTab(row.mode); setDetail("transcript"); setSelectedTask(null);
-    setAdopt(""); setFileJob("");
+    setAdopt(""); setFileJob(""); setHeard("");
   }
   useEffect(() => {
     if (initialRecord && !busy && requestedRecord.current !== initialRecord) {
@@ -401,7 +402,12 @@ export function Media({
             <p className="muted">{tr("Zu dieser Aufnahme gibt es noch keinen Text. Lumen schreibt ihn auf deinem Server.")}</p>
             <div className="inline-actions">{ready?<button className="primary" disabled={busy||!canCreate||record?.archived} onClick={()=>void run(()=>transcribe(file))}><Mic size={16}/>{tr("Zu Text machen")}</button>:
               <button onClick={()=>setSettingsOpen(true)}>{tr("Spracherkennung einrichten")}</button>}</div>
-          </div>:opened&&<fieldset disabled={immutable} className="audio-fields">{transcript}{options}{create}
+          </div>:opened&&<fieldset disabled={immutable} className="audio-fields">
+            <AudioVoices text={text} disabled={immutable} seek={seconds=>setSeek({seconds})} rename={(next,message)=>{setText(next);setHeard(message);
+              // A name is saved with the recording at once, like the draft's text after "Zu Text machen".
+              if(record)void run(()=>saveRecord({title:recordTitle.trim()||record.title,text:next}));}}/>
+            {heard&&<p role="status" className="muted audio-voices-status">{heard}</p>}
+            {transcript}{options}{create}
             <details className="audio-options"><summary>{tr("Material dazugeben")}{attachments.length>0&&" · "+attachments.length}</summary>{sources}</details></fieldset>}
           {selectedTask&&!textTask&&<div className="audio-result">{result}</div>}
         </>:<>

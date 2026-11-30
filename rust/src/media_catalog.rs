@@ -9,7 +9,16 @@ use std::{
 #[derive(Deserialize)]
 struct Catalog {
     speech: Speech,
+    speakers: Speakers,
     voice: Voice,
+}
+/// The speaker embedding that tells the speakers of one recording apart (`speakers.rs`).
+#[derive(Deserialize)]
+struct Speakers {
+    model_url: String,
+    filename: String,
+    model_size: u64,
+    model_hash: String,
 }
 #[derive(Deserialize)]
 struct Speech {
@@ -111,6 +120,27 @@ pub(crate) fn voice_downloads() -> Vec<Download> {
         .collect()
 }
 
+/// The installed speaker model and its expected digest; `None` until it is installed.
+pub(crate) fn speakers() -> Option<(PathBuf, &'static str)> {
+    let path = root("speech-models").join(&CATALOG.speakers.filename);
+    file(&path, CATALOG.speakers.model_size).then_some((path, CATALOG.speakers.model_hash.as_str()))
+}
+pub(crate) fn speakers_download() -> Download {
+    Download {
+        path: root("speech-models").join(&CATALOG.speakers.filename),
+        url: CATALOG.speakers.model_url.clone(),
+        size: CATALOG.speakers.model_size,
+        hash: &CATALOG.speakers.model_hash,
+    }
+}
+/// The image's ONNX Runtime library, the one the photo models use.
+pub(crate) fn onnx_runtime() -> PathBuf {
+    program(
+        "LUMEN_ONNX_RUNTIME",
+        "/opt/onnxruntime/libonnxruntime.so.1.30.0",
+    )
+}
+
 pub(crate) fn speech_ready() -> bool {
     binary("LUMEN_WHISPER_BIN", "/usr/local/bin/whisper-cli")
         && file(
@@ -153,6 +183,8 @@ pub(crate) fn speech_status() -> Value {
         "model": "small-q5_1",
         "download_bytes": CATALOG.speech.model_size,
         "local": true,
+        "speakers": speakers().is_some(),
+        "speakers_bytes": CATALOG.speakers.model_size,
     })
 }
 pub(crate) fn voice_status() -> Value {

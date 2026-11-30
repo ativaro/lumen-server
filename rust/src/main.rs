@@ -8,7 +8,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | learning-session | memory-learning | task-context | observation-result | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
     // isolate: restrict this still single-threaded process, then become the helper program.
@@ -19,6 +19,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // photo-raster: one photo's working raster, single-threaded inside the job's sandbox.
     if arguments.first().is_some_and(|mode| mode == "photo-raster") {
         std::process::exit(lumen_backend::photo_raster::main(&arguments[1..]));
+    }
+    // speakers: the speakers of one recording, inside the transcription job's sandbox.
+    if arguments.first().is_some_and(|mode| mode == "speakers") {
+        std::process::exit(lumen_backend::speakers::main(&arguments[1..]));
     }
     serve(arguments)
 }

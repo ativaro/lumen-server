@@ -65,13 +65,12 @@ async page => {
   await note.getByRole('button',{name:'Notiz anlegen',exact:true}).click();await note.waitFor({state:'hidden'});
   await page.getByText('Lumen schreibt die Zusammenfassung. Danach entsteht die Notiz.',{exact:true}).waitFor();
   const [script]=await calls('/media/script');
-  assert(script&&script.body.mode==='meeting'&&script.body.text.startsWith('[00:00] Gut, dann fangen wir an.'),'Summary was not asked for this text');
+  assert(script&&script.body.mode==='meeting'&&script.body.text.startsWith('[00:00] **Stimme 1:** Gut, dann fangen wir an.'),'Summary was not asked for this text');
   assert((await calls('/media/records/'+record+'/note')).length===1,'Note made before the summary was there');
   await page.getByText('Notiz angelegt: Küche: Angebote vergleichen – Zusammenfassung',{exact:false}).waitFor({timeout:40000});
   const [,fromSummary]=await calls('/media/records/'+record+'/note');
   assert(fromSummary&&/^[0-9a-f-]{36}$/.test(fromSummary.body.summary||''),'Note did not take the summary: '+JSON.stringify(fromSummary));
   await page.getByRole('link',{name:'Notiz: Küche: Angebote vergleichen – Zusammenfassung',exact:true}).waitFor();
-  assert(!/Stimme/.test(await page.locator('.audio-editor').innerText()),'Voices are promised');
   assert(!errors.length,errors.join('\n'));
   return {passed:true,images,notes:2,projectMaterial:true};
 }

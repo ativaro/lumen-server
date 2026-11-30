@@ -3,17 +3,30 @@ import {Check,Pencil} from 'lucide-react';
 import {tr} from './i18n';
 
 export type AudioClock={position:number;duration:number;playing:boolean};
-type Segment={seconds:number;mark:string;body:string;tail:string};
+type Segment={seconds:number;mark:string;speaker:string|null;body:string;tail:string};
 
 // A line starting with "[mm:ss] " opens a Stelle; it runs to the next mark. `tail` keeps the blank lines
-// between two Stellen, so correcting one Stelle leaves the rest of the text byte for byte.
+// between two Stellen, so correcting one Stelle leaves the rest of the text byte for byte. When the server told
+// the speakers apart, "**Name:** " follows the mark (`speaker`; in Notes the name is bold).
+const SPEAKER=/^\*\*([^*\n:[\]]{1,60}):\*\* /;
 export function audioSegments(text:string):Segment[]|null {
   const marks=Array.from(text.matchAll(/^\[(\d{2}):([0-5]\d)\][ \t]/gm));
   if(!marks.length||marks[0].index!==0) return null;
   return marks.map((mark,index)=>{
-    const rest=text.slice((mark.index??0)+mark[0].length,marks[index+1]?.index??text.length),body=rest.replace(/\s+$/,'');
-    return {seconds:Number(mark[1])*60+Number(mark[2]),mark:mark[0],body,tail:rest.slice(body.length)};
+    let rest=text.slice((mark.index??0)+mark[0].length,marks[index+1]?.index??text.length);
+    const speaker=SPEAKER.exec(rest)?.[1]??null;if(speaker)rest=rest.slice(speaker.length+6);
+    const body=rest.replace(/\s+$/,'');
+    return {seconds:Number(mark[1])*60+Number(mark[2]),mark:mark[0],speaker,body,tail:rest.slice(body.length)};
   });
+}
+export const joinSegments=(segments:Segment[])=>segments.map(segment=>segment.mark+(segment.speaker?'**'+segment.speaker+':** ':'')+segment.body+segment.tail).join('');
+/** A name a speaker may get: what fits between "**" and ":**" on one line. */
+export const speakerName=(value:string)=>{const name=value.trim();return SPEAKER.test('**'+name+':** ')?name:null;};
+/** The speakers of a text in order of their first Stelle, with their Stellen. */
+export function audioSpeakers(segments:Segment[]|null) {
+  const found=new Map<string,number[]>();
+  segments?.forEach((segment,index)=>{if(segment.speaker)found.set(segment.speaker,[...found.get(segment.speaker)??[],index]);});
+  return [...found].map(([name,stellen])=>({name,stellen}));
 }
 
 function SegmentField({label,value,change,disabled}:{label:string;value:string;change:(value:string)=>void;disabled:boolean}) {
@@ -36,8 +49,9 @@ export function AudioTranscript({text,change,disabled,label,editLabel,hasAudio,s
   function correct(index:number,body:string) {
     // The marks stay as they are; a mark typed into a Stelle would silently split it.
     const clean=body.replace(/^\[(\d{2}):([0-5]\d)\][ \t]/gm,'').replace(/\s+$/,'');
-    change(segments!.map((segment,i)=>segment.mark+(i===index?clean:segment.body)+segment.tail).join(''));
+    change(joinSegments(segments!.map((segment,i)=>i===index?{...segment,body:clean}:segment)));
   }
+  const speakers=audioSpeakers(segments).map(speaker=>speaker.name);
   return <div className="audio-transcript-block">
     <div className="audio-transcript-tools"><span>{tr(label)}{segments&&hasAudio&&!editing&&<small>{tr('Klick auf eine Stelle spielt sie ab.')}</small>}</span>
       {text&&<button type="button" disabled={disabled} aria-pressed={editing} onClick={()=>setEditing(!editing)}>{editing?<Check size={14}/>:<Pencil size={14}/>}{tr(editing?'Fertig':editLabel)}</button>}</div>
@@ -50,9 +64,14 @@ export function AudioTranscript({text,change,disabled,label,editLabel,hasAudio,s
           const words=segment.body.split(/(\s+)/),spoken=index===current?Math.ceil((clock.position-segment.seconds)/Math.max(.1,end-segment.seconds)*words.length):0;
           return <div className={'audio-transcript-segment'+(index===current?' current':'')} key={index}>
             <button type="button" disabled={!hasAudio} aria-label={tr('Abspielen ab')+' '+time} onClick={()=>seek(segment.seconds)}>{time}</button>
+            <div>
+            {segment.speaker&&(editing&&speakers.length>1?<select className="audio-speaker" aria-label={tr('Stimme der Stelle')+' '+time} value={segment.speaker} disabled={disabled}
+                onChange={event=>change(joinSegments(segments.map((other,i)=>i===index?{...other,speaker:event.target.value}:other)))}>{speakers.map(name=><option key={name}>{name}</option>)}</select>:
+              <span className="audio-speaker">{segment.speaker}</span>)}
             {editing?<SegmentField label={tr('Stelle')+' '+time} value={segment.body} disabled={disabled} change={value=>correct(index,value)}/>:
               <p className={hasAudio?'playable':''} onClick={()=>{if(hasAudio&&!getSelection()?.toString())seek(segment.seconds);}}>
                 {index===current?words.map((word,position)=><span key={position} className={position<spoken?'spoken':''}>{word}</span>):segment.body}</p>}
+            </div>
           </div>;
         }):<p>{text}</p>}
       </div>}

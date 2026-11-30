@@ -111,7 +111,9 @@ ein Hörskript umsetzen. Die lokale CPU-Erkennung verwendet whisper.cpp 1.9.4 un
 das separat installierbare, hashgeprüfte Whisper-small-Modell (190 MB).
 Maximal 15 Minuten/64 MB je Erkennung. Der Server liest die Aufnahme selbst und wandelt
 WAV, MP3, OGG, FLAC, WebM und MP4 bei Bedarf mit FFmpeg in Mono 16 kHz um, im selben begrenzten
-Offline-Prozess ohne Netzwerkzugriff; im Drive entsteht keine Kopie. Die normalen Aufträge bieten Abbruch,
+Offline-Prozess ohne Netzwerkzugriff; im Drive entsteht keine Kopie. Mit dem optionalen Stimmen-Modell
+(WeSpeaker ResNet34-LM, CC BY 4.0, 27 MB, über dieselbe Einrichtung) steht bei mehreren Sprechern vor jeder Stelle,
+wer spricht; Namen gelten nur in der Aufnahme, Stimm-Vektoren werden nicht gespeichert. Die normalen Aufträge bieten Abbruch,
 Ergebnisdateien, Quoten und die Zugriffsrechte der verwendeten Quellen.
 MCP benötigt die passenden Aufgaben- und Artefaktrechte.
 

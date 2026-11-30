@@ -180,13 +180,19 @@ pub(crate) async fn speech_setup(
             "Die Spracherkennung fehlt im Server-Image. Bitte aktualisieren.",
         ));
     }
-    let item = media_catalog::speech_download();
-    let folder = item.path.parent().ok_or(UNSAFE)?;
+    // The recognizer's model and the speaker model that tells the speakers of a recording apart.
+    let items = [
+        media_catalog::speech_download(),
+        media_catalog::speakers_download(),
+    ];
+    let folder = items[0].path.parent().ok_or(UNSAFE)?;
     std::fs::create_dir_all(folder).map_err(|_| UNSAFE)?;
     let slot = single(&db, 86249003).await?;
     private_folder(folder)?;
-    if !installed(&item).await {
-        download(&db, user, &item).await?;
+    for item in &items {
+        if !installed(item).await {
+            download(&db, user, item).await?;
+        }
     }
     slot.commit().await?;
     Ok(Json(media_catalog::speech_status()))

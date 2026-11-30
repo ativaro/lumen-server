@@ -15,6 +15,8 @@ Docker services: PostgreSQL 18.7 (PostgreSQL License), Caddy 2.11.9 (Apache-2.0)
 
 whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/speech_model.py`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
+Speaker separation in the Audio Studio (Stimmen) uses the speaker embedding model "ResNet34-LM" of the WeSpeaker project, trained on VoxCeleb2 (`voxceleb_resnet34_LM.onnx`), © the WeSpeaker authors, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). License text: https://creativecommons.org/licenses/by/4.0/legalcode; a copy is in the source and in fully rebuilt images under `licenses/speaker-model/LICENSE`. Source: https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM, revision f0c48c298fd835726c27956a5d617bad7115627e, SHA-256 7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068 (`server/media_models.json`). Lumen uses the file unmodified; it is downloaded only on administrator request together with the speech model and runs on the bundled ONNX Runtime 1.30.0 (MIT). Speaker vectors exist only while one recording is processed and are not stored.
+
 ## PDF workshop, fonts and system libraries
 
 The PDF workshop is part of the document reader `lumen-document` (see "Rust backend"); no Qt

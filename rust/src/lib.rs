@@ -239,6 +239,7 @@ mod proposal_api;
 pub mod queue;
 mod reader_marks;
 mod routine_jobs;
+pub mod speakers;
 mod task_access;
 mod task_api;
 mod task_approvals;

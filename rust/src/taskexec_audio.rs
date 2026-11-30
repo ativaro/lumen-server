@@ -90,16 +90,16 @@ pub(crate) fn digest(path: &Path) -> Result<String, Failure> {
 }
 
 /// Uncompressed PCM as the engines read and write it.
-struct Wav {
-    channels: u16,
-    width: u16,
-    rate: u32,
-    frames: u64,
+pub(crate) struct Wav {
+    pub(crate) channels: u16,
+    pub(crate) width: u16,
+    pub(crate) rate: u32,
+    pub(crate) frames: u64,
     /// The sample bytes actually present; shorter than `frames` for a cut-off file.
-    data: Vec<u8>,
+    pub(crate) data: Vec<u8>,
 }
 
-fn wav(raw: &[u8]) -> Option<Wav> {
+pub(crate) fn wav(raw: &[u8]) -> Option<Wav> {
     if raw.get(..4)? != b"RIFF" || raw.get(8..12)? != b"WAVE" {
         return None;
     }
@@ -172,7 +172,7 @@ impl Drop for Group {
 
 /// Run one isolated engine child to its end under the task's live consent.
 /// A path as the isolation request carries it.
-fn text(path: &Path) -> Result<String, Failure> {
+pub(crate) fn text(path: &Path) -> Result<String, Failure> {
     path.to_str().map(str::to_owned).ok_or(Failure::Other)
 }
 
@@ -310,6 +310,7 @@ pub(crate) async fn transcribe(
         RECORDING,
     )
     .await?;
+    let text = crate::speakers::label(&directory.0, &consent, text).await?;
     drop(slot);
     Ok(if text.is_empty() {
         "Keine Sprache erkannt.".to_owned()
@@ -519,8 +520,9 @@ pub(crate) async fn recognize(
     Ok(result)
 }
 
-/// Ordered, bounded segments as text; anything else is no transcript.
-fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
+/// The recognizer's segments in order, each with start and end in milliseconds; anything
+/// unordered, out of bounds or malformed is no transcript.
+pub(crate) fn segments(data: &Value, seconds: u64) -> Option<Vec<(u64, u64, String)>> {
     let none = vec![];
     let segments = match data.as_object()?.get("transcription") {
         None => &none,
@@ -529,7 +531,7 @@ fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
     if segments.len() > 10000 {
         return None;
     }
-    let mut lines = Vec::with_capacity(segments.len());
+    let mut result = Vec::with_capacity(segments.len());
     let mut previous = 0;
     for segment in segments {
         let offset = |key: &str| segment["offsets"][key].as_u64();
@@ -537,14 +539,29 @@ fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
         if !(previous <= start && start <= end && end <= seconds * 1000) {
             return None;
         }
-        let text = segment["text"].as_str()?.trim();
-        lines.push(if timestamps {
-            format!("[{:02}:{:02}] {text}", start / 60000, start / 1000 % 60)
-        } else {
-            text.to_owned()
-        });
+        result.push((start, end, segment["text"].as_str()?.trim().to_owned()));
         previous = end;
     }
+    Some(result)
+}
+
+/// `[mm:ss] ` before a Stelle that starts at `start` milliseconds.
+pub(crate) fn mark(start: u64) -> String {
+    format!("[{:02}:{:02}] ", start / 60000, start / 1000 % 60)
+}
+
+/// Ordered, bounded segments as text; anything else is no transcript.
+fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
+    let lines: Vec<String> = segments(data, seconds)?
+        .into_iter()
+        .map(|(start, _, text)| {
+            if timestamps {
+                mark(start) + &text
+            } else {
+                text
+            }
+        })
+        .collect();
     Some(lines.join("\n\n"))
 }
 

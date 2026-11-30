@@ -52,12 +52,14 @@ def upstream(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     catalogue = json.loads((ROOT / "server/media_models.json").read_text())
     catalogue["speech"].update(model_url=base + "speech.bin", model_size=5, model_hash=hashlib.sha256(b"model").hexdigest())
+    catalogue["speakers"].update(model_url=base + "speakers.onnx", model_size=8, model_hash=hashlib.sha256(b"speakers").hexdigest())
     catalogue["voice"]["base_url"] = base
     for index, entry in enumerate(catalogue["voice"]["models"]):
         content = b"voice%d" % index
         files["/" + entry[0]] = content
         entry[1:] = [len(content), hashlib.sha256(content).hexdigest()]
     files["/speech.bin"] = b"model"
+    files["/speakers.onnx"] = b"speakers"
     (tmp_path / "models.json").write_text(json.dumps(catalogue))
     monkeypatch.setenv("LUMEN_TEST_MEDIA_MODELS", str(tmp_path / "models.json"))
     for variable in ("LUMEN_WHISPER_BIN", "LUMEN_TTS_BIN"):
@@ -94,12 +96,21 @@ def test_speech_model_is_installed_only_with_its_exact_size_and_digest(upstream)
     upstream["files"]["/speech.bin"] = b"model"
     installed = owner.post("/api/speech/setup", json={})
     assert installed.status_code == 200 and installed.json()["ready"] is True, installed.text
+    assert installed.json()["speakers"] is True
+    speakers = folder / upstream["catalogue"]["speakers"]["filename"]
     assert model.read_bytes() == b"model" and model.stat().st_mode & 0o777 == 0o600
+    assert speakers.read_bytes() == b"speakers" and speakers.stat().st_mode & 0o777 == 0o600
     assert not list(folder.glob(".download-*"))
     # A valid model is kept: no second download.
     before = len(upstream["hits"])
     assert owner.post("/api/speech/setup", json={}).json()["ready"] is True
     assert len(upstream["hits"]) == before
+    # An installation from before speakers were told apart gets only the speaker model.
+    speakers.unlink()
+    assert owner.get("/api/speech/status").json()["speakers"] is False
+    before = len(upstream["hits"])
+    assert owner.post("/api/speech/setup", json={}).json()["speakers"] is True
+    assert upstream["hits"][before:] == ["/speakers.onnx"]
     # A damaged model is replaced.
     model.write_bytes(b"other")
     assert owner.post("/api/speech/setup", json={}).status_code == 200 and model.read_bytes() == b"model"

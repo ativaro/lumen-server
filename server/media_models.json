@@ -8,6 +8,14 @@
     "model_size": 190085487,
     "filename": "small-q5_1.bin"
   },
+  "speakers": {
+    "source": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM",
+    "license": "CC-BY-4.0",
+    "model_url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
+    "model_hash": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+    "model_size": 26530309,
+    "filename": "voxceleb_resnet34_LM.onnx"
+  },
   "voice": {
     "version": "b11433",
     "source_url": "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b11433",
