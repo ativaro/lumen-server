@@ -100,6 +100,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page !== "memory") url.searchParams.delete("document");
     if(route.page==='memory'&&route.jump?.kind==='memory')url.searchParams.set('document',route.jump.id);
     if (route.page !== "photos") url.searchParams.delete("photo");
+    // A Bestand someone shares belongs to the Infrastruktur app only.
+    if (route.page !== "infrastructure") url.searchParams.delete("owner");
     if (route.jump && ["reader", "file"].includes(route.jump.kind)) url.searchParams.set("file", route.jump.id);
     const state = { lumenRoute: route, position: previous.current ? ++position.current : position.current };
     if (previous.current) history.pushState(state, "", url);

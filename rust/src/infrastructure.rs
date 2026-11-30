@@ -12,11 +12,12 @@ use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     infrastructure_changes as changes, infrastructure_guides as guides,
+    infrastructure_shares::Need,
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -1014,14 +1015,17 @@ async fn state(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
 /// entered as a system and what Lumen did in the app's conversations.
 pub(crate) async fn page(
     State(db): State<Database>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
+    let person = crate::infrastructure_shares::enter(&mut tx, &uri, Need::Read).await?;
     // What time settled since the last look is written down before it is shown.
     changes::expire(&mut tx).await?;
     let mut value = state(&mut tx).await?;
+    value["bestand"] = crate::infrastructure_shares::page(&mut tx, &person).await?;
     let connections = crate::mcp_connections::metadata(&mut tx).await?;
     let mut free = vec![];
     for connection in &connections {
@@ -1036,7 +1040,9 @@ pub(crate) async fn page(
             None => free.push(public),
         }
     }
-    value["connections"] = json!(free);
+    // What is not yet a system stays the owner's own business.
+    let own = person.owner.is_none();
+    value["connections"] = json!(if own { free } else { vec![] });
     // The caller's stored service accesses: a system over a web interface uses one of them.
     // Never a credential, only what Settings → Dienstzugänge shows as well.
     let mut services = vec![];
@@ -1059,11 +1065,17 @@ pub(crate) async fn page(
                 free["intro"] = json!(
                     guides::api_intro(service).map(|text| guides::shown(&text, guides::Way::Api))
                 );
-                services.push(free);
+                if own {
+                    services.push(free);
+                }
             }
         }
     }
     value["services"] = json!(services);
+    // Who switched the Not-Aus last, for the people of a shared Bestand.
+    value["stopped_name"] = json!(sqlx::query_scalar::<_, String>("SELECT coalesce((SELECT stopped_name FROM infrastructure_settings WHERE user_id=lumen_uid()),'')")
+        .fetch_one(tx.connection())
+        .await?);
     // The first guide of an SSH system as the dialog shows it; adding the system approves this hash.
     value["intro"] = guides::shown(
         &guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES),
@@ -1236,6 +1248,7 @@ pub(crate) async fn access_add(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -1248,6 +1261,7 @@ pub(crate) async fn access_add(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     let (host, user) = (body.hostname.trim().to_ascii_lowercase(), body.user.trim());
     let origin = crate::service_config::ssh_origin(&host, body.port);
@@ -1301,10 +1315,14 @@ pub(crate) async fn ssh_permitted(
         return Ok(true);
     }
     let account = tx.session.id;
+    // A person in the browser counts with their own right as administrator, never with that of the
+    // person whose Bestand is shared with them (`enter` clears it); a run, with its owner's.
+    let browser = (tx.session.device == crate::access::Device::Browser).then_some(tx.session.admin);
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let permitted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_origins WHERE origin=$1 AND purpose='service') OR EXISTS(SELECT 1 FROM users WHERE id=$2 AND admin AND active)")
+    let permitted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_origins WHERE origin=$1 AND purpose='service') OR coalesce($3,EXISTS(SELECT 1 FROM users WHERE id=$2 AND admin AND active))")
         .bind(&origin)
         .bind(account)
+        .bind(browser)
         .fetch_one(tx.connection())
         .await?;
     sqlx::query("SET LOCAL ROLE lumen_app")
@@ -1317,11 +1335,13 @@ pub(crate) async fn ssh_permitted(
 pub(crate) async fn access_remove(
     State(db): State<Database>,
     Path(id): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     if kept(&mut tx).await?.contains(&id) || !access_name(&id) {
         return Err(invalid());
@@ -1340,6 +1360,7 @@ pub(crate) async fn add(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -1386,6 +1407,13 @@ pub(crate) async fn add(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
+    if crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage)
+        .await?
+        .owner
+        .is_some()
+    {
+        return Err(crate::infrastructure_shares::OWNER_ONLY);
+    }
     let taken: (i64, bool, bool, bool) = sqlx::query_as("SELECT count(*),coalesce(bool_or(connection_id=$1 OR service_id=$1 OR reader->>'service_id'=$1::text),false),coalesce(bool_or(name=$2),false),coalesce(bool_or($3 IN (ssh->>'access',reader->>'access')),false) FROM infrastructure_systems WHERE user_id=lumen_uid()")
         .bind(body.connection_id.or(body.service_id))
         .bind(name)
@@ -1627,11 +1655,13 @@ pub(crate) async fn add(
 pub(crate) async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     let found: Option<(String, String, String, bool, Option<Uuid>, bool)> = sqlx::query_as("SELECT name,kind,location,ssh IS NOT NULL,service_id,connection_id IS NOT NULL FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() AND collection<>$2 FOR UPDATE")
         .bind(id)
@@ -1697,6 +1727,7 @@ pub(crate) async fn lock(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -1709,6 +1740,7 @@ pub(crate) async fn lock(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     let changed = sqlx::query("UPDATE infrastructure_systems SET locked=$2 WHERE id=$1 AND user_id=lumen_uid() AND connection_id IS NULL")
         .bind(id)
@@ -1725,7 +1757,7 @@ pub(crate) async fn lock(
 
 async fn remove(
     db: &Database,
-    headers: &HeaderMap,
+    (headers, uri, need): (&HeaderMap, &Uri, Need),
     query: &'static str,
     id: Uuid,
     missing: ApiError,
@@ -1733,6 +1765,7 @@ async fn remove(
     let mut tx = db
         .begin(headers, &Method::DELETE, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, uri, need).await?;
     let removed = sqlx::query(query)
         .bind(id)
         .execute(tx.connection())
@@ -1750,16 +1783,27 @@ async fn remove(
 pub(crate) async fn remove_system(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
+    if crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage)
+        .await?
+        .owner
+        .is_some()
+    {
+        return Err(crate::infrastructure_shares::OWNER_ONLY);
+    }
     // Open proposals and the notice of its findings go with the system; they need the owner no more.
-    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND NOT resolved AND (source_key='infrastructure-findings:'||$1::text OR source_key IN (SELECT 'infrastructure-proposal:'||id FROM infrastructure_proposals WHERE system_id=$1 AND user_id=lumen_uid()) OR source_key IN (SELECT 'infrastructure-metric:'||id FROM infrastructure_metrics WHERE system_id=$1 AND user_id=lumen_uid()))")
+    let settled: Vec<Option<String>> = sqlx::query_scalar("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND NOT resolved AND (source_key='infrastructure-findings:'||$1::text OR source_key IN (SELECT 'infrastructure-proposal:'||id FROM infrastructure_proposals WHERE system_id=$1 AND user_id=lumen_uid()) OR source_key IN (SELECT 'infrastructure-metric:'||id FROM infrastructure_metrics WHERE system_id=$1 AND user_id=lumen_uid())) RETURNING source_key")
         .bind(id)
-        .execute(tx.connection())
+        .fetch_all(tx.connection())
         .await?;
+    for key in settled.iter().flatten() {
+        crate::infrastructure_shares::mirror(&mut tx, key).await?;
+    }
     // Its SSH access and a second one for its Lesezugang go with it.
     let removed: Option<(Option<String>, Option<String>)> = sqlx::query_as("DELETE FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() RETURNING ssh->>'access',reader->>'access'")
         .bind(id)
@@ -1787,11 +1831,12 @@ pub(crate) async fn remove_system(
 pub(crate) async fn remove_plan(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     remove(
         &db,
-        &headers,
+        (&headers, &uri, Need::Change),
         "DELETE FROM infrastructure_plans WHERE id=$1 AND user_id=lumen_uid()",
         id,
         ApiError(StatusCode::NOT_FOUND, "Plan nicht gefunden."),
@@ -1906,6 +1951,7 @@ pub(crate) async fn schedule(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -1927,6 +1973,7 @@ pub(crate) async fn schedule(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     runnable(&mut tx, guide, &body.systems).await?;
     let saved = sqlx::query("INSERT INTO infrastructure_schedules(id,user_id,guide,systems,every,timezone,next_run) SELECT $1,lumen_uid(),$2,$3,$4,$5,$6::text::timestamptz WHERE (SELECT count(*) FROM infrastructure_schedules WHERE user_id=lumen_uid() AND guide<>$2)<20 ON CONFLICT(user_id,guide) DO UPDATE SET systems=EXCLUDED.systems,every=EXCLUDED.every,timezone=EXCLUDED.timezone,next_run=EXCLUDED.next_run")
@@ -1952,12 +1999,13 @@ pub(crate) async fn schedule(
 /// `DELETE /api/infrastructure/schedules/{id}`: the task runs only by hand again.
 pub(crate) async fn remove_schedule(
     State(db): State<Database>,
+    uri: Uri,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     remove(
         &db,
-        &headers,
+        (&headers, &uri, Need::Manage),
         "DELETE FROM infrastructure_schedules WHERE id=$1 AND user_id=lumen_uid()",
         id,
         ApiError(StatusCode::NOT_FOUND, "Zeitplan nicht gefunden."),
@@ -2383,6 +2431,7 @@ pub(crate) async fn start(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -2466,6 +2515,7 @@ pub(crate) async fn start(
         let mut tx = db
             .begin(&headers, &Method::GET, Scope::Area("services"))
             .await?;
+        crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
         let found: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as("SELECT service_id,pin FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() AND NOT locked")
             .bind(system)
             .fetch_optional(tx.connection())
@@ -2483,6 +2533,7 @@ pub(crate) async fn start(
         }
     }
     let mut tx = crate::task_create::begin(&db, &headers).await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
     let entered: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid())",
     )

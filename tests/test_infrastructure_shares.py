@@ -1,0 +1,215 @@
+"""Infrastructure app, Mehrere Admins in einem Bestand (block 2g): a person shares their systems with further active accounts, each with
+one role. Only „mit Ja ändern“ and „verwalten“ give a yes, the server checks it; every yes, approval and allowance carries the name of the
+person who gave it; nobody reads a credential, whoever manages replaces it; a Bestand nobody shared with someone does not exist for them;
+the Mitteilungen reach the people who get them and name everyone they reached.
+
+The systems are the throw-away sshd and TLS device of tests/test_infrastructure.py."""
+import json
+from uuid import uuid4
+
+import pytest
+
+import native_worker
+from database import connection
+from test_auth import account
+from test_infrastructure import (ORIGINS, SECRET, administrator, call, device as device, enter_api, enter_ssh, guide,  # noqa: F401
+                                 propose_in_task, run, sectioned, settled, shown_plan, start, target as target, value)
+from test_rust_api import rust_server as rust_server  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
+SHARES = "/api/infrastructure/shares"
+
+
+def named(name):
+    client, user = account()
+    with connection() as db:
+        db.execute("UPDATE users SET name=%s WHERE id=%s", (name, user["id"]))
+    return client, user
+
+
+def notices(user):
+    with connection() as db:
+        return db.execute("SELECT source_key,kind,body,origin,resolved,task_id FROM notifications WHERE user_id=%s AND source_key LIKE 'infrastructure-%%' ORDER BY id",
+                          (user["id"],)).fetchall()
+
+
+def test_only_a_role_that_may_change_says_yes_and_the_verlauf_names_the_person(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    place = tmp_path / "changed"
+    place.mkdir()
+    owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=system["collection"], ai_allowed=True, body=sectioned(
+        f"Zweck: Wartung.\n\n- liest: `uname -s`\n- ändert: `touch {place}/<name>`\n", system["name"]))).raise_for_status()
+    note = guide(owner.get("/api/infrastructure").json(), "Wartung")
+    owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"])).raise_for_status()
+    assert owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).status_code == 200
+    reader, reading = named("Ali Demir")
+    changer, changing = named("Bo Bauer")
+    stranger, strange = named("Fremd")
+    at = f"?owner={user['id']}"
+
+    # Before anything is shared, the Bestand does not exist for anyone else, whatever they ask.
+    assert reader.get("/api/infrastructure" + at).status_code == 404
+    assert stranger.post(SHARES + at, json=dict(email=strange["email"], role="manage")).status_code == 404
+    # The owner shares it with the address of an active account; an unknown address or the owner themself is refused.
+    assert owner.post(SHARES, json=dict(email="nobody@test.invalid", role="read")).status_code == 404
+    assert owner.post(SHARES, json=dict(email=user["email"], role="read")).status_code == 409
+    assert owner.post(SHARES, json=dict(email=reading["email"], role="owner")).status_code == 422
+    assert owner.post(SHARES, json=dict(email=reading["email"], role="read", notify=True)).status_code == 200
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="change", notify=True)).status_code == 200
+
+    page = reader.get("/api/infrastructure" + at).json()
+    assert (page["bestand"]["own"], page["bestand"]["role"], page["bestand"]["owner"]["name"]) == (False, "read", "Ada Owner")
+    assert [row["name"] for row in page["systems"]] == [system["name"]] and page["connections"] == page["services"] == []
+    assert {row["name"]: row["role"] for row in page["bestand"]["people"]} == {"Ali Demir": "read", "Bo Bauer": "change"}
+    # The reader's own Bestand stays theirs, and names what is shared with them; a stranger still sees nothing.
+    own = reader.get("/api/infrastructure").json()
+    assert own["systems"] == [] and own["bestand"]["shared"] == [{"owner_id": str(user["id"]), "role": "read", "name": "Ada Owner"}]
+    assert stranger.get("/api/infrastructure" + at).status_code == 404 and stranger.get("/api/infrastructure").json()["bestand"]["shared"] == []
+
+    # Lumen proposes in a run of the owner's Bestand. The plan that waits for a yes reaches who may say it, naming everyone it reached;
+    # who may only read gets no such notice.
+    touch = f"touch {place}/<name>"
+    seen = propose_in_task(monkeypatch, owner, system, [(touch, {"name": "von-bo"}), (touch, {"name": "von-ali"})])
+    first, second = (value(result)["id"] for result in seen["results"][:2])
+    (copy, _) = [row for row in notices(changing) if row["kind"] == "decision"]
+    assert copy["source_key"] == f"infrastructure-shared:{user['id']}:infrastructure-proposal:{first}" and copy["task_id"] is None
+    assert copy["origin"] == {"kind": "infrastructure", "id": first, "owner": str(user["id"])}
+    assert copy["body"].endswith("Informiert: Ada Owner und Bo Bauer.")
+    assert [row["body"] for row in notices(user) if row["kind"] == "decision"][0].endswith("Informiert: Ada Owner und Bo Bauer.")
+    assert not [row for row in notices(reading) if row["kind"] == "decision"]
+
+    # The run is the owner's; whoever reads the Bestand follows it through the app, never as a task of their own.
+    with connection() as db:
+        task = str(db.execute("SELECT task_id FROM infrastructure_proposals WHERE id=%s", (first,)).fetchone()["task_id"])
+    followed = reader.get(f"/api/infrastructure/runs/{task}{at}")
+    assert followed.status_code == 200 and followed.json()["id"] == task, followed.text
+    assert reader.get(f"/api/infrastructure/runs/{task}/tools{at}").status_code == 200
+    assert reader.get(f"/api/tasks/{task}").status_code == 404 and stranger.get(f"/api/infrastructure/runs/{task}{at}").status_code == 404
+
+    # „lesen“: no yes and no no, refused by the server; without naming the Bestand the plan is not even found.
+    plan = shown_plan(owner, first)
+    assert next(row for row in reader.get("/api/infrastructure" + at).json()["proposals"] if row["id"] == first)["plan"] == plan
+    refused = reader.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": plan})
+    assert refused.status_code == 403 and "nur lesen" in refused.text, refused.text
+    assert reader.post(f"/api/infrastructure/proposals/{first}/decline{at}").status_code == 403
+    assert reader.post(f"/api/infrastructure/proposals/{first}/approve", json={"plan": plan}).status_code == 404
+    assert stranger.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": plan}).status_code == 404
+    assert not list(place.iterdir())
+
+    # „mit Ja ändern“: the yes runs; the proposal, the change log and the yes in the database name Bo, not the owner.
+    answer = changer.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": plan})
+    assert answer.status_code == 200, answer.text
+    done = settled(owner, first)
+    assert (done["state"], done["decided_name"]) == ("completed", "Bo Bauer") and [path.name for path in place.iterdir()] == ["von-bo"]
+    with connection() as db:
+        assert db.execute("SELECT decided_by FROM infrastructure_proposals WHERE id=%s", (first,)).fetchone()["decided_by"] == changing["id"]
+    log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
+    assert "Zugestimmt: Bo Bauer (im Browser)" in owner.get("/api/documents/" + log["id"]).json()["body"]
+    # Settled for the owner, settled for the copies.
+    assert all(row["resolved"] for row in notices(changing) if row["source_key"].endswith(first))
+    assert changer.post(f"/api/infrastructure/proposals/{second}/decline{at}").json()["state"] == "declined"
+    assert next(row for row in owner.get("/api/infrastructure").json()["proposals"] if row["id"] == second)["decided_name"] == "Bo Bauer"
+
+    # The Not-Aus: whoever may read switches it on, only who may change switches it off again; the page names who did.
+    assert reader.post("/api/infrastructure/stop" + at, json={"stopped": True}).status_code == 200
+    assert owner.get("/api/infrastructure").json()["stopped_name"] == "Ali Demir"
+    assert reader.post("/api/infrastructure/stop" + at, json={"stopped": False}).status_code == 403
+    assert changer.post("/api/infrastructure/stop" + at, json={"stopped": False}).json() == {"stopped": False}
+
+    # „mit Ja ändern“ manages nothing: no approval, no level, no sharing.
+    assert changer.post("/api/infrastructure/guides" + at, json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"])).status_code == 403
+    assert changer.post(f"/api/infrastructure/systems/{system['id']}/level{at}", json={"level": "read"}).status_code == 403
+    assert changer.post(SHARES + at, json=dict(email=strange["email"], role="manage")).status_code == 403
+    # „verwalten“: an approval made by Bo is Bo's, and Bo shares on; nobody but the owner enters or removes systems' entries of hers.
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="manage", notify=True)).status_code == 200
+    again = changer.post("/api/infrastructure/guides" + at, json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"]))
+    assert again.status_code == 200, again.text
+    assert guide(owner.get("/api/infrastructure").json(), "Wartung")["approved_name"] == "Bo Bauer"
+    with connection() as db:
+        assert db.execute("SELECT approved_by FROM infrastructure_guides WHERE id=%s", (again.json()["id"],)).fetchone()["approved_by"] == changing["id"]
+    assert changer.post(SHARES + at, json=dict(email=strange["email"], role="read")).status_code == 200
+    assert stranger.get("/api/infrastructure" + at).json()["bestand"]["role"] == "read"
+
+    # Taken out again: from the next request on, the Bestand is gone for them; someone may also leave by themselves.
+    assert owner.delete(f"{SHARES}/{reading['id']}").status_code == 200
+    assert reader.get("/api/infrastructure" + at).status_code == 404
+    assert stranger.delete(f"{SHARES}/{strange['id']}{at}").status_code == 200
+    assert stranger.get("/api/infrastructure" + at).status_code == 404
+    # A deactivated owner takes the Bestand with them.
+    with connection() as db:
+        db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+    assert changer.get("/api/infrastructure" + at).status_code == 404
+
+
+def test_nobody_reads_a_credential_and_who_manages_replaces_it(monkeypatch, device, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    assert admin.post(ORIGINS, json={"origin": device.origin}).status_code == 200
+    reads = [dict(id="keyed", title="Status", method="GET", path="/api/v1/keyed")]
+    keyed = dict(id=str(uuid4()), title="Mit Kopfzeile", origin=device.origin, token_secret=SECRET, always_on=True, auth="api_key",
+                 header="X-API-KEY", operations=reads)
+    assert owner.post("/api/services", json=keyed).status_code == 200
+    assert enter_api(owner, keyed, "mit-kopfzeile")[1].status_code == 200
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    manager, managing = named("Bo Bauer")
+    changer, changing = named("Cem Can")
+    assert owner.post(SHARES, json=dict(email=managing["email"], role="manage")).status_code == 200
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="change")).status_code == 200
+    at = f"?owner={user['id']}"
+
+    def keyed_status():
+        seen = {}
+
+        def respond(task, context, check, progress):
+            seen["read"] = value(call(task["_native"], "lumen_infrastructure_run", dict(system_id=system["id"], command="GET /api/v1/keyed"), 20))
+            check()
+            return "Gelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        step, task = run(start(owner, "ask", prompt="Lies den Stand.").json()["id"])
+        assert task["state"] == "completed", task["error"]
+        return seen["read"]["http_status"]
+
+    assert keyed_status() == 200
+    # The page of a shared Bestand carries no credential, for anyone; nor do the owner's own service accesses.
+    for client in (owner, manager, changer):
+        text = client.get("/api/infrastructure" + at).text
+        assert SECRET not in text and "token_secret" not in text and "PRIVATE KEY" not in text
+    # Replacing the key: only who manages, never shown back, and the system's service access takes it at once.
+    fresh = "synthetic-replaced-secret-0815"
+    assert changer.post(f"/api/infrastructure/systems/{system['id']}/secret{at}", json={"token_secret": fresh}).status_code == 403
+    assert manager.post(f"/api/infrastructure/systems/{system['id']}/secret{at}", json={"token_secret": "kurz"}).status_code == 400
+    replaced = manager.post(f"/api/infrastructure/systems/{system['id']}/secret{at}", json={"token_secret": fresh})
+    assert replaced.status_code == 200 and replaced.json() == {"ok": True} and fresh not in replaced.text
+    with connection() as db:
+        stored = db.execute("SELECT config_cipher,revision FROM service_access WHERE id=%s", (keyed["id"],)).fetchone()
+    assert fresh not in stored["config_cipher"] and stored["revision"] == 2
+    assert fresh not in owner.get("/api/services").text and fresh not in manager.get("/api/infrastructure" + at).text
+    # The device takes only its own key: the replaced one is now refused, so the replacement is the one in use.
+    assert keyed_status() == 401
+    # Over a web interface the key is the only credential here; an SSH system has no key to replace this way.
+    assert manager.post(f"/api/infrastructure/systems/{uuid4()}/secret{at}", json={"token_secret": fresh}).status_code == 404
+    # The manager's own Bestand has no such system either: without naming the Bestand nothing is found.
+    assert manager.post(f"/api/infrastructure/systems/{system['id']}/secret", json={"token_secret": fresh}).status_code == 404
+    assert json.dumps(notices(managing)).count(fresh) == 0
+
+
+def test_who_manages_a_bestand_brings_only_their_own_rights():
+    # An administrator shares her Bestand; the manager is none. The administrator's exception for SSH targets stays hers.
+    admin, owning = administrator()
+    manager, managing = named("Bo Bauer")
+    assert admin.post(SHARES, json=dict(email=managing["email"], role="manage")).status_code == 200
+    at = f"?owner={owning['id']}"
+    refused = manager.post("/api/infrastructure/accesses" + at, json=dict(hostname="10.255.255.1", port=22, user="lumen"))
+    assert refused.status_code == 403 and "nicht freigegeben" in refused.text, refused.text
+    page = manager.get("/api/infrastructure" + at).json()
+    assert page["admin"] is False and page["ranges"] == [] and page["bestand"]["role"] == "manage"
+    # Entering and removing systems stays with the person the Bestand belongs to.
+    assert manager.post("/api/infrastructure/systems" + at, json=dict(service_id=str(uuid4()), name="x", kind="server", location="")).status_code == 403

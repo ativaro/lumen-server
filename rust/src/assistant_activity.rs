@@ -23,7 +23,29 @@ pub(crate) async fn tools(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = crate::task_api::begin(&db, &headers, &uri).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
-    crate::task_api::result(&mut tx, id, db.origin(), Columns::Full).await?;
+    let evidence = steps(&mut tx, id, db.origin()).await?;
+    tx.commit().await?;
+    Ok(Json(evidence))
+}
+
+/// The tool steps of a task the transaction may read, in the order they ran.
+pub(crate) async fn steps(
+    tx: &mut crate::access::RequestTransaction,
+    id: Uuid,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    crate::task_api::result(tx, id, origin, Columns::Full).await?;
+    let evidence = steps_of(tx, id).await?;
+    crate::task_api::result(tx, id, origin, Columns::Full).await?;
+    Ok(evidence)
+}
+
+/// The tool steps of a task whose reading the caller checked otherwise (a run of the
+/// Infrastruktur app in a Bestand shared with the person).
+pub(crate) async fn steps_of(
+    tx: &mut crate::access::RequestTransaction,
+    id: Uuid,
+) -> Result<Value, ApiError> {
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(RECEIPTS)
         .bind(id)
         .fetch_all(tx.connection())
@@ -34,15 +56,13 @@ pub(crate) async fn tools(
             .fetch_optional(tx.connection())
             .await?
             .flatten();
-    crate::task_api::result(&mut tx, id, db.origin(), Columns::Full).await?;
-    tx.commit().await?;
     let mut evidence = rows
         .into_iter()
         .map(|row| receipt(row.0))
         .collect::<Vec<_>>();
     // SDK and MCP request IDs are different; a shared tool name is not call identity.
     evidence.extend(engine_rows(trace.map(|t| t.0)));
-    Ok(Json(json!(evidence)))
+    Ok(json!(evidence))
 }
 
 fn truthy(value: &Value) -> bool {

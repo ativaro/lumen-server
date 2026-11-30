@@ -9,11 +9,12 @@
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
+    infrastructure_shares::Need,
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -658,7 +659,7 @@ pub(crate) async fn notes(
 ) -> Result<Vec<Value>, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
     // every note of the collection is read once per system; a table of sections if an owner ever has thousands of pairs.
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'drafted',d.revision=1 AND EXISTS(SELECT 1 FROM note_receipts r JOIN assistant_tool_calls c ON c.id=r.operation_id WHERE r.document_id=d.id),'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'drafted',d.revision=1 AND EXISTS(SELECT 1 FROM note_receipts r JOIN assistant_tool_calls c ON c.id=r.operation_id WHERE r.document_id=d.id),'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'approved_name',g.approved_name,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
         .bind(owner)
         .bind(system)
         .bind(COLLECTION)
@@ -721,6 +722,7 @@ pub(crate) async fn notes(
                 note["commands"] = approval["commands"].clone();
                 note["approval_id"] = approval["id"].clone();
                 note["approved"] = approval["approved"].clone();
+                note["approved_name"] = approval["approved_name"].clone();
                 "approved"
             } else {
                 note["approval_id"] = approval["id"].clone();
@@ -759,6 +761,7 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -772,6 +775,7 @@ pub(crate) async fn approve(
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
     person(&tx)?;
+    let by = crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
     let note: Option<(String, String, i32, bool, String)> = sqlx::query_as("SELECT d.title,d.body,d.revision,s.service_id IS NOT NULL,s.name FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$3::text::lumen_data_owner AND d.collection=s.collection WHERE s.id=$1 AND s.user_id=lumen_uid() AND s.connection_id IS NULL AND s.collection=$4 AND d.id=$2 AND s.note_id IS DISTINCT FROM d.id")
         .bind(body.system_id)
@@ -795,13 +799,15 @@ pub(crate) async fn approve(
     }
     let guide = parse(&text, if api { Way::Api } else { Way::Ssh })
         .map_err(|problem| ApiError(StatusCode::UNPROCESSABLE_ENTITY, problem))?;
-    let id: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_guides(id,user_id,system_id,note_id,revision,hash,commands) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6) ON CONFLICT(system_id,note_id) DO UPDATE SET revision=excluded.revision,hash=excluded.hash,commands=excluded.commands,approved=now() RETURNING id")
+    let id: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_guides(id,user_id,system_id,note_id,revision,hash,commands,approved_by,approved_name) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,left($8,200)) ON CONFLICT(system_id,note_id) DO UPDATE SET revision=excluded.revision,hash=excluded.hash,commands=excluded.commands,approved=now(),approved_by=excluded.approved_by,approved_name=excluded.approved_name RETURNING id")
         .bind(Uuid::new_v4())
         .bind(body.system_id)
         .bind(body.note_id)
         .bind(i64::from(revision))
         .bind(&body.hash)
         .bind(SqlJson(&guide.commands))
+        .bind(by.id)
+        .bind(&by.name)
         .fetch_one(tx.connection())
         .await?;
     tx.commit().await?;
@@ -812,11 +818,13 @@ pub(crate) async fn approve(
 pub(crate) async fn withdraw(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     let removed =
         sqlx::query("DELETE FROM infrastructure_guides WHERE id=$1 AND user_id=lumen_uid()")
             .bind(id)

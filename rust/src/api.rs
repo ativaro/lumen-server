@@ -694,6 +694,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::infrastructure_metrics::remove_threshold),
         )
         .route(
+            "/api/infrastructure/shares",
+            axum::routing::post(crate::infrastructure_shares::share),
+        )
+        .route(
+            "/api/infrastructure/shares/{user}",
+            axum::routing::delete(crate::infrastructure_shares::unshare),
+        )
+        .route(
+            "/api/infrastructure/runs/{id}",
+            get(crate::infrastructure_shares::run).head(not_allowed),
+        )
+        .route(
+            "/api/infrastructure/runs/{id}/tools",
+            get(crate::infrastructure_shares::run_tools).head(not_allowed),
+        )
+        .route(
+            "/api/infrastructure/systems/{id}/secret",
+            axum::routing::post(crate::infrastructure_settings::secret),
+        )
+        .route(
             "/api/day-watch",
             get(crate::day_watch::read)
                 .put(crate::day_watch::change)

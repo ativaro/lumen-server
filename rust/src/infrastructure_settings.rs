@@ -19,11 +19,12 @@ use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     infrastructure_guides as guides,
+    infrastructure_shares::Need,
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,14 +81,26 @@ pub(crate) fn standard(stored: &Value) -> Value {
 async fn input(
     db: &Database,
     request: Request,
-) -> Result<(HeaderMap, Value, RequestTransaction), ApiError> {
+) -> Result<(HeaderMap, Uri, Value, RequestTransaction), ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) =
         crate::notes::input(db, request, 8192, Some(Scope::Area("services")), "services").await?;
-    let tx = db
-        .begin(&headers, &Method::POST, Scope::Area("services"))
-        .await?;
+    let tx = reopen(db, &headers, &uri, &Method::POST).await?;
+    Ok((headers, uri, value, tx))
+}
+
+/// A transaction of a settings request, again after a login or a look at the system: by a
+/// person in the browser who manages the Bestand the request names.
+async fn reopen(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    method: &Method,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = db.begin(headers, method, Scope::Area("services")).await?;
     guides::person(&tx)?;
-    Ok((headers, value, tx))
+    crate::infrastructure_shares::enter(&mut tx, uri, Need::Manage).await?;
+    Ok(tx)
 }
 
 #[derive(Deserialize)]
@@ -131,7 +144,7 @@ pub(crate) async fn general(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, value, mut tx) = input(&db, request).await?;
+    let (_, _, value, mut tx) = input(&db, request).await?;
     let body: General = serde_json::from_value(value).map_err(|_| invalid())?;
     let location = body.location.trim();
     if location.chars().count() > 80
@@ -178,7 +191,7 @@ pub(crate) async fn set_standard(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, value, mut tx) = input(&db, request).await?;
+    let (_, _, value, mut tx) = input(&db, request).await?;
     let body: Standard = serde_json::from_value(value).map_err(|_| invalid())?;
     let text = body.text.trim();
     if !ASPECTS.contains(&body.aspect.as_str())
@@ -409,12 +422,10 @@ pub(crate) fn ssh_reader(access: &Value, account: &Account) -> Value {
 pub(crate) async fn check_access(
     State(db): State<Database>,
     Path(id): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::POST, Scope::Area("services"))
-        .await?;
-    guides::person(&tx)?;
+    let mut tx = reopen(&db, &headers, &uri, &Method::POST).await?;
     if !crate::infrastructure::access_name(&id) {
         return Err(invalid());
     }
@@ -495,12 +506,12 @@ pub(crate) async fn access(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, mut tx) = input(&db, request).await?;
+    let (headers, uri, value, mut tx) = input(&db, request).await?;
     let body: Step = serde_json::from_value(value).map_err(|_| invalid())?;
     let system = found(&mut tx, id).await?;
     let owner = tx.session.id;
     if let Some(service) = system.service {
-        return web(&db, &headers, tx, id, &system, service, &body).await;
+        return web(&db, (&headers, &uri), tx, id, &system, service, &body).await;
     }
     let ssh = system.ssh.clone().ok_or(ApiError(
         StatusCode::CONFLICT,
@@ -565,9 +576,7 @@ pub(crate) async fn access(
                     }
                 }
             }
-            let mut tx = db
-                .begin(&headers, &Method::POST, Scope::Area("services"))
-                .await?;
+            let mut tx = reopen(&db, &headers, &uri, &Method::POST).await?;
             keep(&mut tx, id, &seen).await?;
             if let Some(access) = &dropped {
                 drop_reader(&mut tx, id, access, &name).await?;
@@ -672,9 +681,7 @@ pub(crate) async fn access(
                     ));
                 }
             };
-            let mut tx = db
-                .begin(&headers, &Method::POST, Scope::Area("services"))
-                .await?;
+            let mut tx = reopen(&db, &headers, &uri, &Method::POST).await?;
             let now = found(&mut tx, id).await?;
             // The system's access must still be the one the step began from.
             if now.ssh.as_ref().map(|ssh| &ssh["access"]) != Some(&ssh["access"]) || now.locked {
@@ -724,9 +731,7 @@ pub(crate) async fn access(
                         None
                     }
                 };
-                tx = db
-                    .begin(&headers, &Method::POST, Scope::Area("services"))
-                    .await?;
+                tx = reopen(&db, &headers, &uri, &Method::POST).await?;
                 let again = found(&mut tx, id).await?;
                 if again.ssh.as_ref().map(|ssh| &ssh["access"]) != Some(&ssh["access"])
                     || again.locked
@@ -775,7 +780,7 @@ pub(crate) async fn access(
 /// sends the fingerprint they compared.
 async fn web(
     db: &Database,
-    headers: &HeaderMap,
+    (headers, uri): (&HeaderMap, &Uri),
     mut tx: RequestTransaction,
     id: Uuid,
     system: &Found,
@@ -818,9 +823,7 @@ async fn web(
                 ),
                 None => outcome(false, "Das System ist nicht erreichbar."),
             };
-            let mut tx = db
-                .begin(headers, &Method::POST, Scope::Area("services"))
-                .await?;
+            let mut tx = reopen(db, headers, uri, &Method::POST).await?;
             keep(&mut tx, id, &seen).await?;
             tx.commit().await?;
             Ok(Json(json!({"access_check":seen})))
@@ -919,7 +922,7 @@ pub(crate) async fn reader(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, mut tx) = input(&db, request).await?;
+    let (headers, uri, value, mut tx) = input(&db, request).await?;
     let body: Reader = serde_json::from_value(value).map_err(|_| invalid())?;
     if usize::from(body.own)
         + usize::from(body.access.is_some())
@@ -989,9 +992,7 @@ pub(crate) async fn reader(
         }
         tx.commit().await?;
         let account = not_reader(read_only(owner, &name, &host, at).await)?;
-        tx = db
-            .begin(&headers, &Method::POST, Scope::Area("services"))
-            .await?;
+        tx = reopen(&db, &headers, &uri, &Method::POST).await?;
         let again = found(&mut tx, id).await?;
         if again.ssh.as_ref().map(|now| &now["access"]) != Some(&ssh["access"])
             || again.reader.is_some()
@@ -1071,12 +1072,10 @@ pub(crate) async fn drop_reader(
 pub(crate) async fn remove_reader(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::DELETE, Scope::Area("services"))
-        .await?;
-    guides::person(&tx)?;
+    let mut tx = reopen(&db, &headers, &uri, &Method::DELETE).await?;
     let system = found(&mut tx, id).await?;
     let reader = system.reader.ok_or(NO_READER)?;
     let main = system
@@ -1109,7 +1108,7 @@ pub(crate) async fn notify(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, value, mut tx) = input(&db, request).await?;
+    let (_, _, value, mut tx) = input(&db, request).await?;
     let body: Notify = serde_json::from_value(value).map_err(|_| invalid())?;
     if !matches!(body.notify.as_str(), "important" | "digest" | "inbox") {
         return Err(invalid());
@@ -1146,7 +1145,7 @@ pub(crate) async fn wake(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, value, mut tx) = input(&db, request).await?;
+    let (_, _, value, mut tx) = input(&db, request).await?;
     let body: Wake = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.group.is_some() {
         return Err(invalid());
@@ -1172,7 +1171,7 @@ pub(crate) async fn wake_group(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, value, mut tx) = input(&db, request).await?;
+    let (_, _, value, mut tx) = input(&db, request).await?;
     let body: Wake = serde_json::from_value(value).map_err(|_| invalid())?;
     let group = body.group.unwrap_or_default();
     let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid() AND $1=ANY(groups))")
@@ -1193,6 +1192,43 @@ pub(crate) async fn wake_group(
         .await?;
     tx.commit().await?;
     Ok(Json(json!({"group":group,"wake":body.wake})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Secret {
+    token_secret: String,
+    #[serde(default)]
+    token_id: Option<String>,
+}
+
+/// `POST /api/infrastructure/systems/{id}/secret`: a new key for a system reached over a web
+/// interface, by whoever manages the Bestand. It replaces the credential of the system's service
+/// access; nobody reads the old one, and the new one is not shown again.
+pub(crate) async fn secret(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (_, _, value, mut tx) = input(&db, request).await?;
+    let body: Secret = serde_json::from_value(value).map_err(|_| invalid())?;
+    let system = found(&mut tx, id).await?;
+    let service = system.service.ok_or(ApiError(
+        StatusCode::CONFLICT,
+        "Nur ein System über eine Web-Schnittstelle hat hier einen Schlüssel. Über SSH tauschst du den Schlüssel mit einem neuen Zugang.",
+    ))?;
+    if system.locked {
+        return Err(LOCKED);
+    }
+    crate::service_access::replace_secret(
+        &mut tx,
+        service,
+        &body.token_secret,
+        body.token_id.as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 fn counted(count: i64, word: &str) -> String {
@@ -1240,6 +1276,7 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
                 .bind(SqlJson(&origin))
                 .execute(tx.connection())
                 .await?;
+            crate::infrastructure_shares::mirror(tx, &key).await?;
             continue;
         }
         let name = row["name"].as_str().unwrap_or_default();
@@ -1261,7 +1298,7 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
                 _ => Mode::Digest,
             };
             let prefs = delivery::settings(tx).await?;
-            delivery::publish_as(
+            crate::infrastructure_shares::publish(
                 tx,
                 Notice {
                     task_id: Some(task),
@@ -1275,12 +1312,12 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
                     visible: jiff::Timestamp::now(),
                 },
                 &prefs,
-                mode,
+                Some(mode),
             )
             .await?;
         } else if (important, notice) != before {
             // Fewer than before: the notice says so, without reaching the owner again.
-            sqlx::query("UPDATE notifications SET title=$2,body=$3,origin=$4,attention=$5,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
+            sqlx::query("UPDATE notifications SET title=$2,body=$3||coalesce(substring(body from '\\n\\nInformiert: [^\\n]*$'),''),origin=$4,attention=$5,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
                 .bind(&key)
                 .bind(&title)
                 .bind(&body)
@@ -1288,6 +1325,7 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
                 .bind(important > 0)
                 .execute(tx.connection())
                 .await?;
+            crate::infrastructure_shares::mirror(tx, &key).await?;
         }
     }
     Ok(())

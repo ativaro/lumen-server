@@ -1516,6 +1516,60 @@ Restgrenzen: Lumen antwortet dem Absender nicht und fragt nicht selbst nach; ein
 zugleich in den Kontakten steht und dessen Postfach übernommen ist, gilt als bekannt; eine im
 Gespräch weitergegebene Bitte prüft der Server nur am Namen.
 
+## Mehrere Admins in einem Bestand
+
+Seit Block 2g (Stufe `infra-block2g1-20261130`) lässt sich ein **Bestand**, also die Systeme einer
+Person, mit weiteren aktiven Lumen-Konten teilen (`infrastructure_shares.rs`, Migration
+`246_infrastructure_shares.sql`). Jede Person bekommt genau eine Rolle:
+
+- **lesen:** sieht in der App, was die Person des Bestands sieht, nie Zugangsdaten, und darf den
+  Not-Aus einschalten; ausschalten darf sie ihn nicht;
+- **mit Ja ändern:** sagt außerdem Ja oder Nein zu Plänen und Aktionen, startet Prüfungen und
+  Fragen und schließt Störfälle;
+- **verwalten:** ändert außerdem Zugänge (ersetzen, nie lesen), Freigaben von Aufgaben, „Ohne
+  Rückfrage“, Stufe, Messwerte, Schwellen, Zeitpläne, Ereignisschlüssel und wer mitbetreut.
+
+Systeme eintragen und entfernen bleibt bei der Person, der der Bestand gehört. Es ist das Muster der
+Projekt- und Vault-Mitglieder (eine Tabelle mit Rollen, eine Rollenfunktion mit `SECURITY DEFINER`,
+Hinzufügen über die Adresse eines aktiven Kontos), aber keine Projektmitgliedschaft: Eine Rolle in
+einem Projekt gibt an keinem System ein Ja. Es gibt keine Bestand-Auswahl für ganz Lumen.
+
+**So läuft es.** Unter Regeln → „Wer den Bestand mitbetreut“ fügt, wer verwaltet, Personen mit
+ihrer Rolle und „bekommt Mitteilungen“ hinzu, ändert beides oder entfernt sie
+(`POST /api/infrastructure/shares`, `DELETE /api/infrastructure/shares/{user}`); jede Person kann
+selbst gehen. Wem ein Bestand geteilt ist, sieht ihn dort und unter Heute als „Mit dir geteilt“ und
+öffnet ihn; die App zeigt dann oben „Bestand von …“ und die eigene Rolle und bietet nur an, was die
+Rolle darf. Jede Anfrage der App nennt den Bestand mit `?owner=`; der Server fragt die Rolle in der
+Datenbank (`lumen_infrastructure_role`, beide Konten aktiv) und arbeitet erst danach im Bestand der
+Person: mit ihren Zeilen, Zugängen, Läufen und Mitteilungen, wie eine Ausführung schon immer für sie
+lief. Ohne `?owner=` arbeitet jede Anfrage im eigenen Bestand. Wer eine Rolle nicht hat, bekommt 403;
+wem nichts geteilt ist, bekommt 404, gleich welche Kennung er nennt. Entfernt oder gesperrt gilt ab
+der nächsten Anfrage.
+
+**Wer was gab.** Jedes Ja und Nein (`decided_by`, `decided_name`), jede Freigabe einer Aufgabe
+(`approved_by`, `approved_name`), jedes „Ohne Rückfrage“ (`granted_by`, `granted_name`) und der
+Not-Aus (`stopped_name`) tragen die Person, die sie gab. Das Änderungsprotokoll in Notes schreibt
+„Zugestimmt: <Name>“, der Verlauf zeigt den Namen, auch beim Klick auf eine Aktion, die Zeitleiste
+eines Störfalls „Ja von …“. Ein Ja mit „lesen“ lehnt der Server ab, bevor er den Vorschlag ansieht.
+
+**Zugangsdaten.** SSH-Schlüssel bleiben in der Code-Laufzeit der Person, Dienstzugänge verschlüsselt;
+keine Antwort der App enthält sie. Wer verwaltet, ersetzt den Schlüssel eines Systems über die
+Web-Schnittstelle (`POST /api/infrastructure/systems/{id}/secret`, dieselbe Prüfung wie unter
+Einstellungen → Dienstzugänge, nicht zurückgegeben) oder richtet für ein System über SSH einen neuen
+Zugang ein; lesen kann niemand.
+
+**Mitteilungen.** Eine Mitteilung des Bestands geht an die Person des Bestands und als eigene Kopie
+an alle mit „bekommt Mitteilungen“, je mit ihrem Weg und ihrer Ruhezeit (Schlüssel
+`infrastructure-shared:<Person>:<Schlüssel>`); ein Plan, der auf ein Ja wartet, geht nicht an
+„lesen“. Erreicht sie mehr als eine Person, endet sie mit „Informiert: …“, und die Zeitleiste eines
+Störfalls schreibt „An dich, Ali Demir …“. Wird die Mitteilung der Person erledigt oder umformuliert,
+folgen die Kopien (`lumen_infrastructure_mirror`). Ein Klick auf die Kopie öffnet den geteilten Bestand.
+
+Restgrenzen: Läufe und Fragen in einem geteilten Bestand gehören der Person des Bestands und zählen
+in ihr Budget; das eigene Gespräch mit Lumen und der eigene Morgenüberblick reichen nicht in einen
+geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
+die App zeigt ihren Inhalt. Eine Vertretung mit Weckruf (Block 2e) ist noch keine Rolle.
+
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
@@ -1783,6 +1837,17 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Rust: `infrastructure_desired::tests` (Ist-Vergleich, Punkte), `infrastructure_advisories::tests`
   (eine Version als Ganzes). Browser: `web/tests/infrastructure-desired.browser.js`.
 
+- Block 2g, `tests/test_infrastructure_shares.py`: ohne Teilen 404 für jede Anfrage mit fremder Kennung;
+  Teilen nur an ein aktives Konto, nicht an die Person selbst; „lesen“ sieht die Systeme, nicht die
+  freien Verbindungen und Dienstzugänge, bekommt keinen wartenden Plan als Mitteilung; Ja und Nein mit
+  „lesen“ 403, ohne `?owner=` 404, von Fremden 404; Ja mit „mit Ja ändern“ läuft, `decided_by`,
+  `decided_name` und Änderungsprotokoll nennen die Person, die Kopie der Mitteilung nennt alle
+  Informierten und wird mit erledigt; Not-Aus an mit „lesen“, aus nur mit „mit Ja ändern“; Freigabe,
+  Stufe und Teilen mit „mit Ja ändern“ 403, mit „verwalten“ trägt die Freigabe den Namen; entfernt,
+  selbst gegangen oder Person gesperrt: 404. `test_nobody_reads_a_credential_and_who_manages_replaces_it`:
+  keine Seite enthält einen Schlüssel; ersetzen mit „mit Ja ändern“ 403, zu kurz 400, mit „verwalten“
+  ok, nicht zurückgegeben, verschlüsselt gespeichert, das Gerät sieht danach den neuen Schlüssel.
+  Rust: `infrastructure_shares::tests`, `a_mitteilung_says_how_it_went_out`.
 - Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
   Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite
   zeigt sie; ein Plan über drei Systeme (Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung,

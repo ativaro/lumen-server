@@ -14,12 +14,13 @@ use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     infrastructure_guides as guides, infrastructure_incidents as incidents,
+    infrastructure_shares::Need,
     notification_delivery::{self as delivery, Mode, Notice},
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -466,12 +467,14 @@ pub(crate) fn compact(rows: &Value) -> Value {
 /// `GET /api/infrastructure/systems/{id}/metrics`: the Messwerte of one system with their course.
 pub(crate) async fn history(
     State(db): State<Database>,
+    uri: Uri,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Read).await?;
     let mut value = listed(&mut tx, Some(id)).await?;
     if let Some(rows) = value["metrics"].as_array_mut() {
         rows.retain(|row| row["system_id"] == json!(id));
@@ -734,11 +737,12 @@ async fn judge(
                         )
                         .await?;
                     }
-                    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,body=$2,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved")
+                    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,body=$2||coalesce(substring(body from '\\n\\nInformiert: [^\\n]*$'),''),updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved")
                         .bind(key(id))
                         .bind(body.trim())
                         .execute(tx.connection())
                         .await?;
+                    crate::infrastructure_shares::mirror(tx, &key(id)).await?;
                     Ok(())
                 }
             }
@@ -877,7 +881,7 @@ async fn judge(
             }
             let title = format!("Infrastruktur: „{name}“ an „{system}“ {crossed}");
             let prefs = delivery::settings(tx).await?;
-            delivery::publish_as(
+            crate::infrastructure_shares::publish(
                 tx,
                 Notice {
                     task_id: held["task"].as_str().and_then(|task| task.parse().ok()),
@@ -891,7 +895,7 @@ async fn judge(
                     visible: now,
                 },
                 &prefs,
-                mode,
+                Some(mode),
             )
             .await?;
             Ok(())
@@ -972,11 +976,13 @@ pub(crate) async fn said_plan(
     key: &str,
     name: &str,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE notifications SET body=left(regexp_replace(body,' Lumen sieht nach, woran es liegt, und schlägt einen Plan vor\\. Ausgeführt wird er nur mit deinem Ja\\.$',''),1700)||$2,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
+    // Who was informed stays the last line.
+    sqlx::query("UPDATE notifications SET body=left(regexp_replace(regexp_replace(body,'\\n\\nInformiert: [^\\n]*$',''),' Lumen sieht nach, woran es liegt, und schlägt einen Plan vor\\. Ausgeführt wird er nur mit deinem Ja\\.$',''),1500)||$2||coalesce(substring(body from '\\n\\nInformiert: [^\\n]*$'),''),updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
         .bind(key)
         .bind(format!(" Lumen schlägt einen Plan vor: „{name}“. Er wartet in der Infrastruktur-App auf dein Ja und verfällt nach 15 Minuten; danach holt „Beheben“ am Befund einen neuen."))
         .execute(tx.connection())
         .await?;
+    crate::infrastructure_shares::mirror(tx, key).await?;
     Ok(())
 }
 
@@ -1006,6 +1012,7 @@ pub(crate) async fn set(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -1030,6 +1037,7 @@ pub(crate) async fn set(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     match (&body.group, body.system_id) {
         (Some(name), _) => {
@@ -1078,12 +1086,14 @@ pub(crate) async fn set(
 /// is declined. A breach it held settles at the next reading.
 pub(crate) async fn remove_threshold(
     State(db): State<Database>,
+    uri: Uri,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     let removed =
         sqlx::query("DELETE FROM infrastructure_thresholds WHERE id=$1 AND user_id=lumen_uid()")
@@ -1102,12 +1112,14 @@ pub(crate) async fn remove_threshold(
 /// with it and its notice is settled.
 pub(crate) async fn remove_metric(
     State(db): State<Database>,
+    uri: Uri,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::DELETE, Scope::Area("services"))
         .await?;
+    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage).await?;
     guides::person(&tx)?;
     let removed =
         sqlx::query("DELETE FROM infrastructure_metrics WHERE id=$1 AND user_id=lumen_uid()")
@@ -1122,6 +1134,7 @@ pub(crate) async fn remove_metric(
         .bind(key(id))
         .execute(tx.connection())
         .await?;
+    crate::infrastructure_shares::mirror(&mut tx, &key(id)).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }

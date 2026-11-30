@@ -1,0 +1,473 @@
+//! Mehrere Admins in einem Bestand (block 2g).
+//!
+//! A Bestand is the systems of one person. That person, or someone who manages the Bestand, can
+//! share it with further active accounts, each with one role: „lesen“ (`read`: sees what the app
+//! shows, never a credential, and may switch the Not-Aus on), „mit Ja ändern“ (`change`: also says
+//! yes or no to plans and actions, starts checks and questions, closes Störfälle) or „verwalten“
+//! (`manage`: also accesses, approvals, allowances, settings and sharing). It is the pattern of
+//! project and vault members, kept apart from them: a project role never gives a yes at a system.
+//!
+//! A request of the app names a shared Bestand with `?owner=`. `enter` asks the database for the
+//! caller's role there and, if it is enough for the request, lets the transaction act for the
+//! owner from then on: the owner's rows, accesses, runs and notices, as an execution already runs
+//! for the owner. `tx.session.name` stays the caller's, so a yes, an approval, an allowance or the
+//! Not-Aus carries the name of the person who gave it. Without `?owner=` (or with the caller's own
+//! id) a request works in the caller's own Bestand, as before this stage.
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    infrastructure_guides as guides,
+    notification_delivery::{self as delivery, Delivery, Mode, Notice},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// What a request needs in a shared Bestand; each includes the ones before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Need {
+    Read,
+    Change,
+    Manage,
+}
+
+const NOT_SHARED: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Diesen Bestand gibt es für dich nicht (mehr).",
+);
+const ONLY_READ: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "In diesem Bestand darfst du nur lesen. Ein Ja gibt, wer „mit Ja ändern“ oder „verwalten“ darf.",
+);
+const NOT_MANAGER: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Das darf nur, wer diesen Bestand verwaltet.",
+);
+/// Entering and removing systems stays with the person the Bestand belongs to.
+pub(crate) const OWNER_ONLY: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Systeme einträgt und entfernt nur die Person, der der Bestand gehört.",
+);
+/// More people than this in one Bestand are not needed for two or three admins and a few readers.
+const MOST: i64 = 20;
+
+/// The person behind a request, whichever Bestand it works in.
+pub(crate) struct Person {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    /// Whose Bestand: `None` for the caller's own.
+    pub(crate) owner: Option<Uuid>,
+    /// `owner`, or the role the Bestand was shared with.
+    pub(crate) role: &'static str,
+}
+
+/// The Bestand a request names with `?owner=`; `None`: the caller's own.
+pub(crate) fn named(uri: &Uri) -> Result<Option<Uuid>, ApiError> {
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| invalid())?;
+    params
+        .get("owner")
+        .map(|id| id.parse().map_err(|_| invalid()))
+        .transpose()
+}
+
+/// From here on the transaction works for `user`: its RLS and everything that takes the account
+/// from the session.
+async fn act_as(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
+        .bind(user.to_string())
+        .execute(tx.connection())
+        .await?;
+    tx.session.id = user;
+    Ok(())
+}
+
+/// The Bestand the request works in. With `?owner=` naming someone else's, the caller's role
+/// there (asked of the database, both accounts active) must be at least `need`; then the
+/// transaction acts for that owner, with the caller's name kept for the Verlauf.
+pub(crate) async fn enter(
+    tx: &mut RequestTransaction,
+    uri: &Uri,
+    need: Need,
+) -> Result<Person, ApiError> {
+    let me = Person {
+        id: tx.session.id,
+        name: tx.session.name.clone(),
+        owner: None,
+        role: "owner",
+    };
+    let Some(owner) = named(uri)?.filter(|owner| *owner != me.id) else {
+        return Ok(me);
+    };
+    let role: Option<String> = sqlx::query_scalar("SELECT lumen_infrastructure_role($1)")
+        .bind(owner)
+        .fetch_one(tx.connection())
+        .await?;
+    let (role, may) = match role.as_deref() {
+        Some("read") => ("read", Need::Read),
+        Some("change") => ("change", Need::Change),
+        Some("manage") => ("manage", Need::Manage),
+        _ => return Err(NOT_SHARED),
+    };
+    if may < need {
+        return Err(if need == Need::Manage {
+            NOT_MANAGER
+        } else {
+            ONLY_READ
+        });
+    }
+    act_as(tx, owner).await?;
+    // Administering the server is the caller's own right, never one of the Bestand.
+    tx.session.admin = false;
+    Ok(Person {
+        owner: Some(owner),
+        role,
+        ..me
+    })
+}
+
+/// For the page: whose Bestand it shows and the caller's role there, the people in it, and on the
+/// caller's own page the Bestände shared with them.
+pub(crate) async fn page(tx: &mut RequestTransaction, person: &Person) -> Result<Value, ApiError> {
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',user_id,'role',role,'notify',notify,'added_name',added_name,'added',added) FROM infrastructure_shares WHERE owner_id=lumen_uid() ORDER BY added,user_id")
+        .fetch_all(tx.connection())
+        .await?;
+    let ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|row| row.0["id"].as_str()?.parse().ok())
+        .collect();
+    let (owner, names) = tx.share_people(tx.session.id, &ids).await?;
+    let people: Vec<Value> = rows
+        .into_iter()
+        .map(|SqlJson(mut row)| {
+            if let Some(name) = names.iter().find(|name| name["id"] == row["id"]) {
+                row["name"] = name["name"].clone();
+                row["email"] = name["email"].clone();
+            }
+            row
+        })
+        .collect();
+    let shared = if person.owner.is_none() {
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('owner_id',owner_id,'role',role) FROM infrastructure_shares WHERE user_id=lumen_uid() AND lumen_infrastructure_role(owner_id) IS NOT NULL ORDER BY added")
+            .fetch_all(tx.connection())
+            .await?;
+        let owners: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.0["owner_id"].as_str()?.parse().ok())
+            .collect();
+        let named = tx.share_active(&owners).await?;
+        rows.into_iter()
+            .filter_map(|SqlJson(mut row)| {
+                let name = named.iter().find(|name| name["id"] == row["owner_id"])?;
+                row["name"] = name["name"].clone();
+                Some(row)
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    Ok(
+        json!({"owner":owner,"me":person.id,"own":person.owner.is_none(),"role":person.role,"people":people,"shared":shared}),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Share {
+    email: String,
+    role: String,
+    #[serde(default)]
+    notify: bool,
+}
+
+/// `POST /api/infrastructure/shares`: someone with an active account joins the Bestand, or gets
+/// another role, added in the browser by its owner or by someone who manages it.
+pub(crate) async fn share(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let uri = request.uri().clone();
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        4096,
+        Some(Scope::Area("services")),
+        "services",
+    )
+    .await?;
+    let body: Share = serde_json::from_value(value).map_err(|_| invalid())?;
+    let email = body.email.trim().to_lowercase();
+    if !matches!(body.role.as_str(), "read" | "change" | "manage")
+        || email.is_empty()
+        || email.chars().count() > 320
+    {
+        return Err(invalid());
+    }
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let person = enter(&mut tx, &uri, Need::Manage).await?;
+    let found = tx.share_recipient(&email).await?.ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Unter dieser Adresse gibt es kein aktives Lumen-Konto.",
+    ))?;
+    let user: Uuid = found["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    if user == tx.session.id {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Bestand gehört dieser Person schon.",
+        ));
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM infrastructure_shares WHERE owner_id=lumen_uid() AND user_id<>$1",
+    )
+    .bind(user)
+    .fetch_one(tx.connection())
+    .await?;
+    if count >= MOST {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Ein Bestand lässt sich mit höchstens 20 Personen teilen.",
+        ));
+    }
+    sqlx::query("INSERT INTO infrastructure_shares(owner_id,user_id,role,notify,added_name) VALUES(lumen_uid(),$1,$2,$3,left($4,200)) ON CONFLICT(owner_id,user_id) DO UPDATE SET role=excluded.role,notify=excluded.notify")
+        .bind(user)
+        .bind(&body.role)
+        .bind(body.notify)
+        .bind(&person.name)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"id":user,"name":found["name"],"role":body.role,"notify":body.notify}),
+    ))
+}
+
+/// `DELETE /api/infrastructure/shares/{user}`: someone no longer shares the Bestand, removed by
+/// whoever manages it, or leaving it themselves. Effective with the next request.
+pub(crate) async fn unshare(
+    State(db): State<Database>,
+    Path(user): Path<Uuid>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::DELETE, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let need = if user == tx.session.id {
+        Need::Read
+    } else {
+        Need::Manage
+    };
+    enter(&mut tx, &uri, need).await?;
+    let gone =
+        sqlx::query("DELETE FROM infrastructure_shares WHERE owner_id=lumen_uid() AND user_id=$1")
+            .bind(user)
+            .execute(tx.connection())
+            .await?
+            .rows_affected();
+    if gone != 1 {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Diese Person betreut den Bestand nicht mit.",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+/// `GET /api/infrastructure/runs/{id}`: a run of the app as `/api/tasks/{id}` shows it, also in a
+/// Bestand shared for reading. Only runs of the app.
+pub(crate) async fn run(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("services"))
+        .await?;
+    enter(&mut tx, &uri, Need::Read).await?;
+    ours(&mut tx, id).await?;
+    // Only what the app shows of a run; the task reader of the person's own tasks is bound to their
+    // own session and does not reach a run of someone else's Bestand.
+    let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'state',state,'result',result,'error',error,'generation',generation,'created',created,'engine_trace',jsonb_build_object('provider',engine_trace->'provider')) FROM tasks WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    let row = row.0;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+/// `GET /api/infrastructure/runs/{id}/tools`: the tool steps of such a run, as
+/// `/api/tasks/{id}/tools` shows them.
+pub(crate) async fn run_tools(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("services"))
+        .await?;
+    enter(&mut tx, &uri, Need::Read).await?;
+    ours(&mut tx, id).await?;
+    let steps = crate::assistant_activity::steps_of(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(steps))
+}
+
+/// Only runs of the app are read through it.
+async fn ours(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    let ours: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM infrastructure_tasks WHERE task_id=$1 AND user_id=lumen_uid())",
+    )
+    .bind(id)
+    .fetch_one(tx.connection())
+    .await?;
+    if ours {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "Lauf nicht gefunden."))
+    }
+}
+
+/// „A, B und C“.
+pub(crate) fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} und {last}", rest.join(", ")),
+    }
+}
+
+/// A Mitteilung of the Bestand the transaction works in (as its owner): to the owner as before,
+/// and a copy to everyone who shares the Bestand with „bekommt Mitteilungen“, each with their own
+/// way and quiet hours. When it reaches anyone besides the owner, it names everyone it reached.
+/// Returns the names of those besides the owner.
+pub(crate) async fn publish(
+    tx: &mut RequestTransaction,
+    notice: Notice<'_>,
+    prefs: &Delivery,
+    mode: Option<Mode>,
+) -> Result<Vec<String>, ApiError> {
+    let owner = tx.session.id;
+    // A plan that waits for a yes is no news for someone who may only read.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM infrastructure_shares WHERE owner_id=lumen_uid() AND notify AND (role<>'read' OR $1<>'decision')",
+    )
+    .bind(notice.kind)
+    .fetch_all(tx.connection())
+    .await?;
+    let others = if ids.is_empty() {
+        vec![]
+    } else {
+        tx.share_active(&ids).await?
+    };
+    let names: Vec<String> = others
+        .iter()
+        .filter_map(|row| row["name"].as_str().map(str::to_owned))
+        .collect();
+    let body = if names.is_empty() {
+        notice.body.to_owned()
+    } else {
+        let (own, _) = tx.share_people(owner, &[]).await?;
+        let everyone: Vec<&str> = std::iter::once(own["name"].as_str().unwrap_or_default())
+            .chain(names.iter().map(String::as_str))
+            .collect();
+        let named = format!("\n\nInformiert: {}.", listed(&everyone));
+        let room = 2000usize.saturating_sub(named.chars().count());
+        format!(
+            "{}{named}",
+            notice.body.chars().take(room).collect::<String>()
+        )
+    };
+    let send = async |tx: &mut RequestTransaction,
+                      key: &str,
+                      origin: Value,
+                      task: Option<Uuid>,
+                      prefs: &Delivery|
+           -> Result<(), ApiError> {
+        let notice = Notice {
+            task_id: task,
+            title: notice.title,
+            body: &body,
+            kind: notice.kind,
+            key,
+            origin,
+            attention: notice.attention,
+            proactive: notice.proactive,
+            visible: notice.visible,
+        };
+        match mode {
+            Some(mode) => delivery::publish_as(tx, notice, prefs, mode).await?,
+            None => delivery::publish(tx, notice, prefs).await?,
+        };
+        Ok(())
+    };
+    send(tx, notice.key, notice.origin.clone(), notice.task_id, prefs).await?;
+    if others.is_empty() {
+        return Ok(names);
+    }
+    let key = format!("infrastructure-shared:{owner}:{}", notice.key);
+    let mut origin = notice.origin.clone();
+    origin["owner"] = json!(owner);
+    let result = async {
+        for other in &others {
+            let Some(id) = other["id"].as_str().and_then(|id| id.parse().ok()) else {
+                continue;
+            };
+            act_as(tx, id).await?;
+            let theirs = delivery::settings(tx).await?;
+            // The run belongs to the owner; the copy opens the app at the system instead.
+            send(tx, &key, origin.clone(), None, &theirs).await?;
+        }
+        Ok::<(), ApiError>(())
+    }
+    .await;
+    act_as(tx, owner).await?;
+    result?;
+    Ok(names)
+}
+
+/// The owner's Mitteilung under `key` changed (settled, reworded): the copies follow.
+pub(crate) async fn mirror(tx: &mut RequestTransaction, key: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT lumen_infrastructure_mirror($1)")
+        .bind(key)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_bestand_is_named_once_by_its_owner_id() {
+        let id = Uuid::new_v4();
+        let uri: Uri = format!("/api/infrastructure?owner={id}").parse().unwrap();
+        assert_eq!(named(&uri).ok(), Some(Some(id)));
+        assert_eq!(
+            named(&"/api/infrastructure".parse().unwrap()).ok(),
+            Some(None)
+        );
+        assert!(named(&"/api/infrastructure?owner=x".parse().unwrap()).is_err());
+        assert!(Need::Read < Need::Change && Need::Change < Need::Manage);
+        assert_eq!(listed(&["Ada", "Ali", "Bo"]), "Ada, Ali und Bo");
+        assert_eq!(listed(&["Ada"]), "Ada");
+    }
+}

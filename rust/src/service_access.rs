@@ -329,6 +329,64 @@ pub(crate) async fn save(
     Ok(Json(metadata(&row.0, &value)?))
 }
 
+/// A new credential for one of the caller's service accesses, taken as `save` takes it: everything
+/// else of the access stays, and neither the old nor the new value is returned.
+pub(crate) async fn replace_secret(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    secret: &str,
+    token_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let old:Option<(SqlJson<Value>,String)>=sqlx::query_as("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(data_owner)),data_owner::text FROM service_access s WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR UPDATE")
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let (SqlJson(row), storage) = old.ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Dienstzugang nicht gefunden.",
+    ))?;
+    let mut value = service_config::config(&row)?;
+    if value["kind"] == "remote_mcp" {
+        return Err(invalid());
+    }
+    value["token_secret"] = json!(secret);
+    if let Some(token) = token_id {
+        value["token_id"] = json!(token);
+    }
+    let token = value["token_id"].as_str().unwrap_or_default();
+    if !(8..=4000).contains(&secret.chars().count())
+        || token.chars().count() > 4000
+        || (value["auth"] == "token_pair" && token.is_empty())
+        || secret
+            .bytes()
+            .chain(token.bytes())
+            .any(|b| !(32..=126).contains(&b))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Bitte gültige Zugangswerte eingeben; sie werden nicht zurückgegeben.",
+        ));
+    }
+    let revision = row["revision"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .filter(|v| *v < i32::MAX)
+        .ok_or_else(invalid)?
+        + 1;
+    value["revision"] = json!(revision);
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(&storage)
+        .execute(tx.connection())
+        .await?;
+    service_config::prepare(tx).await?;
+    let saved:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE service_access SET config_cipher=$2,revision=$3 WHERE id=$1 AND user_id=lumen_uid() AND revision=$3-1 RETURNING to_jsonb(service_access)")
+        .bind(id).bind(service_config::encrypt(&value)?).bind(revision).fetch_optional(tx.connection()).await?;
+    // Not unlocked by this: an access that needs its owner's unlock still does.
+    saved.ok_or(ApiError(
+        StatusCode::CONFLICT,
+        "Dienstzugang inzwischen geändert.",
+    ))?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Unlock {

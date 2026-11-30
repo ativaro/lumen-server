@@ -296,7 +296,9 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[], templates=empty["templates"],
-                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[], rounds=[], incidents=[], events=[], desired=[], desired_results=[], advisories=[], wishes=[], standing=[], wake_groups=[])
+                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[], rounds=[], incidents=[], events=[], desired=[], desired_results=[], advisories=[], wishes=[], standing=[], wake_groups=[],
+                         bestand=empty["bestand"], stopped_name="")
+    assert (empty["bestand"]["own"], empty["bestand"]["role"], empty["bestand"]["people"], empty["bestand"]["shared"]) == (True, "owner", [], [])
 
     # A later turn of the same conversation, sent from the ordinary conversation page, stays under the guard,
     # and so does a repeated run.

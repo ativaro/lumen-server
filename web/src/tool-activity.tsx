@@ -38,7 +38,8 @@ export function toolLabel(name: string) {
   const remote = /^m_[a-f0-9]{12}_([A-Za-z0-9_.-]{1,160})$/.exec(name);
   return remote ? `${tr("Dienstwerkzeug")}: ${remote[1].replaceAll("_", " ")}` : tr("Serverwerkzeug");
 }
-export function ToolActivity({ task, expanded = false }: { task: Task; expanded?: boolean }) {
+// `tools` is where the steps are read when the task is not the person's own, e.g. a run of a Bestand someone shares.
+export function ToolActivity({ task, expanded = false, tools }: { task: Task; expanded?: boolean; tools?: string }) {
   const [rows, setRows] = useState<Step[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -50,7 +51,7 @@ export function ToolActivity({ task, expanded = false }: { task: Task; expanded?
       if (fetching) return;
       fetching = true;
       try {
-        const next = await api<Step[]>("/tasks/" + task.id + "/tools", undefined, undefined, controller.signal);
+        const next = await api<Step[]>(tools ?? "/tasks/" + task.id + "/tools", undefined, undefined, controller.signal);
         if (!controller.signal.aborted) { setRows(next); setError(""); }
       } catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
       finally { fetching = false; }
@@ -58,7 +59,7 @@ export function ToolActivity({ task, expanded = false }: { task: Task; expanded?
     void load();
     const timer = task.state === "running" ? window.setInterval(load, 1500) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [task.id, task.state, task.generation]);
+  }, [task.id, task.state, task.generation, tools]);
   if (error) return <p className="muted" role="status">{tr("Werkzeugverlauf nicht verfügbar")}: {error}</p>;
   if (!rows.length) return null;
   const active = task.state === "running";

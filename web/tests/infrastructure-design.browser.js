@@ -365,8 +365,8 @@ async (page, screenshot) => {
     const offered = await page.locator(".infra").innerText();
     for (const absent of ["Probelauf", "Freigeben", "Wartungsfenster", "Vorschlagen", "Allein im", "39 Ideen", "Prognose", "Vertrauen", "Gegenprüfung", "Ich mache es selbst"])
       assert(!offered.includes(absent), name + " must not offer " + absent);
-    // The two filters of a list of components and the systems a task runs on do something; nothing else is a switch.
-    assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select):not(.infra-find *, .infra-job *)").count() === 0, name + " has no switch without a function");
+    // The two filters of a list of components, the systems a task runs on and who looks after the Bestand do something; nothing else is a switch.
+    assert(await page.locator(".infra :is(input[type=radio], input[type=checkbox], select):not(.infra-find *, .infra-job *, .infra-share *, .infra-person *)").count() === 0, name + " has no switch without a function");
     assert(await page.locator(".infra-view button:disabled").count() === 0, name + " has no dead button");
   }
   await more(view, "Feste Regeln");
@@ -1114,7 +1114,7 @@ async (page, screenshot) => {
   await shot("aktion-ergebnis");
   await actDialog.getByRole("button", {name: "Im Verlauf ansehen"}).click();
   const historyAct = await view.innerText();
-  assert(historyAct.includes("virt-hauptsitz: vmctl stop vm-007") && historyAct.includes("dein Klick") && historyAct.includes("Nachprüfung bestanden: gestoppt"), "The historyAct says that the owner clicked: " + historyAct.slice(0, 400));
+  assert(historyAct.includes("virt-hauptsitz: vmctl stop vm-007") && historyAct.includes("Klick von Infra QA") && historyAct.includes("Nachprüfung bestanden: gestoppt"), "The historyAct says that the owner clicked: " + historyAct.slice(0, 400));
   // While the emergency stop is on, the part's page offers no action and the row's button cannot run one.
   state.stopped = true;
   await page.reload();

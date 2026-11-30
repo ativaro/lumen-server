@@ -338,6 +338,19 @@ a.infra-row:hover { background: var(--soft); }
 /* A short word on what was just saved, at the foot of the window. */
 .infra-said { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); left: 50%; z-index: 20; max-width: min(560px, calc(100% - 32px)); padding: 8px 14px; color: var(--window); font-size: 13px; line-height: 20px; background: var(--text); border-radius: var(--radius); transform: translateX(-50%); }
 .infra-said[hidden] { display: none; }
+/* A Bestand someone shares: whose it is and what the person may do, one quiet line above the views. What a role may not do is
+   not offered at all; the server refuses it anyway. */
+.infra-shared { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; line-height: 20px; border: 1px solid var(--line); border-radius: var(--infra-part); overflow-wrap: anywhere; }
+.infra-empty .infra-shared { margin-bottom: 16px; }
+.infra[data-may="read"] [data-need="change"], .infra[data-may="read"] [data-need="manage"],
+.infra[data-may="change"] [data-need="manage"], .infra[data-may]:not([data-may="owner"]) [data-need="owner"] { display: none !important; }
+.infra-person { flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.infra-person > div:first-child { flex: 1 1 140px; min-width: 0; }
+.infra-row.infra-person > .infra-bar, .infra-share { flex: 0 1 auto; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; gap: 8px 12px; margin: 0; }
+:is(.infra-person, .infra-share) select { width: auto; }
+:is(.infra-person, .infra-share) label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+:is(.infra-person, .infra-share) input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
+.infra-share input[type="email"] { flex: 1 1 220px; min-width: 0; }
 .infra-scroll { overflow-x: auto; }
 @media (max-width: 760px) {
   .infra-state-tabs { grid-template-columns: minmax(0, 1fr); }

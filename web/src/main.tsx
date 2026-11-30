@@ -314,6 +314,8 @@ function App() {
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
     >([]),
+    // Opening the Infrastruktur app anew, e.g. at a Mitteilung of a Bestand someone shares.
+    [infraVisit, setInfraVisit] = useState(0),
     [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const taskListVisible = page === "tasks";
@@ -708,7 +710,7 @@ function App() {
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='routine'){go('routines');}
             else if(origin.kind==='day_watch'||origin.kind==='act'){go('home');}
-            else if(origin.kind==='infrastructure'){go(origin.item_id==='targets'?'settings':'infrastructure');}
+            else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_id==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='inbox_draft'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
@@ -1217,7 +1219,7 @@ function App() {
               initialKind={routineKind}
             />
           )}
-          {page === "infrastructure" && <Infrastructure key={profile.user.id} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }}/>}
+          {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }}/>}
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}

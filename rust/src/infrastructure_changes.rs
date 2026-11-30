@@ -22,12 +22,13 @@ use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     infrastructure_guides::{self as guides, Outcome, Reach},
+    infrastructure_shares::{Need, Person},
     notification_delivery::{self, Notice},
 };
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -342,6 +343,7 @@ async fn settle(tx: &mut RequestTransaction, ids: &[Value]) -> Result<(), ApiErr
             .bind(key(id))
             .execute(tx.connection())
             .await?;
+        crate::infrastructure_shares::mirror(tx, &key(id)).await?;
     }
     Ok(())
 }
@@ -560,9 +562,8 @@ pub(crate) async fn allow(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Allow) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (headers, uri, body): (_, _, Allow) = input(&db, request).await?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Manage).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM infrastructure_proposals p WHERE id=$1 AND user_id=lumen_uid() AND state='completed' AND NOT unasked AND decided_by IS NOT NULL")
         .bind(body.proposal_id)
         .fetch_optional(tx.connection())
@@ -598,7 +599,7 @@ pub(crate) async fn allow(
         return Err(MOVED);
     }
     let name = tx.session.name.clone();
-    let id: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_allowances(id,user_id,system_id,object_id,proposal_id,note_id,hash,guide,line,granted_name) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,left($9,200)) ON CONFLICT(user_id,system_id,line) DO UPDATE SET object_id=excluded.object_id,proposal_id=excluded.proposal_id,note_id=excluded.note_id,hash=excluded.hash,guide=excluded.guide,granted=now(),granted_name=excluded.granted_name RETURNING id")
+    let id: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_allowances(id,user_id,system_id,object_id,proposal_id,note_id,hash,guide,line,granted_name,granted_by) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,left($9,200),$10) ON CONFLICT(user_id,system_id,line) DO UPDATE SET object_id=excluded.object_id,proposal_id=excluded.proposal_id,note_id=excluded.note_id,hash=excluded.hash,guide=excluded.guide,granted=now(),granted_name=excluded.granted_name,granted_by=excluded.granted_by RETURNING id")
         .bind(Uuid::new_v4())
         .bind(system)
         .bind(row["object_id"].as_str().and_then(|id| id.parse::<Uuid>().ok()))
@@ -608,6 +609,7 @@ pub(crate) async fn allow(
         .bind(&now.guide)
         .bind(&now.line)
         .bind(&name)
+        .bind(person.id)
         .fetch_one(tx.connection())
         .await?;
     tx.commit().await?;
@@ -619,10 +621,10 @@ pub(crate) async fn allow(
 pub(crate) async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Manage).await?;
     let held: Option<(Uuid, Uuid, String)> = sqlx::query_as("SELECT system_id,note_id,hash FROM infrastructure_allowances WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
         .bind(id)
         .fetch_optional(tx.connection())
@@ -636,10 +638,11 @@ pub(crate) async fn renew(
     }
     let name = tx.session.name.clone();
     sqlx::query(
-        "UPDATE infrastructure_allowances SET granted=now(),granted_name=left($2,200) WHERE id=$1",
+        "UPDATE infrastructure_allowances SET granted=now(),granted_name=left($2,200),granted_by=$3 WHERE id=$1",
     )
     .bind(id)
     .bind(&name)
+    .bind(person.id)
     .execute(tx.connection())
     .await?;
     tx.commit().await?;
@@ -650,10 +653,10 @@ pub(crate) async fn renew(
 pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
-    guides::person(&tx)?;
+    let (mut tx, _) = begin(&db, &headers, &Method::DELETE, &uri, Need::Manage).await?;
     let removed =
         sqlx::query("DELETE FROM infrastructure_allowances WHERE id=$1 AND user_id=lumen_uid()")
             .bind(id)
@@ -744,7 +747,7 @@ pub(crate) async fn unasked(db: &Database) -> Result<(), ApiError> {
             tx.commit().await?;
             continue;
         }
-        match recheck(&mut tx, &row).await {
+        match recheck(&mut tx, &row, true).await {
             Ok((steps, reach)) => {
                 sqlx::query("UPDATE infrastructure_proposals SET started=now() WHERE id=$1")
                     .bind(id)
@@ -828,7 +831,7 @@ async fn announce(
         ),
     };
     let prefs = notification_delivery::settings(tx).await?;
-    notification_delivery::publish(
+    crate::infrastructure_shares::publish(
         tx,
         Notice {
             task_id: None,
@@ -842,6 +845,7 @@ async fn announce(
             visible: jiff::Timestamp::now(),
         },
         &prefs,
+        None,
     )
     .await?;
     Ok(())
@@ -1113,7 +1117,7 @@ pub(crate) async fn propose(
     if created && !breach {
         // Said by the server in fixed words; the model's reason is shown only in the app.
         let prefs = notification_delivery::settings(tx).await?;
-        notification_delivery::publish(
+        crate::infrastructure_shares::publish(
             tx,
             Notice {
                 task_id: Some(task),
@@ -1131,6 +1135,7 @@ pub(crate) async fn propose(
                 visible: jiff::Timestamp::now(),
             },
             &prefs,
+            None,
         )
         .await?;
     }
@@ -1271,12 +1276,19 @@ async fn steps_at(
     Ok((resolved, steps))
 }
 
+/// A request of the app in the Bestand it names, by a person in the browser whose role there is
+/// at least `need`.
 async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
-) -> Result<RequestTransaction, ApiError> {
-    Ok(db.begin(headers, method, Scope::Area("services")).await?)
+    uri: &Uri,
+    need: Need,
+) -> Result<(RequestTransaction, Person), ApiError> {
+    let mut tx = db.begin(headers, method, Scope::Area("services")).await?;
+    guides::person(&tx)?;
+    let person = crate::infrastructure_shares::enter(&mut tx, uri, need).await?;
+    Ok((tx, person))
 }
 
 /// Whether the owner saw exactly this plan: its hash is the one the page showed.
@@ -1305,6 +1317,9 @@ async fn pending(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiErro
 async fn recheck(
     tx: &mut RequestTransaction,
     row: &Value,
+    // The owner's own yes may use a web access the owner unlocked in the browser; a yes in a
+    // Bestand shared with someone only one that is always on.
+    own: bool,
 ) -> Result<(Vec<Checked>, Reach), ApiError> {
     if stopped(tx).await? {
         return Err(STOPPED);
@@ -1381,7 +1396,7 @@ async fn recheck(
     {
         return Err(MOVED);
     }
-    let reach = guides::reach(tx, &checked[0].resolved, true).await?;
+    let reach = guides::reach(tx, &checked[0].resolved, own).await?;
     Ok((checked, reach))
 }
 
@@ -1394,16 +1409,15 @@ pub(crate) async fn approve(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Yes) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (headers, uri, body): (_, _, Yes) = input(&db, request).await?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Change).await?;
     expire(&mut tx).await?;
     let row = pending(&mut tx, id).await?;
     // The yes holds for the plan the owner saw, nothing else.
     if !seen(&row, Some(&body.plan)) {
         return Err(SHOWN);
     }
-    let (steps, reach) = match recheck(&mut tx, &row).await {
+    let (steps, reach) = match recheck(&mut tx, &row, person.owner.is_none()).await {
         Ok(checked) => checked,
         // A reason of the guard closes the proposal for good; anything else is an error.
         Err(error) if error.0.is_client_error() => {
@@ -1422,7 +1436,7 @@ pub(crate) async fn approve(
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(invalid)?;
-    take(db, tx, id, system, steps, reach).await
+    take(db, tx, &person, id, system, steps, reach).await
 }
 
 /// The yes is given and every check held: the proposal is taken once (`executing`) and its steps
@@ -1430,6 +1444,7 @@ pub(crate) async fn approve(
 async fn take(
     db: Database,
     mut tx: RequestTransaction,
+    person: &Person,
     id: Uuid,
     system: Uuid,
     steps: Vec<Checked>,
@@ -1443,9 +1458,10 @@ async fn take(
         return Err(BUSY);
     }
     let (owner, name) = (tx.session.id, tx.session.name.clone());
-    sqlx::query("UPDATE infrastructure_proposals SET state='executing',decided_by=lumen_uid(),decided_name=left($2,200),decided=now(),started=now() WHERE id=$1")
+    sqlx::query("UPDATE infrastructure_proposals SET state='executing',decided_by=$3,decided_name=left($2,200),decided=now(),started=now() WHERE id=$1")
         .bind(id)
         .bind(&name)
+        .bind(person.id)
         .execute(tx.connection())
         .await?;
     settle(&mut tx, &[json!(id)]).await?;
@@ -1678,13 +1694,12 @@ pub(crate) async fn act(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Act) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (headers, uri, body): (_, _, Act) = input(&db, request).await?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Change).await?;
     expire(&mut tx).await?;
     let planned = plan(&mut tx, &body).await?;
     if body.line.is_empty() {
-        guides::reach(&mut tx, &planned.change, true).await?;
+        guides::reach(&mut tx, &planned.change, person.owner.is_none()).await?;
         let mut preview = planned.preview;
         preview["stopped"] = json!(stopped(&mut tx).await?);
         return Ok(Json(preview));
@@ -1708,8 +1723,8 @@ pub(crate) async fn act(
     // From here on the click is a yes like any other: every check again, on the stored proposal.
     // A refusal leaves nothing behind: the transaction ends with it.
     let row = pending(&mut tx, id).await?;
-    let (steps, reach) = recheck(&mut tx, &row).await?;
-    take(db, tx, id, planned.system, steps, reach).await
+    let (steps, reach) = recheck(&mut tx, &row, person.owner.is_none()).await?;
+    take(db, tx, &person, id, planned.system, steps, reach).await
 }
 
 /// `POST /api/infrastructure/actions/series`: one action („Starten“, „Stoppen“, „Neu starten“) at
@@ -1720,7 +1735,7 @@ pub(crate) async fn act_series(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Several) = input(&db, request).await?;
+    let (headers, uri, body): (_, _, Several) = input(&db, request).await?;
     let word = guides::ACTIONS[..3]
         .iter()
         .find(|(action, _)| *action == body.action)
@@ -1739,8 +1754,7 @@ pub(crate) async fn act_series(
     if ids.len() != body.parts.len() || !(2..=20).contains(&ids.len()) {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Change).await?;
     expire(&mut tx).await?;
     let mut plans: Vec<(Uuid, Vec<Value>, Vec<String>)> = Vec::new();
     for picked in &body.parts {
@@ -1782,10 +1796,10 @@ pub(crate) async fn act_series(
         )
         .await?;
         let row = pending(&mut tx, id).await?;
-        let (steps, reach) = recheck(&mut tx, &row).await?;
+        let (steps, reach) = recheck(&mut tx, &row, person.owner.is_none()).await?;
         run.push((id, system, steps, reach));
     }
-    take_all(db, tx, run).await
+    take_all(db, tx, &person, run).await
 }
 
 /// How one step ended: `completed`, `failed` (it ran and ended with an error, or surely nothing
@@ -2216,9 +2230,8 @@ pub(crate) async fn approve_series(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Yeses) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (headers, uri, body): (_, _, Yeses) = input(&db, request).await?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Change).await?;
     expire(&mut tx).await?;
     let asked = pending(&mut tx, id).await?;
     let series = asked["series"]
@@ -2250,7 +2263,7 @@ pub(crate) async fn approve_series(
                     .and_then(|id| id.parse::<Uuid>().ok()),
             );
         let (proposal, system) = ids.ok_or_else(invalid)?;
-        match recheck(&mut tx, row).await {
+        match recheck(&mut tx, row, person.owner.is_none()).await {
             Ok((steps, reach)) => run.push((proposal, system, steps, reach)),
             // A reason of the guard closes that plan for good, and the run does not start.
             Err(error) if error.0.is_client_error() => {
@@ -2266,7 +2279,7 @@ pub(crate) async fn approve_series(
             Err(error) => return Err(error),
         }
     }
-    take_all(db, tx, run).await
+    take_all(db, tx, &person, run).await
 }
 
 /// Plans of a run, every one checked: all are taken at once and run one after the other. A plan
@@ -2274,6 +2287,7 @@ pub(crate) async fn approve_series(
 async fn take_all(
     db: Database,
     mut tx: RequestTransaction,
+    person: &Person,
     run: Vec<(Uuid, Uuid, Vec<Checked>, Reach)>,
 ) -> Result<Json<Value>, ApiError> {
     let ids: Vec<Uuid> = run.iter().map(|plan| plan.0).collect();
@@ -2287,10 +2301,11 @@ async fn take_all(
     }
     let (owner, name) = (tx.session.id, tx.session.name.clone());
     // All are taken at once; only the first has begun. The others wait for their turn.
-    sqlx::query("UPDATE infrastructure_proposals SET state='executing',decided_by=lumen_uid(),decided_name=left($2,200),decided=now(),started=CASE WHEN id=$3 THEN now() END WHERE id=ANY($1)")
+    sqlx::query("UPDATE infrastructure_proposals SET state='executing',decided_by=$4,decided_name=left($2,200),decided=now(),started=CASE WHEN id=$3 THEN now() END WHERE id=ANY($1)")
         .bind(&ids)
         .bind(&name)
         .bind(ids[0])
+        .bind(person.id)
         .execute(tx.connection())
         .await?;
     let notices: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
@@ -2481,16 +2496,17 @@ async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(),
 pub(crate) async fn decline(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Change).await?;
     expire(&mut tx).await?;
     pending(&mut tx, id).await?;
     let name = tx.session.name.clone();
-    sqlx::query("UPDATE infrastructure_proposals SET state='declined',decided_by=lumen_uid(),decided_name=left($2,200),decided=now(),detail='Abgelehnt.' WHERE id=$1")
+    sqlx::query("UPDATE infrastructure_proposals SET state='declined',decided_by=$3,decided_name=left($2,200),decided=now(),detail='Abgelehnt.' WHERE id=$1")
         .bind(id)
         .bind(&name)
+        .bind(person.id)
         .execute(tx.connection())
         .await?;
     settle(&mut tx, &[json!(id)]).await?;
@@ -2502,11 +2518,13 @@ pub(crate) async fn decline(
 async fn input<T: serde::de::DeserializeOwned>(
     db: &Database,
     request: Request,
-) -> Result<(HeaderMap, T), ApiError> {
+) -> Result<(HeaderMap, Uri, T), ApiError> {
+    let uri = request.uri().clone();
     let (headers, value, _slot) =
         crate::notes::input(db, request, 4096, Some(Scope::Area("services")), "services").await?;
     Ok((
         headers,
+        uri,
         serde_json::from_value(value).map_err(|_| invalid())?,
     ))
 }
@@ -2518,11 +2536,22 @@ pub(crate) async fn stop(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Stop) = input(&db, request).await?;
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
-    sqlx::query("INSERT INTO infrastructure_settings(user_id,stopped) VALUES(lumen_uid(),$1) ON CONFLICT(user_id) DO UPDATE SET stopped=excluded.stopped,changed=now()")
+    let (headers, uri, body): (_, _, Stop) = input(&db, request).await?;
+    let (mut tx, person) = begin(
+        &db,
+        &headers,
+        &Method::POST,
+        &uri,
+        if body.stopped {
+            Need::Read
+        } else {
+            Need::Change
+        },
+    )
+    .await?;
+    sqlx::query("INSERT INTO infrastructure_settings(user_id,stopped,stopped_name) VALUES(lumen_uid(),$1,left($2,200)) ON CONFLICT(user_id) DO UPDATE SET stopped=excluded.stopped,stopped_name=excluded.stopped_name,changed=now()")
         .bind(body.stopped)
+        .bind(&person.name)
         .execute(tx.connection())
         .await?;
     if body.stopped {
@@ -2540,12 +2569,11 @@ pub(crate) async fn level(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body): (_, Level) = input(&db, request).await?;
+    let (headers, uri, body): (_, _, Level) = input(&db, request).await?;
     if !matches!(body.level.as_str(), "read" | "confirm") {
         return Err(invalid());
     }
-    let mut tx = begin(&db, &headers, &Method::POST).await?;
-    guides::person(&tx)?;
+    let (mut tx, _) = begin(&db, &headers, &Method::POST, &uri, Need::Manage).await?;
     // A system whose only access is its Lesezugang has nothing that could change it.
     let only: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('ssh',ssh,'service_id',service_id,'reader',reader) FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()")
         .bind(id)

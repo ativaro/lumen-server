@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, X } from "lucide-react";
-import { api, states, type Task } from "./api";
+import { api as request, states, type Task } from "./api";
 import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote } from "./conversations";
@@ -8,6 +8,17 @@ import { locale, tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import { ToolActivity, toolLabel } from "./tool-activity";
 import "./infrastructure.css";
+
+// The Bestand the page shows: the person's own, or one shared with them (`?owner=` in the address). Every request of the app
+// names it; the server checks the person's role there. A run of a shared Bestand is read through the app, not as one's own task.
+let owner = "";
+function api<T = any>(path: string, body?: unknown, method?: string, signal?: AbortSignal): Promise<T> {
+  if (!owner) return request<T>(path, body, method, signal);
+  const shared = /^\/tasks\/[^/]+$/.test(path) ? "/infrastructure/runs/" + path.slice(7) : path;
+  return request<T>(shared.startsWith("/infrastructure") ? `${shared}${shared.includes("?") ? "&" : "?"}owner=${encodeURIComponent(owner)}` : shared, body, method, signal);
+}
+// A role in a Bestand in the words of the page.
+const roles: Record<Role, string> = { owner: "gehört dir", read: "lesen", change: "mit Ja ändern", manage: "verwalten" };
 
 // Foreign IT systems, read only. Everything recorded here comes from systems, logs, notes and vendor
 // pages: it is shown as plain text, and the server alone decides what Lumen may call or run.
@@ -42,7 +53,7 @@ const pointName = (what: string) => { const now = new Date(), two = (n: number) 
 // A note of the app's one collection „Infrastruktur“ as it holds for a system: its own note (`profile`), or a task
 // whose note has a section that names the system; a task carries what the server read from that section.
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
-  purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string;
+  purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string; approved_name?: string;
   // Lumen drafted it in a run, and nobody changed it since. `barred`: why it never gets a Dauerfreigabe, as the server checks it.
   drafted?: boolean; barred?: string };
 type Access = { id: string; hostname: string; port: number; user: string; fingerprint: string; public_key: string };
@@ -155,7 +166,7 @@ type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connection
   // The Soll with the latest Ist of each point at each system, and the Herstellermeldungen that fit a system now.
   desired: Desired[]; desired_results: Ist[]; advisories: Advisory[]; wishes: Wish[];
   // The Dauerfreigaben, live ones first, and the groups whose Störfälle wake the owner.
-  standing: Standing[]; wake_groups: string[] };
+  standing: Standing[]; wake_groups: string[]; bestand: Bestand; stopped_name: string };
 // The owner's yes in advance for many runs of one task, given in the browser for exactly the content read, within fixed limits.
 type Standing = { id: string; guide: string; note_id: string; systems: string[]; content: Record<string, string>; incident: boolean; days: number[];
   from: number; to: number; most: number; until: string; granted: string; granted_name: string; resting: string | null; resting_detail: string;
@@ -174,6 +185,11 @@ const standingFixed = [
   "Jeder Lauf steht im Verlauf und im Änderungsprotokoll, mit dem Vermerk „allein gelaufen“.",
   "Erteilen geht nur hier im Browser – nicht aus einem Gespräch, einem Wunsch, einem Ereignis oder vom Handy. Lumen kann eine Dauerfreigabe vorschlagen, nie erteilen.",
   "Nie per Dauerfreigabe: Löschen, Bereitstellen, Aktionen im Bestand und Aufgaben zu Konten, Passwörtern, Zugriffen und Schlüsseln."];
+type Role = "owner" | "read" | "change" | "manage";
+// Whose Bestand the page shows, the person's role there, who else looks after it, and on one's own page the Bestände shared with one.
+type Bestand = { owner: { id: string; name: string }; me: string; own: boolean; role: Role;
+  people: { id: string; name?: string; email?: string; role: Exclude<Role, "owner">; notify: boolean; added_name: string; added: string }[];
+  shared: { owner_id: string; name: string; role: Exclude<Role, "owner"> }[] };
 type Round = { kind: "check" | "patch" | "guide"; group: string | null; guide: string | null; scheduled: boolean; task_id: string | null; at: number; of: number; summary: boolean };
 // A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
 // (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
@@ -415,11 +431,11 @@ function Metrics({ system, rows, systems, busy, reload, run }: { system: System;
           {row.last?.error && <p className="infra-text infra-warn">{row.last.error}</p>}
           {row.proposed && <div className="infra-notice" role="group" aria-label={tr("Vorschlag von Lumen")}>
             <span><strong>{tr("Lumen schlägt vor")}: {limitSaid(row.proposed, row.unit)}{row.proposed.group ? ` ${tr("für die Gruppe")} „${row.proposed.group}“` : ""}.</strong> {row.proposed.reason}</span>
-            <button className="primary" disabled={busy} onClick={() => accept(row.proposed!, row)}>{tr("Übernehmen")}</button>
-            <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/thresholds/" + row.proposed!.id, undefined, "DELETE"); await reload(); })}>{tr("Verwerfen")}</button></div>}
-          <div className="infra-bar"><button className="secondary" disabled={busy} onClick={() => setEditing(row)}>{tr(limit ? "Schwelle ändern" : "Schwelle setzen")} …</button>
+            <button data-need="manage" className="primary" disabled={busy} onClick={() => accept(row.proposed!, row)}>{tr("Übernehmen")}</button>
+            <button data-need="manage" className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/thresholds/" + row.proposed!.id, undefined, "DELETE"); await reload(); })}>{tr("Verwerfen")}</button></div>}
+          <div className="infra-bar"><button data-need="manage" className="secondary" disabled={busy} onClick={() => setEditing(row)}>{tr(limit ? "Schwelle ändern" : "Schwelle setzen")} …</button>
             <details className="infra-more"><summary>{tr("Zeile")}</summary><code className="infra-cmd">{row.command}</code>
-              <button className="infra-inline" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/metrics/" + row.id, undefined, "DELETE"); await reload(); })}>{tr("Nicht mehr messen")}</button></details></div>
+              <button data-need="manage" className="infra-inline" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/metrics/" + row.id, undefined, "DELETE"); await reload(); })}>{tr("Nicht mehr messen")}</button></details></div>
         </div></li>; })}</ul>}
     {editing && <ThresholdView metric={editing} system={system} systems={systems} points={course[editing.id] ?? []} busy={busy} close={() => setEditing(null)}
       save={body => run(async () => { await api("/infrastructure/thresholds", body); setEditing(null); await reload(); })}
@@ -616,8 +632,8 @@ function IncidentView({ id, systems, busy, back, openSystem, decide, openNote, r
       <div className="infra-bar infra-incident-foot"><p className="muted">{tr(row.state === "open" ? "Schließt du den Störfall, schreibt Lumen aus der Zeitleiste den Abschlussbericht und legt ihn als Notiz in Notes ab."
         : row.note_id ? `${tr("Geschlossen von")} ${row.closed_name}. ${tr("Der Abschlussbericht liegt als Notiz in Notes und lässt sich weitergeben.")}`
         : writing ? "Lumen schreibt den Abschlussbericht aus der Zeitleiste …" : "Lumen hat keinen Abschlussbericht abgelegt.")}</p>
-        <div className="infra-tools">{row.note_id && <button className="secondary" onClick={() => openNote(row.note_id!)}>{tr("Abschlussbericht öffnen")}</button>}
-          {row.state === "open" && <button className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/incidents/${id}/close`, {}); await load(); await reload(); })}>{tr("Störfall schließen")}</button>}</div></div>
+        <div className="infra-tools">{row.note_id && <button data-need="owner" className="secondary" onClick={() => openNote(row.note_id!)}>{tr("Abschlussbericht öffnen")}</button>}
+          {row.state === "open" && <button data-need="change" className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/incidents/${id}/close`, {}); await load(); await reload(); })}>{tr("Störfall schließen")}</button>}</div></div>
       {error && <p className="error" role="alert">{error}</p>}
     </article>;
 }
@@ -636,9 +652,9 @@ function SystemIncidents({ system, rows, input, busy, run, reload, open }: { sys
       {input && <p className="muted infra-meta">{tr("Angelegt")} {when(input.created)} · {input.last_at ? `${tr("zuletzt")} ${when(input.last_at)}: ${input.last_event || tr("Ereignis")}` : tr("noch kein Ereignis")}</p>}
       {made && <div className="infra-notice" role="status"><span><strong>{tr("Nur jetzt sichtbar.")}</strong> {tr("Das System sendet per POST an")} <code className="infra-cmd">{made.url}</code>
         {tr("mit der Kopfzeile")} <code className="infra-cmd">Authorization: Bearer {made.token}</code></span></div>}
-      <div className="infra-bar"><button className="secondary" disabled={busy} onClick={() => void run(async () => {
+      <div className="infra-bar"><button data-need="manage" className="secondary" disabled={busy} onClick={() => void run(async () => {
         setMade(await api<{ url: string; token: string }>(`/infrastructure/systems/${system.id}/event-key`, {})); await reload(); })}>{tr(input ? "Neuen Schlüssel anlegen" : "Schlüssel anlegen")}</button>
-        {input && <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${system.id}/event-key`, undefined, "DELETE"); setMade(null); await reload(); })}>{tr("Schlüssel entziehen")}</button>}</div>
+        {input && <button data-need="manage" className="secondary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${system.id}/event-key`, undefined, "DELETE"); setMade(null); await reload(); })}>{tr("Schlüssel entziehen")}</button>}</div>
     </details></section>;
 }
 
@@ -657,6 +673,8 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     // The task whose Dauerfreigabe is shown or given.
     [standingFor, setStandingFor] = useState("");
   const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef<Round["kind"] | "">("");
+  // The Bestand comes from the address when the app opens (before its first load below); leaving the app returns to one's own.
+  useEffect(() => { owner = new URLSearchParams(location.search).get("owner") ?? ""; return () => { owner = ""; }; }, []);
   const load = async () => {
     try { const next = await api<State>("/infrastructure"); if (alive.current) { setState(next); setError(""); } return next; }
     catch (e) { if (alive.current) setError((e as Error).message); }
@@ -753,6 +771,13 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const openPart = (id: string, state: Aspect | "" = "") => id.startsWith("system:") ? openSystem(id.slice(7), state)
     : (setTab("inventory"), setSelected(""), setOpened(""), setPane(""), setPart(id), setAspect(state), top());
   const openPane = (id: string, next: Pane) => { setTab("inventory"); setPart(""); setOpened(id); setPane(next); top(); };
+  // Another Bestand, or one's own again (`""`): the page starts over there.
+  const openBestand = (id: string) => {
+    const url = new URL(location.href);
+    if (id) url.searchParams.set("owner", id); else url.searchParams.delete("owner");
+    history.replaceState(history.state, "", url);
+    owner = id; following.current = ""; setState(null); setTask(null); setAsked(""); setSide(false); setDeciding(""); setViewing(""); go("today"); void load();
+  };
   if (!state) return <div className="infra"><header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1></header>
     {error ? <p className="error" role="alert">{error}</p> : <p role="status" className="muted">{tr("Lädt")} …</p>}</div>;
 
@@ -835,10 +860,15 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
 
 
   let content: ReactNode;
+  // Without the section the page is one's own Bestand.
+  const bestand: Bestand = state.bestand ?? { owner: { id: "", name: "" }, me: "", own: true, role: "owner", people: [], shared: [] };
+  // On one's own page, the Bestände others share with one, to open.
+  const shared = bestand.own && bestand.shared.length > 0 && <p className="infra-shared">{tr("Mit dir geteilt")}: {bestand.shared.map((row, index) => <span key={row.owner_id}>{index > 0 && ", "}
+    <button className="infra-inline" onClick={() => openBestand(row.owner_id)}>{tr("Bestand von")} {row.name}</button> <small>({tr(roles[row.role])})</small></span>)}</p>;
   if (tab === "today") content = !systems.length
-    ? <div className="infra-empty"><h2>{tr("Noch kein System eingetragen")}</h2>
+    ? <div className="infra-empty">{shared}<h2>{tr("Noch kein System eingetragen")}</h2>
       <p className="muted">{tr("Trage ein System ein, das Lumen über SSH, seine Web-Schnittstelle oder eine deiner Remote-MCP-Verbindungen erreicht. Lumen liest dann ein, was es dort gibt, und ändert nichts.")}</p>
-      <button className="primary" onClick={() => { go("inventory"); setAdding(true); }}><Plus size={16}/>{tr("System hinzufügen")}</button></div>
+      <button data-need="owner" className="primary" onClick={() => { go("inventory"); setAdding(true); }}><Plus size={16}/>{tr("System hinzufügen")}</button></div>
     : incident ? <IncidentView key={incident} id={incident} systems={systems} busy={busy} back={() => setIncident("")} openSystem={openSystem} decide={setDeciding}
       openNote={openNote} run={run} reload={load}/>
     : plan ? <>
@@ -854,7 +884,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}</ol>
       <Sources rows={plan.sources}/>
       <div className="infra-bar"><p className="muted">{tr("Lumen zeigt den Plan nur. Ausgeführt wird nichts.")}</p>
-        <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/plans/" + plan.id, undefined, "DELETE"); setSelected(""); await load(); })}>{tr("Plan entfernen")}</button></div>
+        <button data-need="change" className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/plans/" + plan.id, undefined, "DELETE"); setSelected(""); await load(); })}>{tr("Plan entfernen")}</button></div>
       </article></>
     : <>
       <h2>{tr("Braucht dich")}</h2>
@@ -903,7 +933,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, row.duration].filter(Boolean).join(" · ")}</small></div><small>{tr("Plan ansehen")}</small></button></li>)}
       </ul> : <p className="muted">{tr("In den nächsten 60 Tagen läuft nichts ab, und Lumen hat keinen Plan vorgelegt.")}</p>}
       {systems.filter(row => row.level === "confirm").length > 1 && <div className="infra-bar"><p className="muted">{tr("Lumen prüft bei allen Systemen auf „mit Ja ändern“, was ansteht, und schlägt je System einen Plan vor. Du gibst ein Ja für den ganzen Lauf.")}</p>
-        <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch")}>{tr("Alle Systeme patchen · nacheinander")}</button></div>}
+        <button data-need="change" className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch")}>{tr("Alle Systeme patchen · nacheinander")}</button></div>}
       {deadlines.length > soon.length && <details className="infra-more"><summary>{tr("Alle Fristen")} <small>{deadlines.length}</small></summary>
         <table className="infra-table wide"><thead><tr><th>{tr("Frist")}</th><th>{tr("Am")}</th><th>{tr("Was")}</th><th>{tr("Betrifft")}</th><th>{tr("System")}</th><th>{tr("Hinweis")}</th></tr></thead>
           <tbody>{deadlines.map((row, index) => <tr key={index} className={row.thing ? "infra-click" : undefined} onClick={row.thing ? () => openPart(row.thing!) : undefined}>
@@ -924,12 +954,12 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       if (row.severity !== "notice" && row.severity !== "important") return null;
       const waiting = waitingFor.find(item => item.finding_id === row.id);
       if (waiting) return <button className="secondary" onClick={() => setDeciding(waiting.id)}>{tr("Plan ansehen")} …</button>;
-      return <button className="secondary" disabled={!fixable(on) || busy || active || !canCreate} onClick={() => void start("fix", row.title, on, [], "", row.id)}>{tr("Beheben")} …</button>;
+      return <button data-need="change" className="secondary" disabled={!fixable(on) || busy || active || !canCreate} onClick={() => void start("fix", row.title, on, [], "", row.id)}>{tr("Beheben")} …</button>;
     };
     // Why nothing can be changed here, and where to change that.
     const why = (on: System, rows: Finding[]) => !fixable(on) && on.via !== "mcp" && !on.old && rows.some(row => row.severity === "notice" || row.severity === "important") &&
       <p className="muted infra-why">{tr(state.stopped ? "Not-Aus ist an." : on.locked ? "Der Zugang ist gesperrt." : "Das System steht auf „nur lesen“.")} {tr("Ändern kann Lumen hier gerade nichts.")}
-        {!state.stopped && <> <button className="infra-inline" onClick={() => openPane(on.id, on.locked ? "access" : "may")}>{tr("In den Einstellungen ändern")}</button></>}</p>;
+        {!state.stopped && <> <button data-need="manage" className="infra-inline" onClick={() => openPane(on.id, on.locked ? "access" : "may")}>{tr("In den Einstellungen ändern")}</button></>}</p>;
     if (shown && pane) content = <SystemSettings key={shown.id} system={shown} pane={pane} choose={setPane} log={state.log} busy={busy} canLearn={!(busy || active || !canCreate)} services={state.services}
       schedule={state.schedules.find(row => row.guide === check)} systems={systems} back={() => setPane("")} home={() => { setPane(""); setOpened(""); }}
       learn={text => void start("learn", text, shown)} reload={load} said={setSaid}
@@ -956,20 +986,20 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
             {shown.reader && <p className="muted infra-meta">{tr(shown.reader.way === "ssh" ? "Lesezugang: Lumen liest dieses System ohne einzelne Freigabe. Was das Konto darüber hinaus ändern kann, begrenzt nur das Konto selbst."
               : "Lesezugang: Lumen liest dieses System ohne einzelne Freigabe und sendet darüber nur GET und HEAD.")}</p>}</div>
             <div className="infra-tools"><span className="muted infra-meta">{checking ? tr("Prüfung läuft") + " …" : at ? `${tr("Geprüft")} ${when(at)}` : tr("Noch nicht geprüft")}{every && `, ${tr("wieder")} ${tr(rhythms[every.every][0])}`}</span>
-              {mine.map(action => <button key={action} className="secondary" onClick={() => setActing({ things: [itself], action })}>{tr(actionWords[action])}</button>)}
-              <button className="secondary" disabled={busy || checking || shown.locked || shown.old || !canCreate} onClick={() => void start("check", "", shown)}>{tr("Jetzt prüfen")}</button>
-              <button className="secondary" onClick={() => setPane("access")}>{tr("Einstellungen")}</button></div></div></div>
+              {mine.map(action => <button data-need="change" key={action} className="secondary" onClick={() => setActing({ things: [itself], action })}>{tr(actionWords[action])}</button>)}
+              <button data-need="change" className="secondary" disabled={busy || checking || shown.locked || shown.old || !canCreate} onClick={() => void start("check", "", shown)}>{tr("Jetzt prüfen")}</button>
+              <button data-need="manage" className="secondary" onClick={() => setPane("access")}>{tr("Einstellungen")}</button></div></div></div>
         {shown.old ? <div className="infra-notice"><span>{tr("Erfasst, bevor es die Sammlung „Infrastruktur“ gab: ohne Notiz und Aufgaben dort, und Lumen führt hier nichts aus. „Neu einrichten“ behält Zugang und Befunde und legt die Notiz neu an.")}</span>
-          <button className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/renew`, {}); await load(); })}>{tr("Neu einrichten")}</button></div>
+          <button data-need="manage" className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/renew`, {}); await load(); })}>{tr("Neu einrichten")}</button></div>
           : stopped && <div className="infra-notice"><span>{shown.locked ? `${tr("Zugang gesperrt. Lumen erreicht")} ${shown.name} ${tr("nicht; die Werte unten sind der Stand der letzten Prüfung.")}` : stopped}</span>
-            <button className="secondary" onClick={() => setPane("access")}>{tr(shown.locked ? "Zugang öffnen" : "Zugang ansehen")}</button></div>}
+            <button data-need="manage" className="secondary" onClick={() => setPane("access")}>{tr(shown.locked ? "Zugang öffnen" : "Zugang ansehen")}</button></div>}
         {waiting.length > 0 && <div className="infra-notice" role="group" aria-label={tr("Wartet auf deine Freigabe")}>
           <span><strong>{waiting.length === 1 ? tr("1 Aufgabe wartet auf deine Freigabe.") : `${waiting.length} ${tr("Aufgaben warten auf deine Freigabe.")}`}</strong>{" "}
             {awaitingSaid(waiting)}</span>
           {waiting.map(note => <button key={note.id} className="secondary" onClick={() => setViewing(`${shown.id}/${note.id}`)}>„{note.name}“ {tr("ansehen")}</button>)}</div>}
         <StateTabs id={"infra-state-" + shown.id} held={held} found={own} chosen={chosen} choose={setAspect} act={fix(shown)}
           empty={() => at ? "Ohne Angabe." : "Noch nicht geprüft."}
-          foot={<><span><strong>{tr("Maßstab")}:</strong> {shown.standard[chosen]}</span><button className="infra-inline" onClick={() => setPane("check")}>{tr("Maßstab ändern")}</button></>}/>
+          foot={<><span><strong>{tr("Maßstab")}:</strong> {shown.standard[chosen]}</span><button data-need="manage" className="infra-inline" onClick={() => setPane("check")}>{tr("Maßstab ändern")}</button></>}/>
         {why(shown, own)}
         {loose.length > 0 && <details className="infra-more" open><summary>{tr("Aus einer Prüfung vor den drei Zuständen")} <small>{loose.length}</small></summary>
           <p className="muted infra-lead">{tr("Diese Befunde gehören noch zu keinem der drei Zustände. Die nächste Prüfung ordnet jeden einem zu und ersetzt sie.")}</p>
@@ -990,7 +1020,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
             <small>{tr("Ansehen")}</small></button></li>)}</ul></details>}
         <section><div className="infra-bar"><h2>{tr("Darunter")}</h2>
           <span className="muted infra-meta">{units.length === 1 ? tr("1 Baustein") : `${units.length} ${tr("Bausteine")}`}{units.some(row => row.operation === "running") && `, ${units.filter(row => row.operation === "running").length} ${tr("laufen")}`}</span>
-          {guided && !shown.old && <button className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button>}</div>
+          {guided && !shown.old && <button data-need="change" className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("inventory", "", shown)}>{tr("Neu einlesen")}</button>}</div>
           {units.length ? <Inventory key={shown.id} within rows={units} systems={systems} current="" open={openPart} add={() => setAdding(true)} deploy={() => setDeploying(true)} act={(chosen, action) => setActing({ things: chosen, action })}/>
             : <p className="muted">{tr(shown.reader ? "Noch nichts eingelesen. „Neu einlesen“ liest ein, was unter diesem System liegt." : shown.source || guided ? "Noch nichts eingelesen. „Neu einlesen“ liest ein, was unter diesem System liegt, sobald eine freigegebene Aufgabe es auflistet." : "Darunter ist nichts eingelesen.")}</p>}</section>
         <div className="infra-three">
@@ -999,7 +1029,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
               <div><strong>{row.name}</strong><small>{[row.kind, row.detail].filter(Boolean).join(" · ")}</small></div></button></li>)}</ul>
               : <p className="muted">{tr("Lumen hat keinen Speicher eingelesen, den dieses System bereitstellt.")}</p>}</section>
           <section><div className="infra-bar"><h2>{tr("Aufgaben")}</h2>
-            {guided && !shown.old && <button className="infra-inline" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}>{tr("Neue Aufgabe")}</button>}</div>
+            {guided && !shown.old && <button data-need="change" className="infra-inline" disabled={busy || active || !canCreate} onClick={() => setDrafting([shown.id])}>{tr("Neue Aufgabe")}</button>}</div>
             {!guided ? <p className="muted">{shown.tools_seen ? `${shown.reading} ${tr("lesende")}, ${shown.changing} ${tr("ändernde Werkzeuge")}. ` : tr("Werkzeuge noch nicht eingelesen") + ". "}{tr("Der Server lässt nur die lesenden zu.")}</p>
               : guides.length ? <ul className="infra-rows">{guides.map(note => { const set = state.schedules.find(row => row.guide === note.name && row.systems.includes(shown.id));
                 return <li key={note.id}><button className="infra-row" onClick={() => setViewing(`${shown.id}/${note.id}`)}><div><strong>{note.name}</strong>
@@ -1008,11 +1038,11 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
               : <p className="muted">{tr(shown.old ? "Aufgaben gibt es, sobald das System neu eingerichtet ist." : "Noch keine Aufgabe. Solange keine freigegeben ist, ruft Lumen dieses System nicht auf.")}</p>}
             {guided && !shown.old && guides.length > 0 && guides.every(note => note.name === "Kennenlernen") && <p className="muted infra-lead">{shown.product
               ? `${tr("Erkannt")}: ${shown.product}. ${tr("Noch liest keine freigegebene Aufgabe den Zustand; was fehlt, sagt die letzte Prüfung.")}`
-              : <>{tr("Lumen kennt das Produkt noch nicht.")} <button className="infra-inline" onClick={() => setPane("general")}>{tr("Produkt nennen")}</button></>}</p>}</section>
+              : <>{tr("Lumen kennt das Produkt noch nicht.")} <button data-need="change" className="infra-inline" onClick={() => setPane("general")}>{tr("Produkt nennen")}</button></>}</p>}</section>
           <section><h2>{tr("Letzte Änderungen")}</h2>
             {changes.length ? <ul className="infra-rows">{changes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}><div>
               <span>{row.action ? `${tr(actionWords[row.action])}: ${row.part ?? ""}` : `${planName(row)}: ${row.line}`}</span>
-              <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.standing_id ? ` · ${tr("allein gelaufen")}` : row.unasked ? ` · ${tr("ohne Rückfrage")}` : row.action ? ` · ${tr("dein Klick")}` : row.decided_name ? ` · ${row.decided_name}` : ""}</small></div></button></li>)}</ul>
+              <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.standing_id ? ` · ${tr("allein gelaufen")}` : row.unasked ? ` · ${tr("ohne Rückfrage")}` : row.decided_name ? ` · ${row.action ? `${tr("Klick von")} ` : ""}${row.decided_name}` : ""}</small></div></button></li>)}</ul>
               : <p className="muted">{tr("Noch keine Änderung an diesem System.")}</p>}</section>
         </div></div>;
     } else if (thing) {
@@ -1037,25 +1067,25 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           extra={{ security: entered ? <div className="infra-finding"><Mark grade={held.security.grade} word={false}/><div><span>{tr("Auch als eigenes System erfasst. Die Sicherheit kommt aus dessen Prüfung.")}</span></div>
               <button className="secondary" onClick={() => openSystem(entered.id, "security")}>{entered.name} {tr("ansehen")}</button></div>
             : <div className="infra-finding"><Mark grade="unknown" word={false}/><div><span>{`${tr("Lumen kennt")} ${thing.name} ${tr("nur über")} ${on?.name ?? ""}. ${tr("Updates und Anmeldungen im Inneren liest Lumen erst, wenn der Baustein selbst als System erfasst ist.")}`}</span></div>
-              {thing.role !== "service" && <button className="secondary" onClick={() => setAdding(true)}>{tr("Als System erfassen")} …</button>}</div>,
+              {thing.role !== "service" && <button data-need="owner" className="secondary" onClick={() => setAdding(true)}>{tr("Als System erfassen")} …</button>}</div>,
             ...(thing.operation === "stopped" ? { performance: <div className="infra-finding"><Mark grade="unknown" word={false}/><div><span>{tr("Gestoppt. Solange der Baustein nicht läuft, gibt es nichts zu messen.")}</span></div></div> } : {}) }}
-          foot={on && <><span><strong>{tr("Maßstab von")} {on.name}:</strong> {on.standard[chosen]}</span><button className="infra-inline" onClick={() => openPane(on.id, "check")}>{tr("Maßstab ändern")}</button></>}/>
+          foot={on && <><span><strong>{tr("Maßstab von")} {on.name}:</strong> {on.standard[chosen]}</span><button data-need="manage" className="infra-inline" onClick={() => openPane(on.id, "check")}>{tr("Maßstab ändern")}</button></>}/>
         {on && why(on, own)}
-        {on && <p className="muted infra-lead">{tr("Dieser Baustein hat keine eigenen Einstellungen. Zugang und Maßstab kommen von")} {on.name}. <button className="infra-inline" onClick={() => openPane(on.id, "access")}>{tr("Einstellungen von")} {on.name}</button></p>}
+        {on && <p className="muted infra-lead">{tr("Dieser Baustein hat keine eigenen Einstellungen. Zugang und Maßstab kommen von")} {on.name}. <button data-need="manage" className="infra-inline" onClick={() => openPane(on.id, "access")}>{tr("Einstellungen von")} {on.name}</button></p>}
         {carried && <section className="infra-acts" aria-label={tr("Aktionen")}>{on.level !== "confirm"
-          ? <p className="muted">{tr("Keine Aktionen")}: {on.name} {tr("steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Ja ändern“.")} <button type="button" className="infra-inline" onClick={() => openPane(on.id, "may")}>{tr("In den Einstellungen ändern")}</button></p>
+          ? <p className="muted">{tr("Keine Aktionen")}: {on.name} {tr("steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Ja ändern“.")} <button data-need="manage" type="button" className="infra-inline" onClick={() => openPane(on.id, "may")}>{tr("In den Einstellungen ändern")}</button></p>
           : thing.actions?.length ? <>
             {vocabulary.some(action => !thing.actions!.includes(action)) && <>
               <p className="muted">{tr("Kann Lumen hier noch nicht")}:</p>
               <div className="infra-links">{vocabulary.filter(action => !thing.actions!.includes(action)).map(action =>
-                <button key={action} className="secondary infra-dashed" disabled={!draft} title={tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")} onClick={draft}>{tr(actionWords[action])} …</button>)}</div></>}
+                <button data-need="change" key={action} className="secondary infra-dashed" disabled={!draft} title={tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")} onClick={draft}>{tr(actionWords[action])} …</button>)}</div></>}
             <p className="muted">{tr("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von")} {on.name}.</p></>
           : steer && steer.state !== "approved" ? <>
             <p className="muted">{tr("Die Aufgabe „Steuern“ von")} {on.name} {tr("wartet auf deine Freigabe.")}</p>
             <button className="secondary infra-dashed" onClick={() => setViewing(`${on.id}/${steer.id}`)}>{tr("Entwurf ansehen")}</button></>
           : <>
             <p className="muted">{steer ? `${tr("Die Aufgabe „Steuern“ von")} ${on.name} ${tr("hat keine Zeilen für die Art")} „${thing.kind}“.` : `${tr("Für")} ${on.name} ${tr("gibt es noch keine freigegebene Aufgabe „Steuern“.")}`}</p>
-            <button className="secondary infra-dashed" disabled={!draft} onClick={draft}>{tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")}</button></>}</section>}
+            <button data-need="change" className="secondary infra-dashed" disabled={!draft} onClick={draft}>{tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")}</button></>}</section>}
         {thing.due && <p><strong>{tr("Frist")}: {new Date(thing.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</strong>{" · "}
           {days(thing.due) < 0 ? `${tr("seit")} ${-days(thing.due)} ${tr("Tagen abgelaufen")}` : `${tr("in")} ${days(thing.due)} ${tr("Tagen")}`}</p>}
         {needs.length + needed.length > 0 && <details className="infra-more"><summary>{tr("Zusammenhänge")} <small>{needs.length + needed.length}</small></summary>
@@ -1081,8 +1111,8 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           <Inventory key={area + "/" + group} filters={groups.length > 0 && <div className="infra-groups" role="group" aria-label={tr("Gruppe")}>
             <button aria-pressed={!group} onClick={() => setGroup("")}>{tr("Alle Gruppen")}</button>
             {groups.map(name => <button key={name} aria-pressed={same(name, group)} onClick={() => setGroup(same(name, group) ? "" : name)}>{name}<small>{systems.filter(row => row.groups.some(item => same(item, name))).length}</small></button>)}
-            {group && <button className="secondary infra-group-check" disabled={busy || active || checking || !canCreate || !members.length} onClick={() => void start("check", "", undefined, [], "", "", "", group)}>{tr("Gruppe prüfen")}</button>}
-            {group && <label className="infra-wake" title={tr("Ein Störfall an einem System dieser Gruppe, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich auch in deiner Ruhezeit.")}>
+            {group && <button data-need="change" className="secondary infra-group-check" disabled={busy || active || checking || !canCreate || !members.length} onClick={() => void start("check", "", undefined, [], "", "", "", group)}>{tr("Gruppe prüfen")}</button>}
+            {group && <label data-need="manage" className="infra-wake" title={tr("Ein Störfall an einem System dieser Gruppe, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich auch in deiner Ruhezeit.")}>
               <input type="checkbox" checked={state.wake_groups.includes(group)} disabled={busy}
                 onChange={e => void run(async () => { await api("/infrastructure/groups/wake", { group, wake: e.target.checked }); await load(); })}/>{tr("Weckt dich")}</label>}</div>} rows={things} systems={systems} current="" open={openPart} add={() => setAdding(true)} deploy={() => setDeploying(true)} act={(chosen, action) => setActing({ things: chosen, action })}/>
           <details className="infra-more" open={open.length > 0}><summary>{tr("Befunde")} <small>{open.length}</small></summary>
@@ -1094,7 +1124,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   }
   else if (tab === "jobs") content = <>
     <div className="infra-bar"><h2>{tr("Aufgaben")}</h2>
-      <button className="secondary" disabled={busy || active || !canCreate || !guided.length} onClick={() => setDrafting(guided.length === 1 ? [guided[0].id] : [])}><Plus size={16}/>{tr("Neue Aufgabe")}</button></div>
+      <button data-need="change" className="secondary" disabled={busy || active || !canCreate || !guided.length} onClick={() => setDrafting(guided.length === 1 ? [guided[0].id] : [])}><Plus size={16}/>{tr("Neue Aufgabe")}</button></div>
     <p className="muted infra-lead">{tr("Eine Aufgabe ist eine Liste von Befehlen, die du für ein System freigegeben hast. Lumen führt sie auf einem oder mehreren Systemen aus, so oft du willst. Was etwas ändert, wartet danach auf dein Ja.")}</p>
     {jobs.length ? [false, true].map(draft => { const shown = jobs.filter(([, rows]) => rows.every(([, note]) => note.state !== "approved") === draft);
       return shown.length > 0 && [draft && <h2 key="title">{tr("Wartet auf deine Freigabe")}</h2>,
@@ -1111,7 +1141,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       <h2>{tr("Vorschläge und Änderungen")}</h2>
       {state.proposals.length ? <ul className="infra-rows">{state.proposals.map(row => <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}><div>
         <strong>{system(row.system_id)?.name ?? tr("System")}: {row.line}</strong>
-        <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.standing_id ? ` · ${tr("allein gelaufen")}` : row.decided_name ? ` · ${row.decided_name}` : ""}{row.action ? ` · ${tr("dein Klick")}` : ""}{row.detail ? ` · ${tr(row.detail)}` : ""}</small></div></button></li>)}</ul>
+        <small>{when(row.created)} · {tr(proposalStates[row.state][1])}{row.standing_id ? ` · ${tr("allein gelaufen")}` : row.decided_name ? ` · ${row.action ? `${tr("Klick von")} ` : ""}${row.decided_name}` : ""}{row.detail ? ` · ${tr(row.detail)}` : ""}</small></div></button></li>)}</ul>
         : <p className="muted">{tr("Lumen hat noch nichts Änderndes vorgeschlagen.")}</p>}
       <details className="infra-more"><summary>{tr("Lumen hat gelesen")} <small>{read.length}</small></summary>
         {read.length ? <ul className="infra-rows">{read.map(row => <li key={row.url} className="infra-row"><div>
@@ -1131,7 +1161,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   else content = <div className="infra-two">
     <section><h2>{tr("Was darf Lumen?")}</h2>
       <p className="muted">{tr("Lesen: an jedem eingetragenen System. Ändern: nur mit deinem Ja, an Systemen auf „mit Ja ändern“; welche das sind, steht rechts unter Zugriffswege.")}</p>
-      <p>{state.stopped ? <Status kind="bad">{tr("Not-Aus ist an")}</Status> : <Status kind="ok">{tr("Not-Aus ist aus")}</Status>}</p>
+      <p>{state.stopped ? <Status kind="bad">{tr("Not-Aus ist an")}</Status> : <Status kind="ok">{tr("Not-Aus ist aus")}</Status>}{state.stopped_name && <small className="muted"> · {tr("zuletzt geschaltet von")} {state.stopped_name}</small>}</p>
       <h2>{tr("Dauerfreigaben")}</h2>
       <p className="muted">{tr("Eine Dauerfreigabe ist dein Ja im Voraus für eine Aufgabe, eng gefasst. Sie gilt nur für genau den Inhalt, den du gelesen hast. Erteilen kannst du sie unter „Aufgaben“.")}</p>
       {state.standing.length ? <ul className="infra-rows">{state.standing.map(row => { const [kind, word] = standingStates[row.state];
@@ -1154,6 +1184,8 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           <div><strong>{row.name}</strong><small>{[sollScope(row), row.points.length === 1 ? tr("1 Punkt") : `${row.points.length} ${tr("Punkte")}`, row.systems.length === 1 ? tr("gilt für 1 System") : `${tr("gilt für")} ${row.systems.length} ${tr("Systeme")}`].join(" · ")}</small></div>
           <small>{tr("Ansehen")}</small></button></li>; })}</ul>
         : <p className="muted">{tr("Noch kein Soll. Lumen schlägt eines vor, wenn es ein System prüft.")}</p>}
+      <h2>{tr("Wer den Bestand mitbetreut")}</h2>
+      <People bestand={bestand} busy={busy} run={run} reload={load} open={openBestand}/>
     </section>
     <section><h2>{tr("Zugriffswege")}</h2>
       {systems.length ? <table className="infra-table"><thead><tr><th>{tr("System")}</th><th>{tr("Lesen")}</th><th>{tr("Ändern")}</th></tr></thead>
@@ -1175,18 +1207,21 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const viewed = systems.find(row => (!viewOn || row.id === viewOn) && row.notes.some(note => note.id === viewNote)), viewedNote = viewed?.notes.find(note => note.id === viewNote);
   const decided = state.proposals.find(row => row.id === deciding);
   const sollShown = state.desired.find(row => row.id === soll), noticeShown = state.advisories.find(row => row.id === notice), wishShown = state.wishes.find(row => row.id === wish);
-  return <div className="infra">
+  return <div className="infra" data-may={bestand.role}>
     <header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1>
       <span className="muted infra-checked">{state.stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.") : checking ? progress + " …" : last?.checked ? `${tr("Zuletzt geprüft")}: ${when(last.checked)}` : tr("Noch nicht geprüft")}</span>
-      <button className="secondary" disabled={busy || checking || !systems.length || !canCreate} onClick={() => void start("check")}>{tr("Jetzt prüfen")}</button>
-      <button className="primary" disabled={!systems.length || active} onClick={() => { setSide(true); requestAnimationFrame(() => question.current?.focus()); }}>{tr("Mit Lumen besprechen")}</button>
-      <button className={"infra-stop" + (state.stopped ? " on" : "")} aria-pressed={state.stopped} disabled={busy} onClick={() => {
+      <button data-need="change" className="secondary" disabled={busy || checking || !systems.length || !canCreate} onClick={() => void start("check")}>{tr("Jetzt prüfen")}</button>
+      <button data-need="change" className="primary" disabled={!systems.length || active} onClick={() => { setSide(true); requestAnimationFrame(() => question.current?.focus()); }}>{tr("Mit Lumen besprechen")}</button>
+      <button data-need={state.stopped ? "change" : undefined} className={"infra-stop" + (state.stopped ? " on" : "")} aria-pressed={state.stopped} disabled={busy} onClick={() => {
         if (!state.stopped || confirm(tr("Not-Aus aufheben? Danach kann Lumen wieder Änderungen vorschlagen; ausgeführt wird weiterhin jede erst nach deinem Ja.")))
           void run(async () => { await api("/infrastructure/stop", { stopped: !state.stopped }); await load(); });
       }}>{tr(state.stopped ? "Not-Aus aufheben" : "Not-Aus")}</button>
     </header>
     <div className="infra-tabs" role="group" aria-label={tr("Ansicht")}>{tabs.map(([id, label, count]) =>
       <button key={id} aria-pressed={tab === id} onClick={() => go(id)}>{tr(label)}{count > 0 && <small> {count}</small>}</button>)}</div>
+    {!bestand.own ? <p className="infra-shared"><strong>{tr("Bestand von")} {bestand.owner.name}</strong> · {tr("Du darfst")}: {tr(roles[bestand.role])}.
+      {bestand.role === "read" && ` ${tr("Ein Ja gibt, wer „mit Ja ändern“ oder „verwalten“ darf.")}`} <button className="infra-inline" onClick={() => openBestand("")}>{tr("Zu deinem Bestand")}</button></p>
+      : tab !== "today" || systems.length ? shared : null}
     {error && <p className="error" role="alert">{error}</p>}
     <p className="infra-said" role="status" hidden={!said}>{said}</p>
     <div className="infra-body">
@@ -1199,15 +1234,15 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         {task && <>
           <p className="infra-request">{tr("Du")}: „{asked}“</p>
           <h3>{tr("Arbeitsschritte")}</h3>
-          <ToolActivity task={task}/>
+          <ToolActivity task={task} tools={owner ? `/infrastructure/runs/${task.id}/tools?owner=${encodeURIComponent(owner)}` : undefined}/>
           {active && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
           {task.result && <Answer text={task.result}/>}
           {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
           <ProviderNote task={task}/>
           {!active && !task.result && !task.error && <p role="status">{tr(states[task.state] ?? task.state)}</p>}
-          {active && <button className="secondary" disabled={busy} onClick={() => void run(async () => setTask(await api<Task>("/tasks/" + task.id + "/cancel", {})))}>{tr("Stoppen")}</button>}
+          {active && <button data-need="owner" className="secondary" disabled={busy} onClick={() => void run(async () => setTask(await api<Task>("/tasks/" + task.id + "/cancel", {})))}>{tr("Stoppen")}</button>}
         </>}
-        {!active && systems.length > 0 && <form onSubmit={e => { e.preventDefault(); if (prompt.trim()) void start("ask", prompt); }}>
+        {!active && systems.length > 0 && <form data-need="change" onSubmit={e => { e.preventDefault(); if (prompt.trim()) void start("ask", prompt); }}>
           {!task && <><h3>{tr("Frag einfach")}</h3>
             <div className="infra-rows">{questions.map(text => <button type="button" key={text} className="infra-row" disabled={busy || !canCreate} onClick={() => void start("ask", tr(text))}>{tr(text)}</button>)}</div></>}
           <textarea ref={question} aria-label={tr("Frage an Lumen")} maxLength={6000} rows={3} value={prompt} disabled={busy || !canCreate}
@@ -1267,6 +1302,42 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   </div>;
 }
 
+/** Who looks after the Bestand besides the person it belongs to, each with one role. Whoever manages it adds people by the
+ * address of their Lumen account, changes their role and whether they get the Mitteilungen, or removes them; anyone can leave. */
+function People({ bestand, busy, run, reload, open }: { bestand: Bestand; busy: boolean; run: (fn: () => Promise<unknown>) => Promise<void>;
+  reload: () => Promise<unknown>; open: (owner: string) => void }) {
+  const [email, setEmail] = useState(""), [role, setRole] = useState<Exclude<Role, "owner">>("read"), [notify, setNotify] = useState(false);
+  const manage = bestand.role === "owner" || bestand.role === "manage";
+  const save = (body: { email?: string; role: string; notify: boolean }) => run(async () => { await api("/infrastructure/shares", body); await reload(); });
+  const choice = (value: string, change: (role: Exclude<Role, "owner">) => void, label: string) => <select aria-label={label} value={value} disabled={busy}
+    onChange={e => change(e.target.value as Exclude<Role, "owner">)}>{(["read", "change", "manage"] as const).map(id => <option key={id} value={id}>{tr(roles[id])}</option>)}</select>;
+  return <>
+    <p className="muted">{tr("„lesen“ sieht alles außer Zugangsdaten und darf den Not-Aus einschalten. „mit Ja ändern“ sagt auch Ja oder Nein zu Plänen und Aktionen. „verwalten“ ändert auch Zugänge, Freigaben und wer mitbetreut. Jedes Ja trägt den Namen der Person, die es gibt; Zugangsdaten sieht niemand.")}</p>
+    <ul className="infra-rows">
+      <li className="infra-row"><div><strong>{bestand.owner.name}</strong><small>{tr("Der Bestand gehört dieser Person; Läufe und Zugänge laufen über ihr Konto.")}</small></div></li>
+      {bestand.people.map(row => <li key={row.id} className="infra-row infra-person"><div><strong>{row.name ?? row.email}</strong>
+        <small>{[row.email, !manage && tr(roles[row.role]), !manage && row.notify && tr("bekommt Mitteilungen"), row.added_name && `${tr("hinzugefügt von")} ${row.added_name}`].filter(Boolean).join(" · ")}</small></div>
+        {manage && <div className="infra-bar">
+          {choice(row.role, next => void save({ email: row.email, role: next, notify: row.notify }), `${tr("Rolle von")} ${row.name ?? row.email}`)}
+          <label><input type="checkbox" checked={row.notify} disabled={busy} onChange={e => void save({ email: row.email, role: row.role, notify: e.target.checked })}/>{tr("bekommt Mitteilungen")}</label>
+          <button className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/shares/" + row.id, undefined, "DELETE"); await reload(); })}>{tr("Entfernen")}</button></div>}
+      </li>)}
+    </ul>
+    {!bestand.people.length && <p className="muted">{tr("Noch niemand außer dieser Person.")}</p>}
+    {manage && <form className="infra-bar infra-share" onSubmit={e => { e.preventDefault(); if (email.trim()) void save({ email: email.trim(), role, notify }).then(() => setEmail("")); }}>
+      <input type="email" aria-label={tr("E-Mail-Adresse eines Lumen-Kontos")} placeholder={tr("E-Mail-Adresse eines Lumen-Kontos")} maxLength={320} required value={email} onChange={e => setEmail(e.target.value)}/>
+      {choice(role, setRole, tr("Rolle"))}
+      <label><input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)}/>{tr("bekommt Mitteilungen")}</label>
+      <button className="primary" disabled={busy}>{tr("Teilen")}</button></form>}
+    {!bestand.own && <p><button className="secondary" disabled={busy} onClick={() => void run(async () => {
+      if (!confirm(tr("Diesen Bestand nicht mehr mitbetreuen? Wieder hinzufügen kann dich nur, wer ihn verwaltet."))) return;
+      await api("/infrastructure/shares/" + bestand.me, undefined, "DELETE"); open(""); })}>{tr("Nicht mehr mitbetreuen")}</button></p>}
+    {bestand.own && bestand.shared.length > 0 && <><h3>{tr("Mit dir geteilt")}</h3>
+      <ul className="infra-rows">{bestand.shared.map(row => <li key={row.owner_id} className="infra-row"><div><strong>{tr("Bestand von")} {row.name}</strong>
+        <small>{tr("Du darfst")}: {tr(roles[row.role])}</small></div><button className="secondary" onClick={() => open(row.owner_id)}>{tr("Öffnen")}</button></li>)}</ul></>}
+  </>;
+}
+
 /** The components of one area or of all of them: a search and the list, fifty at a time. A row opens the component beside the list.
  * Parts that can be started, stopped or restarted can be chosen together; such an action then runs at each, one after the other. */
 function Inventory({ rows, systems, current, open, add, deploy, act, within = false, filters }: { rows: Thing[]; systems: System[]; current: string; open: (id: string) => void; add: () => void; deploy: () => void;
@@ -1294,13 +1365,13 @@ function Inventory({ rows, systems, current, open, add, deploy, act, within = fa
           <button key={id} aria-pressed={role === id} onClick={() => { setWanted(id); setShown(50); }}>{tr(label)} <small>{n}</small></button>)}</div>}
       <input value={query} maxLength={80} aria-label={tr("Im Bestand suchen")} placeholder={tr("Suchen: Name, Art, Standort …")} onChange={e => { setQuery(e.target.value); setShown(50); }}/>
       <label><input type="checkbox" checked={only} onChange={e => setOnly(e.target.checked)}/>{tr("Nur Auffälliges")}</label>
-      <button className="primary" onClick={deploy}>{tr("Bereitstellen")} …</button>
-      <button className="secondary" onClick={add}><Plus size={16}/>{tr("System hinzufügen")}</button></div>}
+      <button data-need="change" className="primary" onClick={deploy}>{tr("Bereitstellen")} …</button>
+      <button data-need="owner" className="secondary" onClick={add}><Plus size={16}/>{tr("System hinzufügen")}</button></div>}
     {filters}
     {chosen.length > 0 && <div className="infra-picked" role="group" aria-label={tr("Auswahl")}>
       <strong>{chosen.length} {tr("gewählt")}</strong>
       {several.filter(action => chosen.every(row => can(row).includes(action))).map(action =>
-        <button key={action} className="secondary" onClick={() => { act(chosen, action); setPicked([]); }}>{tr(actionWords[action])}</button>)}
+        <button data-need="change" key={action} className="secondary" onClick={() => { act(chosen, action); setPicked([]); }}>{tr(actionWords[action])}</button>)}
       <button className="secondary" onClick={() => setPicked([])}>{tr("Auswahl aufheben")}</button>
       <small className="muted">{tr("Löschen und Aktionen mit eigenen Angaben gehen nur einzeln.")}</small></div>}
     {found.length ? <div className="infra-scroll"><table className="infra-table"><thead><tr>
@@ -1472,8 +1543,8 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, s
           {system.level === "read" && ` ${tr("Ruht, solange das System auf „nur lesen“ steht.")}`}
           {row.resting && ` ${tr("Ruht nach einem Lauf, der nicht gut ausging, bis du sie wieder erlaubst.")}`}
           {row.last && ` ${tr("Zuletzt ohne Rückfrage")}: ${when(row.last)}.`}</small></div>
-        <div className="infra-links">{row.resting && <button className="secondary" disabled={working} onClick={() => void act(() => api(`/infrastructure/allowances/${row.id}/renew`, {}))}>{tr("Wieder erlauben")}</button>}
-          <button className="secondary" disabled={working} onClick={() => void act(() => api(`/infrastructure/allowances/${row.id}`, undefined, "DELETE"))}>{tr("Zurücknehmen")}</button></div></div>)
+        <div className="infra-links">{row.resting && <button data-need="manage" className="secondary" disabled={working} onClick={() => void act(() => api(`/infrastructure/allowances/${row.id}/renew`, {}))}>{tr("Wieder erlauben")}</button>}
+          <button data-need="manage" className="secondary" disabled={working} onClick={() => void act(() => api(`/infrastructure/allowances/${row.id}`, undefined, "DELETE"))}>{tr("Zurücknehmen")}</button></div></div>)
         : <div className="infra-set-row"><div><span className="muted">{tr("Nichts. Jede Änderung braucht dein Ja.")}</span></div></div>}</div>
       <p className="muted infra-lead">{tr("Erlauben kannst du einen Schritt unter „Letzte Änderungen“, sobald er mit deinem Ja gelaufen und seine Nachprüfung bestanden ist. Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage.")}</p></div>}</>;
   else if (pane === "check") {
@@ -1546,7 +1617,7 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
     <div className="infra-sheet">
       <h2 id="infra-guide-title">{tr("Aufgabe")}: {note.name}</h2>
       <div className="infra-sheet-body">
-        <p className="muted">{tr("Notiz in „Infrastruktur“, Abschnitt für")} {system.name} · {note.state === "approved" ? `${tr("von dir freigegeben")} ${when(note.approved!)}`
+        <p className="muted">{tr("Notiz in „Infrastruktur“, Abschnitt für")} {system.name} · {note.state === "approved" ? `${note.approved_name ? `${tr("freigegeben von")} ${note.approved_name}` : tr("von dir freigegeben")} ${when(note.approved!)}`
           : tr(note.state === "changed" ? "nach deiner Freigabe geändert, gilt nicht mehr" : "Entwurf, noch nicht freigegeben")}</p>
         {note.problem ? <p className="error" role="alert">{tr(note.problem)}</p> : <>
           <p className="infra-text">{note.purpose}</p>
@@ -1561,8 +1632,8 @@ function GuideView({ system, note, busy, close, approve, withdraw }: { system: S
       </div>
       <footer><a className="secondary" href={noteLink(note.id)}>{tr("In Notes öffnen")}</a>
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
-        {note.state === "approved" ? <button type="button" className="secondary" disabled={busy} onClick={withdraw}>{tr("Freigabe zurücknehmen")}</button>
-          : !note.problem && <button type="button" className="primary" disabled={busy} onClick={approve}>{tr("Aufgabe freigeben")}</button>}</footer>
+        {note.state === "approved" ? <button data-need="manage" type="button" className="secondary" disabled={busy} onClick={withdraw}>{tr("Freigabe zurücknehmen")}</button>
+          : !note.problem && <button data-need="manage" type="button" className="primary" disabled={busy} onClick={approve}>{tr("Aufgabe freigeben")}</button>}</footer>
     </div>
   </dialog>;
 }
@@ -1665,7 +1736,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
         <p className="infra-text">{proposal.reason}</p>
         <p className="infra-sources">{tr(plan ? "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht."
           : "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, ist allein die Zeile oben.")}</p></>}
-        {open ? <p className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
+        {open ? <p data-need={stopped ? undefined : "change"} className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
           : `${one ? `${tr("Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese")} ${proposal.steps.length} ${tr("Zeilen an jedem der")} ${run.length} ${tr("Systeme aus, in dieser Reihenfolge.")}`
             : count === 1 ? tr("Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus.") : `${tr("Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese")} ${count} ${tr("Zeilen aus, in dieser Reihenfolge.")}`} ${tr("Der Vorschlag verfällt um")} ${new Date(proposal.expires).toLocaleTimeString(locale(), { timeStyle: "short" })}.`}</p> : <>
           <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.standing_id ? tr("allein gelaufen, in den Grenzen der Dauerfreigabe") : proposal.unasked ? tr("ohne Rückfrage") : proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
@@ -1678,14 +1749,14 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
           <p className="infra-sources">{tr("Lumen legt die Zeilen dieses Plans als Entwurf einer Aufgabe an. Sie gilt erst, wenn du sie freigibst.")}</p></form>}
       </div>
       <footer>{proposal.action && history && <button type="button" className="secondary" onClick={history}>{tr("Im Verlauf ansehen")}</button>}
-        {offered && <button type="button" className="secondary" onClick={() => setGranting(true)}>{tr("Künftig ohne Rückfrage …")}</button>}
-        {adoptable && !naming && <button type="button" className="secondary" onClick={() => setNaming(true)}>{tr("Als Aufgabe übernehmen …")}</button>}
+        {offered && <button data-need="manage" type="button" className="secondary" onClick={() => setGranting(true)}>{tr("Künftig ohne Rückfrage …")}</button>}
+        {adoptable && !naming && <button data-need="change" type="button" className="secondary" onClick={() => setNaming(true)}>{tr("Als Aufgabe übernehmen …")}</button>}
         <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Schließen")}</button>
-        {naming && adoptable && <button type="button" className="primary" disabled={busy || !name.trim()} onClick={() => adopt!(name.trim())}>{tr("Entwerfen lassen")}</button>}
-        {open && <button type="button" className="secondary" disabled={busy} onClick={() => decide("decline", one)}>{tr("Ablehnen")}</button>}
-        {open && !stopped && !one && <button type="button" className={run.length > 1 ? "secondary" : "primary"} disabled={busy} onClick={() => decide("approve")}>{tr(run.length > 1 ? "Nur dieses System" : plan ? "Ja – Plan ausführen" : "Ausführen")}</button>}
-        {open && !stopped && one && <button type="button" className="primary" disabled={busy} onClick={() => decide("approve-series")}>{tr("Ja – Plan an")} {run.length} {tr("Systemen ausführen")}</button>}
-        {open && !stopped && run.length > 1 && !one && <button type="button" className="primary" disabled={busy} onClick={() => decide("approve-series")}>{tr("Ja – alle")} {run.length} {tr("nacheinander")}</button>}</footer>
+        {naming && adoptable && <button data-need="change" type="button" className="primary" disabled={busy || !name.trim()} onClick={() => adopt!(name.trim())}>{tr("Entwerfen lassen")}</button>}
+        {open && <button data-need="change" type="button" className="secondary" disabled={busy} onClick={() => decide("decline", one)}>{tr("Ablehnen")}</button>}
+        {open && !stopped && !one && <button data-need="change" type="button" className={run.length > 1 ? "secondary" : "primary"} disabled={busy} onClick={() => decide("approve")}>{tr(run.length > 1 ? "Nur dieses System" : plan ? "Ja – Plan ausführen" : "Ausführen")}</button>}
+        {open && !stopped && one && <button data-need="change" type="button" className="primary" disabled={busy} onClick={() => decide("approve-series")}>{tr("Ja – Plan an")} {run.length} {tr("Systemen ausführen")}</button>}
+        {open && !stopped && run.length > 1 && !one && <button data-need="change" type="button" className="primary" disabled={busy} onClick={() => decide("approve-series")}>{tr("Ja – alle")} {run.length} {tr("nacheinander")}</button>}</footer>
     </div>
   </dialog>;
 }
@@ -1869,9 +1940,9 @@ function Job({ name, rows, disabled, busy, set, run, view, plan, show, standing,
     {name === "Steuern" ? <p className="muted">{tr("Die Zeilen dieser Aufgabe sind die Aktionen im Bestand: Du löst sie dort am Baustein aus, jede mit deinem Klick.")}</p>
       : name === "Bereitstellen" ? <p className="muted">{tr("Die Zeilen dieser Aufgabe sind die Wege im Dialog „Bereitstellen“ im Bestand: Du legst dort Neues an, jedes mit deinem Klick.")}</p>
       : rows.some(([row, note]) => ready(row, note)) ? <div className="infra-bar"><p className="muted">{tr(changes ? "Lumen liest zuerst und schlägt dann vor, was es ändern will. Geändert wird erst nach deinem Ja." : "Diese Aufgabe liest nur. Das Ergebnis steht danach rechts bei Lumen.")}</p>
-      <select aria-label={tr("Zeitplan")} value={set?.every ?? ""} disabled={busy || !chosen.length} onChange={e => plan(e.target.value, chosen)}>
+      <select data-need="manage" aria-label={tr("Zeitplan")} value={set?.every ?? ""} disabled={busy || !chosen.length} onChange={e => plan(e.target.value, chosen)}>
         <option value="">{tr("Nur von Hand")}</option>{Object.entries(rhythms).map(([id, [, label]]) => <option key={id} value={id}>{tr(label)}</option>)}</select>
-      <button className="primary" disabled={disabled || !chosen.length} onClick={() => run(chosen)}>{chosen.length === 1 ? tr("Auf 1 System ausführen") : `${tr("Ausführen auf")} ${chosen.length} ${tr("Systemen")}`}</button></div>
+      <button data-need="change" className="primary" disabled={disabled || !chosen.length} onClick={() => run(chosen)}>{chosen.length === 1 ? tr("Auf 1 System ausführen") : `${tr("Ausführen auf")} ${chosen.length} ${tr("Systemen")}`}</button></div>
       : <p className="muted">{tr("Läuft erst, wenn du die Aufgabe für ein System freigegeben hast.")}</p>}
     {changes && !["Steuern", "Bereitstellen"].includes(name) && rows.some(([row, note]) => ready(row, note)) && <div className="infra-bar">
       <p className="muted">{standing ? `${tr("Wer sagt Ja?")} ${tr("Die Dauerfreigabe")}: ${tr(standing.when)} · ${tr(standing.how_many)}. ${tr("Sonst fragt Lumen dich.")}`
