@@ -980,6 +980,10 @@ oder dem Auftrag dieses Gesprächs …“, ohne die Adresse zu wiederholen, und 
 `lumen_web_search` nimmt dort höchstens 200 Zeichen. Offen bleibt: die Suchanfrage selbst (bis 200
 Zeichen) geht an den Suchanbieter; eine Adresse, die eine eingeschleuste Seite als Link führt, darf
 gelesen werden (sie ist gesehen, nicht zusammengesetzt). Andere Apps sind unverändert.
+`lumen_web_read` liest (in allen Gesprächen) neben HTML und Text auch Markdown, JSON und YAML als Text,
+so wie sie stehen: Viele Hersteller veröffentlichen ihre Schnittstellen so (etwa UniFi unter
+`developer.ui.com/llms.txt` und `…/openapi.json`), während ihre HTML-Seiten erst mit JavaScript Text
+zeigen, den der Leser nicht ausführt.
 
 ## Doku und Aufgaben in Notes
 

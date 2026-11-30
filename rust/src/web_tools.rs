@@ -392,7 +392,10 @@ async fn read_with(net: &impl Net, arguments: Value) -> Result<Value, ApiError> 
                 &target,
                 None,
                 &[
-                    ("accept", "text/html, text/plain;q=0.9"),
+                    (
+                        "accept",
+                        "text/html, text/plain;q=0.9, text/markdown;q=0.9, application/json;q=0.8, application/yaml;q=0.8",
+                    ),
                     ("accept-encoding", "identity"),
                     ("user-agent", "LumenServer/1.0 (public article reader)"),
                 ],
@@ -436,10 +439,22 @@ async fn read_with(net: &impl Net, arguments: Value) -> Result<Value, ApiError> 
             .unwrap_or("")
             .trim()
             .to_owned();
-        if !matches!(
-            media.as_str(),
-            "text/html" | "application/xhtml+xml" | "text/plain"
-        ) {
+        // Markup, and text as it stands: plain text, Markdown, and the JSON and YAML in which vendors
+        // publish their API specifications.
+        let markup = matches!(media.as_str(), "text/html" | "application/xhtml+xml");
+        if !markup
+            && !matches!(
+                media.as_str(),
+                "text/plain"
+                    | "text/markdown"
+                    | "text/x-markdown"
+                    | "application/json"
+                    | "application/yaml"
+                    | "application/x-yaml"
+                    | "text/yaml"
+                    | "text/x-yaml"
+            )
+        {
             return Err(ApiError(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "Dieser Web-Leser unterstützt HTML- und Textseiten. Dateien bitte in Lumen Drive öffnen.",
@@ -466,7 +481,7 @@ async fn read_with(net: &impl Net, arguments: Value) -> Result<Value, ApiError> 
         };
         let (decoded, _, _) = charset.decode(&reply.bytes);
         let (mut title, mut text, mut links) = (String::new(), decoded.into_owned(), vec![]);
-        if media != "text/plain" {
+        if markup {
             let parsed = extract(&text).ok_or(UNSAFE)?;
             (title, text) = (parsed.0, parsed.1);
             let mut budget = 0;
@@ -937,6 +952,27 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.0, status);
             assert!(!error.1.contains("secret"));
+        }
+        // Markdown and a vendor's API specification in JSON or YAML are read as text, as they stand.
+        for (media, body) in [
+            ("text/markdown; charset=utf-8", "# API\nHeader `X-API-KEY`."),
+            (
+                "application/json",
+                r#"{"servers":[{"url":"https://{consoleIP}/proxy/network/integration"}]}"#,
+            ),
+            ("application/yaml", "servers:\n  - url: https://host/api"),
+        ] {
+            let read = read_with(
+                &script(vec![reply(200, media, body)]),
+                json!({"url":"https://example.test/spec"}),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{media}: {}", error.1));
+            assert_eq!(
+                (read["text"].as_str(), read["title"].as_str()),
+                (Some(body), Some("")),
+                "{media}"
+            );
         }
         let net = script(vec![reply(200, "text/plain", "short")]);
         let error = read_with(&net, json!({"url":"https://example.test/","offset":5}))
