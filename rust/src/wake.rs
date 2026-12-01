@@ -564,8 +564,13 @@ fn auftrag(text: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Die Person erfährt einmal, wenn ein Wecken nach gelesenem fremdem Inhalt gesetzt oder im Auftrag
-/// geändert wurde, mit dem Auftrag im Wortlaut.
+/// Höchstens so viele dieser Mitteilungen je Person und Tag, für alle gleich: Der Text darin ist von
+/// fremdem Inhalt beeinflusst, und eine Schleife aus Setzen und Ändern darf die Person nicht fluten.
+const NOTICES: i64 = 10;
+
+/// Die Person erfährt einmal je Wecken, wenn es nach gelesenem fremdem Inhalt gesetzt oder (erstmals
+/// dann) im Auftrag geändert wurde, mit dem Auftrag im Wortlaut. Weitere Änderungen stehen nur in der
+/// Liste (`edited`).
 async fn foreign_notice(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -573,6 +578,12 @@ async fn foreign_notice(
     text: &str,
     now: Timestamp,
 ) -> Result<(), ApiError> {
+    let key = format!("wake.foreign:{id}");
+    let (sent, today): (bool, i64) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$1),(SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND source_key LIKE 'wake.foreign:%' AND created>now()-interval '24 hours')")
+        .bind(&key).fetch_one(tx.connection()).await?;
+    if sent || today >= NOTICES {
+        return Ok(());
+    }
     let visible = crate::notification_delivery::after_quiet(tx, now)
         .await?
         .unwrap_or(now);
@@ -587,7 +598,7 @@ async fn foreign_notice(
                 "Lumen hat sich ein Wecken gesetzt oder geändert, nachdem es fremden Inhalt gelesen hatte (zum Beispiel eine Mail oder eine Webseite). Der Auftrag im Wortlaut: {text}"
             ),
             kind: "message",
-            key: &format!("wake.foreign:{id}:{}", now.as_millisecond()),
+            key: &key,
             origin: json!({"kind":"routine","id":id}),
             attention: true,
             proactive: false,

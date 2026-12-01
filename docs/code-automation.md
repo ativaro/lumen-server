@@ -151,8 +151,10 @@ den Auftragstext noch den Ereignistext eines geweckten Zuges als Worte der Perso
 
 **Fremder Inhalt.** Setzt ein Lauf ein Wecken oder ändert er dessen Auftrag, nachdem das Gespräch fremden
 Inhalt gelesen hat (dieselbe Feststellung wie in `outflow`), trägt das Wecken `after_foreign` dauerhaft, die
-Liste zeigt „Nach gelesenem fremdem Inhalt gesetzt“, und die Person bekommt einmal eine Mitteilung mit dem
-Auftrag im Wortlaut. Ein geänderter Auftrag zeigt in der Liste „zuletzt geändert, von Lumen“.
+Liste zeigt „Nach gelesenem fremdem Inhalt gesetzt“, und die Person bekommt einmal je Wecken eine Mitteilung
+mit dem Auftrag im Wortlaut (Schlüssel aus der Kennung des Weckens; höchstens zehn solche Mitteilungen je
+Person und Tag, weil der Text von fremdem Inhalt beeinflusst sein kann). Ein geänderter Auftrag zeigt in der
+Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 
 **Leitplanken, für jedes Wecken gleich** (`rust/src/wake.rs`, ausgelöst in `routine_jobs.rs`):
 

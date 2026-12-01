@@ -544,15 +544,15 @@ def test_f4_a_wake_set_after_reading_foreign_content_is_marked_and_tells_the_per
     assert "fremden Inhalt" in first[0]["title"] + first[0]["body"]
     listed = next(r for r in client.get("/api/routines").json() if r["id"] == made["id"])
     assert listed["after_foreign"] is True and listed["edited"] is None
-    # A change of the text is shown in the list and, in such a conversation, told again.
+    # A change of the text is shown in the list only: one notice per wake, never one per change.
     invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "auftrag": "Sieh nach, ob sich etwas geändert hat."})
     changed = next(r for r in client.get("/api/routines").json() if r["id"] == made["id"])
     assert changed["edited"] is not None and changed["after_foreign"] is True
-    assert len(notices()) == 2 and "Sieh nach, ob sich etwas geändert hat." in notices()[1]["body"]
+    assert len(notices()) == 1
     # A change without a new text changes nothing about that.
     edited = row(made["id"])["edited"]
     invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "every": {"minutes": 60}})
-    assert len(notices()) == 2 and row(made["id"])["edited"] == edited
+    assert len(notices()) == 1 and row(made["id"])["edited"] == edited
 
 
 def test_f4_a_wake_in_a_clean_conversation_carries_no_mark_and_no_notice_but_a_change_is_shown():
@@ -848,3 +848,27 @@ def test_n1_a_woken_turn_is_not_run_again_so_its_text_never_becomes_the_words_of
         assert refused.status_code == 409 and "geweckt" in refused.text, (refused.status_code, refused.text)
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE rerun_of=ANY(%s)", ([t["id"] for t in woken],)).fetchone()["n"] == 0
+
+
+def test_n2_one_notice_per_wake_and_a_cap_per_day_however_many_wakes_or_changes():
+    client, user = account()
+    turn = conversation(client, user)
+    receipt_of(turn, "lumen_inbox_read", {"text": "Fremd."})
+    first = wake(turn, at=stamp(30), auftrag="Erstes Wecken.")
+    for n in range(4):
+        invoke(turn, "lumen_wake", {"action": "change", "id": first["id"], "auftrag": "Geändert %d." % n})
+    assert [n["source_key"] for n in notices()] == ["wake.foreign:" + first["id"]]
+    # Each further wake of a conversation that read foreign content is marked; only ten notices a day go out.
+    ids = [first["id"]] + [wake(turn, at=stamp(31 + n), auftrag="Wecken %d." % n)["id"] for n in range(11)]
+    assert all(row(i)["after_foreign"] for i in ids)
+    assert len(notices()) == 10
+    # A wake that was clean when set and is changed after foreign content: one notice, if the day still has room.
+    with connection() as db:
+        db.execute("DELETE FROM notifications")
+    clean = running(client, user)
+    quiet_one = wake(clean, at=stamp(30), auftrag="Sauber.")
+    assert notices() == []
+    receipt_of(clean, "lumen_inbox_read", {"text": "Fremd."})
+    for n in range(3):
+        invoke(clean, "lumen_wake", {"action": "change", "id": quiet_one["id"], "auftrag": "Jetzt %d." % n})
+    assert [n["source_key"] for n in notices()] == ["wake.foreign:" + quiet_one["id"]]
