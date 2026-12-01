@@ -12,7 +12,10 @@ from dotenv import dotenv_values
 # scripts/test-server.sh seals the whole gate and sets SEAL_MARKER; a bare pytest run is
 # sealed here, before anything below imports. Either way pytest_sessionstart refuses to run while something
 # still points at the installation. UNIX sockets bind below these folders, so the root stays short.
-REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+try:
+    REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+except KeyError:  # the in-image run starts as 1000:1000, a user the image has no passwd entry for
+    REAL_HOME = Path(os.environ.get("HOME") or "/")
 SEAL_MARKER = "LUMEN_TEST_SEALED"
 SEALED_FOLDERS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                   "XDG_RUNTIME_DIR")
