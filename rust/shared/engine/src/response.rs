@@ -196,7 +196,9 @@ fn provider_message(info: &Value) -> Value {
 /// is the run's own and its last assistant message with text is the answer.
 ///
 /// With a `deadline` the reply ends there; without one (`None`) only the observer ends it, which
-/// sees every message poll, also while a structured prompt is still open.
+/// sees every message poll, also while a structured prompt is still open. There a failed poll only
+/// means no progress for that beat; with `prompt_async` the polls are the only channel, so a failed
+/// one ends the reply.
 pub async fn response<O: Observer>(
     engine: &Client,
     path: &str,
@@ -240,13 +242,18 @@ pub async fn response<O: Observer>(
             if let Some(value) = guarded(observer, deadline, step).await? {
                 break value;
             }
-            let seen = guarded(
-                observer,
-                deadline,
-                engine.request(Method::GET, &engine.messages(path), None),
-            )
+            // The query only shows progress: while the prompt is open, a failed one is no new
+            // progress for this beat. The prompt's own answer, the observer and the deadline decide.
+            let seen = guarded(observer, deadline, async {
+                Ok(engine
+                    .request(Method::GET, &engine.messages(path), None)
+                    .await
+                    .ok())
+            })
             .await?;
-            observer.messages(&seen).await?;
+            if let Some(seen) = seen {
+                observer.messages(&seen).await?;
+            }
         };
         if provider_error(&value["info"]).is_some() {
             return Ok(provider_message(&value["info"]));

@@ -33,6 +33,9 @@ side.
     `parentID` is that message count (an earlier answer in the session is never taken for the new
     one), and a finished reply completes even without text. Without a `messageID` the session is the
     run's own and its last assistant message with text is the answer, as the server uses it.
+  - While a structured prompt is open, the poll only shows progress: a failed poll is no progress
+    for that beat and never ends the reply (the prompt's own answer, the `Observer` and the
+    `deadline` decide). With `prompt_async` the poll is the only channel; a failed one ends the reply.
   - `Observer::waiting()` is asked after every poll; while it answers `true` (an open permission or
     question) the reply does not complete.
 - `frames`: complete SSE and JSON frames, checked before use (duplicate keys, size, secrets that
