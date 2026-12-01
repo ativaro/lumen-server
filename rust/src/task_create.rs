@@ -334,8 +334,49 @@ async fn submit(
         owner,
         false,
         Admission::Conversation,
+        Start::Person,
     )
     .await
+}
+
+/// Who starts a task: the person herself, in a signed-in session, seeing it run, or the server's own
+/// clock, an event, a webhook or a paired device without a person. Only the first can be watched;
+/// the answer is written once, here (`mark`), and read from the task everywhere else.
+#[derive(Clone, Copy)]
+pub(crate) enum Start {
+    Person,
+    Clock,
+}
+
+/// A task a person started is watched by her when her session is one she sits at (a browser, the
+/// desktop application, the phone), not a paired device's token; `initiator_id` says which person,
+/// also where a member asks in someone's shared Bestand and the task runs as its owner.
+pub(crate) async fn mark(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    start: Start,
+) -> Result<(), ApiError> {
+    if !matches!(start, Start::Person)
+        || !matches!(
+            tx.session.device,
+            Device::Browser | Device::Mobile(_) | Device::Desktop { .. }
+        )
+    {
+        return Ok(());
+    }
+    let member: Option<String> =
+        sqlx::query_scalar("SELECT nullif(current_setting('lumen.infrastructure_member',true),'')")
+            .fetch_one(tx.connection())
+            .await?;
+    let initiator = member
+        .and_then(|member| member.parse::<Uuid>().ok())
+        .unwrap_or(tx.session.id);
+    sqlx::query("UPDATE tasks SET watched=true,initiator_id=$2 WHERE id=$1")
+        .bind(id)
+        .bind(initiator)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
 }
 
 enum Admission {
@@ -348,6 +389,7 @@ enum Admission {
     Turn,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn submit_to(
     tx: &mut RequestTransaction,
     intent: &Intent,
@@ -356,6 +398,7 @@ async fn submit_to(
     owner: Owner,
     retained: bool,
     admission: Admission,
+    start: Start,
 ) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
     let budgeted = !matches!(admission, Admission::Turn);
@@ -522,6 +565,7 @@ async fn submit_to(
             .execute(tx.connection())
             .await?;
     }
+    mark(tx, id, start).await?;
     crate::drive_edit::event(tx, &owner, "task.created", json!({"id":id})).await?;
     Ok(id)
 }
@@ -598,6 +642,7 @@ pub(crate) async fn repeat(
         owner,
         true,
         Admission::Conversation,
+        Start::Person,
     )
     .await
 }
@@ -628,6 +673,7 @@ pub(crate) async fn inbox_discussion(
         owner,
         false,
         Admission::Inbox(source),
+        Start::Person,
     )
     .await?;
     sqlx::query("UPDATE tasks SET tools_enabled=false,title=$2 WHERE id=$1")
@@ -647,19 +693,30 @@ pub(crate) async fn inbox_chat(
     snapshot: &Value,
     origin: &str,
 ) -> Result<Uuid, ApiError> {
-    personal_turn(tx, prompt, parent, key, &json!([snapshot]), origin).await
+    personal_turn(
+        tx,
+        prompt,
+        parent,
+        key,
+        &json!([snapshot]),
+        origin,
+        Start::Person,
+    )
+    .await
 }
 
 /// A turn of an Infrastructure conversation: an ordinary tool-enabled personal task. Its owner
-/// (`infrastructure`) admitted the caller and marks the task for the read-only guard.
+/// (`infrastructure`) admitted the caller and marks the task for the read-only guard. `start` says
+/// whether a person asked in the app or the server began it on its own.
 pub(crate) async fn infrastructure(
     tx: &mut RequestTransaction,
     prompt: String,
     parent: Option<Uuid>,
     key: String,
     origin: &str,
+    start: Start,
 ) -> Result<Uuid, ApiError> {
-    personal_turn(tx, prompt, parent, key, &json!([]), origin).await
+    personal_turn(tx, prompt, parent, key, &json!([]), origin, start).await
 }
 
 async fn personal_turn(
@@ -669,6 +726,7 @@ async fn personal_turn(
     key: String,
     attachments: &Value,
     origin: &str,
+    start: Start,
 ) -> Result<Uuid, ApiError> {
     let mut intent: Intent =
         serde_json::from_value(json!({"prompt":prompt,"parent_id":parent,"idempotency_key":key}))
@@ -683,6 +741,7 @@ async fn personal_turn(
         owner,
         false,
         Admission::Admitted,
+        start,
     )
     .await
 }
@@ -718,6 +777,7 @@ pub(crate) async fn routine(
         owner,
         false,
         Admission::Admitted,
+        Start::Clock,
     )
     .await?;
     sqlx::query("UPDATE tasks SET routine_id=$2,routine_revision=$3,manual_run=true,tools_enabled=false WHERE id=$1")
@@ -748,6 +808,7 @@ pub(crate) async fn code(
         owner,
         false,
         Admission::Admitted,
+        Start::Person,
     )
     .await
 }
@@ -773,6 +834,7 @@ pub(crate) async fn code_turn(
         owner,
         false,
         Admission::Turn,
+        Start::Person,
     )
     .await
 }
@@ -1266,6 +1328,7 @@ pub(crate) async fn media_tool(
         owner,
         false,
         Admission::Admitted,
+        Start::Clock,
     )
     .await?;
     audio_bind(&mut tx, id, audio, &intent).await?;

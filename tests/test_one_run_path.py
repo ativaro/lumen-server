@@ -96,15 +96,22 @@ def test_tool_rules_by_kind_of_run():
     `code` trennt Shell und private Daten, bis der Arbeitsrechner ein Werkzeug jedes Laufs wird (Stufe 6).
     """
     permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
-    general = {"task", "db", "owner", "generation", "device", "mobile", "watched"}  # wer ruft, ob jemand zuschaut
+    general = {"task", "db", "owner", "generation", "device", "mobile", "watched", "member"}  # wer ruft, ob jemand zuschaut, wer fragt
     assert set(re.findall(r"self\.(\w+)", permitted)) - general == {"code", "policy"}, HINT
     # Keine Liste von Werkzeugen je Art des Laufs; `DENIED` und `OUTSIDE` sind nur Fehlertexte.
     assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED", "infrastructure::OUTSIDE"} == set(), HINT
     fields = set(re.findall(r"^    pub (\w+):", block(production("tool_dispatch.rs"), "pub(crate) struct Tools {", "\n}\n"), re.M))
-    assert fields - {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "remote", "device", "mobile"} == {"policy", "watched", "code"}, HINT
+    assert fields - {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "remote", "device", "mobile"} == {"policy", "watched", "member", "code"}, HINT
     # Der Vertrag kennt keine Werkzeuglisten je Lauf-Art; Eigenschaften stehen am Werkzeug selbst.
     assert set(json.loads((ROOT / "server/tool_contract.json").read_text())) == {"version", "tools"}, HINT
     assert "TOOLS" not in production("infrastructure.rs") and "RECORDING" not in production("infrastructure.rs"), HINT
+
+
+def test_no_decision_is_made_at_the_key_of_a_task():
+    """Ob jemand zuschaut, steht einmal am Auftrag (`tasks.watched`, geschrieben beim Anlegen); kein Schlüssel-Präfix entscheidet es."""
+    for name in ("acts.rs", "tool_dispatch.rs"):
+        text = production(name)
+        assert "AUTOMATIC" not in text and not re.search(r'starts_with\("[a-z-]+:"\)|\bkey\.starts_with', text), HINT
 
 
 def test_one_limit_for_what_a_tool_answers_and_no_list_of_tools_for_it():

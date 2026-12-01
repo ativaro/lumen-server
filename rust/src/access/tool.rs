@@ -19,7 +19,7 @@ pub(crate) struct ToolCall {
     pub destination: String,
     task: Option<Uuid>,
     generation: Option<i32>,
-    /// Whether the person watches this run (`acts::watched`); a call outside any task is hers.
+    /// Whether the person watches this run (`tasks.watched`); a call outside any task is hers.
     watched: bool,
 }
 
@@ -297,7 +297,7 @@ impl Database {
         // Only a key lock on the task: generation and state are key columns (tasks_run_key), so a
         // stop, a completion, a takeover or an interruption waits for this call, while the run's
         // own writes of lease, progress and trace change no key column and do not wait.
-        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.idempotency_key,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
+        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.watched,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
         let mut session = Session {
@@ -310,11 +310,7 @@ impl Database {
             capabilities: vec![],
         };
         task_authority(&mut tx, &row, &mut session, &tool).await?;
-        let watched = crate::acts::watched(
-            row.try_get::<Option<Uuid>, _>("routine_id")?.is_some(),
-            row.try_get("manual_run")?,
-            &row.try_get::<String, _>("idempotency_key")?,
-        );
+        let watched: bool = row.try_get("watched")?;
         let destination: String = row.try_get("destination")?;
         let live: bool =
             sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
@@ -363,13 +359,10 @@ impl ToolCall {
                     .bind(id)
                     .fetch_one(self.request.connection())
                     .await?;
-            let project: Option<Uuid> =
-                sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
-                    .bind(id)
-                    .fetch_optional(self.request.connection())
-                    .await?;
             // A conversation others read is answered only by tools that carry nothing private.
-            if project.is_some() && !crate::tool_contract::shared(&self.name) {
+            if !crate::tool_contract::shared(&self.name)
+                && crate::project_chat::shared(&mut self.request, id).await?
+            {
                 return Err(Error::Scope.into());
             }
             crate::code_workflow::local_tool(db, &mut self.request, &task.0, &self.name).await?;
@@ -379,7 +372,7 @@ impl ToolCall {
     pub(crate) fn task_id(&self) -> Option<Uuid> {
         self.task
     }
-    /// Whether the person watches this run: the one answer of `acts::watched`.
+    /// Whether the person watches this run: `tasks.watched`, written when the task was created.
     pub(crate) fn watched(&self) -> bool {
         self.watched
     }

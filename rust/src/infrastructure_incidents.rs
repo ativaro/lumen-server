@@ -543,6 +543,7 @@ pub(crate) async fn close(
         None,
         format!("infrastructure-incident-report:{id}"),
         db.origin(),
+        crate::task_create::Start::Clock,
     )
     .await?;
     sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES($1,lumen_uid(),'ask',$2) ON CONFLICT DO NOTHING")

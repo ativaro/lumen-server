@@ -183,7 +183,8 @@ def running_task(user, device=None, **fields):
     identity = uuid4()
     values = dict(id=identity, actor_id=user["id"], data_owner=user["data_owner"], title="Synthetic task",
                   prompt="Synthetic task", idempotency_key=str(uuid4()), request_hash="synthetic",
-                  conversation_id=identity, state="running", tool_device_id=device) | fields
+                  conversation_id=identity, state="running", tool_device_id=device,
+                  watched=True) | fields  # by default a conversation the person watches; a run nobody watches says `watched=False`
     with connection() as db:
         return db.execute(
             "INSERT INTO tasks(" + ",".join(values) + ",lease_until) VALUES(" + ",".join(["%s"] * len(values))

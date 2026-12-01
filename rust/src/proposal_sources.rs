@@ -346,6 +346,8 @@ async fn code_revision(
 struct ReadScope {
     policy: String,
     project: Option<Uuid>,
+    /// Others read the result of this conversation: a project conversation or a run of a project.
+    shared: bool,
 }
 
 async fn reads(
@@ -368,7 +370,7 @@ async fn reads(
         }
         let name = row["name"].as_str().ok_or_else(invalid)?;
         let spec = crate::tool_contract::get(name)?;
-        if scope.project.is_some() && !crate::tool_contract::shared(name) {
+        if scope.shared && !crate::tool_contract::shared(name) {
             return Err(denied());
         }
         let policy = scope.policy.as_str();
@@ -506,7 +508,12 @@ async fn context(
             .bind(id(&current["id"])?)
             .fetch_optional(tx.connection())
             .await?;
-    let scope = ReadScope { policy, project };
+    let shared = crate::project_chat::shared(tx, id(&current["id"])?).await?;
+    let scope = ReadScope {
+        policy,
+        project,
+        shared,
+    };
     let mut pending = vec![task.clone()];
     let mut receipts = BTreeSet::new();
     let mut seen = BTreeSet::new();

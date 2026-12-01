@@ -98,6 +98,15 @@ pub(crate) async fn finish(
         .as_i64()
         .and_then(|value| i32::try_from(value).ok())
         .ok_or_else(invalid)?;
+    // A run nobody watches takes a proposal over as it takes any step: only where the area of Notes
+    // is „ohne Rückfrage“ with the switch on, and only while the run has read nothing foreign. A
+    // conversation the person watches keeps the rule of its collection.
+    if task["watched"] != true
+        && (crate::acts::level(tx, "notes").await? != crate::acts::Level::Unasked
+            || crate::acts::read_foreign(tx, task_id).await?)
+    {
+        return Ok(json!({"applied":0}));
+    }
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM proposals WHERE task_id=$1 AND state='pending' AND before->>'kind'='note' ORDER BY created,id LIMIT 10")
         .bind(task_id).fetch_all(tx.connection()).await?;
     let mut applied = 0;

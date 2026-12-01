@@ -60,6 +60,12 @@ fn declared_reads(connection: Uuid, revision: i32, tool: &str) -> bool {
     })
 }
 
+/// The refusal of any call after the run read private and foreign content: nothing was sent.
+const EXPOSED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Leitplanke Dienst: Dieser Lauf hat Privates von dir und fremden Inhalt gelesen. Solange niemand zuschaut, ruft Lumen darum keinen Dienst mehr auf, auch kein lesendes Werkzeug: Ein Aufruf könnte das Gelesene als Text hinaustragen. Nichts wurde gesendet. Schlage es der Person in deiner Meldung vor.",
+);
+
 /// The refusal of a changing call in a run nobody watches: nothing was sent.
 const UNWATCHED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
@@ -94,7 +100,7 @@ pub(crate) struct Scope {
     pub code: Option<Uuid>,
     pub project: Option<Uuid>,
     pub routine: Option<Uuid>,
-    /// Whether the person watches the run (`acts::watched`).
+    /// Whether the person watches the run (`tasks.watched`).
     pub watched: bool,
 }
 
@@ -122,7 +128,7 @@ pub(crate) async fn authority(
     let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
         'id',id,'actor_id',actor_id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
         'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
-        'routine_revision',routine_revision,'manual_run',manual_run,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
+        'routine_revision',routine_revision,'manual_run',manual_run,'watched',watched,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
         'parent_id',parent_id,'rerun_of',rerun_of,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,
         'prompt',CASE WHEN idempotency_key LIKE 'cr:%' THEN prompt ELSE NULL END)
         FROM tasks WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE"#)
@@ -259,11 +265,7 @@ pub(crate) async fn authority(
         code: entry,
         project,
         routine,
-        watched: crate::acts::watched(
-            routine.is_some(),
-            task["manual_run"] == true,
-            task["idempotency_key"].as_str().unwrap_or(""),
-        ),
+        watched: task["watched"] == true,
     })
 }
 
@@ -439,7 +441,10 @@ impl Authority for TaskAuthority {
             // A system of the Infrastructure app only reads, whoever asks. A run nobody watches
             // calls only what its service declared read-only, in every connection.
             let tool = request["params"]["name"].as_str().unwrap_or("");
+            let exposed =
+                !self.watched && crate::acts::exposed(&mut tx, self.ticket.task_id).await?;
             let refusal = match self.system {
+                _ if exposed => Some(EXPOSED),
                 Some(system) if !crate::infrastructure::reads(&mut tx, system, tool).await? => {
                     Some(crate::infrastructure::REFUSED)
                 }

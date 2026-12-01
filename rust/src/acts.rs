@@ -21,20 +21,59 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
-/// What the clock starts without a routine: a schedule or the window of a standing approval of the
-/// Infrastructure app, and a step of an automation of the Code app.
-const AUTOMATIC: [&str; 2] = ["infrastructure-schedule:", "block:"];
-
-/// Whether the person watches a run: it is a turn of a conversation she started and sees running.
-/// A run of a routine (by its clock, an event or „Jetzt ausführen“, which is to act as the clock
-/// does) and what the clock starts for the Infrastructure app or an automation has no spectator.
-/// The one place that decides it; `routine`, `manual` and `key` are the task's `routine_id`,
-/// `manual_run` and idempotency key.
-pub(crate) fn watched(routine: bool, manual: bool, key: &str) -> bool {
-    !routine && !manual && !AUTOMATIC.iter().any(|prefix| key.starts_with(prefix))
+/// Whether the run has read content that is not the person's: the finding of the outflow guard
+/// (`outflow::foreign`, a completed receipt of a tool that reads foreign content, an answer of a
+/// remote service, an outside event as the start) and an attachment handed along by the start.
+pub(crate) async fn read_foreign(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<bool, ApiError> {
+    if crate::outflow::foreign(tx, task).await? {
+        return Ok(true);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT attachments<>'[]'::jsonb FROM tasks WHERE id=$1")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?,
+    )
 }
+
+/// Tools that read what is the person's own, account-wide (`private` in the contract).
+static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    crate::tool_contract::all()
+        .iter()
+        .filter(|(_, spec)| spec["private"] == true)
+        .map(|(name, _)| name.as_str())
+        .collect()
+});
+
+/// Whether the run has read something that is the person's own: a completed receipt of a tool with
+/// `private` in its conversation, or a source handed along by the start (a routine's chosen notes).
+pub(crate) async fn read_private(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id=$1 AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 AND c.state='completed' AND c.name=ANY($2))")
+        .bind(task)
+        .bind(&*PRIVATE)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// The run holds the person's private content and has read what is not hers: what it knows could
+/// leave by any text it writes. In a run nobody watches the channels with free text are closed then:
+/// calls to remote and delegated services, a free line at a Lesezugang, a standing reading set up by
+/// `lumen_infrastructure_measure`, a request for access.
+pub(crate) async fn exposed(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(read_foreign(tx, task).await? && read_private(tx, task).await?)
+}
+
+/// What a closed channel answers the model.
+pub(crate) const CLOSED: &str = "Dieser Lauf hat Privates von dir gelesen und fremden Inhalt (Mail, Webseite, Datei, Dienstantwort). Solange niemand zuschaut, geht von hier kein frei formulierter Text mehr nach außen: kein Dienstaufruf, keine freie Befehlszeile, keine Anfrage nach Zugangsdaten, kein dauerhaftes Einrichten. Nichts wurde gesendet oder eingerichtet. Schlage es der Person in deiner Meldung vor.";
 /// The tools that exist only in a run nobody watches.
 pub(crate) const TOOLS: [&str; 2] = ["lumen_act", "lumen_house_read"];
 /// The areas with a level, in the order the page shows them.
@@ -170,6 +209,7 @@ pub(crate) async fn offered(
     tx: &mut RequestTransaction,
     tool: &str,
     watched: bool,
+    task: Uuid,
 ) -> Result<(), ApiError> {
     let no = |reason: &'static str| Err(ApiError(StatusCode::FORBIDDEN, reason));
     if TOOLS.contains(&tool) {
@@ -178,14 +218,26 @@ pub(crate) async fn offered(
                 "Schritte nimmt Lumen nur in einem Lauf vor, dem niemand zuschaut. In einem Gespräch tun die Werkzeuge selbst, was die Person verlangt.",
             );
         }
-        if tool == "lumen_house_read" && serving_house(tx).await?.is_none() {
-            return no("Es ist keine Verbindung als Haus gewählt, die gerade Werkzeuge anbietet.");
+        if tool == "lumen_house_read" {
+            if serving_house(tx).await?.is_none() {
+                return no(
+                    "Es ist keine Verbindung als Haus gewählt, die gerade Werkzeuge anbietet.",
+                );
+            }
+            // The house is a service like any other: its call carries text.
+            if exposed(tx, task).await? {
+                return no(CLOSED);
+            }
         }
         return Ok(());
     }
     let spec = crate::tool_contract::get(tool)?;
     if watched || spec["writes"] != true {
         return Ok(());
+    }
+    // A request for access is a free text to the owner of a service: not after private and foreign content.
+    if spec["credentials"] == true && exposed(tx, task).await? {
+        return no(CLOSED);
     }
     match (spec["effect"].as_str(), spec["area"].as_str()) {
         (Some("changes"), _) => no(
@@ -449,7 +501,7 @@ pub(crate) async fn execute(
     let mut level = level(&mut call.request, area).await?;
     // A run that has read what is not the person's (the finding of the outflow guard) takes no
     // step without her yes: an instruction smuggled into a mail must not change anything by itself.
-    let held = level == Level::Unasked && crate::outflow::foreign(&mut call.request, task).await?;
+    let held = level == Level::Unasked && read_foreign(&mut call.request, task).await?;
     if held {
         level = Level::Confirm;
     }
@@ -994,22 +1046,6 @@ mod tests {
         assert!(checked(&long).is_ok());
         long.why = vec!["a".into(); 5];
         assert!(checked(&long).is_err());
-    }
-
-    #[test]
-    fn only_a_conversation_the_person_started_is_watched() {
-        assert!(watched(
-            false,
-            false,
-            "5f0a7c2e-0b0c-4a39-9a63-1d8f6d2c0f11"
-        ));
-        assert!(watched(false, false, "inbox-handoff:5f0a7c2e"));
-        // A routine's run, its „Jetzt ausführen“, what the clock starts for the Infrastructure app
-        // and a step of an automation are watched by nobody.
-        assert!(!watched(true, false, "routine:1"));
-        assert!(!watched(false, true, "x"));
-        assert!(!watched(false, false, "infrastructure-schedule:5f0a7c2e"));
-        assert!(!watched(false, false, "block:5f0a7c2e:1"));
     }
 
     #[test]

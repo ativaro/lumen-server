@@ -3569,3 +3569,43 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     step, task = run(submit(owner, "Lies eine Seite.", tools=True))
     assert task["state"] == "completed", task["error"]
     assert "free" in seen and "stammt nicht" not in json.dumps(seen["free"], ensure_ascii=False), seen
+
+
+def test_a_free_line_at_a_lesezugang_is_closed_once_a_run_nobody_watches_read_private_and_foreign_content(monkeypatch, target, rust_server, tmp_path):
+    from test_tool_rights import MAIL, receipt
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    account_as(target, tmp_path, uid="1001", sudo="1")
+    access = owner.post("/api/infrastructure/accesses", json=dict(hostname=target.host, port=target.port, user=target.user)).json()
+    with target.keys.open("a") as keys:
+        keys.write(access["public_key"] + "\n")
+    saved = owner.post("/api/infrastructure/systems", json=dict(ssh=dict(access=access["id"], fingerprint=access["fingerprint"]), reader=True, name="lesen-01", kind="server"))
+    assert saved.status_code == 200, saved.text
+    system, = owner.get("/api/infrastructure").json()["systems"]
+    owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=system["collection"], ai_allowed=True, body=sectioned(
+        "Zweck: Wartung.\n\n- liest: `uname -s`\n", system["name"]))).raise_for_status()
+    maintenance = guide(owner.get("/api/infrastructure").json(), "Wartung")
+    owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=maintenance["id"], hash=maintenance["hash"])).raise_for_status()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        run_ = lambda command, identity: call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=command), identity)  # noqa: E731
+        seen["before"] = value(run_("id -un", 20))
+        receipt(task, "lumen_inbox_read", MAIL)
+        # A free line carries what was read: it is closed. A line of the approved task stands word for word and goes.
+        seen["free"] = refusal(run_("id -un | tr a-z A-Z", 21))
+        seen["guide"] = value(run_("uname -s", 22))
+        check()
+        return "Geprüft."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    started = start(owner, "learn", system_id=system["id"])
+    assert started.status_code == 200, started.text
+    with connection() as db:
+        db.execute("UPDATE tasks SET watched=false WHERE id=%s", (started.json()["id"],))
+    step, task = run(started.json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert seen["before"]["output"].strip() == target.user
+    assert "Privates" in seen["free"] and "freigegebenen Aufgabe" in seen["free"] and seen["guide"]["guide"] == "Wartung"

@@ -27,6 +27,18 @@ fn project(scope: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
+/// Whether others read what this task's conversation produces: a project conversation, or a run
+/// of a project, whose result goes into the project. Only tools that carry nothing of the
+/// person's own (`shared` in the contract) are offered to it and answer in it.
+pub(crate) async fn shared(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1) OR EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)",
+    )
+    .bind(task)
+    .fetch_one(tx.connection())
+    .await?)
+}
+
 pub(crate) async fn lookup(
     tx: &mut RequestTransaction,
     parent: Uuid,

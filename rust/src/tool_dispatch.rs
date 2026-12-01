@@ -92,10 +92,13 @@ pub(crate) struct Tools {
     /// The tool policy of the automation step this task belongs to, saved by the person; empty for
     /// any other task.
     pub policy: String,
-    /// Whether the person watches this run (`acts::watched`). One of the three properties of a
+    /// Whether the person watches this run (`tasks.watched`). One of the three properties of a
     /// run: the rights of the person (`permitted`), this, and whether it has read foreign content
     /// (`outflow`). What a run is offered and may do follows these, not the kind of the run.
     pub watched: bool,
+    /// Whether a member started this run in someone's shared Bestand: it works with the owner's
+    /// rights, but the person who asked is another (`initiator_id` is not the `actor`).
+    pub member: bool,
     /// The Code turn this run belongs to: only the project's own capabilities exist.
     pub code: Option<Code>,
 }
@@ -455,6 +458,19 @@ impl Tools {
                 );
             }
         }
+        // A member who asks in someone's shared Bestand started this run; it works with the owner's
+        // rights. It gets what belongs to both, the tools of the shared context, nothing private of the
+        // owner and no direct change.
+        if self.member
+            && !(spec["shared"] == true
+                || spec["needs"] == "infrastructure"
+                || spec["members"] == true)
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Frage stellt ein Mitglied im geteilten Bestand des Besitzers. Der Lauf arbeitet mit den Rechten des Besitzers und bekommt darum nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.",
+            ));
+        }
         // A tool that works on something only some conversations have exists where that is.
         let project: Option<Uuid> =
             sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
@@ -475,7 +491,7 @@ impl Tools {
         }
         // What the person saved for this step (automation policy) replaces the level of an area.
         if self.policy.is_empty() {
-            crate::acts::offered(tx, name, self.watched).await?;
+            crate::acts::offered(tx, name, self.watched, self.task).await?;
         }
         if !tool_contract::permits_policy(&self.policy, name)? {
             return Err(ApiError(
@@ -493,12 +509,6 @@ impl Tools {
                 .await
                 .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
             crate::project_collections::current(tx, project).await?;
-            if !tool_contract::shared(name) {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Dieses Gespräch gehört zu einem Projekt und kann von anderen gelesen werden. Was Persönliches der Person liest oder ändert, gibt es hier nicht.",
-                ));
-            }
             // The web reaches as far as the project's saved context says.
             if name.starts_with("lumen_web_") {
                 let metadata: SqlJson<Value> = sqlx::query_scalar(
@@ -515,6 +525,14 @@ impl Tools {
                     ));
                 }
             }
+        }
+        // Others read the result of a project conversation and of a run of a project: no tool that
+        // carries anything of the person's own.
+        if !tool_contract::shared(name) && crate::project_chat::shared(tx, self.task).await? {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieses Gespräch gehört zu einem Projekt und kann von anderen gelesen werden. Was Persönliches der Person liest oder ändert, gibt es hier nicht.",
+            ));
         }
         let role: Option<String> =
             sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")

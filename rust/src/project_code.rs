@@ -462,6 +462,7 @@ async fn publish(
         &key,
         db.origin(),
         Some(&proof),
+        crate::task_create::Start::Person,
     )
     .await?;
     sqlx::query("UPDATE code_library SET last_used=now(),last_task=$1 WHERE id=$2")

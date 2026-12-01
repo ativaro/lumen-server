@@ -147,13 +147,10 @@ impl Body {
             .map(|task| task.clone())
             .unwrap_or_default()
     }
-    /// Whether the person watches this run: the one answer of `acts::watched`.
+    /// Whether the person watches this run: written on the task when it was created
+    /// (`task_create::mark`), nowhere else decided.
     fn watched(task: &Value) -> bool {
-        crate::acts::watched(
-            !task["routine_id"].is_null(),
-            task["manual_run"] == true,
-            task["idempotency_key"].as_str().unwrap_or(""),
-        )
+        task["watched"] == true
     }
     async fn actor(&self) -> Result<RequestTransaction, Failure> {
         Ok(self.db.mcp_actor(self.actor).await?)
@@ -672,6 +669,9 @@ impl Body {
             device,
             mobile,
             watched: Self::watched(&task),
+            member: task["initiator_id"]
+                .as_str()
+                .is_some_and(|initiator| initiator != self.actor.to_string()),
             code,
             policy: {
                 // The saved policy of the automation step this task belongs to, if any.

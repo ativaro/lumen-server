@@ -2136,6 +2136,7 @@ pub(crate) async fn timed(
         None,
         format!("infrastructure-schedule:{occurrence}"),
         origin,
+        crate::task_create::Start::Clock,
     )
     .await?;
     sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,systems,standing_id) VALUES($1,lumen_uid(),'ask',$2,$3) ON CONFLICT DO NOTHING")
@@ -2568,8 +2569,15 @@ pub(crate) async fn start(
     } else {
         prompt.to_owned()
     };
-    let id =
-        crate::task_create::infrastructure(&mut tx, text, body.parent_id, key, db.origin()).await?;
+    let id = crate::task_create::infrastructure(
+        &mut tx,
+        text,
+        body.parent_id,
+        key,
+        db.origin(),
+        crate::task_create::Start::Person,
+    )
+    .await?;
     if let Some(wish) = body.wish {
         crate::infrastructure_wishes::begun(&mut tx, wish, id).await?;
     }
@@ -3129,7 +3137,10 @@ mod tests {
             assert_eq!(spec["writes"] == true, writes, "{name}");
             if writes {
                 assert!(
-                    matches!(spec["effect"].as_str(), Some("records" | "proposes")),
+                    matches!(
+                        spec["effect"].as_str(),
+                        Some("records" | "proposes" | "sets_up")
+                    ),
                     "{name}"
                 );
             }

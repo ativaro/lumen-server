@@ -144,6 +144,7 @@ pub(crate) async fn publish_background(
         &format!("project:{request}"),
         db.origin(),
         None,
+        crate::task_create::Start::Clock,
     )
     .await?;
     sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING").bind(task).bind(project).bind(item).bind(request).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
@@ -607,6 +608,7 @@ impl Launch {
             &format!("project:{}", body.request_id),
             db.origin(),
             None,
+            crate::task_create::Start::Person,
         )
         .await?;
         sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5)").bind(task).bind(project).bind(id).bind(body.request_id).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;
@@ -687,6 +689,7 @@ pub(crate) async fn repeat(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn queue(
     tx: &mut RequestTransaction,
     prompt: &str,
@@ -695,6 +698,7 @@ pub(crate) async fn queue(
     key: &str,
     origin: &str,
     code: Option<&crate::project_code::CodeTask>,
+    start: crate::task_create::Start,
 ) -> Result<Uuid, ApiError> {
     let owner = Owner(tx.session.id, None);
     for key in [
@@ -762,6 +766,7 @@ pub(crate) async fn queue(
             .execute(tx.connection())
             .await?;
         crate::drive_edit::event(tx, &owner, "task.created", json!({"id":task})).await?;
+        crate::task_create::mark(tx, task, start).await?;
         task
     };
     if let Some(code) = code {
