@@ -308,12 +308,6 @@ pub(crate) async fn rerun(
                     StatusCode::NOT_FOUND,
                     "Die Automation ist nicht mehr verfügbar.",
                 ))?;
-        if row.0["watch_project"] == true {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Bitte Mitdenken im Projekt erneut aktivieren. Dabei werden die aktuellen Quellen geprüft.",
-            ));
-        }
         if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))").bind(routine).fetch_one(tx.connection()).await? { return Err(conflict()); }
         selected["kind"] = row.0["kind"].clone();
         selected["prompt"] = if row.0["prompt"].as_str().is_some_and(|s| !s.is_empty()) {

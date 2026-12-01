@@ -155,7 +155,6 @@ mod mail_oauth;
 mod mail_outbound;
 mod mail_smtp;
 mod mail_transport;
-mod mail_watch;
 mod mcp_client;
 mod mcp_connections;
 mod mcp_frames;
@@ -173,7 +172,6 @@ mod mcp_sessions;
 mod mcp_tasks;
 mod mcp_transport;
 mod mcp_vault;
-mod mcp_watch;
 mod media_catalog;
 mod memory_cache;
 mod memory_context;
@@ -199,7 +197,6 @@ mod note_collections;
 pub mod note_create;
 mod note_tags;
 mod note_tool;
-mod note_watch;
 mod notes;
 pub mod pdf_codec;
 mod persona;
@@ -296,9 +293,6 @@ mod routines;
 
 mod project_file_updates;
 
-mod project_findings;
-mod project_watch;
-mod project_watch_sources;
 mod service_access;
 mod service_calls;
 mod service_config;
@@ -329,10 +323,6 @@ mod tool_proxy;
 
 mod context_api;
 
-mod observation_complete;
-mod observation_context;
-mod observation_prepare;
-pub mod observation_result;
 pub mod paired_tasks;
 pub mod task_context;
 
@@ -375,7 +365,6 @@ mod taskexec_pdf; // r24: the model exchange of a Compose PDF job
 mod taskexec_photo; // r24: photo previews, edits, text recognition, analysis and imports
 mod taskexec_routine; // r24: findings and notices of a routine run
 mod taskexec_service; // r24: model decisions over delegated service operations
-mod taskexec_watch; // r24: an opt-in observation run
 mod tool_dispatch; // r24: task-bound tool dispatcher of the native worker
 mod tool_remote; // r24: remote MCP connections of a native task run
 mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant // code-runtime: the project runtime service

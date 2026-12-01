@@ -140,7 +140,6 @@ impl Database {
                     | "lumen_project_read"
                     | "lumen_project_task_result"
                     | "lumen_project_task_actions"
-                    | "lumen_project_watch_read"
                     | "lumen_project_resources"
                     | "lumen_projects_list"
                     | "lumen_project_tasks"
@@ -213,7 +212,6 @@ impl Database {
                     | "lumen_project_task_action"
                     | "lumen_project_task_result"
                     | "lumen_project_task_actions"
-                    | "lumen_project_watch_read"
                     | "lumen_project_read"
                     | "lumen_project_link"
                     | "lumen_project_unlink"
@@ -286,14 +284,6 @@ impl Database {
                 .bind(format!("desktop-task:{task}"))
                 .execute(&mut *tx)
                 .await?;
-            let project: Option<Uuid> = sqlx::query_scalar("SELECT r.project_id FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND t.actor_id=$2 AND t.watch_snapshot IS NOT NULL AND t.watch_snapshot<>'{}'::jsonb")
-                .bind(task).bind(actor).fetch_optional(&mut *tx).await?.flatten();
-            if let Some(project) = project {
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(format!("project:{project}"))
-                    .execute(&mut *tx)
-                    .await?;
-            }
             sqlx::query("SELECT lumen_lock_desktop_task($1,$2,false,NULL,NULL)")
                 .bind(task)
                 .bind(self.origin())
@@ -360,13 +350,10 @@ impl ToolCall {
     pub(crate) async fn workflow(&mut self, db: &Database) -> Result<(), ApiError> {
         if let Some(id) = self.task {
             let task: Json<Value> =
-                sqlx::query_scalar("SELECT jsonb_build_object('id',id,'rerun_of',rerun_of,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,'watched',watch_snapshot IS NOT NULL AND watch_snapshot<>'null'::jsonb AND watch_snapshot<>'{}'::jsonb) FROM tasks WHERE id=$1")
+                sqlx::query_scalar("SELECT jsonb_build_object('id',id,'rerun_of',rerun_of,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id) FROM tasks WHERE id=$1")
                     .bind(id)
                     .fetch_one(self.request.connection())
                     .await?;
-            if task.0["watched"] == true {
-                return Err(Error::Scope.into());
-            }
             let project: Option<Json<Value>> =
                 sqlx::query_scalar("SELECT metadata FROM project_chat_contexts WHERE task_id=$1")
                     .bind(id)
@@ -535,10 +522,6 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_routine_history"
         | "lumen_server_routines"
         | "lumen_server_routine_history" => ("tasks", false, &["tasks"]),
-        "lumen_observations_list"
-        | "lumen_observation_read"
-        | "lumen_observation_propose"
-        | "lumen_observation_control" => ("tasks", true, &["tasks"]),
         "lumen_project_source_read" | "lumen_project_source_describe" => {
             ("projects", true, &["projects"])
         }
@@ -548,9 +531,6 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_project_task_action"
         | "lumen_project_task_result"
         | "lumen_project_task_actions"
-        | "lumen_project_watch_read"
-        | "lumen_project_watch_propose"
-        | "lumen_project_watch_control"
         | "lumen_project_read"
         | "lumen_project_link"
         | "lumen_project_unlink"

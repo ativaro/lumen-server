@@ -30,7 +30,6 @@ fn every_queue_has_an_owner_and_one_spec() {
     assert_eq!(names.len(), unique.len());
     for queue in [
         "default",
-        "observations",
         "photo-previews",
         "watch-sources",
         "inbox",

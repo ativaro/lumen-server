@@ -399,7 +399,7 @@ async fn bindings(
         })
     };
     if let Some(routine) = changed("routine_id") {
-        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project FOR UPDATE")
+        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL FOR UPDATE")
             .bind(identity(&routine)?).fetch_optional(tx.connection()).await?;
         if found.is_none() {
             return Err(ApiError(
@@ -458,7 +458,7 @@ async fn configure(
     .await?;
     if let Some(routine) = routine {
         let id = identity(routine)?;
-        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project FOR UPDATE")
+        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL FOR UPDATE")
             .bind(id).fetch_optional(tx.connection()).await?;
         if found.is_none() {
             return Err(conflict("Die eigene Routine ist nicht mehr verfügbar."));
@@ -1044,7 +1044,7 @@ pub(crate) async fn edit(
             .flatten()
             .filter(|v| !v.is_empty())
         {
-            sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project AND enabled")
+            sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL AND enabled")
                 .bind(identity(&routine)?).execute(tx.connection()).await?;
         }
     }

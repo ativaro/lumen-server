@@ -1,5 +1,5 @@
 import { tr, locale } from "./i18n";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   House,
   ArrowRight,
@@ -18,7 +18,6 @@ import { AppIcon } from "./app-icon";
 import about from "../../server/lumen_about.json";
 import { LumenHalo } from "./lumen-halo";
 import "./today.css";
-import {Observations} from './observations';
 import { ActsSetup } from "./acts";
 
 export function AppCatalog({
@@ -91,10 +90,6 @@ function Heading({
 
 export function Dashboard({
   attention,
-  plan,
-  onDirty,
-  openProject,
-  focusObservation,
   openNote,
   connected,
   workerReady,
@@ -102,10 +97,6 @@ export function Dashboard({
   children,
 }: {
   attention: ReactNode;
-  plan:(text:string)=>void;
-  onDirty:(value:boolean)=>void;
-  openProject:(id:string)=>void;
-  focusObservation?:string;
   openNote: (id: string) => void;
   connected: boolean;
   workerReady: boolean;
@@ -117,12 +108,8 @@ export function Dashboard({
   const [metrics, setMetrics] = useState<Metrics | null>(null),
     [history, setHistory] = useState<{ time: number; value: number }[]>([]);
   const previous = useRef<Metrics | null>(null);
-  const [section,setSection]=useState(()=>new URLSearchParams(location.search).has('observation')||new URLSearchParams(location.search).has('observe_proposal')?'attention':'today');
-  useEffect(()=>{if(focusObservation)setSection('attention')},[focusObservation]);
-  const [attentionDirty,setAttentionDirty]=useState(false);
-  const attentionChanged=useCallback((value:boolean)=>{setAttentionDirty(value);onDirty(value)},[onDirty]);
-  const views=[['today','Mein Tag'],['watch','Lumen bleibt dran'],['attention','Mitdenken']] as const;
-  function showSection(value:string){if(attentionDirty&&!confirm(tr("Ungespeichertes Thema verwerfen?")))return;setAttentionDirty(false);onDirty(false);setSection(value)}
+  const [section,setSection]=useState('today');
+  const views=[['today','Mein Tag'],['watch','Lumen bleibt dran']] as const;
   const [overviewOpen, setOverviewOpen] = useState(false);
   useEffect(() => {
     if (!overviewOpen || section!=='today') return;
@@ -199,16 +186,16 @@ export function Dashboard({
       <div className="today-layout">
       <nav className="today-views" aria-label={tr("Heute")}>
         <p className="eyebrow">{tr("HEUTE")}</p>
-        {views.map(([key,label])=><button key={key} type="button" aria-current={section===key?'page':undefined} onClick={()=>showSection(key)}>{tr(label)}</button>)}
+        {views.map(([key,label])=><button key={key} type="button" aria-current={section===key?'page':undefined} onClick={()=>setSection(key)}>{tr(label)}</button>)}
       </nav>
       <div className="today-main">
       <header className="today-heading">
         <div><span className="crumb">{tr("Heute")} · {new Date().toLocaleDateString(locale(), {weekday:"long",day:"numeric",month:"long"})}</span>
           <h1>{tr(views.find(([key])=>key===section)?.[1] ?? "Mein Tag")}</h1></div>
       </header>
-      {section==='attention'?<Observations initialId={focusObservation} onDirty={attentionChanged} openProject={openProject} plan={plan}/>:section==='watch'?<ActsSetup/>:<>
-      <div className="today-presence"><LumenHalo/><div><strong>{tr("Mitdenken")}</strong>
-        <p>{tr("Ergebnisse aus deinen freigegebenen Themen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
+      {section==='watch'?<ActsSetup/>:<>
+      <div className="today-presence"><LumenHalo/><div><strong>{tr("Mitteilungen")}</strong>
+        <p>{tr("Ergebnisse aus deinen Routinen und Aufträgen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
         <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>
       {attention}
       <section className="today-conversations"><Heading title={tr("Mit Lumen weiterdenken")} link={tr("Gespräche öffnen")} action={()=>go("conversations")}/>{children}</section>

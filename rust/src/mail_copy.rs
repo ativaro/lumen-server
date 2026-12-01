@@ -272,7 +272,7 @@ pub(crate) async fn all(
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
-    let (_, value) = crate::mail_watch::fetch(
+    let (_, value) = crate::mail_folders::fetch(
         db,
         principal,
         account,

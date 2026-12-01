@@ -79,9 +79,6 @@ pub(crate) struct Tools {
     pub policy: String,
     /// A routine without its own tools gets only the delegated services and the bounded wait.
     pub delegated_only: bool,
-    /// An observation run and the guard of the view it evaluates: only the preparations its
-    /// topic permits exist, and each one is bound to that view.
-    pub watch: Option<(crate::taskexec_watch::Watch, String)>,
     /// The Code turn this run belongs to: only the project's own capabilities exist.
     pub code: Option<Code>,
     /// A run of the Infrastructure app: it reads, records what it found and changes nothing else.
@@ -565,23 +562,11 @@ impl Tools {
         Ok(())
     }
 
-    /// What an observation's topic permits; `None` for every other task.
-    async fn observed(&self) -> Result<Option<Value>, ApiError> {
-        match &self.watch {
-            Some((watch, _)) => Ok(Some(watch.permissions().await?)),
-            None => Ok(None),
-        }
-    }
-
     pub(crate) async fn catalogue(&self) -> Result<Value, ApiError> {
         self.validate().await?;
-        let observed = self.observed().await?;
         let mut tx = self.actor().await?;
         let mut tools = Vec::new();
         for (name, spec) in tool_contract::all() {
-            if observed.as_ref().is_some_and(|o| !offers(o, name)) {
-                continue;
-            }
             // Each probe is its own savepoint: a refused tool must not end the listing.
             sqlx::query("SAVEPOINT tool")
                 .execute(tx.connection())
@@ -595,13 +580,7 @@ impl Tools {
             .execute(tx.connection())
             .await?;
             if allowed {
-                let mut input = schema(&spec["inputSchema"]);
-                if let (Some(observed), "lumen_notes_create") = (&observed, name.as_str()) {
-                    // A prepared note goes to the one collection the topic names.
-                    let target = &observed["preparation"]["note_collection"];
-                    input["properties"]["collection"]["const"] = target.clone();
-                    input["properties"]["collection"]["default"] = target.clone();
-                }
+                let input = schema(&spec["inputSchema"]);
                 tools.push(
                     json!({"name":name,"description":spec["description"],"inputSchema":input}),
                 );
@@ -649,13 +628,6 @@ impl Tools {
     /// Run the tool itself under its committed receipt.
     async fn run(&self, name: &str, arguments: &Value, call: Uuid) -> Result<Value, Fault> {
         let spec = tool_contract::get(name)?;
-        if self.observed().await?.is_some_and(|o| !offers(&o, name)) {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Dieses Thema darf nur die ausdrücklich erlaubten Vorbereitungen anlegen.",
-            )
-            .into());
-        }
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
         // Every run alike: after foreign content only seen addresses and short searches go out.
@@ -674,24 +646,13 @@ impl Tools {
         if name == "lumen_vault_mcp_status" {
             return Ok(crate::tool_remote::status(&self.db, self.remote()).await?);
         }
-        if let Some((watch, guard)) = &self.watch {
-            return Ok(watch.prepare(call, guard, name, arguments).await?);
-        }
         let (mode, seconds) = mode(name);
         let mut proof = json!({"task":self.task,"call":call,"generation":self.generation});
         let result = match mode {
-            // Vault session grants live in the API process; it runs these proposals and the steps
-            // of „Lumen handelt“ (the house is a remote connection) itself.
-            "tool"
-                if matches!(
-                    name,
-                    "lumen_project_watch_propose"
-                        | "lumen_observation_propose"
-                        | "lumen_act"
-                        | "lumen_house_read"
-                ) =>
-            {
-                crate::worker::clock::internal("source-proposal", proof.clone(), None, 40).await?
+            // Vault session grants live in the API process; it runs the steps of „Lumen handelt“
+            // (the house is a remote connection) itself.
+            "tool" if matches!(name, "lumen_act" | "lumen_house_read") => {
+                crate::worker::clock::internal("source-proposal", proof.clone(), 40).await?
             }
             "tool" => {
                 let (db, input) = (self.db.clone(), proof.to_string().into_bytes());
@@ -1116,12 +1077,6 @@ pub(crate) async fn isolated_mode(
             Fault::Told(error, _) => error,
             Fault::Unknown => ApiError(StatusCode::SERVICE_UNAVAILABLE, "Werkzeug fehlgeschlagen."),
         })
-}
-
-fn offers(observed: &Value, name: &str) -> bool {
-    observed["tools"]
-        .as_array()
-        .is_some_and(|tools| tools.iter().any(|tool| tool == name))
 }
 
 fn uuid(value: &Value) -> Result<Uuid, ApiError> {

@@ -31,13 +31,6 @@ pub(crate) fn specs() -> Vec<Spec> {
             concurrency: default,
             delete: false,
         },
-        // Bound automatic evaluation separately so it cannot occupy the chat worker.
-        Spec {
-            queue: "observations",
-            tasks: &["lumen.execute"],
-            concurrency: 1,
-            delete: false,
-        },
         Spec {
             queue: "photo-previews",
             tasks: &["lumen.execute"],

@@ -134,21 +134,3 @@ def test_dispatch_waits_for_a_locked_queue_row_and_then_commits(queued_task):
     native_worker.dispatch()
     holder.join()
     assert snapshot(queued_task)[0] is True
-
-
-def test_running_observation_does_not_occupy_the_interactive_lane(isolated_database, drive_tools, monkeypatch, tmp_path):
-    from test_project_watch import setup_watch, due
-    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    with connection() as db:
-        native_worker.apply_schema(db)
-    client, _, _, _, _, routine = setup_watch()
-    background = due(routine)[0]
-    native_worker.dispatch()
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='running' WHERE id=%s", (background['id'],))
-    chat = client.post('/api/tasks', json={'prompt': 'Interactive request', 'idempotency_key': str(uuid4())}).json()
-    native_worker.dispatch()
-    with connection() as db:
-        jobs = db.execute("SELECT queue_name,args->>'task_id' AS task FROM procrastinate_jobs WHERE task_name='lumen.execute' ORDER BY id").fetchall()
-    assert [row['queue_name'] for row in jobs] == ['observations', 'default']
-    assert jobs[1]['task'] == str(chat['id'])

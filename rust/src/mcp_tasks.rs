@@ -180,7 +180,7 @@ pub(crate) async fn authority(
         }
     }
     if let Some(routine) = routine {
-        let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',lumen_data_key(data_owner),'revision',revision,'enabled',enabled,'kind',kind,'project_item_id',project_item_id,'watch_project',watch_project,'service_refs',service_refs,'code_plan',code_plan,'prompt',prompt,'name',name,'source_ids',source_ids) FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR SHARE")
+        let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',lumen_data_key(data_owner),'revision',revision,'enabled',enabled,'kind',kind,'project_item_id',project_item_id,'service_refs',service_refs,'code_plan',code_plan,'prompt',prompt,'name',name,'source_ids',source_ids) FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR SHARE")
             .bind(routine).fetch_optional(tx.connection()).await?;
         let row = row.ok_or_else(|| no(BACKGROUND))?.0;
         if row["revision"] != task["routine_revision"]
@@ -188,7 +188,6 @@ pub(crate) async fn authority(
             || row["kind"] != "assistant"
             || row["data_owner"] != task["data_owner"]
             || !row["project_item_id"].is_null()
-            || row["watch_project"] == true
             || row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
         {
             return Err(no(BACKGROUND));

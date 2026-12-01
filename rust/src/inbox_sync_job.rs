@@ -100,8 +100,7 @@ pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<boo
             })
         }
     };
-    let response =
-        crate::mail_folders::request_as(db, Principal::Observation(actor, None), id, read).await;
+    let response = crate::mail_folders::request_as(db, Principal::Actor(actor), id, read).await;
     let (mut tx, current, mut result) = match response {
         Ok(value) => value,
         Err(error) => {

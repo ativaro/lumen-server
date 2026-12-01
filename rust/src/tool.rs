@@ -198,18 +198,10 @@ pub(crate) async fn execute_with(
 ) -> Result<(Value, usize), ApiError> {
     let (mut call, operation) = authorize(database, input).await?;
     let limit = output_limit(&call.name);
-    if proposals_only
-        && !matches!(
-            call.name.as_str(),
-            "lumen_project_watch_propose"
-                | "lumen_observation_propose"
-                | "lumen_act"
-                | "lumen_house_read"
-        )
-    {
+    if proposals_only && !matches!(call.name.as_str(), "lumen_act" | "lumen_house_read") {
         return Err(ApiError(
             axum::http::StatusCode::FORBIDDEN,
-            "Dieser Aufruf ist kein Beobachtungsvorschlag.",
+            "Dieser Aufruf ist hier nicht zulässig.",
         ));
     }
     if call.name == "lumen_inbox_task_create" {
@@ -366,11 +358,6 @@ pub(crate) async fn execute_with(
                 .await
                 .map(|value| (value, limit));
         }
-        "lumen_project_watch_propose" | "lumen_observation_propose" => {
-            return crate::project_tool::propose(database, call, operation, input)
-                .await
-                .map(|value| (value, limit));
-        }
         _ => {}
     }
     let result = match call.name.as_str() {
@@ -476,11 +463,6 @@ pub(crate) async fn execute_with(
         | "lumen_project_task_action"
         | "lumen_project_task_result"
         | "lumen_project_task_actions"
-        | "lumen_project_watch_read"
-        | "lumen_project_watch_control"
-        | "lumen_observations_list"
-        | "lumen_observation_read"
-        | "lumen_observation_control"
         | "lumen_project_read"
         | "lumen_project_link"
         | "lumen_project_unlink"
@@ -618,7 +600,7 @@ pub(crate) async fn proposal(
     let denied = || {
         ApiError(
             axum::http::StatusCode::FORBIDDEN,
-            "Ungültiger Beobachtungsauftrag.",
+            "Ungültiger interner Auftrag.",
         )
     };
     let mut all = headers.get_all("authorization").iter();

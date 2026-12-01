@@ -1,5 +1,5 @@
 //! Event catalogue, real source pickers and the event test of saved typed automations.
-//! Sources are read through the existing Inbox, calendar and trigger observation readers.
+//! Sources are read through the existing Inbox, calendar and trigger readers.
 use crate::{
     access::{Database, Device, RequestTransaction},
     api::{ApiError, invalid},
@@ -287,7 +287,7 @@ async fn picker(
         Step::Told(value) => Ok(value),
         Step::Asks(remote) => {
             let actor = tx.session.id;
-            let reader = crate::mail_folders::Principal::Observation(actor, None);
+            let reader = crate::mail_folders::Principal::Actor(actor);
             asked(db, reader, actor, q, &remote).await
         }
     }
@@ -437,7 +437,7 @@ async fn asked(
             Ok(json!({"step":"mailbox","items":items,"truncated":value["truncated"]}))
         }
         Remote::Messages(account) => {
-            let (_, value) = crate::mail_watch::fetch(
+            let (_, value) = crate::mail_folders::fetch(
                 db,
                 reader,
                 account,
@@ -982,7 +982,7 @@ pub(crate) async fn internal(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger Beobachtungsauftrag.");
+    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger interner Auftrag.");
     let mut auth = headers.get_all("authorization").iter();
     let token = auth
         .next()

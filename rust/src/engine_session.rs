@@ -177,8 +177,7 @@ pub(crate) async fn finish(
         "/session/{}",
         percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC)
     );
-    // Every submitted session reports its counters once: the token usage per account, and the
-    // observation round's own view.
+    // Every submitted session reports its counters once: the token usage per account.
     if submitted {
         let value = tokio::time::timeout(
             Duration::from_secs(1),

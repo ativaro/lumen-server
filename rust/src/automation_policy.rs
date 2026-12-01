@@ -1,4 +1,4 @@
-//! One causal chain and rolling budget for all automatic observation admissions.
+//! One causal chain and rolling budget for all automatic admissions.
 use crate::{
     access::RequestTransaction,
     api::{ApiError, invalid},
@@ -11,23 +11,7 @@ use uuid::Uuid;
 pub(crate) const LOOP: &str = "Automatische Rückkopplung erkannt. Dieser Ablauf wurde pausiert. Prüfe Auslöser und Aktionen, bevor du ihn erneut aktivierst.";
 pub(crate) const CHAIN: &str =
     "Die Kette automatischer Auslöser ist zu lang. Dieser Ablauf wurde pausiert.";
-pub(crate) const REVIEW_LOOP: &str = "Mehrere kurzfristige Wiedervorlagen ohne Fortschritt. Dieses Thema wurde pausiert. Prüfe den Auftrag und aktiviere es bei Bedarf erneut.";
 pub(crate) const BURST: &str = "Mehrere automatische Starts in kurzer Zeit. Weitere Änderungen werden nach einer kurzen Pause geprüft.";
-
-/// Lumen's own initiative – Mitdenken – starts no new run in the person's one quiet time and
-/// catches up at its end. What the person planned (schedules, intervals, changes, events, project
-/// schedules) runs at its time; only its notice waits. `Some(end)` while such a routine has to
-/// wait.
-pub(crate) async fn quiet(
-    tx: &mut RequestTransaction,
-    row: &Value,
-    now: Timestamp,
-) -> Result<Option<Timestamp>, ApiError> {
-    if row["watch_project"] != true {
-        return Ok(None);
-    }
-    crate::notification_delivery::after_quiet(tx, now).await
-}
 
 pub(crate) fn id(row: &Value, field: &str) -> Result<Uuid, ApiError> {
     row[field]
@@ -80,7 +64,7 @@ pub(crate) async fn pause(
     row: &Value,
     reason: &str,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE routines SET enabled=false,revision=revision+1,next_review_at=NULL,project_error=$3 WHERE id=$1 AND enabled AND revision=$2")
+    sqlx::query("UPDATE routines SET enabled=false,revision=revision+1,project_error=$3 WHERE id=$1 AND enabled AND revision=$2")
         .bind(id(row,"id")?).bind(row["revision"].as_i64().ok_or_else(invalid)?).bind(reason).execute(tx.connection()).await?;
     Ok(())
 }
@@ -96,7 +80,6 @@ pub(crate) async fn burst(
     };
     let until =
         created.parse::<Timestamp>().map_err(|_| invalid())? + SignedDuration::from_secs(300);
-    let until = quiet(tx, row, until).await?.unwrap_or(until);
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz,project_error=$3 WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(until.to_string())
@@ -105,60 +88,62 @@ pub(crate) async fn burst(
         .await?;
     Ok(true)
 }
-pub(crate) async fn admitted(
-    tx: &mut RequestTransaction,
-    row: &Value,
-    now: Timestamp,
-) -> Result<bool, ApiError> {
+/// The account's rolling budget: automatically started model runs in the last 24 hours against the
+/// person's limit. Manual runs, plain reminders and model-free routine reports take no place.
+pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+    let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_MAX", 512)?;
+    let default = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_BUDGET", 96)?;
+    if !(1..=4096).contains(&max) || !(1..=4096).contains(&default) {
+        return Err(ApiError(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Das automatische Auftragsbudget ist ungültig konfiguriert.",
+        ));
+    }
+    let user = tx.session.id;
+    let preference: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT daily_limit,revision FROM automatic_model_preferences WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_optional(tx.connection())
+    .await?;
+    let (limit, revision) = preference
+        .map(|(l, r)| (i64::from(l), r))
+        .unwrap_or((default, 0));
+    let total = limit.min(max);
+    let rows:Vec<String>=sqlx::query_scalar("SELECT to_jsonb(t.created)#>>'{}' FROM tasks t WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT t.manual_run AND (t.routine_id IS NOT NULL AND t.kind='assistant' OR t.idempotency_key LIKE 'infrastructure-schedule:%' OR t.idempotency_key LIKE 'infrastructure-metric:%' OR t.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=t.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(t.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(t.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true')) ORDER BY t.created DESC LIMIT $2").bind(user).bind(total).fetch_all(tx.connection()).await?;
+    let resumes = rows
+        .get((total - 1) as usize)
+        .map(|v| {
+            let created = v.parse::<Timestamp>().map_err(|_| invalid())?;
+            Ok::<_, ApiError>(crate::routine_clock::timestamp(
+                created
+                    .checked_add(SignedDuration::from_secs(86400))
+                    .map_err(|_| invalid())?,
+                jiff::tz::TimeZone::UTC,
+            ))
+        })
+        .transpose()?;
+    Ok(
+        json!({"limit":total,"remaining":(total-rows.len() as i64).max(0),"resumes_at":resumes,"daily_limit":total,"max_limit":max,"revision":revision}),
+    )
+}
+pub(crate) async fn admitted(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiError> {
     let actor = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-user:{actor}"))
         .execute(tx.connection())
         .await?;
-    let mut budget = crate::project_watch::budget(tx).await?;
-    let review = time(row, "next_review_at")?;
-    if review.is_some_and(|v| v <= now) {
-        budget["remaining"] = budget["priority_remaining"].clone();
-        budget["resumes_at"] = budget["priority_resumes_at"].clone();
-    }
+    let budget = budget(tx).await?;
     if budget["remaining"].as_i64().ok_or_else(invalid)? > 0 {
         return Ok(true);
     }
-    let mut resume = time(&budget, "resumes_at")?.ok_or_else(invalid)?;
-    if let Some(review) = review.filter(|v| *v > now) {
-        resume = resume.min(review);
-    }
-    let resume = quiet(tx, row, resume).await?.unwrap_or(resume);
+    let resume = time(&budget, "resumes_at")?.ok_or_else(invalid)?;
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(resume.to_string())
         .execute(tx.connection())
         .await?;
     Ok(false)
-}
-pub(crate) async fn repeated_review(
-    tx: &mut RequestTransaction,
-    row: &Value,
-    snapshot: &Value,
-    now: Timestamp,
-) -> Result<bool, ApiError> {
-    let rows: Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',state,'review',watch_review_at,'snapshot',watch_snapshot,'progress',engine_trace->>'watch_progress') FROM tasks WHERE routine_id=$1 AND routine_revision=$2 AND created>$3::text::timestamptz ORDER BY created DESC,id DESC LIMIT 6")
-        .bind(id(row,"id")?).bind(row["revision"].as_i64().ok_or_else(invalid)?).bind((now-SignedDuration::from_secs(900)).to_string()).fetch_all(tx.connection()).await?;
-    let values = rows
-        .iter()
-        .map(|r| &r.0)
-        .take_while(|r| {
-            r["state"] == "completed"
-                && !r["review"].is_null()
-                && r["snapshot"] == *snapshot
-                && r["progress"].as_str().is_some_and(|v| !v.is_empty())
-        })
-        .map(|r| r["progress"].clone())
-        .collect::<Vec<_>>();
-    Ok(
-        (values.len() >= 3 && values[..3].iter().all(|v| *v == values[0]))
-            || (values.len() == 6 && values.iter().enumerate().all(|(i, v)| *v == values[i % 2])),
-    )
 }
 pub(crate) async fn bind(
     tx: &mut RequestTransaction,

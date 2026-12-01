@@ -68,6 +68,6 @@ def quiet_time(person, start=0, end=0, zone=None):
 
 
 def no_quiet(person):
-    """No quiet time for this account: its routines, observations and notices run at any hour the
+    """No quiet time for this account: its routines and notices run at any hour the
     test happens to run."""
     quiet_time(person)

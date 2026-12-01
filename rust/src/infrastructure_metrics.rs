@@ -932,7 +932,7 @@ pub(crate) async fn run(
         .bind(format!("task-user:{user}"))
         .execute(tx.connection())
         .await?;
-    let left = crate::project_watch::budget(tx).await?["remaining"]
+    let left = crate::automation_policy::budget(tx).await?["remaining"]
         .as_i64()
         .ok_or_else(invalid)?;
     if left < 1 {

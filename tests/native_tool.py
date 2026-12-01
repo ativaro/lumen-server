@@ -39,12 +39,6 @@ def mode_of(name):
 
 def execute(task, name, arguments, call_id):
     """One native tool body for a running task with its started receipt `call_id`."""
-    if task.get('watch_snapshot') and name in ('lumen_notes_create', 'lumen_inbox_draft'):
-        if not task.get('_observation_guard'):
-            raise HTTPException(409, 'Der aktuelle Beobachtungskontext fehlt.')
-        return _run('routines', dict(operation='prepare', task=str(task['id']),
-            generation=task['generation'], call=str(call_id), feedback_guard=task['_observation_guard'],
-            name=name, arguments=arguments), mode='routine-jobs')
     if task.get("id") and name in ("lumen_wait", "lumen_tasks_list", "lumen_conversation_read"):
         return task_context(task, name, arguments)
     mode = mode_of(name)
@@ -167,23 +161,17 @@ def _run(name, invocation, *, mode="tool"):
         return _code_tool(invocation)
     if mode == 'device-tool':
         return _device_tool(invocation)
-    if mode in ('routine-jobs', 'service-jobs', 'code-events') or mode == 'tool' and name in ('lumen_project_watch_propose','lumen_observation_propose'):
+    if mode in ('routine-jobs', 'service-jobs', 'code-events'):
         from service_keys import base_url, service_cipher
         import httpx
-        path, purpose, timeout = ('routine-job', 'routine-job', 275) if mode == 'routine-jobs' else ('service-job', 'service-job', 40) if mode == 'service-jobs' else ('code-event-check', 'code-event-check', 60) if mode == 'code-events' else ('source-proposal', 'source-proposal', 40)
+        path, purpose, timeout = {'routine-jobs': ('routine-job', 'routine-job', 275), 'service-jobs': ('service-job', 'service-job', 40),
+                                  'code-events': ('code-event-check', 'code-event-check', 60)}[mode]
         payload = None
         if mode == 'service-jobs' and invocation.get('operation') in ('mcp-propose', 'propose'):
             invocation = dict(invocation)
             payload = json.dumps(invocation.pop('request'), ensure_ascii=False).encode()
             if len(payload) > 65536:
                 raise HTTPException(413, 'Die Dienstanfrage ist zu groß.')
-            invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()
-        elif mode == 'routine-jobs' and invocation.get('operation') in ('complete', 'fail', 'prepare'):
-            invocation = dict(invocation)
-            fields = ('name','arguments') if invocation['operation']=='prepare' else ('result',) if invocation['operation']=='complete' else ('error',)
-            payload = json.dumps({field:invocation.pop(field) for field in fields}).encode()
-            if len(payload) > 512 * 1024:
-                raise HTTPException(422, 'Die Beobachtungsanfrage ist zu groß.')
             invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()
         ticket=service_cipher().encrypt(json.dumps({**invocation, 'purpose': purpose}).encode()).decode()
         try:
@@ -245,7 +233,7 @@ def _run(name, invocation, *, mode="tool"):
         )
         if key in os.environ
     }
-    if mode in ('learning-session', 'observation-result'):
+    if mode == 'learning-session':
         env = {}
     else:
         env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
@@ -261,7 +249,7 @@ def _run(name, invocation, *, mode="tool"):
     calendar_call = name in {'lumen_inbox_calendar_search', 'lumen_inbox_calendars', 'lumen_calendar_events', 'lumen_calendars_list', 'lumen_inbox_calendar_events', 'lumen_calendar_accounts', 'lumen_calendar_propose', 'lumen_inbox_calendar_edit', 'lumen_inbox_calendar_availability', 'lumen_inbox_calendar_propose'}
     household_call = name in {'lumen_household_list', 'lumen_household_entries', 'lumen_household_save'}
     vault_call = name in {'lumen_vault_entries', 'lumen_vault_request', 'lumen_vault_http_request', 'lumen_vault_request_status', 'lumen_vault_mcp_propose', 'lumen_vault_status'}  # vault2
-    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read", "observation-result") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_project_watch_propose", "lumen_inbox_rule_prepare", "lumen_media_script", "lumen_media_speak", "lumen_browser_call") else 8192):
+    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 4 * 1024 * 1024 if mode == 'learning-session' else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("memory-learning", "photo-publish", "document-read") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_inbox_rule_prepare", "lumen_media_script", "lumen_media_speak", "lumen_browser_call") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(

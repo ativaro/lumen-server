@@ -73,7 +73,7 @@ def test_catalogue_and_protocol_keep_the_recorded_wire_answers(rust_server):
         golden.write_text(json.dumps(actual, indent=1, ensure_ascii=False, sort_keys=True) + '\n')
     assert actual == json.loads(golden.read_text())
     assert post(rust_server, device, {'jsonrpc': '2.0', 'method': 'notifications/initialized'}).status_code == 202
-    assert len(post(rust_server, device, messages[3]).json()['result']['tools']) == 84
+    assert len(post(rust_server, device, messages[3]).json()['result']['tools']) == 83
 
 
 def test_bearer_and_transport_checks_precede_any_tool(rust_server):

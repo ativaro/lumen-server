@@ -892,14 +892,6 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             let arguments = json!({"project_id":project(&a)?,"offset":a.get("offset")});
             projects("lumen_project_read", arguments, None).await
         }
-        "lumen_server_project_watch" => {
-            projects(
-                "lumen_project_watch_read",
-                json!({"project_id":project(&a)?}),
-                None,
-            )
-            .await
-        }
         "lumen_server_project_create" => {
             let key = a.uuid("idempotency_key")?;
             projects(
@@ -1583,7 +1575,7 @@ mod tests {
 
     #[test]
     fn catalogue_and_coercion_match_the_published_schema() {
-        assert_eq!(TOOLS.len(), 84);
+        assert_eq!(TOOLS.len(), 83);
         let tool = TOOLS
             .iter()
             .find(|t| t["name"] == "lumen_server_submit")

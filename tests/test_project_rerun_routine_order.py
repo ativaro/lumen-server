@@ -1,10 +1,8 @@
-from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
 """Real routine/actor waits; no fake task bindings, reader identities or locks."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -14,7 +12,6 @@ from native_worker import routine_tick as tick
 from native_worker import execute
 from test_auth import account
 from test_project_automation import schedule
-from test_project_watch import setup_watch, output as watch_output
 from test_projects import collection, create, save
 from test_task_context import task_publication_snapshot
 from accounts import no_quiet
@@ -74,20 +71,6 @@ def until_blocked(waiter, holder):
 
 def try_quota(db, user):
     return db.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', ('task-user:'+str(user['id']),)).fetchone()['ok']
-
-
-def watch_task(monkeypatch):
-    owner, user, project, root, note, routine = setup_watch()
-    monkeypatch.setattr('native_worker.respond', lambda *args: watch_output(note))
-    tick(datetime.now(timezone.utc)+timedelta(seconds=1))
-    finish_routine_jobs(routine['id'])
-    with connection() as db:
-        task = db.execute('SELECT id FROM tasks WHERE routine_id=%s', (routine['id'],)).fetchone()
-    assert task
-    execute(task['id'])
-    old = owner.get('/api/tasks/'+str(task['id'])).json()
-    assert old['state'] == 'completed' and old['project_item_id'] is None
-    return owner, user, routine, old
 
 
 def test_project_replay_precedes_routine_wait_and_deleted_copy(monkeypatch):

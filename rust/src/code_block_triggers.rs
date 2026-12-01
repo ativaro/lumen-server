@@ -120,7 +120,7 @@ pub(crate) async fn status(
     let row = trigger(&mut tx, &item, false).await?;
     let tested: Option<Uuid> = sqlx::query_scalar("SELECT id FROM code_block_runs WHERE entry_id=$1 AND entry_revision=$2 AND testing AND state='completed' ORDER BY created DESC LIMIT 1")
         .bind(id).bind(item["revision"].as_i64().ok_or_else(invalid)? as i32).fetch_optional(tx.connection()).await?;
-    let budget = crate::project_watch::budget(&mut tx).await?;
+    let budget = crate::automation_policy::budget(&mut tx).await?;
     tx.commit().await?;
     let mut value = crate::drive::public_row(SqlJson(row));
     value["test_run_id"] = json!(tested);
@@ -706,9 +706,9 @@ async fn headers(
     chosen: &Value,
     before: Option<u32>,
 ) -> Result<Value, ApiError> {
-    Ok(crate::mail_watch::fetch(
+    Ok(crate::mail_folders::fetch(
         db,
-        crate::mail_folders::Principal::Observation(actor, None),
+        crate::mail_folders::Principal::Actor(actor),
         uuid(&chosen["account_id"])?,
         crate::mail_folders::Read::Headers(crate::mail_transport::HeaderPage {
             folder: chosen["mailbox"].as_str().ok_or_else(invalid)?.to_owned(),

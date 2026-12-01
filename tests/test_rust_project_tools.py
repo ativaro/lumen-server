@@ -1,6 +1,8 @@
 """Agent and MCP project metadata use the native dispatcher with persisted authority."""
 import tool_dispatch as assistant_tools
 from database import connection
+from test_projects import collection
+from test_rust_api import rust_server as rust_server, auth
 from test_auth import account
 from test_project_chat import setup,start,raw
 from test_project_checklist import task
@@ -146,8 +148,6 @@ def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):
     assert item['reminder'] is not None and item['reminder']['phone'] is False
     actions=invoke(context,'lumen_project_task_actions',{'project_id':project['id']})
     assert actions['items'][0]['id']==tool['id']
-    watch=invoke(context,'lumen_project_watch_read',{'project_id':project['id']})
-    assert watch==owner.get('/api/projects/'+project['id']+'/watch').json()
     native,device=paired(owner,['projects'])
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
     try:
@@ -157,7 +157,6 @@ def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):
         assert saved['done'] and saved['notes']==item['notes']
         archived=mcp.lumen_server_project_task_archive(project['id'],item['id'],saved['revision'],True)
         assert archived['archived'] and archived['done']
-        assert mcp.lumen_server_project_watch(project['id'])==watch
     finally:
         mcp.caller.reset(marker)
     with connection() as db:
@@ -211,3 +210,20 @@ def test_paired_project_code_calls_keep_explicit_replay_and_grants(drive_tools):
             mcp.lumen_server_project_task_result(project,item['id'])
         assert revoked.value.status_code==403
     finally:mcp.caller.reset(marker)
+
+
+def test_native_action_catalog_has_only_current_visible_actions(rust_server):
+    owner,_=account()
+    other,_=account()
+    project=collection(owner)['id']
+    for client,title in ((owner,'Visible'),(other,'Private')):
+        result=client.post('/api/code-library',json={'kind':'tool','title':title,'definition':{'prompt':'Review the supplied text.'}})
+        assert result.status_code==200,result.text
+    path='/api/project-collections/'+project+'/tasks/actions'
+    actual=rust_server.get(path,headers=auth(owner))
+    assert actual.status_code==200,actual.text
+    expected=owner.get(path).json()
+    assert actual.json()==expected,{k:(actual.json()['routine'].get(k),expected['routine'].get(k)) for k in expected['routine'] if actual.json()['routine'].get(k)!=expected['routine'].get(k)}
+    assert [v['title'] for v in actual.json()['items']]==['Visible']
+    assert 'definition' not in actual.text
+    assert rust_server.get(path+'?offset=-1',headers=auth(owner)).status_code==422

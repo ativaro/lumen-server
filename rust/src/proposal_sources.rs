@@ -395,7 +395,6 @@ async fn reads(
         } else {
             area(tx, device, spec["capability"].as_str().ok_or_else(invalid)?).await?;
         }
-        crate::project_watch::control_receipt(tx, &row).await?;
         if spec["private"] == true {
             crate::task_read::audience(tx, &Owner(tx.session.id, None).sql(), &destination.sql())
                 .await?;

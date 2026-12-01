@@ -691,12 +691,11 @@ function App() {
             requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
             return true;
           };
-  const notificationCenter = (today=false) => (<Notifications openObservation={id=>{const url=new URL(location.href);url.searchParams.set("observation",id);history.replaceState(null,"",url);setJump({id,kind:"observation"});go("home")}} today={today} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
+  const notificationCenter = (today=false) => (<Notifications today={today} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
             const task=await api<Task>('/tasks/'+id);go('conversations',true);setUnsaved(false);setPrompt('');setAttachments([]);setSelected(task);
           }} openTask={async(id)=>{
             const task=await api<Task>('/tasks/'+id);
-            if (task.watch_snapshot) go('home');
-            else {setPage(isConversation(task)?'conversations':'tasks');setSelected(task);}
+            setPage(isConversation(task)?'conversations':'tasks');setSelected(task);
           }} discuss={discussNotification} openOrigin={async (origin,noticeId)=>{
             if(origin.kind==='task'){
               const task=await api<Task>('/tasks/'+origin.id);
@@ -861,10 +860,6 @@ function App() {
           {page === "home" && (
             <Dashboard
               attention={notificationCenter(true)}
-              onDirty={setUnsaved}
-              focusObservation={jump?.kind==="observation"?jump.id:undefined}
-              plan={text=>void discussNotification({prompt:text,parent_id:null,origin:{}},true)}
-              openProject={id=>{if(go("projects")){setJump({id,kind:"project"});const url=new URL(location.href);url.searchParams.set("watch","1");history.replaceState(null,"",url)}}}
 
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               connected={connected}

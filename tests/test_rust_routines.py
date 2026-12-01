@@ -57,7 +57,7 @@ def test_native_routine_history_is_bounded_and_has_no_result_content(rust_server
     assert rust_server.get("/api/routines/" + str(uuid4()) + "/history", headers=auth(owner)).status_code == 404
 
 
-def test_native_findings_preserve_active_order_and_hide_project_watches(rust_server):
+def test_native_findings_preserve_active_order(rust_server):
     owner, user = account()
     other, _ = account()
     saved = routine(owner)
@@ -70,10 +70,6 @@ def test_native_findings_preserve_active_order_and_hide_project_watches(rust_ser
     assert actual.status_code == 200, actual.text
     assert [row["key"] for row in actual.json()] == ["dated", "later"]
     assert rust_server.get(path, headers=auth(other)).json() == []
-    with connection() as db:
-        db.execute("UPDATE routines SET watch_project=true WHERE id=%s", (saved["id"],))
-    assert rust_server.get(path, headers=auth(owner)).json() == []
-    assert rust_server.get("/api/routines", headers=auth(owner)).json() == []
 
 
 def test_native_routine_reads_require_current_task_permission(rust_server):

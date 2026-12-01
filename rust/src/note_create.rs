@@ -1,9 +1,8 @@
-//! One writer for interactive and source-bound background notes.
+//! One writer for notes created by a tool call.
 use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},
     document_write::{Write, create_in},
-    note_watch::Watch,
 };
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -27,29 +26,12 @@ struct Arguments {
     collection: Option<String>,
 }
 
-pub(crate) async fn create(
-    call: &mut ToolCall,
-    operation: Uuid,
-    collection: Option<&str>,
-) -> Result<Value, ApiError> {
+pub(crate) async fn create(call: &mut ToolCall, operation: Uuid) -> Result<Value, ApiError> {
     let args: Arguments = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     if args.title.chars().count() > 200 || args.body.chars().count() > 16000 {
         return Err(invalid());
     }
-    if let Some(collection) = collection
-        && args
-            .collection
-            .as_deref()
-            .is_some_and(|selected| selected != collection)
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Die gewählte Notizsammlung ist für dieses Thema nicht freigegeben.",
-        ));
-    }
-    let collection = collection
-        .map(str::to_owned)
-        .unwrap_or_else(|| args.collection.unwrap_or_default());
+    let collection = args.collection.unwrap_or_default();
     crate::infrastructure_guides::note_scope(call, Some(&collection), None).await?;
     let body = Write::parse(
         json!({"operation_id":operation,"kind":"note","title":args.title,"body":args.body,"collection":collection,"ai_allowed":true}),
@@ -83,13 +65,7 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
     if call.name != "lumen_notes_create" {
         return Err(invalid());
     }
-    if Watch::load(&mut call).await?.is_some() {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Beobachtungs-Vorbereitungen benötigen den laufenden Beobachtungsdienst.",
-        ));
-    }
-    let result = create(&mut call, proof.call, None).await?;
+    let result = create(&mut call, proof.call).await?;
     call.finish().await?;
     db.close().await;
     Ok(result)

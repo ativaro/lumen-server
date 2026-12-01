@@ -208,7 +208,7 @@ pub(crate) async fn advance(
             .bind(format!("task-user:{}", tx.session.id))
             .execute(tx.connection())
             .await?;
-        let budget = crate::project_watch::budget(tx).await?;
+        let budget = crate::automation_policy::budget(tx).await?;
         if budget["remaining"].as_i64().ok_or_else(invalid)? <= 0 {
             run["value"]["model_wait_until"] = budget["resumes_at"].clone();
             if run == before {

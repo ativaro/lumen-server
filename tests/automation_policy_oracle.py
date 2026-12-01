@@ -31,8 +31,6 @@ def budget_status(db, user_id, *, lock=False):
                             (user_id,)).fetchone()
     maximum = max_limit()
     total = min(preference['daily_limit'] if preference else default_limit(), maximum)
-    reserve = min(8, total // 8)
-    regular = total - reserve
     rows = db.execute("""SELECT t.created FROM tasks t WHERE t.actor_id=%s
         AND t.created > now()-interval '24 hours' AND NOT t.manual_run
         AND (t.routine_id IS NOT NULL AND t.kind='assistant'
@@ -43,11 +41,9 @@ def budget_status(db, user_id, *, lock=False):
                      THEN split_part(t.idempotency_key,':',2)::uuid END
                  AND b.value->'event'->>'background'='true'))
         ORDER BY t.created DESC LIMIT %s""", (user_id,total)).fetchall()
-    def resumes(limit):
-        return rows[limit-1]['created'] + timedelta(days=1) if len(rows)>=limit else None
-    return dict(limit=regular, remaining=max(0,regular-len(rows)), resumes_at=resumes(regular),
-                daily_limit=total, max_limit=maximum, reserve=reserve, priority_remaining=max(0,total-len(rows)),
-                priority_resumes_at=resumes(total), revision=preference['revision'] if preference else 0)
+    resumes = rows[total-1]['created'] + timedelta(days=1) if len(rows)>=total else None
+    return dict(limit=total, remaining=max(0,total-len(rows)), resumes_at=resumes,
+                daily_limit=total, max_limit=maximum, revision=preference['revision'] if preference else 0)
 
 
 class FeedbackLoop(ValueError):

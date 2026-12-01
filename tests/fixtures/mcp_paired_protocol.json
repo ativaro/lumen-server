@@ -796,23 +796,6 @@
       "name": "lumen_server_project"
      },
      {
-      "description": "Read a project's goal and current observation configuration. Does not activate it. To prepare a change, submit the user's request as a normal server task; Lumen can return a reviewed proposal with lumen_project_watch_propose.",
-      "inputSchema": {
-       "properties": {
-        "project_id": {
-         "title": "Project Id",
-         "type": "string"
-        }
-       },
-       "required": [
-        "project_id"
-       ],
-       "title": "lumen_server_project_watchArguments",
-       "type": "object"
-      },
-      "name": "lumen_server_project_watch"
-     },
-     {
       "description": "Create a requested project collection. Reuse the UUID idempotency_key on retries. Does not create a data scope, share originals or execute tasks.",
       "inputSchema": {
        "properties": {

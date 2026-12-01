@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Clock, Plus } from "lucide-react";
 import type { Entry } from "./code-library";
 import { api, states } from "./api";
+import { AutomationBudget } from "./automation-budget";
 import { clockLabel } from "./code-clock-editor";
 import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
@@ -150,6 +151,7 @@ export function Routines({ canCreate, action, openCode, ask, onDirty }: {
             </div>
           )}
         {nextPage !== null && <button type="button" onClick={() => void action(() => loadCode(nextPage))}>{tr("Weitere laden")}</button>}
+        <AutomationBudget />
       </div>
     </div>
   );

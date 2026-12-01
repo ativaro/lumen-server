@@ -331,7 +331,6 @@ pub(crate) async fn manual(tx: &mut RequestTransaction, task: &Value) -> Result<
         if row["revision"] != task["routine_revision"]
             || task["manual_run"] != true
             || !row["project_item_id"].is_null()
-            || row["watch_project"] == true
             || row["code_plan"] != json!({})
             || task["kind"] != row["kind"]
             || task["prompt"]

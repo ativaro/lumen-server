@@ -192,7 +192,7 @@ def test_previous_selected_chat_offers_existing_files_in_a_newly_linked_folder(i
 
 
 def test_accepting_file_version_replaces_only_its_old_selected_version(isolated_database, tmp_path, monkeypatch):
-    from test_project_watch_files import upload
+    from file_fixtures import upload
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,project,note=setup()
     origin=upload(client,b'Old offer.')

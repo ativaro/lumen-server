@@ -11,24 +11,23 @@ use uuid::Uuid;
 type Tx = Transaction<'static, Postgres>;
 
 /// Keep resource lanes and Code entries ordered; interactive conversations are independent.
-const PENDING_TASKS: &str = "SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
+const PENDING_TASKS: &str =
+    "SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
     LEFT JOIN code_native_turns code ON code.task_id=t.id
     WHERE NOT o.queued AND t.state='queued'
     AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
       LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
       WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
-      AND (active.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
       AND sent.queued AND active.state IN ('queued','running','waiting_approval')
       AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL
-        AND (t.photo_background OR t.watch_snapshot IS NOT NULL OR active.conversation_id IS NOT DISTINCT FROM t.conversation_id)
+        AND (t.photo_background OR active.conversation_id IS NOT DISTINCT FROM t.conversation_id)
         ELSE active_code.entry_id=code.entry_id END)
     AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
       LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
       WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
-      AND (earlier.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
       AND NOT waiting.queued AND earlier.state='queued'
       AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL
-        AND (t.photo_background OR t.watch_snapshot IS NOT NULL OR earlier.conversation_id IS NOT DISTINCT FROM t.conversation_id)
+        AND (t.photo_background OR earlier.conversation_id IS NOT DISTINCT FROM t.conversation_id)
         ELSE earlier_code.entry_id=code.entry_id END
       AND (earlier.created,earlier.id)<(t.created,t.id))
     ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20";
@@ -143,7 +142,7 @@ async fn receipt(
 }
 
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
-    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,watch_snapshot IS NOT NULL AS watch FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
         return Ok(());
     };
@@ -151,8 +150,6 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
     let actor: Uuid = row.try_get("actor_id")?;
     let queue = if row.try_get::<bool, _>("photo_background")? {
         "photo-previews"
-    } else if row.try_get::<bool, _>("watch")? {
-        "observations"
     } else {
         "default"
     };
@@ -393,48 +390,23 @@ pub(crate) async fn routine_job(mut operation: Value, seconds: u64) -> Result<Va
     Ok(value)
 }
 
-/// The same signed operation with an optional payload bound by its digest; a refusal keeps
-/// the API's own fixed text (bounded, never provider content).
-pub(crate) async fn routine_call(
-    operation: Value,
-    payload: Option<&Value>,
-    seconds: u64,
-) -> Result<Value, ApiError> {
-    internal("routine-job", operation, payload, seconds).await
-}
-
 /// One signed operation on the API's internal route `purpose`, which holds in-memory grants
 /// (Vault sessions) that this process does not have.
 pub(crate) async fn internal(
     purpose: &str,
     mut operation: Value,
-    payload: Option<&Value>,
     seconds: u64,
 ) -> Result<Value, ApiError> {
-    use sha2::{Digest, Sha256};
     const DOWN: ApiError = ApiError(
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "Die native Quellenprüfung ist vorübergehend nicht erreichbar.",
     );
     operation["purpose"] = json!(purpose);
-    let body = match payload {
-        Some(payload) => {
-            let body = serde_json::to_vec(payload).map_err(|_| DOWN)?;
-            let digest: String = Sha256::digest(&body)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            operation["content_sha256"] = json!(digest);
-            body
-        }
-        None => vec![],
-    };
     let ticket = crate::service_config::encrypt(&operation)?;
     let response = client()
         .ok_or(DOWN)?
         .post(connector_base().ok_or(DOWN)? + "/api/internal/" + purpose)
         .bearer_auth(ticket)
-        .body(body)
         .timeout(Duration::from_secs(seconds))
         .send()
         .await

@@ -425,7 +425,7 @@ async fn admit(
         {
             return Err(rejected("Bausteine im Ablaufeditor starten."));
         }
-        let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE id::text=$1 AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project FOR UPDATE")
+        let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE id::text=$1 AND user_id=lumen_uid() AND project_item_id IS NULL FOR UPDATE")
             .bind(item["definition"]["routine_id"].as_str()).fetch_optional(tx.connection()).await?
             .ok_or(ApiError(StatusCode::NOT_FOUND, "Die eigene Routine ist nicht mehr verfügbar."))?;
         let row = row.0;

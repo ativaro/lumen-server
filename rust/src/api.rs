@@ -1255,14 +1255,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::put(crate::mcp_household::save),
         )
         // end mcp
-        .route(
-            "/api/internal/project-watch-mcp",
-            axum::routing::post(crate::mcp_watch::internal),
-        )
-        .route(
-            "/api/projects/{project}/watch/mcp/{id}/tools",
-            get(crate::mcp_watch::tools).head(not_allowed),
-        )
         // vault: native Vault versions, shared vaults, remote unlock and Vault storage
         .route(
             "/bridge/vault",
@@ -1946,42 +1938,6 @@ pub fn router(database: Database) -> Router {
             get(crate::project_tasks::actions).head(not_allowed),
         )
         .route(
-            "/api/projects/{project}/watch",
-            get(crate::project_watch::configuration)
-                .put(crate::project_watch::configure)
-                .head(not_allowed),
-        )
-        .route(
-            "/api/projects/{project}/watch/proposals/{id}",
-            get(crate::project_watch::read_proposal).head(not_allowed),
-        )
-        .route(
-            "/api/projects/{project}/suggestions",
-            get(crate::project_findings::list).head(not_allowed),
-        )
-        .route(
-            "/api/projects/{project}/suggestions/{id}",
-            axum::routing::post(crate::project_findings::act),
-        )
-        .route(
-            "/api/projects/{project}/suggestions/{id}/task",
-            axum::routing::post(crate::project_findings::act),
-        )
-        .route(
-            "/api/observations",
-            get(crate::project_watch::observations).head(not_allowed),
-        )
-        .route(
-            "/api/observations/{id}",
-            get(crate::project_watch::observation)
-                .put(crate::project_watch::configure_personal)
-                .head(not_allowed),
-        )
-        .route(
-            "/api/observations/proposals/{id}",
-            get(crate::project_watch::personal_proposal).head(not_allowed),
-        )
-        .route(
             "/api/project-collections/{project}/conversations/{turn}/file-updates",
             get(crate::project_file_updates::read)
                 .post(crate::project_file_updates::choose)
@@ -2034,14 +1990,6 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/source-options",
             get(crate::mounted_sources::options).head(not_allowed),
-        )
-        .route(
-            "/api/projects/{project}/watch/source-options",
-            get(crate::project_watch_sources::options).head(not_allowed),
-        )
-        .route(
-            "/api/internal/project-watch-mail",
-            axum::routing::post(crate::mail_watch::internal),
         )
         .route(
             "/api/calendar/accounts/{id}/calendars",

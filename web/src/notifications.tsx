@@ -10,13 +10,12 @@ import { Empty, PageTitle } from "./ui";
 import { Answer } from "./answer";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string;
-  created:string; updated?:string; kind?:string; origin?:NoticeOrigin;observation_id?:string;source_current?:boolean; prepared?:{id:string;kind:'note'|'inbox_draft';title:string}[]; evidence?:{id:string;kind:string;revision:number;quote:string}[]; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
+  created:string; updated?:string; kind?:string; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
 export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'|'routine'|'act'; id:string; item_id?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number;
   // A Mitteilung of a Bestand someone shares with the person: whose it is.
   owner?:string };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
-type Monitoring = {active:number;problems:number;checked:string|null};
 export function NotificationPreferences() {
   return <div className="form-panel"><h3>{tr('Lumen Notification')}</h3><NotificationDelivery/></div>;
 }
@@ -57,25 +56,22 @@ const intents: Record<string, {label:string; icon:typeof Bell; action:string}> =
 export type NotificationActions = {
   canReply:()=>boolean; replied:(id:string)=>Promise<void>;
   openTask:(id:string)=>Promise<void>; discuss:(draft:NoticeDraft)=>Promise<boolean>; openOrigin:(origin:NoticeOrigin,noticeId:number)=>Promise<void>;
-  openObservation?:(id:string)=>void;
 };
-export function Notifications({ openTask, discuss, openOrigin, openObservation, canReply, replied, today=false, showAll }: NotificationActions & {today?:boolean;showAll?:()=>void}) {
+export function Notifications({ openTask, discuss, openOrigin, canReply, replied, today=false, showAll }: NotificationActions & {today?:boolean;showAll?:()=>void}) {
   const [items,setItems]=useState<Notice[]>([]),[next,setNext]=useState<string|null>(null),
     [error,setError]=useState(''),[busy,setBusy]=useState(true),[loaded,setLoaded]=useState(false),[query,setQuery]=useState(''),[filter,setFilter]=useState(today?'proactive':'open');
   const generation=useRef(0),mutating=useRef(false),replyIntent=useRef({signature:'',key:''});
   const [answer,setAnswer]=useState<{id:number;text:string;revision:number}|null>(null),[decision,setDecision]=useState<Notice|null>(null);
-  const [monitoring,setMonitoring]=useState<Monitoring|null>(null);
   function changed(fresh:Notice){setItems(old=>[fresh,...old.filter(item=>item.id!==fresh.id)]);}
   useEffect(()=>{if(today)return;const params=new URLSearchParams(location.search),id=params.get('notice');if(!id||!/^\d{1,18}$/.test(id))return;let active=true;void api<Notice>('/notifications/'+id).then(row=>{if(!active)return;changed(row);setFilter(row.resolved?'done':'open');if(params.get('action')==='discuss')void talk(row);else if(params.get('action')==='review'){if(row.origin?.kind==='service_call')setDecision(row);else if(row.kind==='question')setAnswer({id:row.id,text:'',revision:row.state_revision});else void open(row);}}).catch(e=>{if(active)setError((e as Error).message);});return()=>{active=false;};},[]);
   async function load(after='') {
     if(mutating.current)return;
     const run=++generation.current;setBusy(true);
     try {
-      const result=await api<{items:Notice[];next:string|null;monitoring?:Monitoring}>('/notifications/feed?'+new URLSearchParams({view:filter,q:query,cursor:after,limit:today?'5':'100'}));
+      const result=await api<{items:Notice[];next:string|null}>('/notifications/feed?'+new URLSearchParams({view:filter,q:query,cursor:after,limit:today?'5':'100'}));
       if(run!==generation.current)return;
       setItems(old=>after?[...old.filter(row=>!result.items.some(fresh=>fresh.id===row.id)),...result.items]:result.items);
       setNext(result.next);setError('');setLoaded(true);
-      if(today)setMonitoring(result.monitoring??null);
     } catch(e) {if(run===generation.current)setError((e as Error).message);}
     finally {if(run===generation.current)setBusy(false);}
   }
@@ -98,7 +94,6 @@ export function Notifications({ openTask, discuss, openOrigin, openObservation, 
     await run(async()=>{await discuss(await api<NoticeDraft>('/notifications/'+row.id+'/context'));});
   }
   async function open(row:Notice) {
-    if(row.observation_id&&openObservation){openObservation(row.observation_id);return;}
     if(row.origin?.kind==='service_call'){setDecision(row);return;}
     await run(async()=>{
       if(row.origin?.kind)await openOrigin(row.origin,row.id);
@@ -134,7 +129,6 @@ export function Notifications({ openTask, discuss, openOrigin, openObservation, 
         <button key={key} className={filter===key?'active':''} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{tr(label)}</button>)}
     </div></>}
     {error&&<p className="error" role="alert">{error}<button onClick={()=>void load()} disabled={busy}>{tr('Erneut versuchen')}</button></p>}
-    {today&&monitoring&&<p className={monitoring.problems?'error':'muted'} role={monitoring.problems?'alert':'status'}>{monitoring.problems?tr('Mindestens eine Beobachtung kann ihre Quellen gerade nicht prüfen. Bitte unter Mitdenken ansehen.'):monitoring.active?`${monitoring.active} ${tr('aktive Themen')}${monitoring.checked?' · '+tr('Zuletzt geprüft')+': '+new Date(monitoring.checked).toLocaleString(locale()):' · '+tr('Erste Prüfung steht aus')}`:tr('Noch kein Thema aktiv. Unter Mitdenken kannst du eines einrichten.')}</p>}
     {!error&&!shown.length&&<Empty icon={Bell} title={!loaded?tr('Ergebnisse werden geladen …'):tr(filter==='done'?'Noch keine erledigten Meldungen.':'Hier ist gerade alles ruhig.')} text={loaded?tr('Lumen meldet sich hier, wenn es etwas für dich gibt.'):tr('Die letzte Prüfung wird abgerufen.')}/>}
     <div className="notification-cards" aria-busy={busy}>
       {shown.map(row=>{
@@ -146,8 +140,6 @@ export function Notifications({ openTask, discuss, openOrigin, openObservation, 
             <button aria-label={tr(row.archived?'Wiederherstellen':'Meldung schließen')} disabled={busy} onClick={()=>void change(row,{archived:!row.archived})}>{row.archived?<Undo2 size={18}/>:<X size={18}/>}</button>
           </div>
           <h2>{row.title}</h2>{row.body&&<Answer text={row.body}/>}{row.source_current===false&&<p className="muted">{tr("Die ursprünglichen Inhalte werden nicht mehr angezeigt.")}</p>}
-          {!!row.prepared?.length&&<div className="notification-prepared">{row.prepared.map(item=><button key={item.kind+item.id} className="primary" disabled={busy} onClick={()=>void run(()=>openOrigin({kind:item.kind,id:item.id},row.id))}><ExternalLink size={16}/>{tr(item.kind==='note'?'Vorbereitete Notiz':'Antwortentwurf')} · {item.title}</button>)}</div>}
-          {!!row.evidence?.length&&<details className="notification-evidence"><summary>{tr('Verwendete Quellen')} · {row.evidence.length}</summary>{row.evidence.map((source,index)=><div key={source.id+':'+index}><blockquote>{source.quote}</blockquote><button className="text-button" disabled={busy} onClick={()=>void run(()=>openOrigin(source.kind==='note'||source.kind==='file'||source.kind==='inbox_task'?{kind:source.kind,id:source.id}:row.origin!,row.id))}>{tr(source.kind==='note'?'Notiz öffnen':source.kind==='file'?'Datei öffnen':source.kind==='inbox_task'?'Aufgabe öffnen':'Projektquelle öffnen')} · {tr('Version')} {source.revision}<ExternalLink size={14}/></button></div>)}</details>}
           <div className="notification-actions">
             {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>setAnswer(answer?.id===row.id?answer:{id:row.id,text:'',revision:row.state_revision})}><MessageCircle size={17}/>{tr('Antworten')}</button>:
              (row.task_id||row.origin?.kind)&&<button className="primary" disabled={busy} onClick={()=>void open(row)}><ExternalLink size={17}/>{tr(intent.action)}</button>}

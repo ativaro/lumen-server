@@ -134,7 +134,7 @@ pub(crate) async fn publish_background(
     let current = prepared.plan;
     let request = Uuid::new_v5(
         &crate::automation_policy::id(routine, "id")?,
-        crate::project_watch::timestamp(occurrence, jiff::tz::TimeZone::UTC).as_bytes(),
+        crate::routine_clock::timestamp(occurrence, jiff::tz::TimeZone::UTC).as_bytes(),
     );
     let task = queue(
         tx,

@@ -224,3 +224,11 @@ def personal_owner(user, *, transaction=None):
     owner = DataOwner(UUID(str(user["id"])))
     access(user, owner, True, transaction=transaction)
     return owner
+
+
+def upload(client, body, previous=None):
+    """Upload one text file (or a new version of `previous`) through the public route."""
+    response = client.post('/api/files', files={'file': (previous['name'] if previous else 'terms.txt', body, 'text/plain')},
+                           data={} if previous is None else {'replaces': previous['id'], 'expected_revision': previous['revision']})
+    assert response.status_code == 200, response.text
+    return response.json()

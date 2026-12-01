@@ -428,7 +428,7 @@ async fn message(db: &Database, actor: Uuid, source: Uuid) -> Result<Value, ApiE
     };
     let (mut tx, _, mut result) = crate::mail_folders::request_as(
         db,
-        crate::mail_folders::Principal::Observation(actor, None),
+        crate::mail_folders::Principal::Actor(actor),
         account,
         crate::mail_folders::Read::Message(page),
     )

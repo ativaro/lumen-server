@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, Method, StatusCode},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -130,9 +130,8 @@ pub(crate) enum Principal<'a> {
         Option<(Uuid, bool)>,
         crate::project_code::ActionSource,
     ),
-    Project(&'a HeaderMap, Uuid),
-    Personal(&'a HeaderMap),
-    Observation(Uuid, Option<Uuid>),
+    /// A background reader acting as the account itself.
+    Actor(Uuid),
     /// A task-bound or paired tool call; every transaction proves its receipt and grant again.
     Tool(&'a [u8]),
     /// A paired device with its bearer token; every transaction proves its `inbox` grant again.
@@ -172,17 +171,6 @@ impl Principal<'_> {
                 crate::mail_copy::project(&mut tx, *project).await?;
                 Ok(tx)
             }
-            Self::Project(headers, project) => {
-                let mut tx = db
-                    .begin(headers, &Method::GET, Scope::Area("projects"))
-                    .await?;
-                crate::project_watch_sources::guard(&mut tx, *project, "inbox").await?;
-                Ok(tx)
-            }
-            Self::Personal(headers) => {
-                let tx = crate::project_watch::personal_session(db, headers, &Method::GET).await?;
-                Ok(tx)
-            }
             Self::Paired(headers) => Ok(db.begin_device(headers, "inbox").await?),
             Self::Tool(proof) => {
                 let (mut call, _) = crate::tool::authorize(db, proof).await?;
@@ -196,13 +184,7 @@ impl Principal<'_> {
                 call.finish().await?;
                 Ok(db.mcp_actor(actor).await?)
             }
-            Self::Observation(actor, project) => {
-                let mut tx = db.mcp_actor(*actor).await?;
-                if let Some(project) = project {
-                    crate::project_watch_sources::guard(&mut tx, *project, "inbox").await?;
-                }
-                Ok(tx)
-            }
+            Self::Actor(actor) => Ok(db.mcp_actor(*actor).await?),
         }
     }
 }
@@ -345,4 +327,27 @@ pub(crate) async fn request_as(
         ));
     }
     Ok((tx, current, result))
+}
+
+/// A read whose messages are remembered for later reference.
+pub(crate) async fn fetch(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    operation: Read,
+) -> Result<(Value, Value), ApiError> {
+    let (mut tx, row, mut result) = request_as(db, principal, id, operation).await?;
+    if result["messages"].is_array() {
+        crate::mail_messages::remember(
+            &mut tx,
+            id,
+            result["messages"].as_array_mut().ok_or_else(invalid)?,
+        )
+        .await?;
+    } else {
+        let proof = crate::mail_messages::remember_source(&mut tx, id, &mut result).await?;
+        result["reference_metadata_sha256"] = json!(proof);
+    }
+    tx.commit().await?;
+    Ok((row, result))
 }

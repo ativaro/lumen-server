@@ -44,7 +44,7 @@ def native_routines(isolated_database, drive_tools, monkeypatch, request):
     started = False
     def run(name, invocation, *, mode="tool"):
         nonlocal started
-        if mode == "routine-jobs" or name in ("lumen_project_watch_propose", "lumen_observation_propose"):
+        if mode == "routine-jobs":
             with lock:
                 if not started:
                     request.getfixturevalue("rust_server")

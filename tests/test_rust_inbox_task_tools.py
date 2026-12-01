@@ -138,18 +138,13 @@ def test_native_cancellation_during_task_body_write_never_publishes(task_tools):
             db.execute("DROP FUNCTION task_tool_write_barrier()")
 
 
-@pytest.mark.parametrize("scope", ["project", "watch"])
 @pytest.mark.parametrize("name", ["lumen_inbox_tasks", "lumen_inbox_contacts"])
-def test_native_task_reader_cannot_escape_limited_conversation(task_tools, scope, name):
+def test_native_task_reader_cannot_escape_limited_conversation(task_tools, name):
     owner, user = account()
     task = running(owner, user)
     with connection(user["id"]) as db:
-        if scope == "project":
-            project = db.execute("INSERT INTO project_collections(id,owner_id,title,notes) VALUES(%s,%s,'Limited conversation','') RETURNING id,revision", (uuid4(), user["id"])).fetchone()
-            db.execute("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources) VALUES(%s,%s,%s,'{}','[]')", (task["id"], project["id"], project["revision"]))
-        else:
-            from psycopg.types.json import Jsonb
-            db.execute("UPDATE tasks SET watch_snapshot=%s WHERE id=%s", (Jsonb({"sources":[]}),task["id"]))
+        project = db.execute("INSERT INTO project_collections(id,owner_id,title,notes) VALUES(%s,%s,'Limited conversation','') RETURNING id,revision", (uuid4(), user["id"])).fetchone()
+        db.execute("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources) VALUES(%s,%s,%s,'{}','[]')", (task["id"], project["id"], project["revision"]))
     call = receipt(task, name, {})
     with pytest.raises(HTTPException) as denied:
         _run(name, dict(task=str(task["id"]), call=str(call), generation=task["generation"]))

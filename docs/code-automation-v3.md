@@ -86,10 +86,13 @@ Höchstens 1.000 tatsächliche Bausteinausführungen je Lauf bleiben einschließ
 Retries gespeichert; es gibt keine zusätzliche 20-KI-Schritte-Grenze. Warten ist
 auf 3.600 Sekunden je Schritt begrenzt und speichert die Frist ohne Schlafen in
 einem Worker/SQL-Lock. Pro Konto dürfen zehn Läufe offen sein, pro Automation ein automatischer Lauf.
-Ein automatischer KI-Schritt verwendet dasselbe Modellbudget wie Mitdenken.
+Ein automatischer KI-Schritt verwendet das KI-Budget des Kontos: automatisch gestartete
+Modellaufträge über rollierende 24 Stunden (Standard 96, Betreiber: `LUMEN_AUTOMATIC_MODEL_BUDGET`,
+Obergrenze `LUMEN_AUTOMATIC_MODEL_MAX`, ab Werk 512, höchstens 4096). Manuelle Aufträge, einfache
+Erinnerungen und modellfreie Routineberichte verbrauchen keinen Platz.
 Text, Benachrichtigungen und andere Schritte ohne Modell laufen auch bei ausgeschöpftem
 Budget weiter, soweit sie kein noch ausstehendes KI-Ergebnis brauchen. Das Kontolimit
-steht in Heute unter Mitdenken → KI-Budget. Erreicht eine Kette interner
+steht unter Routinen → KI-Budget. Erreicht eine Kette interner
 Änderungen ihren auslösenden Ablauf erneut, pausiert Lumen diesen Ablauf. Bei
 sechs unabhängigen Ereignisstarts in fünf Minuten wartet nur der betroffene Auslöser. KI-Aufträge nutzen weiterhin die vorhandene Kontowarteschlange.
 

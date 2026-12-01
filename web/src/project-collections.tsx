@@ -226,7 +226,6 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             changeSource={changeSource} onSourcesDirty={setSourcesDirty}
-            openExternal={(kind,id)=>{if(!tasksDirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")))void action(()=>openResource(kind,id));}}
             open={openReference}
             unlink={ref => void changeSource("links",{kind:ref.kind,resource_id:ref.resource_id},true).catch(e => setError((e as Error).message))}
             relink={ref => void changeSource("links",{kind:ref.kind,resource_id:ref.resource_id}).catch(e => setError((e as Error).message))} more={() => void action(moreLinks)}/>}

@@ -129,6 +129,11 @@
 .panorama .routine-views small, .panorama .routine-table small { color: var(--muted); font-size: 12px; }
 .panorama .routine-main { flex: 999 1 560px; min-width: 0; }
 .panorama .routine-table { overflow-x: auto; margin-top: 16px; }
+.panorama .automation-budget { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
+.panorama .automation-budget summary { cursor: pointer; color: var(--muted); }
+.panorama .automation-budget form { display: grid; justify-items: start; gap: 12px; max-width: 38rem; margin-block: 16px; }
+.panorama .automation-budget input { max-width: 12ch; }
+.panorama .automation-budget p { margin: 0; }
 .panorama .routine-table table { width: 100%; min-width: 760px; border-collapse: collapse; }
 .panorama .routine-table th, .panorama .routine-table td { padding: 14px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; font-weight: 400; }
 .panorama .routine-table thead th { padding-block: 8px; color: var(--muted); font-size: 12px; }

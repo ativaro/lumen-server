@@ -7,7 +7,7 @@ async page => {
   const now=new Date().toISOString();
   let row={id:1,task_id:'10000000-0000-4000-8000-000000000001',title:'Geänderte Lieferung erkannt',body:'Die Lieferung kommt am **Dienstag**.',
     created:now,updated:now,kind:'suggestion',origin:{kind:'project',id:'20000000-0000-4000-8000-000000000001'},
-    source_current:true,evidence:[{id:'30000000-0000-4000-8000-000000000001',kind:'note',revision:2,quote:'Die Lieferung kommt am Dienstag.'}],
+    source_current:true,
     resolved:false,read:false,archived:false,snoozed_until:null,state_revision:1,attention:true,proactive:true};
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -40,8 +40,6 @@ async page => {
   await result.getByRole('heading',{name:row.title,exact:true}).waitFor();
   assert(diagnostics===0,'Closed diagnostics must not poll');
   assert(await result.locator('.answer strong').innerText()==='Dienstag','Real result body is rendered');
-  await result.getByText('Verwendete Quellen',{exact:false}).click();
-  assert(await result.getByRole('blockquote').innerText()==='Die Lieferung kommt am Dienstag.','Versioned source quote visible');
   await result.getByRole('button',{name:'In einer Stunde',exact:true}).click();
   await result.locator('.notification-card').waitFor({state:'detached'});
   assert(writes.length===1&&writes[0].snoozed_until,'Snooze uses shared state mutation');
@@ -58,7 +56,7 @@ async page => {
   assert(await result.getByText('Hier ist gerade alles ruhig.',{exact:true}).count()===0,'Failure must not claim quiet success');
   failed=false;empty=true;await result.getByRole('button',{name:'Erneut versuchen',exact:true}).click();
   await result.getByText('Hier ist gerade alles ruhig.',{exact:true}).waitFor();
-  empty=false;row={...row,title:'Ergebnis nicht mehr aktuell',body:'Eine Quelle ist nicht mehr freigegeben.',source_current:false,origin:{},task_id:null,evidence:[]};
+  empty=false;row={...row,title:'Ergebnis nicht mehr aktuell',body:'Eine Quelle ist nicht mehr freigegeben.',source_current:false,origin:{},task_id:null};
   await page.reload();await result.getByRole('heading',{name:row.title,exact:true}).waitFor();
   assert(await result.getByRole('button',{name:'Mit Lumen besprechen',exact:true}).isDisabled(),'Revoked source cannot enter a new conversation');
   for(const width of [1440,1024,390])for(const theme of ['glass','graphite','atelier','midnight']){
@@ -66,5 +64,5 @@ async page => {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow '+width+theme);
   }
   assert(errors.length===0,'No browser errors: '+errors.join(','));
-  return {passed:true,sourceQuote:true,snooze:true,resolved:true,discussion:true,errorRecovery:true,revoked:true,diagnosticsLazy:true,themes:4,widths:3,writes};
+  return {passed:true,snooze:true,resolved:true,discussion:true,errorRecovery:true,revoked:true,diagnosticsLazy:true,themes:4,widths:3,writes};
 }

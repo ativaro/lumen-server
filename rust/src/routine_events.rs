@@ -221,7 +221,6 @@ async fn own(tx: &mut RequestTransaction, id: Uuid, revision: i64) -> Result<(),
     }
     if row["trigger"] != "external"
         || !row["project_item_id"].is_null()
-        || row["watch_project"] == true
         || row["code_plan"].as_object().is_some_and(|v| !v.is_empty())
     {
         return Err(ApiError(

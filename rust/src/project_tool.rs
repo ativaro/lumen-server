@@ -197,52 +197,6 @@ pub(crate) async fn scope(
     Ok(())
 }
 
-/// `lumen_observation_propose` and `lumen_project_watch_propose`: each asks the proposed sources'
-/// own servers and ends the call's transaction before it does.
-pub(crate) async fn propose(
-    db: &crate::access::Database,
-    mut call: ToolCall,
-    operation: Option<Uuid>,
-    proof: &[u8],
-) -> Result<Value, ApiError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Proposal {
-        configuration: Value,
-        id: Option<Uuid>,
-        project_id: Option<Uuid>,
-    }
-    let args: Proposal = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    if call.name == "lumen_observation_propose" {
-        if args.project_id.is_some() {
-            return Err(invalid());
-        }
-        scope(&mut call, None, false, db.origin()).await?;
-        let operation = operation.ok_or_else(invalid)?;
-        let id = args.id.unwrap_or_else(|| {
-            Uuid::new_v5(
-                &call.request.session.id,
-                format!("observation:{operation}").as_bytes(),
-            )
-        });
-        let mut value =
-            crate::project_watch::propose_personal(db, call, proof, id, args.configuration).await?;
-        value["review_url"] = json!(format!("/?app=home&observe_proposal={operation}"));
-        return Ok(value);
-    }
-    let project = args
-        .project_id
-        .filter(|_| args.id.is_none())
-        .ok_or_else(invalid)?;
-    let mut value =
-        crate::project_watch::proposal(db, call, proof, project, args.configuration).await?;
-    value["review_url"] = json!(format!(
-        "/?app=projects&project={project}&watch_proposal={}",
-        operation.ok_or_else(invalid)?
-    ));
-    Ok(value)
-}
-
 pub(crate) async fn execute(
     db: &crate::access::Database,
     call: &mut ToolCall,
@@ -250,57 +204,6 @@ pub(crate) async fn execute(
     origin: &str,
 ) -> Result<Value, ApiError> {
     match call.name.as_str() {
-        "lumen_observations_list" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Page {
-                #[serde(default)]
-                offset: i64,
-            }
-            let args: Page =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(call, None, false, origin).await?;
-            crate::project_watch::observations_values(&mut call.request, args.offset).await
-        }
-        "lumen_observation_read" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Read {
-                id: Uuid,
-            }
-            let args: Read =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(call, None, false, origin).await?;
-            crate::project_watch::observation_value(&mut call.request, args.id).await
-        }
-        "lumen_project_watch_control" | "lumen_observation_control" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Control {
-                project_id: Option<Uuid>,
-                id: Option<Uuid>,
-                revision: Value,
-                action: String,
-                next_review_at: Option<String>,
-            }
-            let args: Control =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            let revision = project_collections::revision(&args.revision)?;
-            let is_project = call.name == "lumen_project_watch_control";
-            if args.project_id.is_some() != is_project || args.id.is_some() == is_project {
-                return Err(invalid());
-            }
-            scope(call, args.project_id, is_project, origin).await?;
-            crate::project_watch::control(
-                call,
-                args.project_id,
-                args.id,
-                revision,
-                &args.action,
-                args.next_review_at.as_deref(),
-            )
-            .await
-        }
         "lumen_projects_list" => {
             let args: List =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -437,22 +340,12 @@ pub(crate) async fn execute(
             )
             .await
         }
-        "lumen_project_task_actions" | "lumen_project_watch_read" => {
+        "lumen_project_task_actions" => {
             let args: ReadProject =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(
-                call,
-                Some(args.project_id),
-                call.name == "lumen_project_watch_read",
-                origin,
-            )
-            .await?;
+            scope(call, Some(args.project_id), false, origin).await?;
             project_collections::current(&mut call.request, args.project_id).await?;
-            if call.name == "lumen_project_watch_read" {
-                crate::project_watch::configuration_value(&mut call.request, args.project_id).await
-            } else {
-                crate::project_tasks::action_values(&mut call.request, args.offset).await
-            }
+            crate::project_tasks::action_values(&mut call.request, args.offset).await
         }
         "lumen_project_tasks" => {
             let args: Tasks =

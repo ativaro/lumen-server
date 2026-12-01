@@ -71,7 +71,7 @@ def peer(request, monkeypatch, tmp_path):
     key_file.chmod(0o600)
     monkeypatch.setenv('SSL_CERT_FILE', str(ca_file))
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE', str(tmp_path/'service-key'))
-    state = {'methods': [], 'mode': request.param, 'reflect': False, 'refreshes': 0, 'reject_refresh': False, 'fail_call': False}
+    state = {'methods': [], 'mode': request.param, 'refreshes': 0, 'reject_refresh': False, 'fail_call': False}
     state['call_ready'], state['call_release'] = threading.Event(), threading.Event()
     state['block_call'] = False
 
@@ -186,18 +186,9 @@ def peer(request, monkeypatch, tmp_path):
                     {'name': 'write_state', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': False}},
                     {'name': 'ambiguous', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True, 'destructiveHint': True}},
                 ]}
-                if 'watch' in state:
-                    result = {'tools': [
-                        {'name': state['watch_tool'], 'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}, 'annotations': {'readOnlyHint': True}},
-                        {'name': 'write_state', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': False}},
-                    ]}
-                if state['reflect']:
-                    result['tools'][0]['description'] = 'synthetic-mcp-secret'
             elif method == 'tools/call':
-                assert value['params']['name'] == state.get('watch_tool', 'read_state')
-                assert value['params']['arguments'] == ({} if 'watch' in state else {'limit': 2})
-                if 'watch' in state:
-                    state['watch_calls'].append(value['params']['name'])
+                assert value['params']['name'] == 'read_state'
+                assert value['params']['arguments'] == {'limit': 2}
                 if state['block_call']:
                     state['call_ready'].set()
                     if not state['call_release'].wait(4):
@@ -208,8 +199,6 @@ def peer(request, monkeypatch, tmp_path):
                     self.end_headers()
                     return
                 result = {'content': [{'type': 'text', 'text': 'Read synthetic state'}], 'structuredContent': {'count': 2}}
-                if 'watch' in state:
-                    result = {'content': [{'type': 'text', 'text': json.dumps(state['watch'])}], 'isError': False}
             else:
                 raise AssertionError(method)
             payload = json.dumps({'jsonrpc': '2.0', 'id': value['id'], **({'error': error} if error else {'result': result})}).encode()
@@ -257,114 +246,8 @@ def configured(peer):
     return owner, user, project, delegated.json()
 
 
-def test_native_mcp_negotiation_read_catalogue_and_credential_filter(peer, rust_server):
-    owner, _, project, service = configured(peer)
-    path = f"/api/projects/{project['id']}/watch/mcp/{service['id']}/tools"
-    response = rust_server.get(path, headers=auth(owner), timeout=10)
-    assert response.status_code == 200, response.text
-    assert [tool['name'] for tool in response.json()] == ['read_state']
-    assert peer['methods'].count('tools/list') == 1
-    assert 'synthetic-mcp-secret' not in response.text and 'private-session-handle' not in response.text
-    peer['reflect'] = True
-    response = rust_server.get(path, headers=auth(owner), timeout=10)
-    assert response.status_code == 502, response.text
-    assert 'synthetic-mcp-secret' not in response.text
-
-
-def test_signed_native_observation_executes_only_validated_read_tool(peer, rust_server):
-    _, user, project, service = configured(peer)
-    def call(**changes):
-        selection = dict(kind='mcp', connection_id=service['id'], tool='read_state', arguments={'limit': 2})
-        value = dict(purpose='project-watch-mcp', user_id=str(user['id']), project_id=project['id'], selection=selection, revision=service['revision'])
-        value.update(changes)
-        token = service_access.service_cipher().encrypt(json.dumps(value).encode()).decode()
-        return rust_server.post('/api/internal/project-watch-mcp', headers={'Authorization': 'Bearer '+token}, timeout=10)
-    response = call()
-    assert response.status_code == 200, response.text
-    assert response.json() == {'revision': service['revision'], 'text': 'Read synthetic state\n\n{"count":2}', 'title': 'Synthetic MCP · read_state'}
-    assert peer['methods'].count('tools/call') == 1
-    assert call(purpose='project-watch-mcp-check').json() == {'revision': service['revision']}
-    assert peer['methods'].count('tools/call') == 1
-    for selection in [dict(kind='mcp', connection_id=service['id'], tool='write_state', arguments={}), dict(kind='mcp', connection_id=service['id'], tool='read_state', arguments={'limit': '2'})]:
-        response = call(selection=selection)
-        assert response.status_code in (403, 422), response.text
-    assert peer['methods'].count('tools/call') == 1
-    assert call(revision=service['revision']+1).status_code == 409
-    before = peer['methods'].count('tools/call')
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: call(), range(2)))
-    assert [value.status_code for value in results] == [200, 200]
-    assert peer['methods'].count('tools/call') == before + 2
-    response = rust_server.post('/api/internal/project-watch-mcp', headers={'Authorization': 'Bearer invalid'})
-    assert response.status_code == 403
-
-
-@pytest.mark.usefixtures('vault_storage', 'drive_tools')
-def test_native_watch_proposal_uses_live_vault_grant(peer,rust_server,monkeypatch):
-    import tool_dispatch as assistant_tools
-    from rust_tool_fixture import running
-    from test_projects import save
-    owner,user,identity=vault_connection(peer,rust_server,monkeypatch)
-    project=create(owner)['id']
-    selected=owner.put('/api/services/mcp/'+identity+'/projects',json={'revision':1,'project_ids':[project],'allow_tools':True})
-    selected.raise_for_status()
-    renewal=rust_server.post('/api/services/mcp/'+identity+'/renew',headers=auth(owner)).json()
-    approved=rust_server.post('/api/services/mcp/requests/'+renewal['id']+'/approve',headers=auth(owner),json={'origin':peer['origin'],'url':peer['origin']+'/mcp','token_secret':'synthetic-mcp-secret'})
-    approved.raise_for_status()
-    root=owner.get('/api/projects/'+project).json()['project']
-    root=save(owner,project,root,goal='Notice selected service changes.').json()
-    task=running(owner,user);call=uuid4()
-    args={'project_id':project,'configuration':{'revision':0,'project_revision':root['revision'],'enabled':True,'prompt':'Notice real changes.','source_ids':[{'kind':'mcp','connection_id':identity,'tool':'read_state','arguments':{'limit':2}}]}}
-    value=assistant_tools.execute(task,'lumen_project_watch_propose',args,call,lambda:None)
-    assert value.get('active') is False,value
-    assert len(value['snapshot']['external'])==1
-    path=f'/api/projects/{project}/watch/proposals/{call}'
-    reviewed=rust_server.get(path,headers=auth(owner))
-    assert reviewed.status_code==200,reviewed.text
-    assert reviewed.json()['snapshot']==value['snapshot']
-    assert peer['methods'].count('tools/call')==2
-    assert rust_server.post('/api/internal/source-proposal').status_code==403
-    with connection() as db:
-        assert db.execute('SELECT count(*) n FROM routines WHERE project_id=%s',(project,)).fetchone()['n']==0
-    rust_server.delete('/api/services/mcp/'+identity+'/grant',headers=auth(owner)).raise_for_status()
-    assert rust_server.get(path,headers=auth(owner)).status_code in (403,409)
-    assert peer['methods'].count('tools/call')==2
-
-
-def test_source_proposals_bound_concurrency_and_reject_other_tools(peer,rust_server):
-    from concurrent.futures import ThreadPoolExecutor
-    from rust_tool_fixture import running,receipt
-    from test_projects import save
-    owner,user,project,service=configured(peer)
-    root=owner.get('/api/projects/'+project['id']).json()['project']
-    root=save(owner,project['id'],root,goal='Read actual selected state.').json()
-    args={'project_id':project['id'],'configuration':{'revision':0,'project_revision':root['revision'],'enabled':True,'prompt':'Notice change','source_ids':[{'kind':'mcp','connection_id':service['id'],'tool':'read_state','arguments':{'limit':2}}]}}
-    def ticket(name='lumen_project_watch_propose',arguments=args):
-        task=running(owner,user);identity=receipt(task,name,arguments)
-        value={'purpose':'source-proposal','task':str(task['id']),'call':str(identity),'generation':1}
-        return {'Authorization':'Bearer '+service_access.service_cipher().encrypt(json.dumps(value).encode()).decode()}
-    path='/api/internal/source-proposal'
-    blocked=ticket('lumen_project_create',{'title':'Must not run'})
-    assert rust_server.post(path,headers=blocked).status_code==403
-    peer['block_call']=True
-    headers=[ticket() for _ in range(3)]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        pending=[executor.submit(rust_server.post,path,headers=header,timeout=10) for header in headers[:2]]
-        try:
-            deadline=time.monotonic()+3
-            while peer['methods'].count('tools/call')<2:
-                assert time.monotonic()<deadline
-                time.sleep(.01)
-            response=rust_server.post(path,headers=headers[2])
-            assert response.status_code==429,response.text
-        finally:
-            peer['call_release'].set()
-        assert [p.result(timeout=5).status_code for p in pending]==[200,200]
-    assert peer['methods'].count('tools/call')==2
-
-
 def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, rust_server):
+    from test_native_tools import running
     owner, user, project, service = configured(peer)
     updated = owner.post('/api/services/mcp', json=dict(id=service['id'], revision=service['revision'], title='Synthetic OAuth', oauth=True, headers={}, allow_tools=True))
     assert updated.status_code == 200, updated.text
@@ -374,10 +257,16 @@ def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, r
                 client={'client_id': 'synthetic-client', 'token_endpoint_auth_method': 'none'},
                 metadata={'token_endpoint': peer['origin']+'/token'}, resource={'resource': peer['origin']})
     store.write(data)
-    path = f"/api/projects/{project['id']}/watch/mcp/{service['id']}/tools"
+    path = '/api/internal/remote-mcp/'+service['id']
+    def call(number):
+        # One run per call: a run keeps one receipt per call.
+        task = running(owner, user)
+        token = service_access.service_cipher().encrypt(json.dumps(dict(purpose='remote-mcp', user_id=str(user['id']), task_id=str(task['id']), generation=task['generation'], connection_id=service['id'], revision=service['revision'])).encode()).decode()
+        payload = dict(jsonrpc='2.0', id=number, method='tools/call', params=dict(name='read_state', arguments={'limit': 2}))
+        return rust_server.post(path, headers={'Authorization': 'Bearer '+token, 'Content-Type': 'application/json'}, json=payload, timeout=10)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: rust_server.get(path, headers=auth(owner), timeout=10), range(2)))
+        results = list(pool.map(call, range(1, 3)))
     assert [value.status_code for value in results] == [200, 200], [value.text for value in results]
     assert peer['refreshes'] == 1
     stored = store.read()
@@ -386,8 +275,8 @@ def test_native_oauth_refresh_is_single_atomic_and_preserves_prior_scope(peer, r
     assert stored['expires_at'] > time.time()+3000
     peer['reject_refresh'] = True
     store.write(data)
-    response = rust_server.get(path, headers=auth(owner), timeout=10)
-    assert response.status_code == 409, response.text
+    response = call(3)
+    assert response.status_code != 200, response.text
     assert 'synthetic-refresh' not in response.text
     assert store.read() == data
 
@@ -609,34 +498,3 @@ def test_finished_stored_tasks_release_session_capacity(peer, rust_server):
         with connection(user['id']) as db:
             db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
     assert len(old_aliases)==18
-
-
-def test_desktop_project_app_reads_only_with_live_services_grant(peer,rust_server):
-    import hashlib
-    import secrets
-    from fastapi.testclient import TestClient
-    from gateway_app import app
-    owner,user,project,service=configured(peer)
-    device=owner.post('/api/devices',json=dict(name='MCP project picker',capabilities=['projects','services'])).json()
-    native=TestClient(app,headers={'Authorization':'Bearer '+device['token']})
-    verifier=secrets.token_urlsafe(32)
-    ticket=native.post('/bridge/apps/session-ticket',json=dict(app='projects',challenge=hashlib.sha256(verifier.encode()).hexdigest())).json()
-    web=TestClient(app,headers={'Origin':'http://testserver'})
-    login=web.post('/api/auth/desktop/exchange',json=dict(app='projects',ticket=ticket['ticket'],verifier=verifier,user_id=str(user['id']),device_id=device['id']))
-    login.raise_for_status()
-    web.headers['X-Lumen-CSRF']=login.json()['csrf']
-    path=f"/api/projects/{project['id']}/watch/mcp/{service['id']}/tools"
-    result=rust_server.get(path,headers=auth(web))
-    assert result.status_code==200,result.text
-    assert result.json()[0]['name']=='read_state'
-    if peer['mode']=='handshake':
-        # The listing's MCP session is closed by a background DELETE; count calls only after it.
-        deadline=time.monotonic()+30
-        while 'DELETE' not in peer['methods']:
-            assert time.monotonic()<deadline,'The listing never closed its MCP session'
-            time.sleep(.01)
-    current=owner.get('/api/devices/'+device['id']+'/data-access').json()
-    owner.put('/api/devices/'+device['id']+'/data-access',json=dict(areas=['projects'],revision=current['revision'])).raise_for_status()
-    before=len(peer['methods'])
-    assert rust_server.get(path,headers=auth(web)).status_code==403
-    assert len(peer['methods'])==before

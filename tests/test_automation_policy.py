@@ -1,75 +1,63 @@
-from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools, finish_routine_jobs
+from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-import json
 import pytest
 import automation_policy_oracle as oracle
 from database import connection
 from native_worker import execute
 from test_auth import account
-from test_project_watch import setup_watch, due
 from accounts import no_quiet
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
-def test_shared_model_budget_reserves_due_work_for_the_priority_review():
+def ready(client,name,kind='assistant',**fields):
+    """An enabled routine that is due now."""
+    row=client.post('/api/routines',json=dict(name=name,kind=kind,**fields)).json()
+    client.patch('/api/routines/'+row['id'],json=dict(enabled=True,revision=row['revision'])).raise_for_status()
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now() WHERE id=%s",(row['id'],))
+    return row
+
+
+def first_run(client,name='Counted'):
+    """One automatic run of an ordinary routine, aged an hour; returns its task id as a copy template."""
     from native_worker import routine_tick as tick
-    client,user,_,_,_,watch=setup_watch()
+    routine=ready(client,name)
+    assert tick()==1
+    with connection() as db:
+        return db.execute("UPDATE tasks SET state='completed',created=now()-interval '1 hour' WHERE routine_id=%s RETURNING id",(routine['id'],)).fetchone()['id']
+
+
+def test_shared_model_budget_counts_automatic_runs():
+    from native_worker import routine_tick as tick
+    client,user=account()
     other,_=account()
+    no_quiet(client)
     settings=client.put('/api/automation-budget',json={'daily_limit':8,'revision':0})
     assert settings.status_code==200
-    assert settings.json()['limit']==7 and settings.json()['reserve']==1
+    assert settings.json()['limit']==8 and settings.json()['daily_limit']==8
+    assert not {'reserve','priority_remaining','priority_resumes_at'}&set(settings.json())
     assert other.get('/api/automation-budget').json()['revision']==0
     assert client.put('/api/automation-budget',json={'daily_limit':20,'revision':0}).status_code==409
-    first=due(watch)[0]
+    first=first_run(client)
     with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',created=now()-interval '1 hour' WHERE id=%s",(first['id'],))
-        for manual in [False]*6+[True]*3:
+        for manual in [False]*7+[True]*3:
             db.execute("""INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,
                 kind,prompt,title,state,routine_id,created,manual_run)
                 SELECT gen_random_uuid(),gen_random_uuid(),request_hash,conversation_id,data_owner,actor_id,
-                kind,prompt,title,'completed',routine_id,now()-interval '1 hour',%s FROM tasks WHERE id=%s""",(manual,first['id']))
-    b=client.get('/api/automation-budget').json()
-    assert b['remaining']==0 and b['priority_remaining']==1
-    no_quiet(client)
-    regular=client.post('/api/routines',json=dict(name='Regular',kind='assistant')).json()
-    client.patch('/api/routines/'+regular['id'],json=dict(enabled=True,revision=regular['revision'])).raise_for_status()
-    with connection() as db:
-        db.execute("UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])",([r['id'] for r in (regular,watch)],))
-        db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s",(watch['id'],))
+                kind,prompt,title,'completed',routine_id,now()-interval '1 hour',%s FROM tasks WHERE id=%s""",(manual,first))
+    assert client.get('/api/automation-budget').json()['remaining']==0
+    regular=ready(client,'Regular')
     tick()
-    finish_routine_jobs(watch["id"])
     with connection() as db:
         assert not db.execute('SELECT id FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()
-        assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s AND watch_review_at IS NOT NULL',(watch['id'],)).fetchone()['n']==1
-    assert client.get('/api/automation-budget').json()['priority_remaining']==0
     raised=client.put('/api/automation-budget',json=dict(revision=1,daily_limit=16))
-    assert raised.json()['remaining']==6
+    assert raised.json()['remaining']==8
     tick()
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()['n']==1
-
-
-def test_same_short_term_review_pauses_only_the_stuck_topic(monkeypatch):
-    client,_,_,_,_,watch=setup_watch()
-    answer=json.dumps(dict(summary='No further action.',findings=[]))
-    monkeypatch.setattr('native_worker.respond',lambda *a:answer)
-    execute(due(watch)[0]['id'])
-    for i in range(3):
-        with connection() as db:
-            db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s",(watch['id'],))
-        task=due(watch)[0]
-        assert task['state']=='queued'
-        execute(task['id'])
-    with connection() as db:
-        db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s",(watch['id'],))
-    assert len(due(watch))==4
-    status=client.get('/api/observations').json()['items'][0]
-    assert not status['enabled'] and status['project_error'].startswith('Mehrere kurzfristige Wiedervorlagen ohne Fortschritt.')
-
-
 
 
 def test_two_project_automations_stop_at_first_return_to_origin():
@@ -149,9 +137,10 @@ def test_code_waits_at_model_step_then_continues_once(monkeypatch):
 def test_final_regular_slot_serializes_competing_starts():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
-    client,user,_,_,_,watch=setup_watch()
+    client,user=account()
+    no_quiet(client)
     client.put('/api/automation-budget',json={'revision':0,'daily_limit':2}).raise_for_status()
-    template=due(watch)[0]
+    template=first_run(client)
     barrier=Barrier(2)
     def admit():
         with connection(user['id']) as db:
@@ -160,7 +149,7 @@ def test_final_regular_slot_serializes_competing_starts():
                 return False
             db.execute("""INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,
                 kind,prompt,title,state,routine_id) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,
-                conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id FROM tasks WHERE id=%s""",(template['id'],))
+                conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id FROM tasks WHERE id=%s""",(template,))
             return True
     with ThreadPoolExecutor(2) as pool:
         attempts=[pool.submit(admit) for _ in range(2)]
@@ -168,8 +157,19 @@ def test_final_regular_slot_serializes_competing_starts():
 
 
 def test_independent_events_are_deferred_without_pausing_or_consuming_the_cursor():
-    client,user,_,_,_,watch=setup_watch()
-    first=due(watch)[0]
+    from native_worker import routine_tick as tick
+    client,user=account()
+    no_quiet(client)
+    routine=client.post('/api/routines',json=dict(name='Burst',kind='assistant',prompt='Notice changes.',trigger='document.changed')).json()
+    client.patch('/api/routines/'+routine['id'],json=dict(enabled=True,revision=routine['revision'])).raise_for_status()
+    note=client.post('/api/documents',json=dict(title='Source',body='First information.')).json()
+    def due():
+        with connection() as db:
+            db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s",(routine['id'],))
+        tick(datetime.now(timezone.utc))
+        with connection() as db:
+            return db.execute('SELECT id FROM tasks WHERE routine_id=%s',(routine['id'],)).fetchall()
+    first=due()[0]
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(first['id'],))
         for _ in range(5):
@@ -177,12 +177,11 @@ def test_independent_events_are_deferred_without_pausing_or_consuming_the_cursor
                 kind,prompt,title,state,routine_id) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,
                 conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id FROM tasks WHERE id=%s""",(first['id'],))
         now=datetime.now(timezone.utc)
-    current=client.get('/api/documents/'+str(first['context_ids'][0])).json()
-    client.patch('/api/documents/'+current['id'],json={**current,'body':'New independent information.'}).raise_for_status()
-    assert len(due(watch))==6
+    client.patch('/api/documents/'+note['id'],json=dict(revision=note['revision'],title=note['title'],body='New independent information.')).raise_for_status()
+    assert len(due())==6
     with connection() as db:
-        row=db.execute('SELECT enabled,project_error,last_event,next_run FROM routines WHERE id=%s',(watch['id'],)).fetchone()
+        row=db.execute('SELECT enabled,project_error,last_event,next_run FROM routines WHERE id=%s',(routine['id'],)).fetchone()
         assert row['enabled'] and row['project_error']==oracle.BURST_REASON
         assert now < row['next_run'] <= now+timedelta(minutes=5)
-        db.execute("UPDATE tasks SET created=now()-interval '6 minutes' WHERE routine_id=%s",(watch['id'],))
-    assert len(due(watch))==7
+        db.execute("UPDATE tasks SET created=now()-interval '6 minutes' WHERE routine_id=%s",(routine['id'],))
+    assert len(due())==7

@@ -221,15 +221,9 @@ impl Client {
             .map_err(Failure::public)?;
         Ok(())
     }
-    pub async fn tools(&mut self) -> Result<Vec<Value>, ApiError> {
-        self.listed(false).await
-    }
     /// Every tool the service offers, with its annotations: the house of „Lumen handelt“ needs
     /// the changing ones too, and their hints.
     pub async fn catalogue(&mut self) -> Result<Vec<Value>, ApiError> {
-        self.listed(true).await
-    }
-    async fn listed(&mut self, all: bool) -> Result<Vec<Value>, ApiError> {
         let mut tools = Vec::new();
         let mut names = HashSet::new();
         let mut cursors = HashSet::new();
@@ -247,11 +241,7 @@ impl Client {
                 if !names.insert(name.to_owned()) || !tool["inputSchema"].is_object() {
                     return Err(unavailable());
                 }
-                if all {
-                    tools.push(json!({"name":name,"description":tool.get("description"),"inputSchema":tool["inputSchema"],"annotations":tool.get("annotations")}));
-                } else if read_only(tool) {
-                    tools.push(json!({"name":name,"description":tool.get("description"),"inputSchema":tool["inputSchema"]}));
-                }
+                tools.push(json!({"name":name,"description":tool.get("description"),"inputSchema":tool["inputSchema"],"annotations":tool.get("annotations")}));
                 if names.len() > 200 {
                     return Err(ApiError(
                         StatusCode::UNPROCESSABLE_ENTITY,

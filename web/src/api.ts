@@ -85,7 +85,7 @@ export type Profile = {
 };
 export type TokenCounts = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
 export type Task = {
-  engine_trace?: { watch_usage?: Record<string, TokenCounts | null>;
+  engine_trace?: {
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
     provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;
   inbox_context?: {title:string;url:string};
@@ -96,7 +96,6 @@ export type Task = {
   dismissed?: boolean;
   rerun_of?: string | null;
   routine_id?: string | null;
-  watch_snapshot?: object | null;
   routine_name?: string | null;
   routine_enabled?: boolean | null;
   current_routine_revision?: number | null;

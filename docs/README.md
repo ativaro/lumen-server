@@ -22,7 +22,7 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 ## Mit Lumen arbeiten
 
 - [Gespräche](conversations.md), [Assistentenwerkzeuge](assistant-tools.md), [Personas](personas.md)
-- [Projekte und Aufgaben](projects.md), [Projektmaterial und Gespräche](project-conversations.md), [Projektjournal](project-journal.md), [Projektbeobachtung](project-watch.md)
+- [Projekte und Aufgaben](projects.md), [Projektmaterial und Gespräche](project-conversations.md), [Projektjournal](project-journal.md)
 - [Notes](wissen.md), [Notizen bearbeiten](notes-rich-web.md), [Gedächtnis und Lernen](memory/README.md)
 - [Dateien](files.md), [Dateiquellen](files-sources.md), [Drive und Ordnerabgleich](drive-sync.md), [Fotos](pictus-integration/bibliothek.md)
 - [Reader und Compose](apps.md), [Inbox](inbox.md), [Kalender](calendar-contract.md), [Haushalt](household-contract.md)

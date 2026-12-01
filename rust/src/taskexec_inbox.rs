@@ -186,7 +186,7 @@ async fn monitor(
     if prior.is_some_and(|(_, _, recent)| recent) {
         return Ok(());
     }
-    let principal = Principal::Observation(actor, None);
+    let principal = Principal::Actor(actor);
     let (Some(after), Some(validity)) = (prior.and_then(|p| p.0), prior.and_then(|p| p.1)) else {
         // The first pass records the current mailbox head; earlier mail never raises notices.
         let page = crate::mail_transport::HeaderPage {

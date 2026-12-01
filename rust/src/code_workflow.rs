@@ -254,9 +254,9 @@ pub(crate) async fn event_snapshot(
                     row["folder"].as_str().ok_or_else(changed)?.to_owned(),
                 )
             };
-            let (_, mut mail) = crate::mail_watch::fetch(
+            let (_, mut mail) = crate::mail_folders::fetch(
                 db,
-                crate::mail_folders::Principal::Observation(tx.session.id, None),
+                crate::mail_folders::Principal::Actor(tx.session.id),
                 account,
                 crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
                     folder,
@@ -313,7 +313,7 @@ pub(crate) async fn calendar_rows(
     actor: Uuid,
     chosen: &Value,
 ) -> Result<Vec<Value>, ApiError> {
-    let principal = crate::mail_folders::Principal::Observation(actor, None);
+    let principal = crate::mail_folders::Principal::Actor(actor);
     let id = chosen["calendar_id"]
         .as_str()
         .map(|_| identity(&chosen["calendar_id"]))

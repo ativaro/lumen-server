@@ -135,7 +135,7 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
 
 
 def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp_path, monkeypatch, request):
-    """Real queue/process, deterministic model time; fixed source delay, no live provider."""
+    """Real queue/process, deterministic model time; ordinary routine runs as the background load, no live provider."""
     import json, statistics, hashlib
     from datetime import datetime, timedelta, timezone
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
@@ -143,43 +143,24 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     with connection() as db:
         native_worker.apply_schema(db)
     client,user=account()
-    note=client.post('/api/documents',json={'title':'Controlled source','body':'Unchanged source.','ai_allowed':True}).json()
     goals=[]
     for i in range(20):
         no_quiet(client)
-        response=client.put('/api/observations/'+str(uuid4()),json={'revision':0,'enabled':True,
-            'title':f'Controlled topic {i}','prompt':'Report meaningful changes only.',
-            'source_ids':[note['id']],'timezone':'UTC'})
+        response=client.post('/api/routines',json={'name':f'Controlled topic {i}','kind':'assistant','prompt':'Report meaningful changes only.','trigger':'interval','interval_minutes':1440})
         response.raise_for_status();goals.append(response.json())
+        client.patch('/api/routines/'+goals[-1]['id'],json={'revision':goals[-1]['revision'],'enabled':True}).raise_for_status()
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE user_id=%s",(user['id'],))
-    marker=tmp_path/'model-starts.jsonl';slow=tmp_path/'slow-source'
+    marker=tmp_path/'model-starts.jsonl'
     def respond(task,*args):
-        with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('watch_snapshot'))})+'\n')
+        with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('routine_id'))})+'\n')
         time.sleep(.05)
-        return '{"summary":"Keine Änderung.","findings":[]}' if task.get('watch_snapshot') else (json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.')
+        return json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.'
     monkeypatch.setattr(native_worker,'respond',respond)
     request.getfixturevalue("rust_server")
     log=(tmp_path/'worker.log').open('w')
     process=native_worker.spawn(request.getfixturevalue('scripted_engine'),stdout=log,stderr=log)
     samples={};duplicate_ticks=0
-    from concurrent.futures import ThreadPoolExecutor
-    source_pool=ThreadPoolExecutor(max_workers=1)
-    source_ready=Event()
-    def slow_source():
-        with connection() as held:
-            held.execute('SELECT id FROM documents WHERE id=%s FOR UPDATE',(note['id'],))
-            source_ready.set()
-            deadline=time.monotonic()+15
-            while True:
-                with connection() as probe:
-                    blocked=probe.execute('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) AS yes',(held.info.backend_pid,)).fetchone()['yes']
-                if blocked:
-                    break
-                assert time.monotonic()<deadline,'Native source reader did not reach the row lock'
-                time.sleep(.02)
-            slow.write_text(str(time.monotonic()))
-            time.sleep(5)
     browser_runner=os.getenv('LUMEN_PRESENCE_UI_RUNNER')
     browser_process=None;api_server=None;api_thread=None;mount=None;browser_results={}
     if browser_runner:
@@ -240,14 +221,10 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
         finish_browser('quiet')
         with connection() as db:
             db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
-        delayed=source_pool.submit(slow_source)
-        assert source_ready.wait(5)
         native_worker.routine_tick()
-        wait_for(slow.exists,15)
         start_browser('loaded')
         samples['loaded']=measure(30,True)
         finish_browser('loaded')
-        delayed.result(timeout=10)
         while duplicate_ticks<100:
             with connection() as db:
                 db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
@@ -257,15 +234,8 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
             assert db.execute('SELECT count(*) n FROM tasks WHERE routine_id=ANY(%s::uuid[])',([g['id'] for g in goals],)).fetchone()['n']==5
         p95={k:sorted(v)[28] for k,v in samples.items()}
         report={'scope':'Actual PostgreSQL queue and worker; model-entry time; deterministic 50ms model; explicit 20ms dispatch checks remove poll-phase noise in both arms',
-                'topics':20,'due':5,'slow_source_seconds':5,'duplicate_ticks':duplicate_ticks,'model_jobs':5,
-                'samples_ms':samples,'p95_ms':p95,'method':'nearest rank, n=30 per arm','source_delay_actually_started':slow.exists(),'browser':browser_results}
-        if browser_runner:
-            offset=(time.time()-time.monotonic())*1000
-            started=float(slow.read_text())*1000+offset
-            ui=json.loads(Path(browser_results['loaded']['receipt']).read_text())
-            overlap=sum(started<=value<started+5000 for value in ui['warm_started_at_ms']+ui['cold_started_at_ms'])
-            report['browser_operations_during_slow_source']=overlap
-            assert overlap>0,'Browser did not overlap the controlled background delay'
+                'topics':20,'due':5,'duplicate_ticks':duplicate_ticks,'model_jobs':5,
+                'samples_ms':samples,'p95_ms':p95,'method':'nearest rank, n=30 per arm','browser':browser_results}
         (tmp_path/'presence-load.json').write_text(json.dumps(report,indent=2))
         print('PRESENCE_LOAD '+json.dumps(report),flush=True)
         assert p95['loaded']<=p95['quiet']*1.1+100
@@ -280,63 +250,3 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
         try:process.wait(timeout=15)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
         log.close()
-        source_pool.shutdown(wait=True)
-
-
-def test_observation_worker_restart_after_preparation_delivers_once(isolated_database, tmp_path, monkeypatch, request):
-    from test_project_watch import due, output
-    from test_observation_preparation import prepared_watch
-
-    client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
-    first = due(routine)[0]
-    committed, phase = Event(), ['prepare']
-
-    # Crash after the note commit but before the evaluation and notification commit.
-    def respond(task, context, check, progress):
-        import json
-        check()
-        if phase[0] == 'recover':
-            observed = json.loads(context.split('\nService call history (data):', 1)[0])
-            assert observed['existing_preparations_current'] and len(observed['existing_preparations']) == 1
-            return json.dumps({'action':'answer','evaluation':json.loads(output(note))})
-        if 'Vorbereitung vor Neustart' in context:
-            committed.set()
-            Event().wait()
-        return json.dumps({'action':'tool','tool':'lumen_notes_create','arguments':{
-            'title':'Vorbereitung vor Neustart','body':'Liefertermin prüfen.','collection':'Vorbereitungen'}})
-
-    monkeypatch.setattr(native_worker, 'respond', respond)
-    engine = request.getfixturevalue('scripted_engine')
-
-    def start(name):
-        phase[0] = name
-        return native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=log)
-
-    with (tmp_path/'worker.log').open('w') as log:
-        process = start('prepare')
-        try:
-            wait_for(committed.is_set)
-            original = client.get('/api/documents?collection=Vorbereitungen').json()
-            assert len(original) == 1
-            assert not client.get('/api/notifications/feed?view=proactive').json()['items']
-            process.kill()
-            process.wait(timeout=5)
-            with connection() as db:
-                db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (first['id'],))
-                db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (routine['id'],))
-            process = start('recover')
-            def completed_retry():
-                with connection() as db:
-                    return db.execute("SELECT id FROM tasks WHERE routine_id=%s AND state='completed'", (routine['id'],)).fetchone()
-            wait_for(completed_retry, 30)
-            tasks = due(routine)
-            assert [t['state'] for t in tasks] == ['completed', 'interrupted']
-            notes = client.get('/api/documents?collection=Vorbereitungen').json()
-            assert [n['id'] for n in notes] == [original[0]['id']]
-            notices = client.get('/api/notifications/feed?view=proactive').json()['items']
-            assert len(notices) == 1 and notices[0]['task_id'] == str(tasks[0]['id'])
-            assert [n['id'] for n in notices[0]['prepared']] == [original[0]['id']]
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)

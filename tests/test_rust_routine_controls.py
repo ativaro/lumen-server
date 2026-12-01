@@ -140,19 +140,6 @@ def test_native_code_plan_requires_future_start_and_separate_editor(rust_server)
         assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (row["id"],)).fetchone()["enabled"]
 
 
-def test_native_project_watch_is_not_changed_by_routine_editor(rust_server):
-    owner, user = account()
-    row = rust_server.post("/api/routines", headers=auth(owner), json=body()).json()
-    path = "/api/routines/" + row["id"]
-    with connection(user["id"]) as db:
-        db.execute("UPDATE routines SET watch_project=true WHERE id=%s", (row["id"],))
-    assert rust_server.patch(path, headers=auth(owner), json={"enabled": True, "revision": 1}).status_code == 400
-    assert rust_server.put(path, headers=auth(owner), json=body(revision=1)).status_code == 409
-    assert rust_server.delete(path, headers=auth(owner)).status_code == 400
-    with connection(user["id"]) as db:
-        assert db.execute("SELECT revision FROM routines WHERE id=%s", (row["id"],)).fetchone()["revision"] == 1
-
-
 def test_native_archived_code_binding_cannot_be_enabled(rust_server):
     from psycopg.types.json import Jsonb
     owner, user = account()

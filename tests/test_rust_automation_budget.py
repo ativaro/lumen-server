@@ -21,8 +21,8 @@ def test_native_budget_matches_current_reservations(rust_server):
         assert response.json() == budget_status(db, user["id"])
 
 
-def test_existing_regular_and_priority_model_reservations(rust_server):
-    cases.test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running()
+def test_existing_model_reservations(rust_server):
+    cases.test_shared_model_budget_counts_automatic_runs()
 
 
 def test_existing_code_wait_resumes_once(rust_server, monkeypatch):
@@ -44,7 +44,7 @@ def test_budget_concurrent_edits_have_one_revision_winner(rust_server):
         assert sorted(job.result().status_code for job in jobs) == [200, 409]
     current = rust_server.get(path, headers=auth(owner)).json()
     assert current["revision"] == 1 and current["daily_limit"] == 10
-    assert current["remaining"] == 9 and current["priority_remaining"] == 10
+    assert current["remaining"] == 10
     assert rust_server.get(path, headers=auth(stranger)).json()["revision"] == 0
     for change in ({"revision": True}, {"revision": -1}, {"daily_limit": 0}, {"daily_limit": 4097},
                    {"daily_limit": True}, {"extra": "ignored"}):

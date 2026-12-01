@@ -9,13 +9,18 @@ import pytest
 from database import connection
 from native_tool import _run
 from test_auth import account
-from test_rust_watch_jobs import probe as probe
 from test_rust_api import rust_server as rust_server
-from test_project_watch import setup_watch
 from test_project_automation import setup, schedule
 from test_projects import collection, save
 from rust_tool_fixture import finish_routine_jobs as finish_sources
 from accounts import no_quiet, quiet_time
+
+
+@pytest.fixture
+def probe(isolated_database, rust_server):
+    def run(row, **change):
+        return _run("routines", dict(operation="probe", id=str(row["id"]), revision=row["revision"], **change), mode="routine-jobs")["task_id"]
+    return run
 
 
 @pytest.fixture
@@ -121,19 +126,6 @@ def test_once_code_clock_has_one_task_and_no_next_due(clock):
         )
         current = db.execute("SELECT last_task FROM code_library WHERE id=%s", (entry["id"],)).fetchone()
         assert current["last_task"]
-
-
-def test_native_watch_is_durably_queued_then_uses_native_probe(clock):
-    _, _, _, _, _, row = setup_watch()
-    with connection() as db:
-        db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (row["id"],))
-    assert clock() == 1
-    queued = jobs()
-    assert len(queued) == 1 and queued[0]["args"] == {"routine_id": row["id"], "revision": row["revision"]}
-    with connection() as db:
-        assert not db.execute("SELECT id FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()
-    assert finish_sources()[0]
-    assert clock() == 0
 
 
 def project_ready():
@@ -259,7 +251,7 @@ def test_internal_tick_rejects_unrelated_object_fields(probe):
 
 
 def test_project_source_file_is_read_by_native_background_identity(clock):
-    from test_project_watch_files import upload
+    from file_fixtures import upload
 
     client, _, project, item, row = project_ready()
     source = upload(client, b"Source copied by the background reader.\n")
@@ -296,7 +288,7 @@ def test_budget_blocks_a_routine_and_does_not_count_manual_runs(clock):
             "UPDATE tasks SET state='completed',created=now()-interval '1 hour' WHERE routine_id=%s RETURNING id",
             (first["id"],),
         ).fetchone()["id"]
-        for manual in [False] * 6 + [True] * 3:
+        for manual in [False] * 7 + [True] * 3:
             db.execute(
                 "INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,state,routine_id,created,manual_run) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id,now()-interval '1 hour',%s FROM tasks WHERE id=%s",
                 (manual, template),

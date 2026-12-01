@@ -5,40 +5,12 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 impl Database {
-    pub(crate) async fn fail_inactive_observation(
-        &self,
-        id: Uuid,
-        generation: i32,
-        message: &str,
-    ) -> Result<Option<bool>, Error> {
-        let mut tx = self.transaction().await?;
-        let state:Option<(bool,String)>=sqlx::query_as("SELECT u.active,t.state FROM tasks t JOIN users u ON u.id=t.actor_id WHERE t.id=$1 AND t.generation=$2 AND t.kind='assistant' AND t.target='server' AND jsonb_typeof(t.watch_snapshot)='object' AND t.watch_snapshot!='{}'::jsonb FOR SHARE OF u")
-            .bind(id).bind(generation).fetch_optional(&mut *tx).await?;
-        let Some((false, state)) = state else {
-            return Ok(None);
-        };
-        let changed=sqlx::query("UPDATE tasks SET state='failed',error=$3,updated=now() WHERE id=$1 AND generation=$2 AND state='running'")
-            .bind(id).bind(generation).bind(message).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(Some(changed.rows_affected() > 0 || state == "failed"))
-    }
-
-    pub(crate) async fn observation_completion_seed(
-        &self,
-        id: Uuid,
-        generation: i32,
-    ) -> Result<Option<Value>, Error> {
-        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('task',to_jsonb(t)||jsonb_build_object('lease_current',t.lease_until>clock_timestamp()),'routine',to_jsonb(r)) FROM tasks t JOIN routines r ON r.id=t.routine_id JOIN users u ON u.id=t.actor_id AND u.active WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=r.user_id AND t.data_owner=r.data_owner AND t.kind='assistant' AND t.target='server' AND jsonb_typeof(t.watch_snapshot)='object' AND t.watch_snapshot!='{}'::jsonb AND r.watch_project AND lumen_data_actor_role(t.data_owner,t.actor_id) IN ('manager','editor')")
-            .bind(id).bind(generation).fetch_optional(&self.pool).await?;
-        Ok(row.map(|v| v.0))
-    }
-
     pub(crate) async fn routine_seed(
         &self,
         id: Uuid,
         revision: i32,
     ) -> Result<Option<Value>, Error> {
-        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND (r.watch_project OR r.project_item_id IS NOT NULL) AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor')")
+        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND r.project_item_id IS NOT NULL AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor')")
             .bind(id).bind(revision).fetch_optional(&self.pool).await?;
         Ok(row.map(|v| v.0))
     }
@@ -119,32 +91,6 @@ pub(crate) struct RoutineSchedule {
 }
 
 impl RequestTransaction {
-    pub(crate) async fn inherit_observation_origin(
-        &mut self,
-        id: Uuid,
-        generation: i32,
-    ) -> Result<(), Error> {
-        if self.session.device != Device::Worker {
-            return Err(Error::Scope);
-        }
-        let value: Option<Json<Value>> = sqlx::query_scalar("SELECT coalesce(engine_trace->'automation_origin','[]'::jsonb) FROM tasks WHERE id=$1 AND generation=$2 AND actor_id=$3 AND jsonb_typeof(watch_snapshot)='object' AND watch_snapshot!='{}'::jsonb")
-            .bind(id).bind(generation).bind(self.session.id).fetch_optional(self.connection()).await?;
-        let origin: Vec<String> =
-            serde_json::from_value(value.ok_or(Error::Scope)?.0).map_err(|_| Error::Scope)?;
-        if origin.len() > 32
-            || origin.iter().any(|v| {
-                v.len() != 24
-                    || !v
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            })
-        {
-            return Err(Error::Scope);
-        }
-        self.automation_origin = origin;
-        Ok(())
-    }
-
     pub(crate) async fn pause_revoked_project_routine(
         &mut self,
         id: Uuid,
@@ -156,7 +102,7 @@ impl RequestTransaction {
         let actor = self.session.id;
         // Revocation hides the routine from RLS; the worker may only disable its own exact revision.
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let result = sqlx::query("UPDATE routines r SET enabled=false,revision=revision+1,next_review_at=NULL,project_error='Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.' WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND r.project_id IS NOT NULL AND (r.watch_project OR r.project_item_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM project_collections p LEFT JOIN project_collection_members m ON m.project_id=p.id AND m.user_id=$3 WHERE p.id=r.project_id AND (p.owner_id=$3 OR m.role IN ('manager','editor')))")
+        let result = sqlx::query("UPDATE routines r SET enabled=false,revision=revision+1,project_error='Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.' WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND r.project_id IS NOT NULL AND r.project_item_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM project_collections p LEFT JOIN project_collection_members m ON m.project_id=p.id AND m.user_id=$3 WHERE p.id=r.project_id AND (p.owner_id=$3 OR m.role IN ('manager','editor')))")
             .bind(id).bind(revision).bind(actor).execute(self.connection()).await;
         let restored = sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())
@@ -181,7 +127,7 @@ impl RequestTransaction {
             arguments["occurrence"] = json!(occurrence);
         }
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let result=sqlx::query("INSERT INTO procrastinate_jobs(queue_name,task_name,priority,lock,queueing_lock,args) SELECT 'watch-sources','lumen.watch.capture',0,'watch:'||r.id::text,'watch:'||r.id::text||':'||r.revision::text,$4 FROM routines r WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND (r.watch_project OR r.project_item_id IS NOT NULL) AND lumen_data_actor_role(r.data_owner,$3) IN ('manager','editor') ON CONFLICT DO NOTHING")
+        let result=sqlx::query("INSERT INTO procrastinate_jobs(queue_name,task_name,priority,lock,queueing_lock,args) SELECT 'watch-sources','lumen.watch.capture',0,'watch:'||r.id::text,'watch:'||r.id::text||':'||r.revision::text,$4 FROM routines r WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND r.project_item_id IS NOT NULL AND lumen_data_actor_role(r.data_owner,$3) IN ('manager','editor') ON CONFLICT DO NOTHING")
             .bind(id).bind(revision).bind(actor).bind(Json(arguments)).execute(self.connection()).await;
         let restored = sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())

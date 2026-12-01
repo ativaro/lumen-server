@@ -116,9 +116,8 @@ relevanten, tatsächlich gelesenen Mails, Kontakten, Notizen und Projektquellen
 vorbereitet; fehlende Informationen bleiben erkennbar.
 
 For personal task support, call `lumen_inbox_rule_templates(area="tasks")`.
-For promises, timed follow-up and personal or project observations, use the
-shared follow-through guidance in `lumen-project-tasks`. A prepared reply is a
-real saved draft only after the tool succeeds; it is never a sent message.
+A prepared reply is a real saved draft only after the tool succeeds; it is never
+a sent message.
 The task_day and task_due templates select live Inbox metadata on every scheduled
 run. Read a relevant body with `lumen_inbox_read(area="tasks",resource=<id>)`.
 Completed tasks disappear from the live selection. With no matching tasks, the

@@ -53,7 +53,6 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
         assert set(offered)=={
             'lumen_project_read','lumen_project_source_read','lumen_project_source_describe',
             'lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_conversation_read',
-            'lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control',
         }
     assert len(contexts)==1 and parent['prompt'] in contexts[0] and partial in contexts[0]
     saved=client.get('/api/tasks/'+parent['id']).json()

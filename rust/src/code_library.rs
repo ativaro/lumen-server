@@ -469,7 +469,7 @@ pub(crate) async fn lock_entries(
     bound.sort();
     bound.dedup();
     if !bound.is_empty() {
-        sqlx::query("SELECT id FROM routines WHERE id::text=ANY($1) AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project ORDER BY id FOR UPDATE")
+        sqlx::query("SELECT id FROM routines WHERE id::text=ANY($1) AND user_id=lumen_uid() AND project_item_id IS NULL ORDER BY id FOR UPDATE")
             .bind(&bound).fetch_all(tx.connection()).await?;
     }
     let rows: Vec<Json<Value>> = sqlx::query_scalar(

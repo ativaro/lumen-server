@@ -1,8 +1,7 @@
-//! Inbox draft tools share the HTTP writer; observed sources remain fenced through commit.
+//! Inbox draft tools share the HTTP writer.
 use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},
-    note_watch::Watch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,12 +42,6 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         .await?;
     if call.name != "lumen_inbox_draft" {
         return Err(invalid());
-    }
-    if Watch::load(&mut call).await?.is_some() {
-        return Err(ApiError(
-            axum::http::StatusCode::FORBIDDEN,
-            "Beobachtungs-Vorbereitungen benötigen den laufenden Beobachtungsdienst.",
-        ));
     }
     let result = create(&mut call, proof.call).await?;
     call.finish().await?;

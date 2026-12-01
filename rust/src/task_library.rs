@@ -35,7 +35,7 @@ pub(crate) async fn check(tx: &mut RequestTransaction, id: Uuid) -> Result<(), A
     }
     let bound = bound.into_iter().collect::<Vec<_>>();
     if !bound.is_empty() {
-        sqlx::query("SELECT id FROM routines WHERE id::text=ANY($1) AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project ORDER BY id FOR UPDATE NOWAIT")
+        sqlx::query("SELECT id FROM routines WHERE id::text=ANY($1) AND user_id=lumen_uid() AND project_item_id IS NULL ORDER BY id FOR UPDATE NOWAIT")
             .bind(&bound).fetch_all(tx.connection()).await.map_err(|e|task_read::policy(e,task_read::DENIED))?;
     }
     let current = entries(tx, id).await?;

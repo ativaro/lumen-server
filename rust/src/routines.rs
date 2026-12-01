@@ -254,10 +254,7 @@ async fn save_value(
                 "Diesen Ablauf unter Code & Automation bearbeiten.",
             ));
         }
-        if old["revision"].as_i64() != revision
-            || !old["project_item_id"].is_null()
-            || old["watch_project"] == true
-        {
+        if old["revision"].as_i64() != revision || !old["project_item_id"].is_null() {
             return Err(changed());
         }
         owner
@@ -397,7 +394,7 @@ pub(crate) async fn preview(
 async fn preview_value(tx: &mut RequestTransaction, body: Routine) -> Result<Value, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
     let refs = sources(tx, &body, &owner).await?;
-    let budget = crate::project_watch::budget(tx).await?;
+    let budget = crate::automation_policy::budget(tx).await?;
     let row = body.value()?;
     let mut now = Timestamp::now();
     let mut dates = vec![];
@@ -481,7 +478,6 @@ pub(crate) async fn manual_run(
         return Err(changed());
     }
     if !row["project_item_id"].is_null()
-        || row["watch_project"] == true
         || row["code_plan"].as_object().is_none_or(|v| !v.is_empty())
     {
         return Err(ApiError(
@@ -556,7 +552,7 @@ async fn enable_value(
         return Err(invalid());
     }
     let (row, owner) = writable(tx, id).await?;
-    if !row["project_item_id"].is_null() || row["watch_project"] == true {
+    if !row["project_item_id"].is_null() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Diese Automation wird in Projekte verwaltet.",
@@ -600,7 +596,7 @@ pub(crate) async fn delete(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let (row, _) = writable(&mut tx, id).await?;
-    if !row["project_item_id"].is_null() || row["watch_project"] == true {
+    if !row["project_item_id"].is_null() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Diese Automation wird in Projekte verwaltet.",
@@ -622,7 +618,7 @@ pub(crate) async fn begin(
     Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
 }
 fn public(mut value: Value) -> Value {
-    for key in ["created", "updated", "next_run", "next_review_at", "due"] {
+    for key in ["created", "updated", "next_run", "due"] {
         if let Some(time) = value[key].as_str().and_then(|v| v.parse().ok()) {
             value[key] = json!(crate::calendar_recurrence::iso(time, jiff::tz::Offset::UTC));
         }
@@ -635,7 +631,7 @@ fn public(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()
@@ -694,7 +690,7 @@ pub(crate) async fn findings(
     Ok(Json(value))
 }
 async fn findings_value(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('key',key,'title',title,'detail',detail,'due',due,'updated',updated) FROM routine_findings WHERE routine_id=$1 AND active AND NOT EXISTS(SELECT 1 FROM routines WHERE id=routine_id AND watch_project) ORDER BY due NULLS LAST,key")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('key',key,'title',title,'detail',detail,'due',due,'updated',updated) FROM routine_findings WHERE routine_id=$1 AND active ORDER BY due NULLS LAST,key")
         .bind(id).fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()
@@ -721,8 +717,12 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         .and_then(|v| v.parse().ok())
         .ok_or_else(invalid)?;
     if call.name == "lumen_server_routine_history" {
-        let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND project_item_id IS NULL AND NOT watch_project)")
-            .bind(id).fetch_one(call.request.connection()).await?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND project_item_id IS NULL)",
+        )
+        .bind(id)
+        .fetch_one(call.request.connection())
+        .await?;
         if !allowed {
             return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
         }
@@ -832,7 +832,7 @@ pub(crate) async fn read_budget(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("tasks"))
         .await?;
-    let value = crate::project_watch::budget(&mut tx).await?;
+    let value = crate::automation_policy::budget(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(value))
 }
@@ -860,7 +860,7 @@ pub(crate) async fn change_budget(
         .bind(format!("task-user:{}", tx.session.id))
         .execute(tx.connection())
         .await?;
-    let before = crate::project_watch::budget(&mut tx).await?;
+    let before = crate::automation_policy::budget(&mut tx).await?;
     if i64::from(body.daily_limit) > before["max_limit"].as_i64().ok_or_else(invalid)? {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -878,11 +878,11 @@ pub(crate) async fn change_budget(
     if i64::from(body.daily_limit) > before["daily_limit"].as_i64().ok_or_else(invalid)? {
         sqlx::query("UPDATE code_block_runs SET value=value-'model_wait_until',revision=revision+1,updated=now() WHERE id IN (SELECT id FROM code_block_runs WHERE owner_id=lumen_uid() AND value ? 'model_wait_until' FOR UPDATE SKIP LOCKED)")
             .execute(tx.connection()).await?;
-        sqlx::query("UPDATE routines SET next_run=now() WHERE id IN (SELECT id FROM routines WHERE user_id=lumen_uid() AND enabled AND next_run IN ($1::text::timestamptz,$2::text::timestamptz) FOR UPDATE SKIP LOCKED)")
-            .bind(before["resumes_at"].as_str()).bind(before["priority_resumes_at"].as_str())
+        sqlx::query("UPDATE routines SET next_run=now() WHERE id IN (SELECT id FROM routines WHERE user_id=lumen_uid() AND enabled AND next_run=$1::text::timestamptz FOR UPDATE SKIP LOCKED)")
+            .bind(before["resumes_at"].as_str())
             .execute(tx.connection()).await?;
     }
-    let value = crate::project_watch::budget(&mut tx).await?;
+    let value = crate::automation_policy::budget(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(value))
 }

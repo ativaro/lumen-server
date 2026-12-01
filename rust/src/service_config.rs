@@ -157,7 +157,7 @@ pub(crate) fn encrypt(value: &Value) -> Result<String, ApiError> {
 }
 
 pub(crate) fn ticket(token: &str, ttl: u64) -> Result<Value, ApiError> {
-    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger Beobachtungsauftrag.");
+    let denied = || ApiError(StatusCode::FORBIDDEN, "Ungültiger interner Auftrag.");
     if token.len() > 24000 {
         return Err(denied());
     }

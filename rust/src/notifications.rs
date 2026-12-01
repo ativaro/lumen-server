@@ -168,13 +168,12 @@ pub(crate) async fn page(
     }
     let descending = !uri.path().starts_with("/bridge/");
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
-    let result = page_value(&db, &mut tx, after, descending).await?;
+    let result = page_value(&mut tx, after, descending).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
 
 pub(crate) async fn page_value(
-    db: &Database,
     tx: &mut RequestTransaction,
     after: i64,
     descending: bool,
@@ -206,7 +205,7 @@ pub(crate) async fn page_value(
     } else {
         None
     };
-    crate::notification_sources::decorate(db, tx, &mut rows).await?;
+    crate::notification_sources::decorate(tx, &mut rows).await?;
     let unread = unread(tx).await?;
     Ok(
         json!({"items":rows.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next,"unread":unread}),
@@ -241,7 +240,7 @@ pub(crate) async fn single(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
     let mut rows = vec![owned(&mut tx, identity(&id)?, false).await?];
-    crate::notification_sources::decorate(&db, &mut tx, &mut rows).await?;
+    crate::notification_sources::decorate(&mut tx, &mut rows).await?;
     tx.commit().await?;
     Ok(Json(public(SqlJson(rows.remove(0)))))
 }
@@ -304,7 +303,7 @@ pub(crate) async fn feed(
         let last = chunk.last().ok_or_else(invalid)?;
         anchor = Some(last["rank"].as_str().ok_or_else(invalid)?.into());
         after = last["id"].as_i64();
-        crate::notification_sources::decorate(&db, &mut tx, &mut chunk).await?;
+        crate::notification_sources::decorate(&mut tx, &mut chunk).await?;
         result.extend(
             chunk
                 .into_iter()
@@ -334,12 +333,7 @@ pub(crate) async fn feed(
     for row in &mut result {
         row.as_object_mut().ok_or_else(invalid)?.remove("rank");
     }
-    let mut response = json!({"items":result.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next});
-    if view == "proactive" {
-        let value:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('active',count(*) FILTER(WHERE enabled),'problems',count(*) FILTER(WHERE project_error<>''),'checked',(SELECT max(t.updated) FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE r.user_id=lumen_uid() AND r.watch_project AND t.state='completed')) FROM routines WHERE user_id=lumen_uid() AND watch_project")
-            .fetch_one(tx.connection()).await?;
-        response["monitoring"] = public(value);
-    }
+    let response = json!({"items":result.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next});
     tx.commit().await?;
     Ok(Json(response))
 }
@@ -366,13 +360,12 @@ pub(crate) async fn change(
     )
     .await?;
     let mut tx = crate::notification_preferences::begin(&db, &headers, &method, &uri).await?;
-    let result = change_value(&db, &mut tx, id, value).await?;
+    let result = change_value(&mut tx, id, value).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
 
 pub(crate) async fn change_value(
-    db: &Database,
     tx: &mut RequestTransaction,
     id: i64,
     mut value: Value,
@@ -427,7 +420,7 @@ pub(crate) async fn change_value(
     }
     let original = owned(tx, id, true).await?;
     let mut projected = vec![original.clone()];
-    crate::notification_sources::decorate(db, tx, &mut projected).await?;
+    crate::notification_sources::decorate(tx, &mut projected).await?;
     if fields.get("resolved") == Some(&json!(false)) && projected[0]["source_current"] == false {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -474,23 +467,9 @@ pub(crate) async fn change_value(
         .bind(fields.contains_key("archived")).bind(fields.get("archived").and_then(Value::as_bool))
         .bind(fields.contains_key("resolved")).bind(fields.get("resolved").and_then(Value::as_bool))
         .bind(fields.contains_key("snoozed_until")).bind(snooze.map(|v|v.to_string())).fetch_one(tx.connection()).await?;
-    if projected[0]["source_current"] != false
-        && original["proactive"] == true
-        && let Some(task) = original["task_id"]
-            .as_str()
-            .and_then(|v| v.parse::<Uuid>().ok())
-    {
-        if let Some(done) = fields.get("resolved").and_then(Value::as_bool) {
-            sqlx::query("UPDATE routine_findings SET feedback=$2,snoozed_until=NULL,revision=revision+1 WHERE task_id=$1 AND active")
-                    .bind(task).bind(if done{"done"}else{"open"}).execute(tx.connection()).await?;
-        } else if fields.contains_key("snoozed_until") {
-            sqlx::query("UPDATE routine_findings SET snoozed_until=$2::text::timestamptz,revision=revision+1 WHERE task_id=$1 AND active AND feedback='open'")
-                    .bind(task).bind(snooze.map(|v|v.to_string())).execute(tx.connection()).await?;
-        }
-    }
     crate::events::account(tx, "notification.changed", json!({"id":id})).await?;
     let mut rows = vec![row.0];
-    crate::notification_sources::decorate(db, tx, &mut rows).await?;
+    crate::notification_sources::decorate(tx, &mut rows).await?;
     Ok(public(SqlJson(rows.remove(0))))
 }
 
@@ -521,14 +500,6 @@ pub(crate) async fn context_value(
         ));
     }
     let original = owned(tx, id, false).await?;
-    let mut rows = vec![original.clone()];
-    crate::notification_sources::project_sources(db, tx, &mut rows).await?;
-    if rows[0]["source_current"] == false {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Quellen dieses Ergebnisses sind nicht mehr aktuell oder freigegeben.",
-        ));
-    }
     if original["origin"]["kind"] == "project" && !original["origin"]["item_id"].is_null() {
         let valid: bool = sqlx::query_scalar("SELECT lumen_project_task_reminder_current($1)")
             .bind(id)

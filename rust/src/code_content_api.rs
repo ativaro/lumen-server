@@ -220,7 +220,7 @@ fn zurich() -> String {
 
 fn python_time(value: &str) -> Result<String, ApiError> {
     let time: jiff::Timestamp = value.replace(' ', "T").parse().map_err(|_| invalid())?;
-    Ok(crate::project_watch::timestamp(
+    Ok(crate::routine_clock::timestamp(
         time,
         jiff::tz::TimeZone::UTC,
     ))
@@ -257,7 +257,7 @@ pub(crate) async fn preview(
             .await?;
         since = last.as_deref().map(python_time).transpose()?;
     }
-    let until = crate::project_watch::timestamp(jiff::Timestamp::now(), jiff::tz::TimeZone::UTC);
+    let until = crate::routine_clock::timestamp(jiff::Timestamp::now(), jiff::tz::TimeZone::UTC);
     let value = crate::code_content::select(
         &mut tx,
         principal,

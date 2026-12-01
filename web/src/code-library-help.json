@@ -35,13 +35,6 @@
     "example": "Ein neuer Beleg kommt in einen Ordner. Lumen liest ihn aus, ergänzt die Belegübersicht und legt bei fehlenden Angaben eine Prüfaufgabe an."
   },
   {
-    "key": "watch",
-    "title": "Projekt im Blick",
-    "subtitle": "Erkennen, welche Folgen neue Informationen für dein Projekt haben.",
-    "body": "Lumen beobachtet ausgewählte Projektquellen, erkennt relevante Änderungen und zeigt, welche Aufgaben oder Entscheidungen davon betroffen sind. Daraus entstehen begründete Vorschläge.",
-    "example": "Ein Liefertermin verschiebt sich. Lumen erkennt, dass Montage und Abnahme davon abhängen, und schlägt passende neue Termine vor."
-  },
-  {
     "key": "service",
     "title": "Eigene Dienste",
     "subtitle": "Deine vorhandenen Systeme über Lumen nutzen.",

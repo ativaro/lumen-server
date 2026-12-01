@@ -48,27 +48,12 @@ workspaces, provider lock-in, parallel memory store, or rewrite of existing data
 
 ## Durable follow-through
 
-An observation proposal is a completed `assistant_tool_calls` proposal receipt,
-not an active grant. An active follow-up is the existing owned `routines` row
-with `watch_project`, `enabled`, its revision, selected sources, goal, timezone
-and `next_review_at`. `next_run` is the scheduler's next probe, not a guarantee
-that model work has completed. The person's one quiet time can move the effective review time.
-A paused observation has `enabled=false`; completing a `routine_findings` item
-does not pause its observation. Failed/started tool receipts remain failed or
-uncertain; an assistant sentence does not replace persistence evidence.
-
-The observation control tools can schedule or pause an existing grant. They
-cannot create, enable, change sources or grant preparation permissions. Revision
-CAS cancels publication by older evaluations. Source checks before the saved
-time cannot erase that pending review; enqueue consumes it exactly once.
-The ordinary task/receipt path is shared by Web, Mobile and paired Desktop.
-After lost acknowledgement, read the existing observation rather than repeat a
-write. A receipt records the completed mutation, not perpetual current state.
-Timing-only control writes also commit an `observation.rescheduled` event with
-the preparation's original revision. Existing notes/drafts and their operation
-identities remain reusable across those revisions, even after lost acknowledgement.
-A source, instruction, grant or activation edit starts a new revision boundary;
-no historical tasks or receipts are rewritten. Current access is still checked.
+Failed/started tool receipts remain failed or uncertain; an assistant sentence
+does not replace persistence evidence. The ordinary task/receipt path is shared
+by Web, Mobile and paired Desktop. After lost acknowledgement, read the current
+state rather than repeat a write. A receipt records the completed mutation, not
+perpetual current state. No historical tasks or receipts are rewritten. Current
+access is still checked.
 The structured decision loop advertises only its current tools. An unavailable
 tool/service selection receives at most two non-executing correction rounds;
 this never retries an executed or uncertain write or grants another capability.

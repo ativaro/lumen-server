@@ -2184,7 +2184,7 @@ pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<i64, ApiError>
         .bind(format!("task-user:{}", tx.session.id))
         .execute(tx.connection())
         .await?;
-    crate::project_watch::budget(tx).await?["remaining"]
+    crate::automation_policy::budget(tx).await?["remaining"]
         .as_i64()
         .ok_or_else(invalid)
 }

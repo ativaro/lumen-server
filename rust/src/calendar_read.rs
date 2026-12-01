@@ -1,4 +1,4 @@
-//! Calendar reads share one authorization fence with source observations.
+//! Calendar reads share one authorization fence.
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -12,7 +12,6 @@ use axum::{
 use jiff::{civil::Date, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -81,7 +80,7 @@ pub(crate) async fn external_page(
     let (start, end) = detail_window(day)?;
     crate::calendar_view::read(
         db,
-        crate::mail_folders::Principal::Observation(actor, None),
+        crate::mail_folders::Principal::Actor(actor),
         calendar,
         crate::calendar_view::Window {
             start: start.to_string(),
@@ -450,87 +449,6 @@ pub(crate) async fn read(
         last = row["id"].as_str().map(str::to_owned);
     }
     Ok(json!({"items":items,"next":if rows.len()>200{last}else{None}}))
-}
-
-pub(crate) async fn capture(
-    tx: &mut RequestTransaction,
-    selection: &Value,
-) -> Result<(Value, Value), ApiError> {
-    let id = selection["calendar_id"]
-        .as_str()
-        .and_then(|s| s.parse::<Uuid>().ok())
-        .ok_or_else(invalid)?;
-    let start = selection["start"]
-        .as_str()
-        .and_then(|s| s.parse::<Date>().ok())
-        .ok_or_else(invalid)?;
-    let end = selection["end"]
-        .as_str()
-        .and_then(|s| s.parse::<Date>().ok())
-        .ok_or_else(invalid)?;
-    let page = read(tx, id, start, end, None, &TimeZone::UTC).await?;
-    if !page["next"].is_null() {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Der Kalenderzeitraum enthält zu viele Termine. Bitte die Auswahl verkleinern.",
-        ));
-    }
-    let mut entries = page["items"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|item| {
-            let mut entry = ["id", "title", "start", "end", "description", "location"]
-                .into_iter()
-                .map(|k| (k.to_owned(), item[k].clone()))
-                .collect::<serde_json::Map<_, _>>();
-            let mut attendees = item["attendees"].as_array().cloned().unwrap_or_default();
-            attendees.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
-            let mut responses = item["responses"].as_array().cloned().unwrap_or_default();
-            responses.sort_by(|a, b| {
-                a["email"]
-                    .as_str()
-                    .cmp(&b["email"].as_str())
-                    .then_with(|| a["status"].as_str().cmp(&b["status"].as_str()))
-            });
-            entry.insert("attendees".into(), json!(attendees));
-            entry.insert("responses".into(), json!(responses));
-            entry.insert(
-                "invitation".into(),
-                ["uid", "organizer", "method"]
-                    .into_iter()
-                    .filter(|k| item["invitation"].get(k).is_some())
-                    .map(|k| (k.to_owned(), item["invitation"][k].clone()))
-                    .collect::<serde_json::Map<_, _>>()
-                    .into(),
-            );
-            Value::Object(entry)
-        })
-        .collect::<Vec<_>>();
-    entries.sort_by(|a, b| {
-        a["id"]
-            .as_str()
-            .cmp(&b["id"].as_str())
-            .then_with(|| a["start"].as_str().cmp(&b["start"].as_str()))
-    });
-    let ids = entries
-        .iter()
-        .filter_map(|v| v["id"].as_str())
-        .collect::<std::collections::BTreeSet<_>>();
-    let body = crate::file_upload::python_json(&json!(entries));
-    let digest = Sha256::digest(body.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    let anchor = Uuid::new_v5(
-        &Uuid::NAMESPACE_URL,
-        format!("lumen:project-watch:{selection}").as_bytes(),
-    );
-    let revision = i64::from_str_radix(&digest[..12], 16).map_err(|_| invalid())? + 1;
-    Ok((
-        json!({"id":anchor,"sha256":digest,"entries":ids}),
-        json!({"id":id,"kind":"calendar","anchor_id":anchor,"title":format!("Kalender: {start} – {end}"),"revision":revision,"body":body}),
-    ))
 }
 
 #[derive(Deserialize)]

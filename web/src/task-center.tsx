@@ -12,8 +12,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { tr, locale } from "./i18n";
-import { api, states, type Task, type TokenCounts } from "./api";
-import { addCounts, measuredSessions, TokenFacts } from "./token-usage";
+import { api, states, type Task } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote } from "./conversations";
 import { TaskHandoff } from "./handoffs";
@@ -72,18 +71,6 @@ function statusDetail(task: Task) {
 }
 function time(value?: string) {
   return value ? new Date(value).toLocaleString(locale()) : "—";
-}
-
-function ObservationUsage({ task }: { task: Task }) {
-  const sessions = Object.values(task.engine_trace?.watch_usage ?? {});
-  const known = sessions.filter((v): v is TokenCounts => v !== null);
-  return <details className="task-usage">
-    <summary>{tr("Tokenverbrauch")}</summary>
-    {known.length > 0 && <TokenFacts counts={addCounts(known)} />}
-    <p className="muted">{sessions.length
-      ? measuredSessions(known.length, sessions.length)
-      : tr("Für diesen Auftrag liegen keine Tokenwerte vor.")}</p>
-  </details>;
 }
 
 export function TaskCenter({
@@ -348,7 +335,7 @@ export function TaskCenter({
             </p>
             <div className="task-primary-actions">
               {selected.kind === "compose_pdf" && <button onClick={() => openSource("translate")}>{tr("Lumen Compose öffnen")}</button>}
-              {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && !selected.watch_snapshot && (
+              {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && (
                 <button onClick={() => openConversation(selected)}>{tr("Zum Gespräch")}</button>
               )}
               {!terminal.has(selected.state) && (
@@ -419,7 +406,6 @@ export function TaskCenter({
                 <dd>{time(selected.updated)}</dd>
               </div>
             </dl>
-            {selected.watch_snapshot && <ObservationUsage task={selected} />}
             {selected.rerun_of && (
               <button
                 className="secondary"

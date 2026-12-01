@@ -774,7 +774,7 @@ impl Database {
         self.mcp_actor(row.try_get("user_id")?).await
     }
 
-    /// Only the native MCP gate calls this after validating its short-lived signed observation ticket.
+    /// A background owner acting as the account itself; callers hold a signed internal ticket or a claimed job.
     pub(crate) async fn mcp_actor(&self, actor: Uuid) -> Result<RequestTransaction, Error> {
         let mut tx = self.transaction().await?;
         let name: String =

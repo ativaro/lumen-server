@@ -49,7 +49,7 @@ async (page, origin) => {
   await button('Automation erstellen').click();
   const editor=page.locator('.lc-living-editor');
   await editor.waitFor();
-  check((await nav.getByRole('button').allTextContents()).join('|')==='Werkzeuge|Automationen|Code-Projekte|Projekt im Blick |Eigene Dienste ','side navigation');
+  check((await nav.getByRole('button').allTextContents()).join('|')==='Werkzeuge|Automationen|Code-Projekte|Eigene Dienste ','side navigation');
   await button('Routinen').waitFor();
   check(creates===0,'opening editor must not create an empty entry');
   await editor.locator('.ls-example select').selectOption('miss');

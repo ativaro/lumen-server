@@ -156,10 +156,32 @@ pub(crate) fn valid_clock(clock: &Value) -> bool {
         && int("minutes", 15..=525600)
 }
 
+/// A time as Python's `isoformat` writes it; stored keys and digests are built from this form.
+pub(crate) fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
+    let value = time.to_zoned_datetime(zone);
+    let civil = value.datetime().to_string();
+    let civil = if let Some((whole, fraction)) = civil.split_once('.') {
+        format!("{whole}.{:0<6}", &fraction[..fraction.len().min(6)])
+    } else {
+        civil
+    };
+    let offset = value.offset().seconds();
+    let seconds = offset.unsigned_abs();
+    let mut result = format!(
+        "{civil}{}{:02}:{:02}",
+        if offset < 0 { '-' } else { '+' },
+        seconds / 3600,
+        seconds / 60 % 60
+    );
+    if !seconds.is_multiple_of(60) {
+        result.push_str(&format!(":{:02}", seconds % 60));
+    }
+    result
+}
+
 /// A stored routine whose own schedule `next` reads but cannot parse (a pattern saved under older rules).
 pub(crate) fn schedule_unreadable(row: &Value) -> bool {
     row.get("code_plan").and_then(|v| v.get("clock")).is_none()
-        && row["watch_project"] != true
         && row["trigger"] == "schedule"
         && row["cron"].as_str().is_none_or(|v| cron(v).is_err())
 }
@@ -168,19 +190,6 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
     let timezone = zone(row)?;
     if let Some(clock) = row.get("code_plan").and_then(|v| v.get("clock")) {
         return Ok(code_starts(clock, now, &timezone, 1)?.into_iter().next());
-    }
-    if row["watch_project"] == true {
-        let periodic = now
-            .checked_add(SignedDuration::from_secs(
-                number(row, "interval_minutes")? * 60,
-            ))
-            .map_err(|_| invalid())?;
-        let review = row["next_review_at"]
-            .as_str()
-            .map(str::parse::<Timestamp>)
-            .transpose()
-            .map_err(|_| invalid())?;
-        return Ok(Some(review.map_or(periodic, |v| v.max(now).min(periodic))));
     }
     if row["trigger"] == "external" {
         return Ok(None);

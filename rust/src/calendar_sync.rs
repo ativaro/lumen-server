@@ -21,7 +21,7 @@ pub(crate) async fn process(db: &Database, account: Option<Uuid>) -> Result<bool
     };
     let actor = crate::drive_edit::id(&work, "actor")?.ok_or_else(invalid)?;
     let id = crate::drive_edit::id(&work, "id")?.ok_or_else(invalid)?;
-    let principal = Principal::Observation(actor, None);
+    let principal = Principal::Actor(actor);
     let result = if work["kind"] == "account" {
         crate::calendar_accounts::sync_in(db, principal, id).await
     } else {

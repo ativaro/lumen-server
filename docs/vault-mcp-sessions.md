@@ -83,6 +83,6 @@ receives no remote services. Selected personal AI routines require explicit
 background consent, their current routine revision and original device rights.
 They stop service access when the Vault session expires; no automatic unlock or
 renewal occurs. Renewing a connection retains all three context selections.
-Learning and project-watcher restrictions are unchanged. Stored credentials use
+Learning restrictions are unchanged. Stored credentials use
 the same credential-hiding transport in Code and routines, without placing their
 endpoint paths or headers in an engine configuration.

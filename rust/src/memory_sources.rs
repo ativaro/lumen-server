@@ -52,7 +52,7 @@ async fn device_area(
 
 pub(crate) async fn recall(tx: &mut RequestTransaction, task: &Value) -> Result<Value, ApiError> {
     use crate::memory_retrieval::{Kind, Selection, Shape};
-    if task["kind"] != "assistant" || !task["watch_snapshot"].is_null() {
+    if task["kind"] != "assistant" {
         return Err(invalid());
     }
     let destination = crate::photo_publish::owner(task)?;

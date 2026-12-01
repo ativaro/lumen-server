@@ -109,7 +109,7 @@ pub(crate) async fn execute(
         "lumen_notifications_list" => {
             let args: Page =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            crate::notifications::page_value(db, &mut call.request, args.after, true).await
+            crate::notifications::page_value(&mut call.request, args.after, true).await
         }
         "lumen_notification_state" => {
             crate::code_source::fields(
@@ -142,7 +142,7 @@ pub(crate) async fn execute(
                     json!(due)
                 };
             }
-            crate::notifications::change_value(db, &mut call.request, id, value).await
+            crate::notifications::change_value(&mut call.request, id, value).await
         }
         "lumen_notification_remind" => {
             let args: Reminder =
