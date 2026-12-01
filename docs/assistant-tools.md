@@ -405,12 +405,12 @@ is not consent; `lumen_vault_request` still requires exact approval and rechecks
 the current entry, account, origin policy and Vault revision.
 
 Vault entry references are arguments to Vault tools, not delegated service IDs.
-The decision schema lists only action types currently available. If an interactive
-model nevertheless selects an undelegated service, the worker dispatches nothing
-and gives the model at most two corrective decisions. The model chooses the next
-available tool or explains the unsupported action itself. Repeated invalid choices
-fail closed; operation budgets, revocation and approval rules remain unchanged.
-There is no service-name, language or smart-home keyword routing.
+The tools of services (`lumen_service_read`, `lumen_service_propose`) exist only in a
+task the person handed services to. If the model nevertheless names a service that is not
+among them, the call is refused and nothing is sent; the model reads the refusal, chooses
+the next available tool or explains the unsupported action itself. A call to a tool the run
+is not offered ends its tool connection; operation budgets, revocation and approval rules
+remain unchanged. There is no service-name, language or smart-home keyword routing.
 
 The Server assistant has the generic Vault HTTP/RPC executor described below,
 including bound response values and JSON/form bodies for multi-step authentication.
