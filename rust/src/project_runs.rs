@@ -600,6 +600,16 @@ impl Launch {
             )
             .await?;
         }
+        // A repeat is the same kind of start as its original.
+        let original_watched = match &retry {
+            Some(retry) => {
+                sqlx::query_scalar("SELECT watched FROM tasks WHERE id=$1")
+                    .bind(retry.task)
+                    .fetch_one(tx.connection())
+                    .await?
+            }
+            None => true,
+        };
         let task = queue(
             &mut tx,
             &current.prompt,
@@ -608,7 +618,11 @@ impl Launch {
             &format!("project:{}", body.request_id),
             db.origin(),
             None,
-            crate::task_create::Start::Person,
+            if original_watched {
+                crate::task_create::Start::Person
+            } else {
+                crate::task_create::Start::Clock
+            },
         )
         .await?;
         sqlx::query("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES($1,$2,$3,$4,$5)").bind(task).bind(project).bind(id).bind(body.request_id).bind(SqlJson(current.snapshot)).execute(tx.connection()).await?;

@@ -2267,7 +2267,7 @@ pub(crate) async fn start(
         }
     }
     let mut tx = crate::task_create::begin(&db, &headers).await?;
-    crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
+    let person = crate::infrastructure_shares::enter(&mut tx, &uri, Need::Change).await?;
     let entered: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid())",
     )
@@ -2284,6 +2284,19 @@ pub(crate) async fn start(
         && !run(&mut tx, parent).await?
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "Gespräch nicht gefunden."));
+    }
+    // A member continues only a conversation of her own: the owner's earlier turns are not hers to read.
+    if let (Some(parent), Some(_)) = (body.parent_id, person.owner) {
+        let hers: bool =
+            sqlx::query_scalar("SELECT coalesce(initiator_id=$2,false) FROM tasks WHERE id=$1")
+                .bind(parent)
+                .bind(person.id)
+                .fetch_optional(tx.connection())
+                .await?
+                .unwrap_or(false);
+        if !hers {
+            return Err(ApiError(StatusCode::NOT_FOUND, "Gespräch nicht gefunden."));
+        }
     }
     // Getting to know a system with a Lesezugang is its first check: nothing waits for an approval.
     let first = body.kind == "learn"
@@ -2575,7 +2588,13 @@ pub(crate) async fn start(
         body.parent_id,
         key,
         db.origin(),
-        crate::task_create::Start::Person,
+        // Only the question she types herself is watched. A button (a check, an inventory, a patch,
+        // a guide, learning a system) has its text fixed on the server: she clicks and leaves.
+        if body.kind == "ask" {
+            crate::task_create::Start::Person
+        } else {
+            crate::task_create::Start::Clock
+        },
     )
     .await?;
     if let Some(wish) = body.wish {

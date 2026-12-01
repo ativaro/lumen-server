@@ -12,9 +12,13 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+import native_worker
+import tool_dispatch
+
 from database import connection
 from gateway_app import app
 from test_auth import account
+from test_infrastructure import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_tool_rights import CHANGING, names, refused
 
 RUST = Path(__file__).resolve().parents[1] / "rust/src"
@@ -35,20 +39,21 @@ STARTS = {
     # task_create.rs: a message (submit, also the reply to a notice), a repeat, an Inbox handoff and chat, a Code
     # turn and Code authoring: the person starts and sees them (6); a routine and the audio tool's child task are the
     # server's own (2).
-    "task_create.rs": (7, 2),  # (`mark` names the person once more)
-    "infrastructure.rs": (1, 1),          # the person's question or check in the app / the schedule and the window of a Dauerfreigabe
+    "task_create.rs": (6, 2),
+    "infrastructure.rs": (1, 2),          # the question she types in the app / a button of the app, the schedule and the window of a Dauerfreigabe
     "infrastructure_metrics.rs": (0, 1),  # a threshold breach and an event a system sends: both here, nobody watches
     "infrastructure_incidents.rs": (0, 1),  # the report of a closed Störfall
-    "project_runs.rs": (1, 1),            # the click on „Ausführen“ / the project's schedule
+    "project_runs.rs": (1, 2),            # the click on „Ausführen“ (a repeat inherits) / the project's schedule
+    "task_rerun.rs": (1, 1),              # „Wiederholen“: the same kind of start as the original
     "project_question.rs": (1, 0),        # a question in a project conversation
     "project_code.rs": (1, 0),            # the person starts a Code action of a project task
     "code_v3.rs": (0, 1),                 # a step of an automation: its trigger starts it, nobody watches
 }
 
 
-def counted(pattern):
+def counted(pattern, suffix="*.rs", root=RUST):
     found = {}
-    for path in sorted(RUST.rglob("*.rs")):
+    for path in sorted(root.rglob(suffix)):
         text = path.read_text().split("#[cfg(test)]\nmod tests")[0]
         n = len(re.findall(pattern, text))
         if n:
@@ -57,11 +62,17 @@ def counted(pattern):
 
 
 def test_every_way_a_task_begins_is_classified():
-    assert counted(r"INSERT INTO tasks\(") == INSERTS
+    # Any spelling of the insert, SQL built with `format!` and SQL in migrations: a way that is not in the table fails here.
+    spelled = r"(?i)INSERT\s+INTO\s+(?:public\.)?\"?tasks\"?\s*\("
+    assert counted(spelled) == INSERTS
+    assert counted(r"(?i)INSERT\s+INTO\s*(?:\{|\"\s*\+|\"\s*,)") == {}, "SQL whose table is built at run time"
+    assert counted(spelled, "*.sql", RUST.parent.parent / "server/migrations") == {}
+    assert counted(spelled, "*.sql") == {}
+    assert counted(r"(?i)\bINTO\s+tasks\b(?!\s*\()") == {}, "an insert without a column list"
     person, clock = counted(r"Start::Person\b"), counted(r"Start::Clock\b")
     assert {name: (person.get(name, 0), clock.get(name, 0)) for name in set(person) | set(clock)} == STARTS
     # Nothing but the creation of a task writes `watched`, and no decision is made at a key of a task.
-    assert counted(r"watched\s*=\s*true") == {"task_create.rs": 1}
+    assert counted(r"(?i)SET\s+watched\s*=") == {"task_create.rs": 1}
     for name in ("acts.rs", "tool_dispatch.rs"):
         text = (RUST / name).read_text()
         assert "AUTOMATIC" not in text and not re.search(r'starts_with\("[a-z-]+:"\)', text), name
@@ -130,3 +141,102 @@ def test_a_member_who_asks_in_a_shared_bestand_gets_only_what_belongs_to_both(is
     # The owner's own question keeps the owner's catalogue.
     mine = infrastructure_task(user, initiator_id=user["id"])
     assert {"lumen_inbox_search", "lumen_notes_read", "lumen_files_search"} <= names(mine)
+
+
+def test_a_repeat_is_the_same_kind_of_start_as_its_original(isolated_database, rust_server):
+    from datetime import datetime, timezone
+
+    from test_devices_routines import tick
+    from test_taskexec_routine import due
+    from test_tool_rights import infrastructure_task
+
+    client, user = account()
+
+    def rerun(row):
+        done = client.post(f"/api/tasks/{row['id']}/rerun", json=dict(revision=row["revision"], request_id=str(uuid4())))
+        assert done.status_code == 200, done.text
+        return task(done.json()["id"])
+
+    def finished(identity):
+        with connection() as db:
+            return db.execute("UPDATE tasks SET state='completed',result='x',lease_until=NULL WHERE id=%s RETURNING *", (identity,)).fetchone()
+
+    # A routine's run, repeated: nobody watches the repeat either.
+    routine = due(client, dict(name="Prüfung", kind="assistant", prompt="Prüfe."))
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (routine,))
+    tick(datetime.now(timezone.utc))
+    with connection() as db:
+        queued = db.execute("SELECT id FROM tasks WHERE routine_id=%s", (routine,)).fetchone()
+    again = rerun(finished(queued["id"]))
+    assert again["watched"] is False and again["initiator_id"] is None and str(again["routine_id"]) == routine
+    # An event of a system carries its text in the order: repeated, it is still a run nobody watches.
+    event = native_worker.running_task(user, watched=False, idempotency_key=f"infrastructure-event:{uuid4()}:x")
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (event["id"], user["id"]))
+    again = rerun(finished(event["id"]))
+    assert again["watched"] is False and again["initiator_id"] is None
+    # What the person typed herself, repeated by her, is still hers.
+    typed = client.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()))).json()
+    again = rerun(finished(typed["id"]))
+    assert again["watched"] is True and again["initiator_id"] == user["id"]
+
+
+def test_a_button_of_the_infrastructure_app_is_a_run_nobody_watches_and_only_the_typed_question_is(peer, isolated_database, rust_server):
+    from test_infrastructure import connect, enter, start
+
+    owner, user = account()
+    assert enter(owner, connect(owner, peer["origin"])).status_code == 200
+    button = start(owner, "check")
+    assert button.status_code == 200, button.text
+    row = task(button.json()["id"])
+    assert row["watched"] is False and row["initiator_id"] is None
+    typed = start(owner, "ask", prompt="Wie geht es dem System?")
+    assert typed.status_code == 200, typed.text
+    row = task(typed.json()["id"])
+    assert row["watched"] is True and row["initiator_id"] == user["id"]
+
+
+def test_a_member_continues_only_a_conversation_of_her_own(peer, isolated_database, rust_server):
+    from test_infrastructure import connect, enter, start
+
+    owner, user = account()
+    member, who = account()
+    assert enter(owner, connect(owner, peer["origin"])).status_code == 200
+    assert owner.post("/api/infrastructure/shares", json=dict(email=who["email"], role="change")).status_code == 200
+    mine = start(owner, "ask", prompt="Wie geht es dem System?").json()
+    # The owner's earlier turns are not hers to read: she does not continue them.
+    follow = member.post(f"/api/infrastructure/tasks?owner={user['id']}", json=dict(
+        kind="ask", prompt="Und weiter?", parent_id=mine["id"], idempotency_key=str(uuid4())))
+    assert follow.status_code == 404, follow.text
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM tasks WHERE parent_id=%s", (mine["id"],)).fetchone()["n"] == 0
+
+
+def run_of(identity):
+    with connection() as db:
+        return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *", (identity,)).fetchone()
+
+
+def test_a_run_of_a_project_reads_only_its_project_and_a_member_none_of_the_owners(isolated_database):
+    from test_project_identity import collection, create, save
+    from test_tool_rights import infrastructure_task
+
+    owner, user = account()
+    project, other = collection(owner), collection(owner)
+    initiative = create(owner, project["id"], project["id"], "Plan")
+    item = save(owner, project["id"], create(owner, project["id"], initiative["id"], "Research", "research"), goal="Lies.").json()
+    made = owner.post(f"/api/projects/{project['id']}/items/{item['id']}/runs", json=dict(revision=item["revision"], request_id=str(uuid4())))
+    assert made.status_code == 200, made.text
+    run = run_of(made.json()["id"])
+    assert run["watched"] is True
+    shared_only = {name for name, spec in tool_dispatch.TOOLS.items() if spec.get("shared")}
+    assert names(run) <= shared_only and "lumen_project_read" in names(run)
+    # Its own project is readable, another project of the same person is not.
+    assert tool_dispatch.invoke(run, "lumen_project_read", {"project_id": project["id"]})["project"]["id"] == project["id"]
+    status, text = refused(run, "lumen_project_read", {"project_id": other["id"]})
+    assert status == 403 and "gehört nicht zu diesem Gespräch" in text
+    # A member's question in someone's Bestand has no project at all.
+    member = infrastructure_task(user, initiator_id=uuid4())
+    status, text = refused(member, "lumen_project_read", {"project_id": project["id"]})
+    assert status == 403 and "Mitglied" in text

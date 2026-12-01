@@ -348,31 +348,46 @@ pub(crate) enum Start {
     Clock,
 }
 
-/// A task a person started is watched by her when her session is one she sits at (a browser, the
-/// desktop application, the phone), not a paired device's token; `initiator_id` says which person,
-/// also where a member asks in someone's shared Bestand and the task runs as its owner.
+/// What `mark` writes for a task: whether the person watches it and who started it, or nothing.
+/// `seated`: the session is one the person sits at (a browser, the desktop application's own
+/// session, the phone), not a paired device's token, which a program holds as well. `member`: the
+/// member who asks in someone's shared Bestand, while the transaction works as its owner. A member
+/// is always written down, so that no task under the owner's session passes for the owner's own.
+fn classify(
+    start: Start,
+    seated: bool,
+    member: Option<Uuid>,
+    session: Uuid,
+) -> Option<(bool, Uuid)> {
+    let watched = matches!(start, Start::Person) && seated;
+    match (member, watched) {
+        (Some(member), watched) => Some((watched, member)),
+        (None, true) => Some((true, session)),
+        (None, false) => None,
+    }
+}
+
+/// Writes who started the task and whether she watches it (`classify`), once, where it is created.
 pub(crate) async fn mark(
     tx: &mut RequestTransaction,
     id: Uuid,
     start: Start,
 ) -> Result<(), ApiError> {
-    if !matches!(start, Start::Person)
-        || !matches!(
-            tx.session.device,
-            Device::Browser | Device::Mobile(_) | Device::Desktop { .. }
-        )
-    {
-        return Ok(());
-    }
     let member: Option<String> =
         sqlx::query_scalar("SELECT nullif(current_setting('lumen.infrastructure_member',true),'')")
             .fetch_one(tx.connection())
             .await?;
-    let initiator = member
-        .and_then(|member| member.parse::<Uuid>().ok())
-        .unwrap_or(tx.session.id);
-    sqlx::query("UPDATE tasks SET watched=true,initiator_id=$2 WHERE id=$1")
+    let seated = matches!(
+        tx.session.device,
+        Device::Browser | Device::Mobile(_) | Device::Desktop { .. }
+    );
+    let member = member.and_then(|member| member.parse::<Uuid>().ok());
+    let Some((watched, initiator)) = classify(start, seated, member, tx.session.id) else {
+        return Ok(());
+    };
+    sqlx::query("UPDATE tasks SET watched=$2,initiator_id=$3 WHERE id=$1")
         .bind(id)
+        .bind(watched)
         .bind(initiator)
         .execute(tx.connection())
         .await?;
@@ -570,12 +585,15 @@ async fn submit_to(
     Ok(id)
 }
 
+/// A repeat is the same kind of start as its original: a run nobody watched is repeated unwatched
+/// (`start`, from the original's `watched`), whoever presses „Wiederholen“.
 pub(crate) async fn repeat(
     tx: &mut RequestTransaction,
     saved: &Value,
     snapshots: &Value,
     key: &str,
     origin: &str,
+    start: Start,
 ) -> Result<Uuid, ApiError> {
     let mut value = serde_json::Map::new();
     for key in [
@@ -642,7 +660,7 @@ pub(crate) async fn repeat(
         owner,
         true,
         Admission::Conversation,
-        Start::Person,
+        start,
     )
     .await
 }
@@ -1575,4 +1593,37 @@ async fn request_admission(
     let mut tx = db.begin_device(headers, "tasks").await?;
     task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_member_is_always_written_down_and_only_a_person_at_her_session_watches() {
+        let (owner, member) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        // Nobody started it and no member is set: nothing to write (unwatched, no initiator).
+        assert_eq!(classify(Start::Clock, true, None, owner), None);
+        // A person at her own session watches, and she is the initiator.
+        assert_eq!(
+            classify(Start::Person, true, None, owner),
+            Some((true, owner))
+        );
+        // A paired device's token is no person at the screen.
+        assert_eq!(classify(Start::Person, false, None, owner), None);
+        // A member asks while the transaction works as the owner: always her, watched only if she is seated.
+        assert_eq!(
+            classify(Start::Person, true, Some(member), owner),
+            Some((true, member))
+        );
+        assert_eq!(
+            classify(Start::Person, false, Some(member), owner),
+            Some((false, member))
+        );
+        // A button or a clock under the owner's session while a member is set: still her, never watched.
+        assert_eq!(
+            classify(Start::Clock, true, Some(member), owner),
+            Some((false, member))
+        );
+    }
 }

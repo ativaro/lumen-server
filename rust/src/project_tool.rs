@@ -175,11 +175,33 @@ pub(crate) async fn scope(
     let Some(task) = call.task_id() else {
         return Ok(());
     };
-    let bound: Option<Uuid> =
+    // The one project a conversation or a run belongs to; a member who asks in someone's Bestand
+    // has none and reads none of the owner's.
+    let chat: Option<Uuid> =
         sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
             .bind(task)
             .fetch_optional(call.request.connection())
             .await?;
+    let bound = match chat {
+        Some(project) => Some(project),
+        None => {
+            sqlx::query_scalar("SELECT project_id FROM project_runs WHERE task_id=$1")
+                .bind(task)
+                .fetch_optional(call.request.connection())
+                .await?
+        }
+    };
+    let member: bool =
+        sqlx::query_scalar("SELECT coalesce(initiator_id<>actor_id,false) FROM tasks WHERE id=$1")
+            .bind(task)
+            .fetch_one(call.request.connection())
+            .await?;
+    if member && bound.is_none() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Frage stellt ein Mitglied im Bestand des Besitzers. Seine Projekte liest der Lauf nicht.",
+        ));
+    }
     if let Some(bound) = bound {
         if !read || project != Some(bound) {
             return Err(ApiError(
@@ -187,12 +209,14 @@ pub(crate) async fn scope(
                 "Ein anderes Projekt oder diese Änderung gehört nicht zu diesem Gespräch.",
             ));
         }
-        sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
-            .bind(task)
-            .bind(origin)
-            .execute(call.request.connection())
-            .await
-            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        if chat.is_some() {
+            sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+                .bind(task)
+                .bind(origin)
+                .execute(call.request.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+        }
     }
     Ok(())
 }

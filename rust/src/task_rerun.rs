@@ -331,6 +331,13 @@ pub(crate) async fn rerun(
         &selected["attachments"],
         &key,
         db.origin(),
+        // The same kind of start as the original: what nobody watched stays unwatched, and a
+        // routine's run is no conversation either way.
+        if old["watched"] == true && routine.is_none() {
+            crate::task_create::Start::Person
+        } else {
+            crate::task_create::Start::Clock
+        },
     )
     .await?;
     if let Some(scope) = crate::project_chat::lookup(&mut tx, id).await? {
