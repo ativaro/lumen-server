@@ -50,16 +50,18 @@ def test_kinds_of_run_in_the_engine_exchange():
     general = {"task", "actor", "generation", "title", "prompt", "model", "persona_choice", "native"}
     assert fields - general == {
         "ephemeral", "service_protocol", "service_schema", "structured_schema",
-        "routine", "watch", "overview", "day_watch", "initiative"}, HINT
+        "routine", "watch"}, HINT
 
 
-def test_routine_templates():
-    """Vorlagen der Routinen: Sie werden in Stufe 3 Auftragstext plus Auslöser."""
-    checks = [re.findall(r"'(\w*)'", found) for path in sorted((ROOT / "server/migrations").glob("*.sql"))
-              for found in re.findall(r"CHECK\(template IN \(([^)]*)\)", path.read_text())]
-    assert set(checks[-1]) == {"", "morning_overview", "evening_overview", "day_watch", "initiative"}, HINT
-    arms = block(production("routines.rs"), "pub(crate) fn template_tools(", "\n}\n")
-    assert len(re.findall(r"=> &", arms)) == 4, HINT  # drei Vorlagen-Zweige und der leere
+def test_routines_have_no_templates():
+    """Eine Routine ist Auftragstext plus Auslöser: keine Vorlage, keine Werkzeugliste je Vorlage, keine feste Art."""
+    routines = production("routines.rs")
+    assert "template" not in routines and "TEMPLATE" not in routines, HINT
+    assert not [name for name in ("day_watch", "initiatives") if (RUST / f"{name}.rs").exists()], HINT
+    engine = production("taskexec_engine.rs")
+    assert not [word for word in ("overview", "day_watch", "initiative") if word in engine], HINT
+    executor = production("taskexec.rs")
+    assert not [word for word in ('"summary"', '"backup_check"', '"household_check"') if word in executor], HINT
 
 
 def test_kinds_of_infrastructure_run():
@@ -83,9 +85,7 @@ def test_tool_rules_by_kind_of_run():
     permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
     general = {"task", "db", "owner", "generation", "device", "mobile"}  # wer ruft, nicht welche Art Lauf
     assert set(re.findall(r"self\.(\w+)", permitted)) - general == {
-        "code", "infrastructure", "template", "delegated_only", "policy", "project"}, HINT
+        "code", "infrastructure", "delegated_only", "policy", "project"}, HINT
     # Listen und Vorlagen je Art des Laufs; `task_read::DENIED` ist nur ein Fehlertext.
     assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED"} == {
-        "infrastructure::TOOLS", "infrastructure::RECORDING", "initiatives::TEMPLATE", "initiatives::OWN",
-        "acts::ACTING", "acts::TOOLS"}, HINT
-    assert "routines::template_tools(" in permitted, HINT
+        "infrastructure::TOOLS", "infrastructure::RECORDING", "acts::TOOLS"}, HINT
