@@ -128,6 +128,91 @@ fn lay(source: &Path, root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The engine profile of one task run: a folder of its own that stays until the run is over, so
+/// the run can continue in the same engine session after a wait or a restart.
+pub(crate) fn run_folder(user: uuid::Uuid, task: uuid::Uuid) -> Option<PathBuf> {
+    let data = std::env::var_os("LUMEN_DATA")?;
+    Some(
+        PathBuf::from(data)
+            .join("engines")
+            .join(user.to_string())
+            .join("account/runtime")
+            .join(format!("run-{task}")),
+    )
+}
+
+/// The run is over: its folder goes. Nothing is left that a later run could continue in.
+pub(crate) fn discard(user: uuid::Uuid, task: uuid::Uuid) {
+    let Some(folder) = run_folder(user, task) else {
+        return;
+    };
+    match std::fs::remove_dir_all(&folder) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => crate::worker::log("engine.run_folder.failed", &task.to_string()),
+    }
+}
+
+/// The clock's sweep: the folders of runs that are over, and of tasks that no longer exist, go.
+/// A killed worker or a task stopped while it waited leaves them; nothing else is touched.
+pub(crate) async fn sweep(db: &crate::access::Database) -> Result<usize, ApiError> {
+    let Some(data) = std::env::var_os("LUMEN_DATA") else {
+        return Ok(0);
+    };
+    let folders = tokio::task::spawn_blocking(move || {
+        let mut found: Vec<(uuid::Uuid, PathBuf)> = vec![];
+        let users = std::fs::read_dir(PathBuf::from(data).join("engines"));
+        for user in users.into_iter().flatten().flatten() {
+            let runtime = user.path().join("account/runtime");
+            for entry in std::fs::read_dir(runtime).into_iter().flatten().flatten() {
+                let task = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.strip_prefix("run-")?.parse().ok());
+                if let Some(task) = task {
+                    found.push((task, entry.path()));
+                }
+            }
+        }
+        found
+    })
+    .await
+    .map_err(|_| FAILED)?;
+    if folders.is_empty() {
+        return Ok(0);
+    }
+    let ids: Vec<uuid::Uuid> = folders.iter().map(|(task, _)| *task).collect();
+    let mut tx = db.worker_transaction().await?;
+    // A run still needs its folder while it is queued, runs or waits for a Yes.
+    let living: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM tasks WHERE id=ANY($1) AND state IN ('queued','running','waiting_approval','pause_requested')")
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let mut removed = 0;
+    for (task, folder) in folders {
+        if !living.contains(&task) && std::fs::remove_dir_all(folder).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// One engine at a time works in a folder: a worker that only hangs keeps its engine and this lock,
+/// and the run cannot continue next to it.
+fn hold(folder: &Path) -> Result<std::fs::File, ApiError> {
+    let file = std::fs::File::open(folder).map_err(|_| FAILED)?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |_| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Der Arbeitsordner des Laufs wird noch von einem anderen Prozess benutzt.",
+            )
+        },
+    )?;
+    Ok(file)
+}
+
 pub(crate) struct Native {
     pub url: String,
     pub token: String,
@@ -135,6 +220,8 @@ pub(crate) struct Native {
     pub remote_mcp: serde_json::Map<String, Value>,
     pub remote_ports: Vec<u16>,
     pub learning: bool,
+    /// The task whose run this is: its profile is a folder of its own that outlives the engine.
+    pub task: Option<uuid::Uuid>,
 }
 
 pub(crate) struct Runtime {
@@ -296,7 +383,10 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
 
 pub(crate) struct Engine {
     child: Option<Child>,
+    /// A throwaway profile goes with its engine; the folder of a run does not.
     root: Option<tempfile::TempDir>,
+    /// The folder of a run is held while its engine works in it.
+    lock: Option<std::fs::File>,
     slot: Option<OwnedSemaphorePermit>,
     client: lumen_engine::Client,
 }
@@ -353,12 +443,26 @@ impl Engine {
             base.push(component);
             private_dir(&base)?;
         }
-        let root = tempfile::Builder::new()
-            .prefix("probe-")
-            .tempdir_in(&base)
-            .map_err(|_| FAILED)?;
-        sdk(root.path()).map_err(|_| FAILED)?;
-        private_dir(&root.path().join("tmp"))?;
+        let task = runtime
+            .and_then(|runtime| runtime.native.as_ref())
+            .and_then(|native| native.task);
+        let (path, temporary, lock) = match task {
+            Some(task) => {
+                let path = base.join(format!("run-{task}"));
+                private_dir(&path)?;
+                let lock = hold(&path)?;
+                (path, None, Some(lock))
+            }
+            None => {
+                let root = tempfile::Builder::new()
+                    .prefix("probe-")
+                    .tempdir_in(&base)
+                    .map_err(|_| FAILED)?;
+                (root.path().to_owned(), Some(root), None)
+            }
+        };
+        sdk(&path).map_err(|_| FAILED)?;
+        private_dir(&path.join("tmp"))?;
         let binary = std::env::var_os("LUMEN_OPENCODE_BIN")
             .map(PathBuf::from)
             .or_else(|| {
@@ -379,8 +483,7 @@ impl Engine {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let encoded =
-            serde_json::to_string(&config(cfg, root.path(), runtime)?).map_err(|_| FAILED)?;
+        let encoded = serde_json::to_string(&config(cfg, &path, runtime)?).map_err(|_| FAILED)?;
         // The engine starts behind the kernel boundary of `isolate`; tests name another launcher.
         let launcher = match std::env::var_os("LUMEN_ENGINE_SANDBOX") {
             Some(program) => PathBuf::from(program),
@@ -401,25 +504,25 @@ impl Engine {
         let program = binary.to_str().ok_or(FAILED)?;
         let mut command = Command::new(launcher);
         command.args(lumen_isolate::arguments(&json!({
-            "root": root.path().to_str().ok_or(FAILED)?,
+            "root": path.to_str().ok_or(FAILED)?,
             "binary": program,
             "argv": [program, "serve", "--hostname", "127.0.0.1", "--port", port.to_string()],
             "parent": std::process::id(),
             "scope": scope,
         })));
         let child = command
-            .current_dir(root.path())
+            .current_dir(&path)
             .env_clear()
             .env(
                 "PATH",
                 std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
             )
-            .env("HOME", root.path())
-            .env("TMPDIR", root.path().join("tmp"))
-            .env("XDG_CONFIG_HOME", root.path().join("config"))
-            .env("XDG_DATA_HOME", root.path().join("data"))
-            .env("XDG_CACHE_HOME", root.path().join("cache"))
-            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("HOME", &path)
+            .env("TMPDIR", path.join("tmp"))
+            .env("XDG_CONFIG_HOME", path.join("config"))
+            .env("XDG_DATA_HOME", path.join("data"))
+            .env("XDG_CACHE_HOME", path.join("cache"))
+            .env("XDG_STATE_HOME", path.join("state"))
             .env("OPENCODE_CONFIG_CONTENT", encoded)
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
@@ -432,7 +535,8 @@ impl Engine {
             .map_err(|_| FAILED)?;
         Ok(Self {
             child: Some(child),
-            root: Some(root),
+            root: temporary,
+            lock,
             slot: Some(slot),
             client,
         })
@@ -445,6 +549,7 @@ impl Engine {
         Self {
             child: None,
             root: None,
+            lock: None,
             slot: None,
             client: lumen_engine::Client::attached(url, "test-only").expect("loopback engine"),
         }
@@ -501,11 +606,13 @@ impl Drop for Engine {
         if let Some(mut child) = self.child.take() {
             let root = self.root.take();
             let slot = self.slot.take();
-            // Keep the slot and private files until the process has actually exited.
+            let lock = self.lock.take();
+            // Keep the slot, the folder lock and private files until the process has actually exited.
             tokio::spawn(async move {
                 lumen_engine::reap(&mut child, false).await;
                 drop(root);
                 drop(slot);
+                drop(lock);
             });
         }
     }
@@ -776,6 +883,7 @@ mod tests {
                 remote_mcp: serde_json::Map::new(),
                 remote_ports: vec![],
                 learning: kind == "learning",
+                task: None,
             });
             let runtime = Runtime {
                 native,
@@ -841,6 +949,78 @@ mod tests {
             assert!(gone(pid), "{kind}: engine survived");
             assert!(!profile.exists(), "{kind}: profile left behind");
         }
+    }
+
+    fn run_runtime(task: uuid::Uuid) -> Runtime {
+        Runtime {
+            native: Some(Native {
+                url: "http://127.0.0.1:39127/mcp".into(),
+                token: "private-tool-test".into(),
+                port: 39127,
+                remote_mcp: serde_json::Map::new(),
+                remote_ports: vec![],
+                learning: false,
+                task: Some(task),
+            }),
+            vision: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_folder_of_a_run_outlives_its_engine_and_is_used_again() {
+        let Some(root) = child(
+            "engine_process::tests::the_folder_of_a_run_outlives_its_engine_and_is_used_again",
+            RECORDING,
+        ) else {
+            return;
+        };
+        let (user, task) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let first = Engine::spawn_runtime(user, &configuration(), &run_runtime(task))
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let (profile, _, pid) = recorded(&root).await;
+        assert_eq!(Some(profile.clone()), run_folder(user, task));
+        assert!(profile.ends_with(format!("run-{task}")));
+        std::fs::write(profile.join("session"), "kept").unwrap();
+        // One engine at a time works in the folder; a second one waits for the first to be gone.
+        let busy = Engine::spawn_runtime(user, &configuration(), &run_runtime(task)).err();
+        assert!(busy.is_some_and(|error| error.1.contains("Arbeitsordner")));
+        first.close().await;
+        assert!(gone(pid), "engine survived");
+        assert_eq!(
+            std::fs::read_to_string(profile.join("session")).unwrap(),
+            "kept"
+        );
+        // The folder is used again: the profile files are written once more, the session stays.
+        let second = Engine::spawn_runtime(user, &configuration(), &run_runtime(task))
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        assert!(profile.join("config/opencode/node_modules").is_symlink());
+        second.close().await;
+        assert_eq!(
+            std::fs::read_to_string(profile.join("session")).unwrap(),
+            "kept"
+        );
+        // Dropping the engine does not delete it either; the end of the run does.
+        let third = Engine::spawn_runtime(user, &configuration(), &run_runtime(task))
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        drop(third);
+        let started = Instant::now();
+        let again = loop {
+            match Engine::spawn_runtime(user, &configuration(), &run_runtime(task)) {
+                Ok(engine) => break engine,
+                Err(_) => {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(7),
+                        "folder lock kept"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        again.close().await;
+        assert!(profile.join("session").is_file());
+        discard(user, task);
+        assert!(!profile.exists());
+        discard(user, task);
     }
 
     #[tokio::test]

@@ -69,6 +69,8 @@ pub(crate) struct Binding {
     pub token: String,
     pub port: u16,
     pub learning: bool,
+    /// The task whose run this is; its engine works in a folder of its own that outlives it.
+    pub task: Option<Uuid>,
     pub remote_mcp: Map<String, Value>,
     pub remote_ports: Vec<u16>,
 }
@@ -351,6 +353,7 @@ async fn engine(
                 remote_mcp: native.remote_mcp.clone(),
                 remote_ports: native.remote_ports.clone(),
                 learning: native.learning,
+                task: native.task,
             }),
             vision,
         };

@@ -14,9 +14,23 @@ Staging mit dem synthetischen Simulator-Konto.
 `engines/<user>/account`, mit eigenem HOME, Konfiguration, Cache, temporären Dateien
 und Basic-Auth-Schlüssel. Die Prozesskennung enthält Konto und Konfigurationshash;
 Einrichtungsproben und native Läufe sind getrennt. Jeder `respond`-Aufruf erzeugt
-eine neue Engine-Sitzung. Native Läufe verwenden zusätzlich ein eigenes Profil
-unter `native/<lauf-id>`, das beim Laufende entfernt wird. Es gibt keine globale
+eine neue Engine-Sitzung, außer beim Fortsetzen (siehe unten). Es gibt keine globale
 Arbeitsbereichsauswahl. Alte Profilverzeichnisse bleiben bei der Umstellung erhalten.
+
+Ein Lauf mit Werkzeugen (nativer Lauf) arbeitet in einem festen Profilordner
+`LUMEN_DATA/engines/<konto>/account/runtime/run-<auftrag>` statt in einem
+Wegwerfprofil `probe-*`. Der Ordner liegt auf demselben dauerhaften Volume wie die
+übrigen Profile (Rechte `0700`, die Sandbox bekommt weiter genau diesen Ordner als
+einzige Schreibwurzel) und hält die Sitzungen der Engine. Er überlebt die Engine eines
+Austauschs und den Neustart des Workers. Er geht, wenn der Lauf zu Ende ist
+(fertig, fehlgeschlagen, abgebrochen), nicht solange er auf ein Ja wartet. Was ein
+abgestürzter Worker oder ein beendeter wartender Auftrag zurücklässt, räumt die Uhr
+des Workers jede Minute weg: `run-*`-Ordner von Aufträgen, die weder `queued`, `running`,
+`waiting_approval` noch `pause_requested` sind oder nicht mehr existieren (Schritt
+`worker --once engines`). Ein `flock` auf dem Ordner erlaubt eine Engine zugleich: Ein
+hängender Worker, der seine Engine noch hält, sperrt den Ordner, und der Lauf wird
+nicht daneben fortgesetzt. Einrichtungsproben, der Lernlauf, die Bildauswertung und die
+Entscheidungsrunden behalten ihr Wegwerfprofil.
 
 Die benötigten Plugin-SDK-Abhängigkeiten werden beim Image-Build mit
 `deploy/engine-sdk/package-lock.json` und `npm ci --ignore-scripts` installiert.

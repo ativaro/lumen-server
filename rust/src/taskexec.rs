@@ -730,6 +730,7 @@ impl Body {
             url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
             token,
             port: listener.host.port,
+            task: Some(self.id),
             remote_mcp: remote.entries,
             ..Default::default()
         };
@@ -1377,6 +1378,10 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     if photo(&body.row()) {
         // Whatever this run left unpublished goes, however it ended.
         let _ = crate::taskexec_photo::cleanup(db, id).await;
+    }
+    if !body.waiting.load(Ordering::Acquire) {
+        // The run is over: its engine folder goes. A run that waits for a Yes keeps it.
+        crate::engine_process::discard(actor, id);
     }
     paused(db, id, generation).await?;
     settled?;
