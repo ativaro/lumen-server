@@ -33,7 +33,8 @@
 #   LUMEN_DLIB_SOURCE        the unpacked dlib source: adds rust/photo-ai to Clippy and cargo test
 #   LUMEN_TEST_MEMORY_HOME   an installed memory search bundle (model/, runtime/): cargo test then also checks the
 #                            encoder's vectors and measures the search with the model against its floors
-#                            (rust/src/worker/encoder.rs); default: ${XDG_DATA_HOME:-~/.local/share}/lumen/memory-search
+#                            (rust/src/worker/encoder.rs); no default: without it these checks are left out. Never
+#                            the bundle of an installed Lumen (~/.local/share/lumen): pass a copy from elsewhere.
 #                            when it holds one (the desktop's installed bundle); set it empty to leave both out.
 #                            The only reach into the installation, resolved before HOME moves and only read; pytest
 #                            sees it only when you export it yourself
@@ -61,8 +62,10 @@ seal_environment() {
   if command -v go >/dev/null; then
     pin_folder GOPATH "$(go env GOPATH)"; pin_folder GOMODCACHE "$(go env GOMODCACHE)"; pin_folder GOENV "$(go env GOENV)"
   fi
-  # The one reach into the installation: the public search model and ONNX Runtime of the desktop's bundle, read only.
-  MEMORY_BUNDLE=${LUMEN_TEST_MEMORY_HOME-${XDG_DATA_HOME:-$user_home/.local/share}/lumen/memory-search}
+  # No reach into the installation: the search bundle is used only when it is named, and never from an installed Lumen.
+  MEMORY_BUNDLE=${LUMEN_TEST_MEMORY_HOME-}
+  case "$(realpath -m -- "${MEMORY_BUNDLE:-/nonexistent}")" in "$user_home"/.local/share/lumen|"$user_home"/.local/share/lumen/*)
+    echo "LUMEN_TEST_MEMORY_HOME points into the installed Lumen; tests never read it." >&2; return 1;; esac
   [ -f "$MEMORY_BUNDLE/model/model.onnx" ] || MEMORY_BUNDLE=
   (umask 077 && mkdir -p "$sealed"/{.config,.cache,.local/share,.local/state} "$TEST_ROOT/run") || return 1
   export HOME=$sealed XDG_CONFIG_HOME=$sealed/.config XDG_DATA_HOME=$sealed/.local/share XDG_CACHE_HOME=$sealed/.cache \
