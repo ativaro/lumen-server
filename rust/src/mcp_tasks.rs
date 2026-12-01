@@ -120,7 +120,12 @@ pub(crate) async fn authority(
 
 /// `authority` for the tool connection of a run: a task the person handed services to
 /// (`service_refs`) reaches it too, with the tools of those services, but no remote connection
-/// (`tool_remote::configuration` still asks `authority`).
+/// (`tool_remote::configuration` still asks `authority`). `authority` stays closed to services on
+/// purpose: it is also the gate of the browser session and the Vault MCP tools, and a routine's
+/// background consent for a connection names routines without services (`code_targets_mcp.rs`, the
+/// selection) while editing a routine leaves that selection untouched, so this check is what keeps
+/// the old consent from reaching a routine that was given services since. The rule can go when the
+/// consent follows the routine's services.
 pub(crate) async fn tool_connection(
     db: &Database,
     tx: &mut RequestTransaction,
