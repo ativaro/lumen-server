@@ -205,7 +205,7 @@ One guard for every run, whatever started it (`rust/src/outflow.rs`, called from
 independent review the same day). It replaces the special case that held only in runs of the
 Infrastructure app.
 
-Every tool in `server/tool_contract.json` states three things besides `external` (a write outside
+Every tool in `server/tool_contract.json` states four things besides `external` (a write outside
 Lumen's data, left out of the replay rules). A unit test fails for a tool that states one of them
 as anything but a boolean, so a new tool has to be placed before it can pass.
 
@@ -222,6 +222,10 @@ as anything but a boolean, so a new tool has to be placed before it can pass.
   them). The input can put together the address such a result prints, and a run may have written
   an address in the store. `true`, or for some values of an argument (`lumen_inbox_read`:
   `{"area": ["mail", "calendar"]}`; the other areas are Lumen's own). Implies `reads_foreign`.
+- `from_web`: its result shows the web: a page and the hits of a search (`lumen_web_read`,
+  `lumen_web_search`). Nothing Lumen wrote can stand there as the writing of someone else, as it
+  can in a mail that quotes what Lumen sent or in a calendar entry Lumen made. Implies
+  `from_outside`.
 - `carries_out`: the tool itself can bring text Lumen chose to a place outside Lumen.
 
 A conversation has read foreign content once one of these holds for one of its tasks:
@@ -254,11 +258,19 @@ From then on, for a `carries_out` tool, every address in an argument `url` or `q
   address with `*` or `…` around it, carries what was written. The name of a host carries data like
   a path (and reaches whoever answers the lookup): on the same host (without `www.`, port and
   scheme) the front page cuts every page, and on other hosts one host that begins the other or is a
-  parent domain of it is related. One query for the calls that hold a trace of the host decides
-  this; if it fails, or finds more than 5000 addresses, the call is refused. The check runs before
-  the tool, so an address that is not seen is never looked up in the DNS.
+  parent domain of it is related. One query decides this: it reads the calls that hold a trace of
+  the host or an address with a host in unicode or with percent signs (the guard compares hosts as
+  the URL parser names them), takes their addresses on related hosts and compares the newest 2000
+  distinct ones; if it fails, the call is refused. Not compared is an address that a bulk writer
+  buried under 2000 newer ones on the same host. The check runs before the tool, so an address that
+  is not seen is never looked up in the DNS. It is left out for an address that the web showed
+  (`from_web`) exactly so, in the result of a completed receipt that the model was shown, and not
+  as the echo of what Lumen wrote: a search hit or a link of a page read is not held back for
+  something Lumen once noted on the same site.
 
-A `query` has at most 200 characters.
+A `query` has at most 200 characters. A word of it that is written like an address without
+`https://` (a host and then `/` or `?`: `evil.example/?d=x`) is an address too, and counts as
+written by Lumen in every case; `Node.js/Express` is taken for one as well, and the search rephrased.
 
 A refusal is the answer of that one call („Leitplanke Abfluss: …“, what was refused and what to
 do instead); the run goes on. A conversation that has read nothing foreign is unchanged. In the
@@ -289,10 +301,9 @@ Not covered, by decision or still open:
   not name the folder; what stands there the person confirmed before it went, and only the rule
   about cuts and extensions protects.
 - A link inside an attachment the person handed to the run is not seen: the guard knows the
-  reference of the attachment (`attachments`), not its text. And with more than 5000 different
-  addresses of one host or its relatives in the calls of one person (a long history on
-  `github.com`, a routine that writes many links) every address of that host is refused after
-  foreign content; there is no better rule yet.
+  reference of the attachment (`attachments`), not its text. And of the addresses of a host that a
+  person wrote in her calls (a long history on `github.com`, a routine that writes many links), the
+  newest 2000 are compared with an address of a mail or calendar; older ones are not.
 - Remote MCP connections: a changing call after foreign content is not refused, except on a
   connection entered as an Infrastructure system, which only reads in every run
   ([infrastructure.md](infrastructure.md)). Remote MCP calls and the reads of paired devices
