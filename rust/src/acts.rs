@@ -42,17 +42,18 @@ pub(crate) async fn read_foreign(
     )
 }
 
-/// Tools that read what is the person's own, account-wide (`private` in the contract).
+/// Tools that show anything of the person's own (`reads_private` in the contract, set for every
+/// tool, true when in doubt): her mail, files, notes, memory, tasks, household, devices, accounts.
 static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     crate::tool_contract::all()
         .iter()
-        .filter(|(_, spec)| spec["private"] == true)
+        .filter(|(_, spec)| spec["reads_private"] == true)
         .map(|(name, _)| name.as_str())
         .collect()
 });
 
 /// Whether the run has read something that is the person's own: a completed receipt of a tool with
-/// `private` in its conversation, or a source handed along by the start (a routine's chosen notes).
+/// `reads_private` in its conversation, or a source handed along by the start (a routine's chosen notes).
 pub(crate) async fn read_private(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -240,6 +241,14 @@ pub(crate) async fn offered(
         return no(CLOSED);
     }
     match (spec["effect"].as_str(), spec["area"].as_str()) {
+        // Inside a run of the Infrastructure app the tool's only target is the app's own collection
+        // (`note_scope`): a record of the app, not a change of the person's own material.
+        (Some("changes"), _)
+            if spec["records_in"] == "infrastructure"
+                && crate::infrastructure::run(tx, task).await? =>
+        {
+            Ok(())
+        }
         (Some("changes"), _) => no(
             "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs.",
         ),
