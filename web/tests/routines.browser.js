@@ -8,7 +8,7 @@ async page => {
   const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
   const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet, nichts geändert und nicht geantwortet. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
   const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
-  let rows=[once,stopped,changes],next=1;
+  let rows=[once,stopped,changes],next=1,budgetLimit=8;
   const stamp=()=>new Date().toISOString();
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -30,7 +30,7 @@ async page => {
     if(found&&path.endsWith('/event-key')){found.event_key=true;found.revision++;return send({url:origin+'/api/routine-events/'+found.id,token:'synthetic-token'});}
     if(found&&path.endsWith('/event-test')){tests.push(path);return send({outcome:'started'});}
     if(found&&/\/(history|findings|events)$/.test(path))return send([]);
-    if(path==='/api/automation-budget')return send({remaining:5,limit:8});
+    if(path==='/api/automation-budget')return send({remaining:Math.min(5,budgetLimit),limit:budgetLimit});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
@@ -110,6 +110,12 @@ async page => {
     await page.setViewportSize({width,height:900});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow '+width);
   }
+  // A daily budget of one leaves nothing to the wakes, and the list says so; with eight it says nothing.
+  assert(!(await page.locator('#main-content').innerText()).includes('erlaubt nur einen Lauf am Tag'),'No budget note with a budget of eight');
+  budgetLimit=1;
+  await page.goto(origin+'/?app=routines');
+  await main.getByText('Dein KI-Budget erlaubt nur einen Lauf am Tag',{exact:false}).waitFor();
+  budgetLimit=8;
   // A wake leads to its conversation.
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click().catch(()=>{});
   await page.goto(origin+'/?app=routines');

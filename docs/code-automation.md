@@ -161,7 +161,7 @@ Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 | Regel | Wert und Grund |
 | --- | --- |
 | Ruhezeit | Ein Wecken in der Ruhezeit der Person startet nach deren Ende; Routinen der Person laufen wie bisher zu ihrer Zeit. Ein externes Ereignis in der Ruhezeit wird angenommen und wartet; mehrere ergeben danach einen Lauf (Entdoppelung über den Ereignisschlüssel). |
-| Budget | Jeder geweckte Lauf zählt im KI-Budget (`automation_policy::admitted`); ist es aufgebraucht, bleibt das Wecken bestehen und startet, wenn Budget frei wird. Zusammen verbrauchen alle Wecken einer Person höchstens die Hälfte des Tagesbudgets (änderbar); Routinen der Person und die Infrastruktur behalten ihren Teil. |
+| Budget | Jeder geweckte Lauf zählt im KI-Budget (`automation_policy::admitted`); ist es aufgebraucht, bleibt das Wecken bestehen und startet, wenn Budget frei wird. Zusammen verbrauchen alle Wecken einer Person höchstens die Hälfte des Tagesbudgets, abgerundet ohne Mindestwert (änderbar); Routinen der Person und die Infrastruktur behalten ihren Teil. Bei einem Tageslimit von eins startet kein Wecken: `lumen_wake set` lehnt es ab, und die Liste sagt es der Person. |
 | Abstand | Zwei Starts in einem Gespräch liegen mindestens 15 Minuten auseinander; läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. |
 | Kette | Die Kette des setzenden Laufs wird mit dem Wecken gespeichert; Länge (32) und Rückkopplung gelten, auch wenn Wecken einander setzen. Zusätzlich Burst-Schutz und kein zweiter Lauf neben einem laufenden. |
 | Obergrenze | Höchstens 20 gleichzeitig bestehende Wecken je Person; mit den beendeten der letzten zwei Tage höchstens 100 Zeilen, damit eine Setzen-und-Beenden-Schleife nicht unbegrenzt Zeilen erzeugt. |

@@ -237,7 +237,11 @@ pub(crate) async fn gate(
     }
     // Zusammen höchstens die Hälfte des Tagesbudgets: Routinen der Person und die Infrastruktur behalten
     // ihren Teil.
-    let share = (policy::budget(tx).await?["limit"].as_i64().unwrap_or(2) / 2).max(1);
+    // Abgerundet, ohne Mindestwert: Bei einem Tageslimit von eins bleibt für die Wecken nichts.
+    let share = policy::budget(tx).await?["limit"].as_i64().unwrap_or(0) / 2;
+    if share == 0 {
+        return Ok(Some(Hold::Share(now + SignedDuration::from_secs(3600))));
+    }
     let used: Vec<String> = sqlx::query_scalar("SELECT to_jsonb(t.created)#>>'{}' FROM tasks t WHERE t.actor_id=lumen_uid() AND jsonb_exists(t.engine_trace,'woken') AND NOT t.manual_run AND t.created>now()-interval '24 hours' ORDER BY t.created DESC LIMIT $1")
         .bind(share).fetch_all(tx.connection()).await?;
     if used.len() as i64 >= share
@@ -740,6 +744,16 @@ pub(crate) async fn tool(
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "In den letzten zwei Tagen wurden schon 100 Wecken gesetzt und beendet. Bitte später erneut.",
+                ));
+            }
+            if policy::budget(&mut call.request).await?["limit"]
+                .as_i64()
+                .unwrap_or(0)
+                < 2
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Das KI-Budget der Person erlaubt nur einen Lauf am Tag; davon bekommen Wecken nichts. Sie kann es unter Routinen erhöhen.",
                 ));
             }
             let foreign = crate::outflow::foreign(&mut call.request, task).await?;

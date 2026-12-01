@@ -872,3 +872,25 @@ def test_n2_one_notice_per_wake_and_a_cap_per_day_however_many_wakes_or_changes(
     for n in range(3):
         invoke(clean, "lumen_wake", {"action": "change", "id": quiet_one["id"], "auftrag": "Jetzt %d." % n})
     assert [n["source_key"] for n in notices()] == ["wake.foreign:" + quiet_one["id"]]
+
+
+def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_so():
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, at=stamp(1))
+    finish(turn["id"])
+    client.put("/api/automation-budget", json={"daily_limit": 1, "revision": 0}).raise_for_status()
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=2)) == 0
+    saved = row(made["id"])
+    assert saved["enabled"] and saved["ended"] is None and tasks_of(made["id"]) == []
+    from native_worker import running_task
+    again = running_task(user, conversation_id=turn["conversation_id"])
+    with pytest.raises(HTTPException) as small:
+        invoke(again, "lumen_wake", {"action": "set", "auftrag": "Noch eines.", "at": stamp(30)})
+    assert small.value.status_code in (409, 422) and "Budget" in str(small.value.detail)
+    # Two a day leave one to the wakes.
+    client.put("/api/automation-budget", json={"daily_limit": 2, "revision": 1}).raise_for_status()
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (made["id"],))
+    finish(again["id"])
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=5)) == 1
