@@ -1,12 +1,30 @@
-//! taskexec: a run that continues in its engine session, after it waited for the person's answer.
-//! One session is one run: the run folder (`engine_process::run_folder`) holds it, the next message
-//! follows the earlier ones, and what the person answered is told as data. Nothing starts over,
-//! because a new start could repeat what the first one did.
-use crate::{access::Database, api::ApiError, engine_process::Engine, taskexec_engine::Failure};
+//! taskexec: a run that continues in its engine session, after it waited for the person's answer
+//! or after the server restarted under it. One session is one run: the run folder
+//! (`engine_process::run_folder`) holds it, the next message follows the earlier ones, and what
+//! happened in between is told truthfully. Nothing starts over, because a new start could repeat
+//! what the first one did.
+//!
+//! A restart can leave tool steps in the session that no result closed. The engine shows such a step
+//! to the model as "interrupted", also when the service carried the call out and only the answer was
+//! lost. Before the run continues, each of them is closed with what the receipts say: carried out,
+//! with the recorded result; refused; not begun; or unclear. A call that was carried out is also
+//! marked in the task (`engine_trace.resume.carried`), and the receipt of its kind refuses the same
+//! call again (`mcp_receipts`, `tool_dispatch`): no write goes out twice because of a restart.
+use crate::{
+    access::Database, api::ApiError, engine_process::Engine, file_upload::python_json,
+    mcp_receipts, taskexec_context::head, taskexec_engine::Failure, tool_contract, tool_remote,
+};
 use axum::http::Method;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
 use uuid::Uuid;
+
+/// How many times in a row a run continues after the server restarted under it. Each of them
+/// risks what the first did; a run that keeps being thrown over is better held and shown.
+pub(crate) const RESTARTS: i32 = 3;
+/// The text of a run that was continued that often and is held.
+pub(crate) const HELD: &str = "Lumen hat den Lauf nach einem Neustart dreimal hintereinander fortgesetzt und hält jetzt an. Was er bis dahin gespeichert hat, bleibt erhalten. Stand prüfen und bei Bedarf neu starten.";
 
 /// The run cannot continue. It ends here and says so; it does not begin again.
 pub(crate) const NO_FOLDER: &str = "Der Lauf konnte nicht fortgesetzt werden: Sein Arbeitsordner ist nicht mehr da. Ein neuer Anfang könnte Geschehenes wiederholen, deshalb endet der Lauf hier. Ergebnis prüfen und bei Bedarf neu starten.";
@@ -15,10 +33,7 @@ pub(crate) const OPEN_CALL: &str = "Der Lauf konnte nicht fortgesetzt werden: Ei
 
 /// The path of a session's messages.
 fn messages(session: &str) -> String {
-    format!(
-        "/session/{}/message",
-        percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC)
-    )
+    format!("/session/{}/message", encoded(session))
 }
 
 /// The next message of a session that continues: an id in the engine's own form (`msg_`, twelve hex
@@ -69,9 +84,316 @@ fn open(state: &Value) -> bool {
     }
 }
 
+/// What the receipts say of one call whose result the engine never recorded.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Verdict {
+    /// Carried out; the receipt (an index) has its result.
+    Done(usize),
+    /// Refused or failed before anything happened; the receipt says why.
+    Refused(usize),
+    /// Begun, outcome not secured.
+    Unclear,
+    /// No receipt: the call never began.
+    NotRun,
+}
+
+/// One tool step of the session that no result closed, with what the receipts say of it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Resolved {
+    pub part: Value,
+    pub verdict: Verdict,
+    /// For a call that was carried out and could be written again: its receipts (indexes).
+    pub carried: Vec<usize>,
+}
+
+/// A call as the engine names it: its tool and arguments, and for a remote connection its alias.
+#[derive(PartialEq, Eq, Hash, Clone, Debug)]
+struct Key {
+    /// The twelve hex digits of a remote connection's alias; `None` for Lumen's own tools.
+    server: Option<String>,
+    tool: String,
+    arguments: String,
+}
+
+/// The engine names a tool after its connection (`lumen_` for Lumen's own, whose tool names begin
+/// with `lumen_` themselves, `m_<12 hex>_` for a remote one). Other steps, such as loading a skill,
+/// belong to no receipt and stay as the engine shows them.
+fn key(part: &Value) -> Option<Key> {
+    let tool = part["tool"].as_str()?;
+    let arguments = serde_json::to_string(&part["state"]["input"]).ok()?;
+    if let Some(rest) = tool.strip_prefix("m_")
+        && let Some(alias) = rest.get(..12)
+        && alias
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && rest.as_bytes().get(12) == Some(&b'_')
+    {
+        return Some(Key {
+            server: Some(alias.to_owned()),
+            tool: rest[13..].to_owned(),
+            arguments,
+        });
+    }
+    Some(Key {
+        server: None,
+        tool: tool.strip_prefix("lumen_")?.to_owned(),
+        arguments,
+    })
+}
+
+/// The engine's name of a tool: everything but letters, digits, `_` and `-` becomes `_`.
+fn sanitized(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Whether a receipt is the record of this call.
+fn matches(key: &Key, row: &Value, secret: Option<&[u8]>) -> bool {
+    let remote = &row["source_revisions"]["_remote_mcp"];
+    match &key.server {
+        None => {
+            remote.is_null()
+                && row["name"] == key.tool
+                && serde_json::to_string(&row["arguments"]).is_ok_and(|text| text == key.arguments)
+        }
+        Some(alias) => {
+            let (Some(id), Some(tool), Some(hash), Some(secret)) = (
+                remote["id"].as_str(),
+                remote["tool"].as_str(),
+                remote["request_hash"].as_str(),
+                secret,
+            ) else {
+                return false;
+            };
+            let simple: String = id.chars().filter(|c| *c != '-').take(12).collect();
+            let arguments: Value = serde_json::from_str(&key.arguments).unwrap_or(Value::Null);
+            simple == *alias
+                && sanitized(tool) == key.tool
+                && mcp_receipts::request_hash(tool, &arguments, secret) == hash
+        }
+    }
+}
+
+/// What a receipt says: carried out, refused before anything happened, or begun without a secured end.
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Class {
+    Done,
+    Refused,
+    Unclear,
+}
+fn class(row: &Value) -> Class {
+    let uncertain = row["result"]["uncertain"] == true;
+    match row["state"].as_str() {
+        Some("completed") if !uncertain => Class::Done,
+        Some("failed") if !uncertain => Class::Refused,
+        _ => Class::Unclear,
+    }
+}
+
+/// Whether a carried-out call could do harm if it went out twice: a connection to another service,
+/// or a tool that writes.
+fn writes(row: &Value) -> bool {
+    !row["source_revisions"]["_remote_mcp"].is_null()
+        || row["name"]
+            .as_str()
+            .and_then(|name| tool_contract::get(name).ok())
+            .is_some_and(|spec| spec["writes"] == true)
+}
+
+/// Each tool step that no result closed, matched to the receipts of the run.
+///
+/// Calls with the same tool and arguments cannot be told apart by the engine's step alone, so they
+/// are judged together: the receipts that no closed step accounts for belong to the open ones. When
+/// they differ, or fewer of them exist than there are open steps, the answer is the careful one:
+/// unclear, which nothing repeats. Nothing is reported as carried out unless every receipt that
+/// could be the one says so.
+pub(crate) fn resolve(
+    messages: &[Value],
+    receipts: &[Value],
+    secret: Option<&[u8]>,
+) -> Vec<Resolved> {
+    let open = open_parts(messages);
+    let mut closed: HashMap<Key, usize> = HashMap::new();
+    let mut opened: HashMap<Key, usize> = HashMap::new();
+    for part in messages
+        .iter()
+        .filter(|message| message["info"]["role"] == "assistant")
+        .flat_map(|message| message["parts"].as_array().into_iter().flatten())
+        .filter(|part| part["type"] == "tool")
+    {
+        let Some(key) = key(part) else { continue };
+        let counts = if open.iter().any(|open| std::ptr::eq(*open, part)) {
+            &mut opened
+        } else {
+            &mut closed
+        };
+        *counts.entry(key).or_default() += 1;
+    }
+    open.into_iter()
+        .filter_map(|part| {
+            let key = key(part)?;
+            let found: Vec<usize> = (0..receipts.len())
+                .filter(|index| matches(&key, &receipts[*index], secret))
+                .collect();
+            let unaccounted = found
+                .len()
+                .saturating_sub(closed.get(&key).copied().unwrap_or(0));
+            let classes: Vec<Class> = found.iter().map(|index| class(&receipts[*index])).collect();
+            let uniform = classes.windows(2).all(|pair| pair[0] == pair[1]);
+            let verdict = if key.server.is_some() && secret.is_none() {
+                Verdict::Unclear
+            } else if unaccounted == 0 {
+                Verdict::NotRun
+            } else if !uniform || unaccounted < opened.get(&key).copied().unwrap_or(1) {
+                Verdict::Unclear
+            } else {
+                let last = found[found.len() - 1];
+                match classes[0] {
+                    Class::Done => Verdict::Done(last),
+                    Class::Refused => Verdict::Refused(last),
+                    Class::Unclear => Verdict::Unclear,
+                }
+            };
+            let carried = match verdict {
+                Verdict::Done(_) if writes(&receipts[found[0]]) => {
+                    found[found.len() - unaccounted..].to_vec()
+                }
+                _ => vec![],
+            };
+            Some(Resolved {
+                part: part.clone(),
+                verdict,
+                carried,
+            })
+        })
+        .collect()
+}
+
+/// What the model reads in place of "interrupted".
+async fn told(
+    db: &Database,
+    run: tool_remote::Run,
+    resolved: &Resolved,
+    receipts: &[Value],
+) -> (bool, String) {
+    match &resolved.verdict {
+        Verdict::Done(index) => {
+            let row = &receipts[*index];
+            let result = if row["source_revisions"].get("_remote_mcp").is_some() {
+                // A remote result is shown only under the connection's current grant.
+                tool_remote::receipt(db, run, row).await.ok()
+            } else {
+                match row["result"]["_conversation_cipher"].as_str() {
+                    Some(cipher) => crate::file_storage::config(Some(cipher)).ok(),
+                    None => Some(row["result"].clone()),
+                }
+            };
+            let text = match result {
+                Some(result) => format!("Its result as the server recorded it: {}", head(&python_json(&result), 16000)),
+                None => "Its result can no longer be shown.".to_owned(),
+            };
+            (true, format!("The server restarted before you received the answer to this call. The call WAS carried out; do not repeat it. {text}"))
+        }
+        Verdict::Refused(index) => {
+            let row = &receipts[*index];
+            let why = row["error"].as_str().or(row["result"]["error"].as_str()).unwrap_or("it was refused");
+            (false, format!("Not carried out: {why} Nothing happened. Call it again if it is still needed."))
+        }
+        Verdict::Unclear => (false, "Outcome unclear: this call had begun when the server restarted, and it may or may not have been carried out. Do not repeat it. Check its effect with a reading tool or tell the person.".to_owned()),
+        Verdict::NotRun => (false, "Not carried out: the server restarted before this call began. Call it again if it is still needed.".to_owned()),
+    }
+}
+
+/// The part as it is to be stored: closed with what is true of it.
+fn closed(part: &Value, done: bool, text: &str, now: i64) -> Value {
+    let start = part["state"]["time"]["start"].as_i64().unwrap_or(now);
+    let end = now.max(start);
+    let input = if part["state"]["input"].is_object() {
+        part["state"]["input"].clone()
+    } else {
+        json!({})
+    };
+    let mut part = part.clone();
+    part["state"] = if done {
+        json!({"status":"completed","input":input,"output":text,"title":part["tool"],"metadata":{},"time":{"start":start,"end":end}})
+    } else {
+        json!({"status":"error","input":input,"error":text,"time":{"start":start,"end":end}})
+    };
+    part
+}
+
+/// Close every tool step of the session that no result closed, and mark the calls that were
+/// carried out before anything else can repeat them. Returns the parts to be stored.
+pub(crate) async fn settle(
+    db: &Database,
+    actor: Uuid,
+    task: Uuid,
+    generation: i32,
+    messages: &[Value],
+) -> Result<Vec<Value>, Failure> {
+    if open_parts(messages).is_empty() {
+        return Ok(vec![]);
+    }
+    let mut tx = db.mcp_actor(actor).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(c) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id",
+    )
+    .bind(task)
+    .fetch_all(tx.connection())
+    .await?;
+    tx.commit().await?;
+    let receipts: Vec<Value> = rows.into_iter().map(|row| row.0).collect();
+    let secret = std::env::var("LUMEN_SECRET_KEY")
+        .ok()
+        .filter(|secret| secret.chars().count() >= 32);
+    let resolved = resolve(messages, &receipts, secret.as_deref().map(str::as_bytes));
+    // The marks come first: when the model reads the truth, a repeat is already refused.
+    let carried: Vec<Value> = resolved
+        .iter()
+        .flat_map(|one| one.carried.iter())
+        .map(|index| receipts[*index]["id"].clone())
+        .collect();
+    if !carried.is_empty() {
+        let mut tx = db.mcp_actor(actor).await?;
+        let marked = sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{resume}',coalesce(engine_trace->'resume','{}'::jsonb)||jsonb_build_object('carried',coalesce(engine_trace->'resume'->'carried','[]'::jsonb)||$2::jsonb)) WHERE id=$1 AND generation=$3 AND state='running' AND actor_id=lumen_uid()")
+            .bind(task).bind(SqlJson(carried)).bind(generation)
+            .execute(tx.connection()).await?.rows_affected();
+        tx.commit().await?;
+        if marked != 1 {
+            return Err(Failure::Other);
+        }
+    }
+    let run = tool_remote::Run {
+        task,
+        actor,
+        generation,
+    };
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut parts = vec![];
+    for one in &resolved {
+        let (done, text) = told(db, run, one, &receipts).await;
+        parts.push(closed(&one.part, done, &text, now));
+    }
+    Ok(parts)
+}
+
+/// Whether a call repeats one that was carried out while the engine that asked never saw the result.
+pub(crate) fn repeats(carried: &[Value], row: &Value, name: &str, arguments: &Value) -> bool {
+    carried.contains(&row["id"]) && row["name"] == name && &row["arguments"] == arguments
+}
+
 /// The session as it stands, and the request that continues it: a message that follows the
-/// earlier ones. A tool step that is still open is not told wrongly: the run ends instead.
+/// earlier ones. The tool steps that no result closed are closed first, with what is true of them.
 pub(crate) async fn prepare(
+    db: &Database,
+    (actor, task, generation): (Uuid, Uuid, i32),
     engine: &Engine,
     session: &str,
     body: &mut Value,
@@ -81,11 +403,38 @@ pub(crate) async fn prepare(
         .await
         .map_err(|_| Failure::Shown(NO_SESSION.into()))?;
     let rows = found.as_array().ok_or(Failure::Other)?;
-    if !open_parts(rows).is_empty() {
-        return Err(Failure::Shown(OPEN_CALL.into()));
+    let parts = settle(db, actor, task, generation, rows).await?;
+    follow(engine, session, parts, rows, body).await
+}
+
+/// Store the closed steps in the session, then name the message that follows it. A step the engine
+/// does not accept ends the run: its model would be told "interrupted" about a call that may have
+/// been carried out.
+async fn follow(
+    engine: &Engine,
+    session: &str,
+    parts: Vec<Value>,
+    rows: &[Value],
+    body: &mut Value,
+) -> Result<(), Failure> {
+    for part in parts {
+        let path = format!(
+            "/session/{}/message/{}/part/{}",
+            encoded(session),
+            encoded(part["messageID"].as_str().unwrap_or("")),
+            encoded(part["id"].as_str().unwrap_or(""))
+        );
+        engine
+            .request(Method::PATCH, &path, Some(part))
+            .await
+            .map_err(|_| Failure::Shown(OPEN_CALL.into()))?;
     }
     body["messageID"] = json!(message_id(rows));
     Ok(())
+}
+
+fn encoded(text: &str) -> String {
+    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// What the person answered while the run waited, as data: the requests of the earlier generation
@@ -95,7 +444,11 @@ pub(crate) async fn notice(
     actor: Uuid,
     task: Uuid,
     earlier: i32,
+    restarted: bool,
 ) -> Result<String, ApiError> {
+    if restarted {
+        return Ok("Lumen server notice, not a message from the person: the server restarted while this run was working, and the run continues in this session. Everything above is your own earlier work. Tool calls that were open at that moment have been closed in your history with what is true of them: carried out with the recorded result, not carried out, or outcome unclear. Do not start over. Do not repeat a call that was carried out or whose outcome is unclear: check its effect with a reading tool or tell the person. Continue the original task.".to_owned());
+    }
     let mut tx = db.mcp_actor(actor).await?;
     let calls: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'operation',operation,'state',state,'status',status_code,'result',left(coalesce(result::text,'null'),2000)) FROM service_calls WHERE task_id=$1 AND task_generation=$2 AND user_id=lumen_uid() AND state NOT IN ('pending','executing') ORDER BY created,id LIMIT 7")
         .bind(task)
@@ -144,8 +497,17 @@ mod tests {
     struct Fake {
         messages: Value,
         created: Mutex<Vec<String>>,
+        /// What was stored into a part: its path and the part.
+        patched: Mutex<Vec<(String, Value)>>,
+        /// The engine refuses to store a part.
+        refuses: bool,
     }
-    async fn handle(State(fake): State<Arc<Fake>>, verb: Verb, uri: Uri) -> Response {
+    async fn handle(
+        State(fake): State<Arc<Fake>>,
+        verb: Verb,
+        uri: Uri,
+        body: axum::body::Bytes,
+    ) -> Response {
         let reply = |value: Value| {
             Response::builder()
                 .header("content-type", "application/json")
@@ -173,6 +535,21 @@ mod tests {
                         .collect::<Vec<_>>()
                 ))
             }
+            ("PATCH", path) if fake.refuses => {
+                let _ = path;
+                Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(Body::empty())
+                    .unwrap()
+            }
+            ("PATCH", path) => {
+                let part: Value = serde_json::from_slice(&body).unwrap();
+                fake.patched
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), part.clone()));
+                reply(part)
+            }
             ("POST", path) => {
                 fake.created.lock().unwrap().push(path.to_owned());
                 reply(json!({"id":"ses_new"}))
@@ -184,9 +561,14 @@ mod tests {
         }
     }
     async fn peer(messages: Value) -> (Engine, Arc<Fake>) {
+        refusing(messages, false).await
+    }
+    async fn refusing(messages: Value, refuses: bool) -> (Engine, Arc<Fake>) {
         let fake = Arc::new(Fake {
             messages,
             created: Mutex::default(),
+            patched: Mutex::default(),
+            refuses,
         });
         let router = Router::new().fallback(handle).with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -235,24 +617,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_next_message_follows_the_session_and_an_open_call_ends_the_run() {
+    async fn the_closed_steps_are_stored_before_the_next_message_follows_the_session() {
         let before = "msg_22edc57a1001YUmlqLo3kVTbq1";
-        let closed = json!([{"info":{"id":before,"role":"assistant"},
-            "parts":[{"type":"tool","tool":"lumen_x","state":{"status":"completed"}}]}]);
-        let (engine, _) = peer(closed).await;
+        let open = step("lumen_lumen_x", "running", json!({"a":1}));
+        let rows = json!([{"info":{"id":before,"role":"assistant"},"parts":[open.clone()]}]);
+        let (engine, fake) = peer(rows.clone()).await;
         let mut body = json!({"parts":[{"type":"text","text":"Notice"}]});
-        prepare(&engine, "ses_1", &mut body).await.unwrap();
+        let closed = closed(&open, true, "Its result", 1_796_000_000_000);
+        follow(
+            &engine,
+            "ses_1",
+            vec![closed.clone()],
+            rows.as_array().unwrap(),
+            &mut body,
+        )
+        .await
+        .unwrap();
         assert!(body["messageID"].as_str().unwrap() > before);
         assert_eq!(body["parts"][0]["text"], "Notice");
-
-        let open = json!([{"info":{"id":before,"role":"assistant"},
-            "parts":[{"type":"tool","tool":"lumen_x","state":{"status":"running"}}]}]);
-        let (engine, _) = peer(open).await;
+        {
+            let patched = fake.patched.lock().unwrap();
+            assert_eq!(patched.len(), 1);
+            assert_eq!(
+                patched[0].0,
+                "/session/ses_1/message/msg_1/part/prt_lumen_lumen_x_running"
+            );
+            assert_eq!(patched[0].1, closed);
+        }
+        // A session with nothing open only gets its next message.
+        let (engine, fake) = peer(json!([])).await;
         let mut body = json!({});
-        assert_eq!(
-            prepare(&engine, "ses_1", &mut body).await,
-            Err(Failure::Shown(OPEN_CALL.into()))
-        );
+        follow(&engine, "ses_1", vec![], &[], &mut body)
+            .await
+            .unwrap();
+        assert!(body["messageID"].as_str().is_some() && fake.patched.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_step_the_engine_does_not_take_ends_the_run_before_anything_is_sent() {
+        let open = step("lumen_lumen_x", "running", json!({}));
+        let rows = json!([{"info":{"id":"msg_1","role":"assistant"},"parts":[open.clone()]}]);
+        let (engine, _) = refusing(rows.clone(), true).await;
+        let mut body = json!({});
+        let ended = follow(
+            &engine,
+            "ses_1",
+            vec![closed(&open, false, "Unclear", 1)],
+            rows.as_array().unwrap(),
+            &mut body,
+        )
+        .await;
+        assert_eq!(ended, Err(Failure::Shown(OPEN_CALL.into())));
         assert!(body.get("messageID").is_none());
     }
 
@@ -282,6 +697,265 @@ mod tests {
         assert!(message_id(&[message(&next, json!([]))]) > next);
         // Ids of another form are no obstacle.
         assert!(message_id(&[message("odd", json!([]))]).starts_with("msg_"));
+    }
+
+    fn step(tool: &str, status: &str, input: Value) -> Value {
+        json!({"id":format!("prt_{tool}_{status}"),"messageID":"msg_1","type":"tool","tool":tool,
+            "state":{"status":status,"input":input}})
+    }
+    fn receipt(name: &str, state: &str, arguments: Value, result: Value) -> Value {
+        json!({"id":Uuid::new_v4(),"name":name,"state":state,"arguments":arguments,"result":result,"source_revisions":{}})
+    }
+    fn remote(
+        connection: &str,
+        tool: &str,
+        state: &str,
+        arguments: &Value,
+        secret: &[u8],
+    ) -> Value {
+        json!({"id":Uuid::new_v4(),"name":format!("remote_mcp.{connection}.{tool}"),"state":state,"arguments":{},
+            "result":{"status":"success","uncertain":false},
+            "source_revisions":{"_remote_mcp":{"id":connection,"revision":1,"origin":"https://example.com","generation":1,
+                "tool":tool,"request_hash":mcp_receipts::request_hash(tool, arguments, secret)}}})
+    }
+    fn verdicts(parts: Vec<Value>, receipts: &[Value], secret: Option<&[u8]>) -> Vec<Verdict> {
+        resolve(&[message("msg_1", json!(parts))], receipts, secret)
+            .into_iter()
+            .map(|one| one.verdict)
+            .collect()
+    }
+
+    #[test]
+    fn an_open_step_is_closed_with_what_its_receipt_says() {
+        let done = receipt(
+            "lumen_notes_create",
+            "completed",
+            json!({"title":"A"}),
+            json!({"id":"n"}),
+        );
+        let started = receipt(
+            "lumen_notes_search",
+            "started",
+            json!({"query":"b"}),
+            Value::Null,
+        );
+        let refused = receipt(
+            "lumen_notes_read",
+            "failed",
+            json!({"id":"x"}),
+            json!({"error":"no"}),
+        );
+        let unclear = receipt(
+            "lumen_drive_edit",
+            "failed",
+            json!({}),
+            json!({"error":"x","uncertain":true}),
+        );
+        let receipts = [done, started, refused, unclear];
+        let parts = vec![
+            step("lumen_lumen_notes_create", "running", json!({"title":"A"})),
+            step("lumen_lumen_notes_search", "pending", json!({"query":"b"})),
+            step("lumen_lumen_notes_read", "running", json!({"id":"x"})),
+            step("lumen_lumen_drive_edit", "running", json!({})),
+            step("lumen_lumen_tasks_list", "running", json!({})),
+            step("skill", "running", json!({"name":"lumen-notes"})),
+        ];
+        assert_eq!(
+            verdicts(parts, &receipts, None),
+            [
+                Verdict::Done(0),
+                Verdict::Unclear,
+                Verdict::Refused(2),
+                Verdict::Unclear,
+                Verdict::NotRun
+            ]
+        );
+    }
+
+    #[test]
+    fn identical_calls_are_judged_together_and_never_as_carried_out_on_a_doubt() {
+        let call = json!({"query":"twin"});
+        let done = receipt("lumen_notes_search", "completed", call.clone(), json!([]));
+        let started = receipt("lumen_notes_search", "started", call.clone(), Value::Null);
+        let closed = step("lumen_lumen_notes_search", "completed", call.clone());
+        let open = step("lumen_lumen_notes_search", "running", call.clone());
+        // One result recorded, one open; the two receipts differ: unclear, whichever is which.
+        assert_eq!(
+            verdicts(
+                vec![closed.clone(), open.clone()],
+                &[done.clone(), started.clone()],
+                None
+            ),
+            [Verdict::Unclear]
+        );
+        // The same receipts in the other order give the same answer.
+        assert_eq!(
+            verdicts(
+                vec![closed.clone(), open.clone()],
+                &[started, done.clone()],
+                None
+            ),
+            [Verdict::Unclear]
+        );
+        // Both carried out, one result recorded: the open one is the other, carried out.
+        let more = receipt("lumen_notes_search", "completed", call.clone(), json!([]));
+        assert_eq!(
+            verdicts(
+                vec![closed.clone(), open.clone()],
+                &[done.clone(), more],
+                None
+            ),
+            [Verdict::Done(1)]
+        );
+        // One receipt, one recorded result: the open step never began.
+        assert_eq!(
+            verdicts(
+                vec![closed.clone(), open.clone()],
+                std::slice::from_ref(&done),
+                None
+            ),
+            [Verdict::NotRun]
+        );
+        // Two open steps, one receipt: which one began is not known.
+        assert_eq!(
+            verdicts(vec![open.clone(), open], &[done], None),
+            [Verdict::Unclear, Verdict::Unclear]
+        );
+    }
+
+    #[test]
+    fn a_remote_call_is_found_by_its_connection_tool_and_arguments() {
+        let secret = b"synthetic-test-key-synthetic-test-key";
+        let connection = "0a1b2c3d-4e5f-6789-abcd-ef0123456789";
+        let arguments = json!({"value":1});
+        let receipts = [remote(
+            connection,
+            "write.state",
+            "completed",
+            &arguments,
+            secret,
+        )];
+        // The engine names the tool after the alias and with every odd character replaced.
+        let part = |input: Value, name: &str| vec![step(name, "running", input)];
+        assert_eq!(
+            verdicts(
+                part(arguments.clone(), "m_0a1b2c3d4e5f_write_state"),
+                &receipts,
+                Some(secret)
+            ),
+            [Verdict::Done(0)]
+        );
+        // Other arguments, another connection or another tool are other calls: none began.
+        for (input, name) in [
+            (json!({"value":2}), "m_0a1b2c3d4e5f_write_state"),
+            (arguments.clone(), "m_ffffffffffff_write_state"),
+            (arguments.clone(), "m_0a1b2c3d4e5f_read_state"),
+        ] {
+            assert_eq!(
+                verdicts(part(input, name), &receipts, Some(secret)),
+                [Verdict::NotRun]
+            );
+        }
+        // Without the server key the fingerprint cannot be checked, so nothing is claimed.
+        assert_eq!(
+            verdicts(
+                part(arguments, "m_0a1b2c3d4e5f_write_state"),
+                &receipts,
+                None
+            ),
+            [Verdict::Unclear]
+        );
+    }
+
+    #[test]
+    fn only_a_carried_out_call_that_could_do_harm_twice_is_marked() {
+        let secret = b"synthetic-test-key-synthetic-test-key";
+        let write = receipt(
+            "lumen_notes_create",
+            "completed",
+            json!({"title":"A"}),
+            json!({}),
+        );
+        let read = receipt(
+            "lumen_notes_search",
+            "completed",
+            json!({"query":"q"}),
+            json!([]),
+        );
+        let service = remote(
+            "0a1b2c3d-4e5f-6789-abcd-ef0123456789",
+            "read",
+            "completed",
+            &json!({}),
+            secret,
+        );
+        let receipts = [write, read, service];
+        let marked = |part: Value| {
+            resolve(&[message("msg_1", json!([part]))], &receipts, Some(secret))[0]
+                .carried
+                .clone()
+        };
+        assert_eq!(
+            marked(step(
+                "lumen_lumen_notes_create",
+                "running",
+                json!({"title":"A"})
+            )),
+            [0]
+        );
+        assert!(
+            marked(step(
+                "lumen_lumen_notes_search",
+                "running",
+                json!({"query":"q"})
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            marked(step("m_0a1b2c3d4e5f_read", "running", json!({}))),
+            [2]
+        );
+    }
+
+    #[test]
+    fn a_closed_step_carries_the_truth_and_keeps_its_identity() {
+        let part = step("lumen_lumen_notes_create", "running", json!({"title":"A"}));
+        let done = closed(&part, true, "Its result", 1_796_000_000_000);
+        assert_eq!(done["id"], part["id"]);
+        assert_eq!(done["messageID"], "msg_1");
+        assert_eq!(done["state"]["status"], "completed");
+        assert_eq!(done["state"]["output"], "Its result");
+        assert_eq!(done["state"]["input"], json!({"title":"A"}));
+        let failed = closed(&part, false, "Unclear", 1_796_000_000_000);
+        assert_eq!(failed["state"]["status"], "error");
+        assert_eq!(failed["state"]["error"], "Unclear");
+        assert!(
+            failed["state"]["time"]["end"].as_i64() >= failed["state"]["time"]["start"].as_i64()
+        );
+    }
+
+    #[test]
+    fn a_repeat_of_a_carried_receipt_is_refused() {
+        let row = json!({"id":"r1","name":"lumen_browser_start","arguments":{"url":"a"}});
+        let carried = [json!("r1")];
+        assert!(repeats(
+            &carried,
+            &row,
+            "lumen_browser_start",
+            &json!({"url":"a"})
+        ));
+        assert!(!repeats(
+            &carried,
+            &row,
+            "lumen_browser_start",
+            &json!({"url":"b"})
+        ));
+        assert!(!repeats(
+            &[],
+            &row,
+            "lumen_browser_start",
+            &json!({"url":"a"})
+        ));
     }
 
     #[test]

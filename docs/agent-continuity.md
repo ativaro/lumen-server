@@ -116,6 +116,78 @@ hold for every run with tools; no kind of run has a path of its own.
   so ("Der Lauf konnte nicht fortgesetzt werden …"). It never begins again in a new
   session: a new start could repeat a write that already went out.
 
+## A run continues after the server restarted
+
+- A run in a run folder marks itself as one that a restart does not end: when its engine session
+  starts, `tasks.engine_trace.resume` is set (`{"count": 0}`; no migration, the column is the
+  engine's own trace and its updates merge into it). When the lease of such a run runs out
+  (`worker/clock.rs::recover`) the task is queued again as the next generation, exactly as the
+  answer to a request queues it: `queued`, `generation+1`, `outbox.queued=false`, and
+  `engine_trace.resume.count` raised by one. The new generation locks the old worker out (its
+  next `check` needs its own generation) and the queue accepts the new job (`task:generation`).
+- A run is continued three times in a row (`taskexec_resume::RESTARTS`). The fourth time it is
+  interrupted with its own text ("Lumen hat den Lauf nach einem Neustart dreimal hintereinander
+  fortgesetzt und hält jetzt an …"). The count starts again when the person has answered a
+  request (`Body::wait`), not at a model step: a run that throws the worker over again and again
+  must end. Wait time is no standstill, steps and tokens count over restarts as over a wait.
+- A run that cannot be continued is interrupted as before ("Ausführung unterbrochen …"): no
+  mark (a run of the other kinds), no run folder, a stop requested (`pause_requested`), the lease
+  still valid. No new session is made in its place.
+- The new generation runs the ordinary path: the live checks, the rights and the lease anew. It
+  opens the same session in the same folder; the folder lock refuses the run while an engine of
+  a worker that only hangs still works in it. The notice to the model says that the server
+  restarted and that open tool calls are closed with what is true of them.
+- The identity of the listener stays new for every run (`Tools::identity`, the receipt ids of
+  Lumen's own tools). A continuation counts its JSON-RPC ids from one again; the receipt ids of
+  remote connections therefore include the generation from the second generation on
+  (`mcp_receipts::Record::prepare`), so a new call never meets the receipt of an old one.
+
+### Tool steps that no result closed
+
+A restart can leave a tool step in the session whose result the engine never stored: still
+`pending` or `running`, or ended by an abort. Read again, the engine shows such a step to the
+model as an assistant call with the result "[Tool execution was interrupted]" (aborted: "Tool
+execution aborted"), also when the service carried the call out and only the answer was lost
+(probe below). For a write to another service that is the gap that matters: the model, told
+"interrupted", repeats it, and the receipt rule of a remote connection stops only a call that
+is unfinished or unclear, not one that finished. The continuation therefore does not start before
+every such step is closed with what the receipts say (`taskexec_resume::settle`):
+
+- The step is matched to the receipts of the task by tool and arguments (Lumen's own tools by
+  name and arguments, a remote connection by the alias of its id, the engine's name of its tool
+  and the request fingerprint). Steps with the same tool and arguments are judged together: the
+  receipts that no closed step accounts for belong to the open ones. When they differ or are
+  fewer than the open steps, the answer is the careful one: unclear.
+- Carried out, with the receipt's result: the part is stored as `completed` with the recorded
+  result and the words that the call WAS carried out and must not be repeated
+  (`PATCH /session/<id>/message/<id>/part/<id>`, accepted by OpenCode 1.18.34). A remote result
+  is read under the connection's current grant; if that fails the call is still told as carried out.
+- Refused before anything happened: stored as an error with the reason, a repeat is allowed.
+- Never begun (no receipt): stored as an error, a repeat is allowed.
+- Begun, outcome not secured: stored as an error that says so; the existing rules keep it from
+  being repeated (an unclear receipt ends the connection of Lumen's own tools and a remote one
+  refuses the same request).
+- Steps of other tools (loading a skill) belong to no receipt and stay as the engine shows them.
+- A step the engine does not accept ends the run before anything is sent.
+- Before the model reads any of this, the calls that were carried out and could do harm twice
+  (a connection to another service, a tool that writes) are written to `engine_trace.resume.carried`.
+  A remote connection refuses the same request again ("MCP-Aufruf bereits belegt oder Ausgang
+  unklar. Ergebnis zuerst prüfen; nicht wiederholen.", `mcp_receipts::Record::reserve`) and so does
+  an external write of Lumen's own tools (`tool_dispatch::Tools::call`). The marks do not
+  restrict calls the model saw the result of: those remain its decision, as in any run.
+
+`tests/test_run_continuity.py` runs this on the real receipts: a write that went out once reaches
+the service once, however the continuation asks for it again, and a different call goes out.
+
+### What is still missing for the decision loop to go (stage 2)
+
+A tool in the native path that proposes a service operation for the person's approval
+(`service_calls::propose_as` with `Caller::Worker`) with its catalogue; tasks with `service_refs`
+reaching `Body::tooled` (`Body::connected` refuses them today) and the approval route accepting a
+task without `service_refs` (`service_decision::authorize` and `delegated` check them); what is
+done with a request nobody answers (`service_calls.expires` is 15 minutes, nothing sweeps a
+waiting task). The decision loop (`taskexec_service.rs`) is unchanged.
+
 ### Probe against the real engine (1 December 2026)
 
 OpenCode 1.18.34 (the binary of the server image), a local mock model provider and a local
@@ -132,4 +204,22 @@ mock MCP server, all inside one network namespace without outside access
   `msg_<uuid hex>` did so whenever it sorted before the engine's own ids (`msg_22ed…`, today
   twelve hex digits that begin with 2). An id in the engine's form that sorts after all others
   is read in its place.
-
+- A step left open by a restart reaches the model as the call and the result "[Tool execution was
+  interrupted]" although the service carried the call out: the mock MCP server logged the call
+  (JSON-RPC id 2) before the engine was killed in its eight-second answer. Method: the binary
+  of the server image (`docker cp` out of `git.example.com/lumen/server-api`, `opencode --version` 1.18.34),
+  started as `opencode serve` with its profile in a fresh folder (`HOME` and `XDG_*` there), a
+  mock model provider (OpenAI-compatible, streaming) and a mock MCP server as small local HTTP
+  servers, the whole probe inside `unshare -rn` with only the loopback up. The request log of
+  the mock provider shows the messages the model received. The probe scripts were throwaway and
+  are not kept; repeat the probe when the engine version changes (`lumen_engine::VERSION`).
+- An abort during a call ends the step as an error "Tool execution aborted" and the model reads
+  that; the call was carried out here too.
+- A call whose result the engine had stored before the kill (the next model request hanging) is
+  read correctly: call and result, then the follow-up.
+- `PATCH /session/<id>/message/<id>/part/<id>` with the part rewritten to `completed` (with
+  `output`) or `error` (with `error`) is accepted (200), and the model then reads exactly that
+  as the result of its call. Lumen's own tools are named `lumen_` + their name
+  (`lumen_lumen_notes_search`), remote ones `m_<12 hex>_<tool>` with every character other
+  than letters, digits, `_` and `-` replaced by `_`.
+- `GET /session/<unknown>` and its messages answer 404.

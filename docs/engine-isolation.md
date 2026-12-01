@@ -22,7 +22,8 @@ Ein Lauf mit Werkzeugen (nativer Lauf) arbeitet in einem festen Profilordner
 Wegwerfprofil `probe-*`. Der Ordner liegt auf demselben dauerhaften Volume wie die
 übrigen Profile (Rechte `0700`, die Sandbox bekommt weiter genau diesen Ordner als
 einzige Schreibwurzel) und hält die Sitzungen der Engine. Er überlebt die Engine eines
-Austauschs und den Neustart des Workers. Er geht, wenn der Lauf zu Ende ist
+Austauschs und den Neustart des Workers: Ein Lauf, dessen Worker starb, wird in seiner
+Sitzung fortgesetzt (höchstens dreimal hintereinander, `docs/agent-continuity.md`). Er geht, wenn der Lauf zu Ende ist
 (fertig, fehlgeschlagen, abgebrochen), nicht solange er auf ein Ja wartet. Was ein
 abgestürzter Worker oder ein beendeter wartender Auftrag zurücklässt, räumt die Uhr
 des Workers jede Minute weg: `run-*`-Ordner von Aufträgen, die weder `queued`, `running`,

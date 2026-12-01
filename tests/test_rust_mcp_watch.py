@@ -186,6 +186,10 @@ def peer(request, monkeypatch, tmp_path):
                     {'name': 'write_state', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': False}},
                     {'name': 'ambiguous', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True, 'destructiveHint': True}},
                 ]}
+            elif method == 'tools/call' and value['params']['name'] == 'write_state':
+                # A write to the service: the peer keeps what reached it.
+                state.setdefault('writes', []).append(value['params']['arguments'])
+                result = {'content': [{'type': 'text', 'text': 'Written ' + json.dumps(value['params']['arguments'])}], 'isError': False}
             elif method == 'tools/call':
                 assert value['params']['name'] == 'read_state'
                 assert value['params']['arguments'] == {'limit': 2}

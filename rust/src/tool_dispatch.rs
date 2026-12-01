@@ -1078,6 +1078,13 @@ impl Tools {
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.
         let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
+        // A call to a service of another kind (a browser, say) that was carried out while the engine
+        // that asked never saw its result is not made again after a continuation.
+        let carried = if spec["writes"] == true && spec["external"] == true {
+            self.carried().await?
+        } else {
+            vec![]
+        };
         let mut writes = 0;
         for row in &self.earlier(name, call).await? {
             if row["id"] == call.to_string() {
@@ -1097,6 +1104,9 @@ impl Tools {
                 return Ok(
                     json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", row["id"].as_str().unwrap_or("")),"error_code":"already_written","call":row["id"]}),
                 );
+            }
+            if crate::taskexec_resume::repeats(&carried, row, name, arguments) {
+                return Err(ENDED);
             }
             // The count of the one limit rule: writes that completed; a refused one wrote nothing.
             let earlier = row["name"]
@@ -1125,6 +1135,21 @@ impl Tools {
             self.waiting.store(true, Ordering::Release);
         }
         Ok(result)
+    }
+
+    /// The receipts a continuation carried over: calls that were carried out and whose result the
+    /// engine never recorded (`taskexec_resume`).
+    async fn carried(&self) -> Result<Vec<Value>, ApiError> {
+        let mut tx = self.actor().await?;
+        let carried: Option<SqlJson<Value>> =
+            sqlx::query_scalar("SELECT engine_trace->'resume'->'carried' FROM tasks WHERE id=$1")
+                .bind(self.task)
+                .fetch_one(tx.connection())
+                .await?;
+        tx.commit().await?;
+        Ok(carried
+            .and_then(|carried| carried.0.as_array().cloned())
+            .unwrap_or_default())
     }
 
     /// A request of this run waits for the person's answer.

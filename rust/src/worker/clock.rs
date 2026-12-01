@@ -209,9 +209,30 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
     let mut tx = db.worker_transaction().await?;
     sqlx::query("UPDATE tasks SET memory_learning='failed' WHERE memory_learning='running' AND state='completed' AND updated<now()-interval '5 minutes'")
         .execute(&mut *tx).await?;
+    // A run with tools whose worker died continues in its engine session and folder: the next
+    // generation is queued like the answer to a request is. It is held after three restarts in a
+    // row (`crate::taskexec_resume::RESTARTS`); a run that cannot continue is interrupted below.
+    let continuing: Vec<(Uuid, Uuid, String, i32)> = sqlx::query_as("SELECT id,actor_id,data_owner::text,(engine_trace->'resume'->>'count')::int FROM tasks
+      WHERE state='running' AND lease_until<now() AND (engine_trace->'resume'->>'count')::int<$1 FOR UPDATE")
+        .bind(crate::taskexec_resume::RESTARTS).fetch_all(&mut *tx).await?;
+    for (id, actor, owner, count) in continuing {
+        if !crate::engine_process::run_folder(actor, id).is_some_and(|folder| folder.is_dir()) {
+            continue;
+        }
+        sqlx::query("UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL,revision=revision+1,updated=now(),
+          engine_trace=jsonb_set(engine_trace,'{resume,count}',to_jsonb($2::int)) WHERE id=$1")
+            .bind(id).bind(count + 1).execute(&mut *tx).await?;
+        sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        task_changed(&mut tx, &owner, id).await?;
+    }
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as("UPDATE tasks SET state='interrupted',
-      error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
+      error=CASE WHEN (engine_trace->'resume'->>'count')::int>=$1 THEN $2
+        ELSE 'Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.' END,revision=revision+1
       WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,data_owner::text,kind")
+        .bind(crate::taskexec_resume::RESTARTS).bind(crate::taskexec_resume::HELD)
         .fetch_all(&mut *tx).await?;
     if !rows.is_empty() {
         let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();

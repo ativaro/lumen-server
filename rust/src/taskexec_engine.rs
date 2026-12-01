@@ -548,6 +548,10 @@ struct Session<'a, G> {
 }
 const STOPPED: ApiError = ApiError(StatusCode::CONFLICT, "Der Auftrag wurde beendet.");
 
+/// The session of a run is stored with its task. A run in a folder of its own is marked as one that
+/// a restart of the worker does not end (`taskexec_resume::RESTARTS`); the mark stays as it is.
+const SESSION: &str = "UPDATE tasks SET engine_session=$1,engine_trace=CASE WHEN $5 AND NOT coalesce(engine_trace ? 'resume',false) THEN coalesce(engine_trace,'{}'::jsonb)||'{\"resume\":{\"count\":0}}'::jsonb ELSE engine_trace END WHERE id=$2 AND actor_id=$3 AND generation=$4 AND state='running'";
+
 /// The provider refused for a limit (HTTP 429), and the engine's own retries did not help or would
 /// wait too long. The provider's words stay apart in the trace (`provider`), for the owner's app only.
 pub(crate) const LIMITED: &str = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.";
@@ -940,8 +944,17 @@ impl<G: Guard> Observer for Session<'_, G> {
             self.current(true).await?;
             if !self.run.learning() && !self.run.ephemeral {
                 let mut tx = self.db.mcp_actor(self.run.actor).await?;
-                sqlx::query("UPDATE tasks SET engine_session=$1 WHERE id=$2 AND actor_id=$3 AND generation=$4 AND state='running'")
-                    .bind(id).bind(self.run.task).bind(self.run.actor).bind(self.run.generation).execute(tx.connection()).await?;
+                // A run in a folder of its own can continue there: its session is marked as one that
+                // a restart of the worker does not end (`taskexec_resume::RESTARTS`).
+                let folder = self.run.native.is_some_and(|native| native.task.is_some());
+                sqlx::query(SESSION)
+                    .bind(id)
+                    .bind(self.run.task)
+                    .bind(self.run.actor)
+                    .bind(self.run.generation)
+                    .bind(folder)
+                    .execute(tx.connection())
+                    .await?;
                 tx.commit().await?;
             }
             Ok(())
@@ -1189,7 +1202,15 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     let mut body = payload(run, session.context, model, &persona, Timestamp::now())?;
     let resume = run.native.and_then(|native| native.resume.clone());
     if let Some(earlier) = &resume {
-        crate::taskexec_resume::prepare(&slot.engine, earlier, &mut body).await?;
+        let generation = run.generation.ok_or(Failure::Other)?;
+        crate::taskexec_resume::prepare(
+            db,
+            (run.actor, run.task, generation),
+            &slot.engine,
+            earlier,
+            &mut body,
+        )
+        .await?;
     }
     session.guard.check().await?;
     let structured = body.get("format").is_some();

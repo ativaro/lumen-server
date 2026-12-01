@@ -705,10 +705,19 @@ impl Body {
         {
             return Err(shown(crate::taskexec_resume::NO_FOLDER));
         }
-        let notice =
-            crate::taskexec_resume::notice(&self.db, self.actor, self.id, self.generation - 1)
-                .await
-                .map_err(hidden)?;
+        // After a restart the run says so; after a wait it tells what the person answered.
+        let restarted = task["engine_trace"]["resume"]["count"]
+            .as_i64()
+            .is_some_and(|count| count > 0);
+        let notice = crate::taskexec_resume::notice(
+            &self.db,
+            self.actor,
+            self.id,
+            self.generation - 1,
+            restarted,
+        )
+        .await
+        .map_err(hidden)?;
         Ok(Some((session.to_owned(), notice)))
     }
 
@@ -957,7 +966,8 @@ impl Body {
     /// Pause for the user's approval of a proposed service operation and say so once.
     async fn wait(&self) -> Result<(), Failure> {
         let mut tx = self.actor().await?;
-        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now() WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
+        // The person answers next: what a restart did to the run before is behind it.
+        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now(),engine_trace=CASE WHEN engine_trace->'resume' IS NOT NULL THEN jsonb_set(engine_trace,'{resume,count}','0') ELSE engine_trace END WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
             let call: Option<Uuid> = sqlx::query_scalar("SELECT id FROM service_calls WHERE task_id=$1 AND state='pending' ORDER BY created DESC LIMIT 1")
@@ -1426,8 +1436,20 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         let _ = crate::taskexec_photo::cleanup(db, id).await;
     }
     if !body.waiting.load(Ordering::Acquire) {
-        // The run is over: its engine folder goes. A run that waits for a Yes keeps it.
-        crate::engine_process::discard(actor, id);
+        // The run is over: its engine folder goes. A run that waits for a Yes keeps it, and so does
+        // one whose task a later generation has taken over: that run works in the folder now.
+        let current: Result<Option<i32>, _> = match db.worker_transaction().await {
+            Ok(mut tx) => {
+                sqlx::query_scalar("SELECT generation FROM tasks WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+            }
+            Err(_) => Ok(None),
+        };
+        if current.is_ok_and(|current| current == Some(generation)) {
+            crate::engine_process::discard(actor, id);
+        }
     }
     paused(db, id, generation).await?;
     settled?;
@@ -1505,6 +1527,20 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
     match request["operation"].as_str().unwrap_or("") {
         "catalogue" => tools.catalogue().await,
         "history" => tools.history().await.map(Value::from),
+        // The tool steps of an engine session that a restart left open, closed as the continuation
+        // closes them (`taskexec_resume::settle`): the parts the engine is to store.
+        "resume" => {
+            let messages = request["messages"].as_array().ok_or(BAD)?;
+            crate::taskexec_resume::settle(db, actor, id, generation, messages)
+                .await
+                .map(Value::from)
+                .map_err(|_| {
+                    ApiError(
+                        StatusCode::CONFLICT,
+                        "Der Lauf kann nicht fortgesetzt werden.",
+                    )
+                })
+        }
         "execute" => {
             let call = uuid(&request["call"])?;
             let name = request["name"].as_str().ok_or(BAD)?;

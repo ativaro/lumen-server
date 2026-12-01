@@ -5,10 +5,13 @@ The model is scripted through the debug engine seam, which has no engine and no 
 does not reach is covered by the Rust tests of `engine_process.rs` and `taskexec_resume.rs` and by the
 probe with the real engine that `docs/agent-continuity.md` records.
 """
+import json
 from pathlib import Path
+import re
 from uuid import uuid4
 
 import pytest
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 import native_worker
@@ -196,3 +199,332 @@ def test_a_continuation_without_its_folder_is_not_a_new_start(monkeypatch, tmp_p
     # No second session that could repeat what the first one did: the run ends and says why.
     assert not ran and task["state"] == "failed"
     assert task["error"].startswith("Der Lauf konnte nicht fortgesetzt werden")
+
+
+INTERRUPTED = "Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten."
+HELD = ("Lumen hat den Lauf nach einem Neustart dreimal hintereinander fortgesetzt und hält jetzt an. "
+        "Was er bis dahin gespeichert hat, bleibt erhalten. Stand prüfen und bei Bedarf neu starten.")
+
+
+def started(task, count=0, **fields):
+    """The state of a run whose worker died: running, its lease over, its session marked as continuable."""
+    values = dict(state="running", engine_session="ses_synthetic", engine_trace=Jsonb({"resume": {"count": count}}))
+    values.update(fields)
+    with connection() as db:
+        db.execute("UPDATE tasks SET " + ",".join(f"{name}=%s" for name in values) + ",lease_until=now()-interval '1 second' WHERE id=%s",
+                   [*values.values(), task])
+        db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (task,))
+
+
+def trace(task):
+    return settle(task)["engine_trace"]
+
+
+def test_a_run_whose_worker_died_continues_in_its_session(monkeypatch, tmp_path, isolated_database, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    keep(folder(tmp_path, user, identity))
+    started(identity)
+    native_worker.recover_expired()
+    task = settle(identity)
+    assert (task["state"], task["generation"], task["lease_until"]) == ("queued", 2, None), task["error"]
+    assert task["engine_trace"]["resume"]["count"] == 1 and not task["error"]
+    # The clock hands the new generation to the queue like any other.
+    with connection() as db:
+        assert db.execute("SELECT queued FROM outbox WHERE task_id=%s", (identity,)).fetchone()["queued"] is False
+    assert native_worker.dispatch() == 1
+    seen = {}
+
+    def script(task, context, check, progress):
+        seen["run"] = (task["generation"], task["prompt"], context)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity, generation=2)
+    task = settle(identity)
+    assert task["state"] == "completed" and task["result"] == "Synthetic answer", task["error"]
+    generation, prompt, context = seen["run"]
+    assert generation == 2 and context == "" and "Synthetic question" not in prompt
+    assert "server restarted" in prompt and "Do not repeat" in prompt
+    assert not folder(tmp_path, user, identity).exists()
+
+
+def test_a_run_is_continued_three_times_in_a_row_and_then_held(monkeypatch, tmp_path, isolated_database, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    keep(folder(tmp_path, user, identity))
+    started(identity)
+    for count in (1, 2, 3):
+        native_worker.recover_expired()
+        task = settle(identity)
+        assert (task["state"], task["generation"], task["engine_trace"]["resume"]["count"]) == ("queued", count + 1, count)
+        started(identity, count)  # the next worker claims it and dies too
+    native_worker.recover_expired()
+    task = settle(identity)
+    assert task["state"] == "interrupted" and task["error"] == HELD and task["generation"] == 4
+
+
+@pytest.mark.parametrize("case", ["no marker", "no folder", "stop requested", "lease still valid"])
+def test_a_run_that_cannot_be_continued_is_interrupted_as_before(monkeypatch, tmp_path, isolated_database, rust_server, case):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    if case != "no folder":
+        keep(folder(tmp_path, user, identity))
+    started(identity, **({"engine_trace": None} if case == "no marker" else {}),
+            **({"state": "pause_requested"} if case == "stop requested" else {}))
+    if case == "lease still valid":
+        with connection() as db:
+            db.execute("UPDATE tasks SET lease_until=now()+interval '1 minute' WHERE id=%s", (identity,))
+    native_worker.recover_expired()
+    task = settle(identity)
+    if case == "lease still valid":
+        assert (task["state"], task["generation"]) == ("running", 1)
+    else:
+        assert (task["state"], task["error"], task["generation"]) == ("interrupted", INTERRUPTED, 1)
+
+
+@modern
+def test_the_count_starts_again_when_the_person_has_answered(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, body = waiting_service(peer, rust_server)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 2}}), identity))
+
+    def script(task, context, check, progress):
+        ask(user, task["id"], body["id"], task["generation"])
+        value(call(task["_native"], "lumen_notes_search", {"query": "a"}, 2))
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    task = settle(identity)
+    assert task["state"] == "waiting_approval" and task["engine_trace"]["resume"]["count"] == 0
+
+
+def remote(entry, name, arguments, identity):
+    """One call of the run's engine to a remote connection, through the run's own listener."""
+    import httpx
+
+    headers = {**entry["headers"], "Accept": "application/json, text/event-stream"}
+    return httpx.post(entry["url"], headers=headers, timeout=10, json=dict(
+        jsonrpc="2.0", id=identity, method="tools/call", params=dict(name=name, arguments=arguments)))
+
+
+def connected(monkeypatch, peer, rust_server, owner):
+    import httpx
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    saved = owner.post("/api/services/mcp", json=dict(
+        id=str(uuid4()), revision=0, title="Synthetic MCP", url=peer["origin"] + "/mcp",
+        headers={"Authorization": "Bearer synthetic-mcp-secret"}, allow_tools=True))
+    assert saved.status_code == 200, saved.text
+
+    def open_connection(entry):
+        headers = {**entry["headers"], "Accept": "application/json, text/event-stream"}
+        opened = httpx.post(entry["url"], headers=headers, timeout=10, json=dict(
+            jsonrpc="2.0", id=1, method="initialize",
+            params=dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="synthetic", version="1"))))
+        if opened.status_code == 200 and opened.headers.get("mcp-session-id"):
+            entry["headers"]["Mcp-Session-Id"] = opened.headers["mcp-session-id"]
+            httpx.post(entry["url"], headers={**entry["headers"], "Accept": headers["Accept"]}, timeout=10,
+                       json=dict(jsonrpc="2.0", method="notifications/initialized"))
+    return open_connection
+
+
+def step(tool, state, **input):
+    """A tool step of the engine session as the engine stores it."""
+    return {"id": "prt_" + uuid4().hex, "messageID": "msg_22edc57a1001YUmlqLo3kVTbq1", "sessionID": "ses_synthetic",
+            "type": "tool", "callID": "call_" + uuid4().hex[:8], "tool": tool,
+            "state": {"status": state, "input": input, "time": {"start": 1796082561009}}}
+
+
+def session(*parts):
+    return [{"info": {"id": "msg_22edc57a1001YUmlqLo3kVTbq1", "role": "assistant"}, "parts": list(parts)}]
+
+
+@modern
+def test_a_write_that_went_out_does_not_go_out_again_after_a_continuation(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    import tool_dispatch
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    open_connection = connected(monkeypatch, peer, rust_server, owner)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    seen = {}
+    write = dict(value=1)
+
+    def script(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        seen["alias"] = alias
+        open_connection(entry)
+        if task["generation"] == 1:
+            seen["first"] = remote(entry, "write_state", write, 2)
+            # In a run that goes on, the model may repeat a call whose result it has seen: that is its choice.
+            seen["again"] = remote(entry, "write_state", write, 3)
+            return "Synthetic answer"
+        seen["repeated"] = remote(entry, "write_state", write, 4)
+        seen["other"] = remote(entry, "write_state", dict(value=2), 2)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "completed"
+    assert seen["first"].status_code == 200 and seen["again"].status_code == 200
+    assert peer["writes"] == [write, write]
+    with connection() as db:
+        calls = db.execute("SELECT id,state FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id", (identity,)).fetchall()
+        assert [call["state"] for call in calls] == ["completed", "completed"]
+        # The server restarted: the engine had stored the first call's result, the second was still open.
+        db.execute("UPDATE tasks SET state='running',generation=2,lease_until=now()+interval '5 minutes',"
+                   "engine_session='ses_synthetic',engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 1}}), identity))
+    tool = f"{seen['alias']}_write_state"
+    messages = session(step(tool, "completed", **write), step(tool, "running", **write))
+    closed = tool_dispatch._dispatch({"id": identity, "generation": 2}, "resume", messages=messages)
+    # Closed with the truth, in place of "interrupted": the call was carried out, with its recorded result.
+    (part,) = closed
+    assert part["id"] == messages[0]["parts"][1]["id"] and part["state"]["status"] == "completed"
+    assert "WAS carried out" in part["state"]["output"] and "Written" in part["state"]["output"]
+    assert part["state"]["input"] == write and part["callID"] == messages[0]["parts"][1]["callID"]
+    # And marked: the receipt whose result the engine never recorded.
+    assert trace(identity)["resume"]["carried"] == [str(calls[1]["id"])]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',lease_until=NULL WHERE id=%s", (identity,))
+        db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (identity,))
+    keep(folder(tmp_path, user, identity))
+    native_worker.execute(identity, generation=2)
+    assert settle(identity)["state"] == "completed"
+    # The identical call is refused and never reaches the service. A different one goes out, and the
+    # engine of the continuation, which counts its ids from one again, meets no receipt of the first.
+    assert seen["repeated"].status_code == 409 and "nicht wiederholen" in seen["repeated"].text
+    assert seen["other"].status_code == 200 and "Written" in seen["other"].text
+    assert peer["writes"] == [write, write, dict(value=2)]
+
+
+def test_open_tool_steps_are_closed_with_what_the_receipts_say(monkeypatch, tmp_path, isolated_database, rust_server):
+    import tool_dispatch
+    from native_tool import execute  # noqa: F401  (the tools run as in a worker)
+
+    client, user = account()
+    task = native_worker.running_task(user, generation=2)
+    ids = {name: uuid4() for name in ("write", "read", "failed", "twin_done", "twin_open")}
+
+    def receipt(name, state, arguments, result=None, error=None):
+        identity = uuid4()
+        with connection(user["id"]) as db:
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,error,finished) "
+                       "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now())",
+                       (identity, task["id"], task["data_owner"], user["id"], name, Jsonb(arguments), Jsonb(result), state, error))
+        return identity
+
+    written = receipt("lumen_notes_create", "completed", {"title": "A"}, {"id": "note-1"})
+    receipt("lumen_notes_search", "started", {"query": "b"})
+    receipt("lumen_notes_read", "failed", {"id": "x"}, {"error": "Quelle nicht gefunden."}, "Quelle nicht gefunden.")
+    # Two identical calls, one result recorded by the engine, one open: one receipt each of two kinds.
+    receipt("lumen_notes_search", "completed", {"query": "twin"}, [])
+    receipt("lumen_notes_search", "started", {"query": "twin"})
+    ours = lambda name: "lumen_" + name  # the engine names a tool after its connection: lumen_ + lumen_notes_create
+    parts = [
+        step(ours("lumen_notes_create"), "running", title="A"),
+        step(ours("lumen_notes_search"), "pending", query="b"),
+        step(ours("lumen_notes_read"), "running", id="x"),
+        step(ours("lumen_tasks_list"), "running"),
+        step(ours("lumen_notes_search"), "completed", query="twin"),
+        step(ours("lumen_notes_search"), "running", query="twin"),
+        step("skill", "running", name="lumen-notes"),
+        step(ours("lumen_notes_search"), "error", query="gone"),
+    ]
+    parts[-1]["state"]["error"] = "Tool execution aborted"
+    parts.append(step(ours("lumen_notes_read"), "completed", id="done"))
+    closed = tool_dispatch._dispatch(task, "resume", messages=session(*parts))
+    by = {(part["tool"], json.dumps(part["state"]["input"], sort_keys=True)): part["state"] for part in closed}
+    done = by[("lumen_lumen_notes_create", '{"title": "A"}')]
+    assert done["status"] == "completed" and "WAS carried out" in done["output"] and "note-1" in done["output"]
+    unclear = by[("lumen_lumen_notes_search", '{"query": "b"}')]
+    assert unclear["status"] == "error" and "Outcome unclear" in unclear["error"] and "Do not repeat" in unclear["error"]
+    refused = by[("lumen_lumen_notes_read", '{"id": "x"}')]
+    assert refused["status"] == "error" and "Not carried out: Quelle nicht gefunden." in refused["error"]
+    never = by[("lumen_lumen_tasks_list", "{}")]
+    assert never["status"] == "error" and "before this call began" in never["error"]
+    # Identical calls with different receipts are never reported as carried out.
+    twin = by[("lumen_lumen_notes_search", '{"query": "twin"}')]
+    assert twin["status"] == "error" and "Outcome unclear" in twin["error"]
+    # What is not a receipt's call stays as the engine shows it; a step that an abort ended is closed
+    # as well, and one the model already got a result for is not touched.
+    assert ("skill", '{"name": "lumen-notes"}') not in by and ("lumen_lumen_notes_read", '{"id": "done"}') not in by
+    assert by[("lumen_lumen_notes_search", '{"query": "gone"}')]["error"].startswith("Not carried out")
+    # Only what was carried out and could do harm twice is marked: the write.
+    assert trace(task["id"])["resume"]["carried"] == [str(written)]
+
+
+def test_the_session_of_a_run_in_a_folder_is_marked_as_one_a_restart_does_not_end(isolated_database):
+    # The statement the engine session stores, read from its source so that this fences the real one.
+    source = (Path(__file__).resolve().parents[1] / "rust/src/taskexec_engine.rs").read_text()
+    statement = re.search(r'const SESSION: &str = "((?:[^"\\]|\\.)+)";', source)[1].replace('\\"', '"')
+    client, user = account()
+    tasks = [native_worker.running_task(user) for _ in range(3)]
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 2}, "model": "m"}), tasks[1]["id"]))
+        db.execute("PREPARE store(text,uuid,uuid,int,boolean) AS " + statement)
+        for task, folder_run in zip(tasks, (True, True, False)):
+            values = ("ses_synthetic", task["id"], user["id"], task["generation"], folder_run)
+            db.execute(sql.SQL("EXECUTE store({})").format(sql.SQL(", ").join(sql.Literal(value) for value in values)))
+    marks = [settle(task["id"]) for task in tasks]
+    assert all(row["engine_session"] == "ses_synthetic" for row in marks)
+    # A run in its own folder is marked once; a mark that is there stays, and other trace keys with it.
+    assert marks[0]["engine_trace"] == {"resume": {"count": 0}}
+    assert marks[1]["engine_trace"] == {"resume": {"count": 2}, "model": "m"}
+    # A run without a folder of its own cannot continue, so it is not marked.
+    assert marks[2]["engine_trace"] is None
+
+
+def test_the_end_of_an_older_generation_leaves_the_folder_of_the_next_one(monkeypatch, tmp_path, isolated_database, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    keep(folder(tmp_path, user, identity))
+
+    def script(task, context, check, progress):
+        # This worker only hung: its lease ran out and the next generation was queued. Now it wakes up.
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='queued',generation=2,lease_until=NULL WHERE id=%s", (identity,))
+        check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    task = settle(identity)
+    # The old run ended without a word on the task, and the folder is the next generation's.
+    assert (task["state"], task["generation"]) == ("queued", 2)
+    assert folder(tmp_path, user, identity).is_dir()
+
+
+def test_an_external_write_that_was_carried_out_is_not_made_again(isolated_database, rust_server):
+    import tool_dispatch
+
+    client, user = account()
+    marked, plain = native_worker.running_task(user), native_worker.running_task(user)
+    arguments = {"target": "synthetic"}
+    for task in (marked, plain):
+        with connection(user["id"]) as db:
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished) "
+                       "VALUES(%s,%s,%s,%s,'lumen_browser_start',%s,%s,'completed',now())",
+                       (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"session_id": "x"})))
+    with connection() as db:
+        receipt = db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s", (marked["id"],)).fetchone()["id"]
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 1, "carried": [str(receipt)]}}), marked["id"]))
+
+    def count(task):
+        return len(receipts(task["id"]))
+
+    # The continuation carried that receipt over: the same call is refused and records nothing.
+    refused = tool_dispatch.call(marked, "lumen_browser_start", arguments, 7)
+    assert refused["isError"] and count(marked) == 1
+    # Without the mark the same call is the model's choice and is made: it leaves a receipt of its own.
+    tool_dispatch.call(plain, "lumen_browser_start", arguments, 7)
+    assert count(plain) == 2

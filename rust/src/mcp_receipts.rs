@@ -44,6 +44,21 @@ impl Outcome {
         }
     }
 }
+/// The fingerprint of a call: its tool and arguments under the server key. A receipt keeps only this.
+pub(crate) fn request_hash(name: &str, arguments: &Value, secret: &[u8]) -> String {
+    let payload = file_upload::python_compact(&json!([name, arguments]));
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
+    let mut context = ring::hmac::Context::with_key(&key);
+    context.update(b"lumen-remote-mcp-request/v1\0");
+    context.update(payload.as_bytes());
+    context
+        .sign()
+        .as_ref()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect::<String>()
+}
+
 impl Record {
     pub fn prepare(
         actor: Uuid,
@@ -87,19 +102,15 @@ impl Record {
             .filter(|n| *n > 0)
             .ok_or_else(bad)?;
         let origin = reference["origin"].as_str().ok_or_else(bad)?;
-        let payload = file_upload::python_compact(&json!([name, arguments]));
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
-        let mut context = ring::hmac::Context::with_key(&key);
-        context.update(b"lumen-remote-mcp-request/v1\0");
-        context.update(payload.as_bytes());
-        let hash = context
-            .sign()
-            .as_ref()
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>();
-        let identity =
-            file_upload::python_ascii(&file_upload::python_json(&json!([connection, rpc])));
+        let hash = request_hash(name, &arguments, secret);
+        // The engine of a continuation (generation 2 and later) counts its JSON-RPC ids from one
+        // again: its calls must not meet the receipts of the engine before it.
+        let identity = if generation > 1 {
+            json!([connection, rpc, generation])
+        } else {
+            json!([connection, rpc])
+        };
+        let identity = file_upload::python_ascii(&file_upload::python_json(&identity));
         Ok(Self {
             id: Uuid::new_v5(&task, identity.as_bytes()),
             actor,
@@ -126,7 +137,10 @@ impl Record {
                 "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
             ));
         }
-        let repeated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND (id=$2 OR (source_revisions->'_remote_mcp'->>'id'=$3 AND source_revisions->'_remote_mcp'->>'request_hash'=$4 AND (state='started' OR result->>'uncertain'='true'))))")
+        // A call repeats an earlier one when it is the same request to the same service and that one is
+        // unfinished, unclear, or finished but its result never reached the engine that asked
+        // (`taskexec_resume`: the receipts a continuation carried over).
+        let repeated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND (id=$2 OR (source_revisions->'_remote_mcp'->>'id'=$3 AND source_revisions->'_remote_mcp'->>'request_hash'=$4 AND (state='started' OR result->>'uncertain'='true' OR id::text IN (SELECT jsonb_array_elements_text(coalesce((SELECT engine_trace->'resume'->'carried' FROM tasks WHERE id=$1),'[]'::jsonb)))))))")
             .bind(self.task).bind(self.id).bind(self.meta["id"].as_str()).bind(self.meta["request_hash"].as_str()).fetch_one(tx.connection()).await?;
         if repeated {
             return Err(ApiError(
