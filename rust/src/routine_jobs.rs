@@ -239,15 +239,6 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         .bind(next.map(|t| t.to_string()))
         .execute(tx.connection())
         .await?;
-    if let Some(wake) = policy::quiet(&mut tx, &row, now).await? {
-        sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
-            .bind(id)
-            .bind(wake.to_string())
-            .execute(tx.connection())
-            .await?;
-        tx.commit().await?;
-        return Ok(0);
-    }
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
     )

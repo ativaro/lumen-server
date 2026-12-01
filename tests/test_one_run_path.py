@@ -50,7 +50,7 @@ def test_kinds_of_run_in_the_engine_exchange():
     general = {"task", "actor", "generation", "title", "prompt", "model", "persona_choice", "native"}
     assert fields - general == {
         "ephemeral", "service_protocol", "service_schema", "structured_schema",
-        "routine", "watch"}, HINT
+        "routine"}, HINT
 
 
 def test_routines_have_no_templates():
@@ -62,6 +62,12 @@ def test_routines_have_no_templates():
     assert not [word for word in ("overview", "day_watch", "initiative") if word in engine], HINT
     executor = production("taskexec.rs")
     assert not [word for word in ('"summary"', '"backup_check"', '"household_check"') if word in executor], HINT
+
+
+def test_no_run_kind_of_observation():
+    """Mitdenken und Projektbeobachtung: kein Schnappschuss, kein Vergleichslauf, keine eigene Warteschlange."""
+    gone = ("taskexec_watch.rs", "project_watch.rs", "observation_prepare.rs", "observation_result.rs")
+    assert not [name for name in gone if (RUST / name).exists()], HINT
 
 
 def test_kinds_of_infrastructure_run():
