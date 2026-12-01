@@ -128,3 +128,27 @@ def test_categories_survive_replication_and_filter_before_pagination(isolated_da
     assert changed['memory_meta']['kind']=='decision'
     assert native.get('/bridge/memories/'+row['id']).json()['memory_meta']['kind']=='decision'
     assert owner.get('/api/documents',params={'kind':'memory','memory_category':'invalid'}).status_code==422
+
+
+def test_newest_memory_event_lookup_uses_the_partial_index(isolated_database):
+    """The device sync asks for the newest memory event under row security, where payload->>'kind' is not
+    leakproof: without the partial index events_memory (migration 266) PostgreSQL checks the policies of every
+    newer event first, seconds on Prod, while the sync holds the device row."""
+    import json
+    from pathlib import Path
+    from database import connection
+    query = "SELECT COALESCE(max(id),0) FROM events WHERE data_owner=%s::text::lumen_data_owner AND payload->>'kind'='memory'"
+    # It is the statement the sync runs (sync, sync_complete), not a lookalike.
+    assert query.replace("%s", "$1") in (Path(__file__).parents[1] / "rust/src/devices_bridge.rs").read_text()
+    owner, user = account()
+    with connection() as db:
+        # A few memory events below many other events: the backward walk over events_pkey has to pass them all.
+        db.execute("INSERT INTO events(data_owner,kind,payload) SELECT %s,'document.changed',jsonb_build_object('id',n::text,'kind','memory','revision',1) FROM generate_series(1,3) n", (user['data_owner'],))
+        db.execute("INSERT INTO events(data_owner,kind,payload) SELECT %s,'document.changed',jsonb_build_object('id',n::text,'kind','note','revision',1) FROM generate_series(1,3000) n", (user['data_owner'],))
+        db.execute("ANALYZE events")
+        newest = db.execute("SELECT max(id) n FROM events WHERE payload->>'kind'='memory'").fetchone()['n']
+    with connection(user['id']) as db:
+        assert db.execute("SELECT current_user u").fetchone()['u'] == 'lumen_app'
+        plan = json.dumps(db.execute("EXPLAIN (FORMAT JSON) " + query, (f"({user['id']},)",)).fetchone()['QUERY PLAN'])
+        assert '"Index Name": "events_memory"' in plan, plan
+        assert db.execute(query, (f"({user['id']},)",)).fetchone()['coalesce'] == newest
