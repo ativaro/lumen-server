@@ -290,3 +290,32 @@ def test_the_mark_of_a_session_is_written_where_the_ticket_is_issued_and_nowhere
     assert {name: count for name, count in found.items() if count} == {"auth_desktop.rs": 1}
     migrations = RUST.parent.parent / "server/migrations"
     assert sorted(path.name for path in migrations.glob("*.sql") if re.search(r"(?is)desktop_app_logins[^;]*\bseated\b", path.read_text())) == ["264_desktop_app_seat.sql"]
+
+
+UNKNOWN = "Dieser Zugangsschlüssel ist dem Server nicht bekannt."
+
+
+def test_a_secret_no_device_has_gets_the_one_answer_the_service_takes_for_an_unknown_key(isolated_database, rust_server):
+    """The desktop's service falls back to the device token only on this answer, never on any 401
+    (review 01.12.2026, Fund 1): a refusal for a revoked device or a failure stays what it is."""
+    owner, user = account()
+    first = pair(owner)
+    second = pair(owner, target=first["device_id"])
+    ticket = {"app": "projects", "challenge": hashlib.sha256(b"proof").hexdigest()}
+    # A made-up secret, the key and the token a new pairing replaced: unknown, on both routes that take the key.
+    for secret in ("x" * 64, first["seat_token"], first["token"]):
+        answered = send(bearer(secret))
+        assert answered.status_code == 401 and answered.json()["detail"] == UNKNOWN, (secret[:4], answered.text)
+        issued = bearer(secret).post(ISSUE, json=ticket)
+        assert issued.status_code == 401 and issued.json()["detail"] == UNKNOWN, issued.text
+    # Every route that takes the device token alone keeps its generic text, even for the same secret.
+    for path in ("/bridge/me", "/bridge/sync"):
+        generic = bearer("x" * 64).get(path)
+        assert generic.status_code == 401 and generic.json()["detail"] != UNKNOWN, path
+    # The live key and token are known, and so are those of a revoked device (a different refusal).
+    assert send(bearer(second["seat_token"])).status_code == 200
+    assert owner.delete("/api/devices/" + second["device_id"]).status_code == 200
+    for secret in (second["seat_token"], second["token"]):
+        revoked = send(bearer(secret))
+        assert revoked.status_code == 401 and revoked.json()["detail"] != UNKNOWN, revoked.text
+        assert bearer(secret).post(ISSUE, json=ticket).json()["detail"] != UNKNOWN

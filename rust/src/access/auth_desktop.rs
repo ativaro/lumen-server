@@ -58,8 +58,10 @@ async fn device_user(
     }
     let hash = digest(token);
     let mut tx = db.transaction().await?;
-    let user: Uuid = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
-        .bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+    let Some(user): Option<Uuid> = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
+        .bind(&hash).bind(seat).fetch_optional(&mut *tx).await? else {
+        return Err(super::unknown_secret(&mut tx, &hash, seat).await?.into());
+    };
     let (device, seated): (Uuid, Option<bool>) = sqlx::query_as(
         "SELECT id,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE",
     )

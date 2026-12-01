@@ -35,8 +35,13 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   (eine ältere Anwendung) löscht ihn. Er ist aus dem Gerätezugang nicht abzuleiten: weder `session-ticket`,
   `exchange` und `renew` (sie stellen nur Cookie-Sitzungen aus) noch ein anderer Weg des Gerätezugangs
   erzeugen, erneuern oder lesen ihn (`tests/test_desktop_seat.py`).
-- **Annehmen:** an genau zwei Stellen: dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`,
-  `Database::begin_seat`), und beim Ticket einer App-Sitzung (`POST /bridge/apps/session-ticket`, siehe unten).
+- **Annehmen:** dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`, `Database::begin_seat`; die Prüfung des
+  Modells des Auftrags in `provider_models::available` öffnet eigene Transaktionen mit denselben Headern und nimmt
+  den Schlüssel darum ebenfalls), und beim Ticket einer App-Sitzung (`POST /bridge/apps/session-ticket`, siehe unten).
+  Ein Geheimnis, das kein Gerät hat (weder als Gerätezugang noch als Schlüssel, auch kein widerrufenes), beantworten
+  diese Routen mit 401 und dem eigenen Text „Dieser Zugangsschlüssel ist dem Server nicht bekannt.“ (`Error::SeatUnknown`):
+  Nur darauf sendet der Dienst der Desktop-Anwendung den Auftrag mit dem Gerätezugang erneut; jedes andere 401 und
+  jeder Fehler bleibt, was er ist.
   Jeder andere Weg, auch MCP (`paired_tasks.rs` ruft `create_by_program`), Dateien, Synchronisierung, Lesen,
   Stopp und `session-renew`, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
   mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person

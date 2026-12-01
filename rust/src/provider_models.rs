@@ -55,7 +55,9 @@ struct Probe {
 #[derive(Clone, Copy)]
 enum Access {
     Settings,
-    Paired,
+    /// A paired bridge (`true`: the person's own key of the desktop may stand for the device token, for the
+    /// check of the model of a task that its route already admitted with that key).
+    Paired(bool),
     Task,
     // audio: the Audio Studio app session may check only its own media task model.
     Audio,
@@ -72,7 +74,8 @@ async fn access(
 ) -> Result<crate::access::RequestTransaction, ApiError> {
     match scope {
         Access::Settings => provider::browser(db, headers, method).await,
-        Access::Paired => Ok(db.begin_device(headers, "tasks").await?),
+        Access::Paired(false) => Ok(db.begin_device(headers, "tasks").await?),
+        Access::Paired(true) => Ok(db.begin_seat(headers, "tasks").await?),
         Access::Task => crate::task_create::admission(db, headers).await,
         Access::Audio => crate::task_create::audio_admission(db, headers).await,
         Access::Media => crate::audio_media::processing_access(db, headers).await,
@@ -301,7 +304,7 @@ pub(crate) async fn get(
         headers,
         None,
         if paired {
-            Access::Paired
+            Access::Paired(false)
         } else {
             Access::Settings
         },
@@ -409,14 +412,17 @@ pub(crate) async fn setup(
     Ok(Json(json!({"ok":true,"model":chosen,"models":models.rows})))
 }
 
+/// Whether the account's catalogue holds `model`. `seat`: the task's route took the person's own key of the
+/// desktop, which the check, that opens its own transactions with the same headers, must take as well.
 pub(crate) async fn available(
     db: &Database,
     headers: &HeaderMap,
     model: &str,
     media: bool,
+    seat: bool,
 ) -> Result<bool, ApiError> {
     let access = if headers.contains_key(axum::http::header::AUTHORIZATION) {
-        Access::Paired
+        Access::Paired(seat)
     } else if media {
         Access::Audio
     } else {

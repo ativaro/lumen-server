@@ -56,9 +56,16 @@ pub enum Error {
     MissingDeviceToken,
     InvalidDeviceToken,
     RevokedDeviceToken,
+    /// A route that takes the person's own key of a desktop (`begin_seat`, the ticket of an app session) was given
+    /// a secret that no device has, neither as token nor as key: the key was replaced by a new pairing, or never
+    /// existed here. The one answer the desktop's service takes to mean "send this with the device token".
+    SeatUnknown,
     DeviceCapability,
     Database,
 }
+
+/// The detail of `Error::SeatUnknown`; the desktop's service compares it (`native/service/src/bridge.rs`).
+pub const SEAT_UNKNOWN: &str = "Dieser Zugangsschlüssel ist dem Server nicht bekannt.";
 
 impl Error {
     pub fn response(&self) -> (StatusCode, &'static str) {
@@ -88,6 +95,7 @@ impl Error {
                 StatusCode::UNAUTHORIZED,
                 "Gerät nicht verbunden oder Zugriff beendet.",
             ),
+            Self::SeatUnknown => (StatusCode::UNAUTHORIZED, SEAT_UNKNOWN),
             Self::DeviceCapability => (
                 StatusCode::FORBIDDEN,
                 "Diese Gerätefähigkeit ist nicht freigegeben.",
@@ -562,8 +570,10 @@ impl Database {
         }
         let hash = digest(token);
         let mut tx = self.transaction().await?;
-        let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
-            .bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let Some(user) = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
+            .bind(&hash).bind(seat).fetch_optional(&mut *tx).await? else {
+            return Err(unknown_secret(&mut tx, &hash, seat).await?);
+        };
         let id: Uuid = user.try_get("id")?;
         let device = sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE")
             .bind(id).bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
@@ -1043,6 +1053,31 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     } else {
         Some(value)
     }
+}
+
+/// Why a secret met no live device. On a route that takes the person's key (`seat`), a secret that no device has,
+/// as token or as key, revoked or not, is `SeatUnknown`: the desktop's service may then send the same request with
+/// its device token. A secret of a revoked device, or of an inactive account, stays the generic refusal, and so
+/// does every route that takes the device token alone.
+pub(crate) async fn unknown_secret(
+    tx: &mut Transaction<'static, Postgres>,
+    hash: &str,
+    seat: bool,
+) -> Result<Error, Error> {
+    if !seat {
+        return Ok(Error::RevokedDeviceToken);
+    }
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash=$1 OR seat_hash=$1)",
+    )
+    .bind(hash)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(if known {
+        Error::RevokedDeviceToken
+    } else {
+        Error::SeatUnknown
+    })
 }
 
 pub(crate) fn digest(token: &str) -> String {

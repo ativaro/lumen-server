@@ -86,7 +86,8 @@ def task(identity):
 def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_the_one_route():
     """The conversation of the desktop application sends the person's own key (`devices.seat_hash`, issued when she
     pairs); a program holds only the device token. One route takes the key, and nothing but the creation reads it."""
-    assert counted(r"\bbegin_seat\(") == {"access.rs": 1, "task_create.rs": 2}, "a route that takes the desktop key"
+    # The task route (the route and its re-admission), the check of the task's model, and nothing else.
+    assert counted(r"\bbegin_seat\(") == {"access.rs": 1, "provider_models.rs": 1, "task_create.rs": 2}, "a route that takes the desktop key"
     assert counted(r"lumen\.seat\b") == {"access.rs": 3, "task_create.rs": 2}
     assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
 

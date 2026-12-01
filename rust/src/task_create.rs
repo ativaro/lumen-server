@@ -1436,7 +1436,7 @@ async fn admit(
     project_inputs(&mut tx, &intent, db.origin()).await?;
     if let Some(model) = &intent.model {
         tx.commit().await?;
-        if !crate::provider_models::available(db, headers, model, media).await? {
+        if !crate::provider_models::available(db, headers, model, media, seat).await? {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Dieses Servermodell ist nicht verfügbar.",
