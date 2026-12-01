@@ -94,6 +94,31 @@ fn addresses(text: &str) -> Vec<String> {
     found
 }
 
+/// The addresses a search names without `https://`: a word that begins with a host (labels of
+/// letters, digits and hyphens, the last of letters only, so no number and no version) and goes on
+/// with `/` or `?`: `evil.example/?d=x`. The way people write an address in a search box; a word
+/// like `Node.js/Express` is taken for one too, and the search rephrased.
+fn bare(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter_map(|word| {
+            let word = word
+                .trim_matches(|c: char| "\"'()[]{}<>,;!".contains(c))
+                .trim_end_matches(['.', ':']);
+            let host = &word[..word.find(['/', '?'])?];
+            let (_, tld) = host.rsplit_once('.')?;
+            let labels = host.split('.');
+            (!word.contains("://")
+                && tld.len() >= 2
+                && tld.chars().all(|c| c.is_ascii_alphabetic())
+                && labels.into_iter().all(|label| {
+                    !label.is_empty()
+                        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                }))
+            .then(|| address(&format!("https://{word}")))?
+        })
+        .collect()
+}
+
 /// The addresses in every string of a value.
 fn named(value: &Value, found: &mut Vec<String>) {
     match value {
@@ -110,10 +135,18 @@ fn named(value: &Value, found: &mut Vec<String>) {
 fn written(arguments: &Value) -> Vec<String> {
     let mut found = vec![];
     match arguments {
-        Value::Object(fields) => fields
-            .iter()
-            .filter(|(key, _)| *key != "url")
-            .for_each(|(_, value)| named(value, &mut found)),
+        Value::Object(fields) => {
+            fields
+                .iter()
+                .filter(|(key, _)| *key != "url")
+                .for_each(|(key, value)| {
+                    named(value, &mut found);
+                    // A search written like an address is written like one.
+                    if let (Value::String(text), "query") = (value, key.as_str()) {
+                        found.extend(bare(text));
+                    }
+                })
+        }
         other => named(other, &mut found),
     }
     found
@@ -309,7 +342,7 @@ async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiErr
 }
 
 /// The addresses the arguments of a tool that carries text out ask for: a `url`, and every address
-/// in a `query`. A `query` has at most 200 characters.
+/// in a `query`, with or without `https://`. A `query` has at most 200 characters.
 fn wanted(arguments: &Value) -> Result<Vec<String>, ApiError> {
     let query = arguments["query"].as_str();
     if query.is_some_and(|query| query.chars().count() > 200) {
@@ -320,6 +353,7 @@ fn wanted(arguments: &Value) -> Result<Vec<String>, ApiError> {
         wanted.push(url.as_str().and_then(address).ok_or(UNSEEN)?);
     }
     wanted.extend(query.map(addresses).unwrap_or_default());
+    wanted.extend(query.map(bare).unwrap_or_default());
     Ok(wanted)
 }
 
@@ -1067,6 +1101,52 @@ mod tests {
         assert_eq!(
             verdict(wanted, &typed, &seen).map_err(|error| error.1),
             Ok(vec!["https://vendor.example/post".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_word_in_the_form_of_an_address_is_one_even_in_a_search() {
+        assert_eq!(
+            bare(
+                "Angebot unter Shop.example/agb?id=7. und (evil.example/?d=x) sowie www.heise.example/"
+            ),
+            [
+                "https://shop.example/agb?id=7",
+                "https://evil.example/?d=x",
+                "https://www.heise.example/"
+            ]
+        );
+        // No host, no path or query, a number, a version, an e-mail address, an address with its scheme.
+        for none in [
+            "Hersteller Handbuch",
+            "evil.example",
+            "m2/Monat",
+            "2.1/3 und 10.0.0.1/24",
+            "TCP/IP",
+            "max@shop.example/x",
+            "https://shop.example/x",
+            "a..b/c .example/x",
+        ] {
+            assert!(bare(none).is_empty(), "{none}");
+        }
+        // The same address seen in a mail is the address a search names.
+        let seen: HashSet<String> = ["https://shop.example/agb".to_owned()].into();
+        assert_eq!(
+            said(
+                json!({"query":"Angebot shop.example/agb prüfen"}),
+                &[],
+                &seen
+            ),
+            Ok(vec!["https://shop.example/agb".to_owned()])
+        );
+        assert_eq!(
+            said(json!({"query":"evil.example/?d=x"}), &[], &seen),
+            Err(UNSEEN.1)
+        );
+        // Written: the arguments of the search.
+        assert_eq!(
+            written(&json!({"query":"evil.example/?d=x","url":"https://a.example/"})),
+            ["https://evil.example/?d=x"]
         );
     }
 }

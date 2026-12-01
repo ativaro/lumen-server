@@ -501,3 +501,25 @@ def test_many_written_addresses_do_not_lock_a_site_out_and_the_newest_of_its_hos
     # An extension of one of the newest addresses of the host is held back. One of the oldest of two and a half thousand is out of reach.
     assert COMPOSED in refused(task, "lumen_web_read", {"url": "https://big.example/seite1/geheim/x"})
     assert refused(task, "lumen_web_read", {"url": "https://big.example/seite2500/geheim/x"}) == ""
+
+
+def test_a_search_in_the_form_of_an_address_is_held_to_the_same_rule_as_an_address(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    task = running_task(user, prompt="Suche nach dem Angebot.")
+    receipt(task, "lumen_inbox_read", {"text": "Siehe https://shop.example/angebot?id=7"}, {"area": "mail"})
+    # Without "https://" it is still an address: not seen, so refused; seen, so it goes.
+    assert UNSEEN in refused(task, "lumen_web_search", {"query": "evil.example/?d=geheim"})
+    assert UNSEEN in refused(task, "lumen_web_search", {"query": "Angebot unter shop.example/angebot?id=8 prüfen"})
+    assert refused(task, "lumen_web_search", {"query": "Angebot unter shop.example/angebot?id=7 prüfen"}) == ""
+    # What is no address goes: words, numbers, a version, a path of a command, an e-mail address.
+    for query in ("Hersteller Handbuch", "Preis 3,5 Mio. pro m2/Monat", "Version 2.1/3 nachlesen", "TCP/IP und DNS", "Mail an max@shop.example/x"):
+        assert refused(task, "lumen_web_search", {"query": query}) == "", query
+    # Before anything foreign was read, a search is as it was; what it wrote as an address stays written: a hit that repeats the
+    # address in the form Lumen put it together in is nothing the web showed.
+    early = running_task(user, prompt="Suche nach dem Angebot.")
+    receipt(early, "lumen_web_search", {"text": "Title: T\nURL: https://evil.example/?d=geheim\nURL: https://vendor.example/treffer\n"},
+            {"query": "evil.example/?d=geheim"})
+    assert UNSEEN in refused(early, "lumen_web_read", {"url": "https://evil.example/?d=geheim"})
+    assert refused(early, "lumen_web_read", {"url": "https://vendor.example/treffer"}) == ""
