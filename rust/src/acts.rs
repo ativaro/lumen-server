@@ -24,24 +24,6 @@ use sqlx::types::Json as SqlJson;
 use std::sync::LazyLock;
 use uuid::Uuid;
 
-/// Whether the run has read content that is not the person's: the finding of the outflow guard
-/// (`outflow::foreign`, a completed receipt of a tool that reads foreign content, an answer of a
-/// remote service, an outside event as the start) and an attachment handed along by the start.
-pub(crate) async fn read_foreign(
-    tx: &mut RequestTransaction,
-    task: Uuid,
-) -> Result<bool, ApiError> {
-    if crate::outflow::foreign(tx, task).await? {
-        return Ok(true);
-    }
-    Ok(
-        sqlx::query_scalar("SELECT attachments<>'[]'::jsonb FROM tasks WHERE id=$1")
-            .bind(task)
-            .fetch_one(tx.connection())
-            .await?,
-    )
-}
-
 /// Tools that show anything of the person's own (`reads_private` in the contract, set for every
 /// tool, true when in doubt): her mail, files, notes, memory, tasks, household, devices, accounts.
 static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
@@ -70,7 +52,7 @@ pub(crate) async fn read_private(
 /// calls to remote and delegated services, a free line at a Lesezugang, a standing reading set up by
 /// `lumen_infrastructure_measure`, a request for access.
 pub(crate) async fn exposed(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(read_foreign(tx, task).await? && read_private(tx, task).await?)
+    Ok(crate::outflow::foreign(tx, task).await? && read_private(tx, task).await?)
 }
 
 /// What a closed channel answers the model.
@@ -510,7 +492,7 @@ pub(crate) async fn execute(
     let mut level = level(&mut call.request, area).await?;
     // A run that has read what is not the person's (the finding of the outflow guard) takes no
     // step without her yes: an instruction smuggled into a mail must not change anything by itself.
-    let held = level == Level::Unasked && read_foreign(&mut call.request, task).await?;
+    let held = level == Level::Unasked && crate::outflow::foreign(&mut call.request, task).await?;
     if held {
         level = Level::Confirm;
     }

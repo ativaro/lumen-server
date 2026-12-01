@@ -56,11 +56,11 @@ ihrer Sitzung, kein Werkzeug). Ist er aus oder nie gesetzt, gilt jeder Bereich h
 Auch mit Schalter an und „ohne Rückfrage“ gilt: Hat der Lauf fremden Inhalt gelesen, wirkt für seine
 Schritte höchstens „mit Ja ändern“ (`acts::execute`). Maßgeblich ist dieselbe Feststellung wie bei der
 Abfluss-Leitplanke (`outflow::foreign`): ein abgeschlossener Beleg eines Werkzeugs mit `reads_foreign`
-im Gespräch, die Antwort eines entfernten Dienstes oder ein externer Auslöser (`routine_events`). Es
+im Gespräch, die Antwort eines entfernten Dienstes oder ein externer Auslöser (`routine_events`), dazu
+mitgegebene Anhänge und Quellen sowie jeder Lauf der Infrastruktur-App von Beginn an. Es gibt nur diese
+eine Feststellung (siehe [Werkzeuge](assistant-tools.md), Abschnitt „Outflow guard“). Es
 entsteht ein Vorschlag, nichts ändert sich vor dem Ja, und die Antwort an das Modell sagt warum
-(`held`). Sonst könnte eine Anweisung in einer Mail einen Lauf etwas ohne Ja ändern lassen. Mitgegebene
-Anhänge und Kontext ohne Werkzeugaufruf zählt die Feststellung nicht (siehe
-[Werkzeuge](assistant-tools.md), Abschnitt „Outflow guard“). Das Haus (`lumen_house_read`, eine
+(`held`). Sonst könnte eine Anweisung in einer Mail einen Lauf etwas ohne Ja ändern lassen. Das Haus (`lumen_house_read`, eine
 Dienstantwort) und ein Ereignis wie „Haustür offen“ zählen mit: Ein Schritt im Haus ohne Rückfrage
 gibt es danach in diesem Lauf nicht.
 

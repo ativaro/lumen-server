@@ -103,7 +103,7 @@ pub(crate) async fn finish(
     // conversation the person watches keeps the rule of its collection.
     if task["watched"] != true
         && (crate::acts::level(tx, "notes").await? != crate::acts::Level::Unasked
-            || crate::acts::read_foreign(tx, task_id).await?)
+            || crate::outflow::foreign(tx, task_id).await?)
     {
         return Ok(json!({"applied":0}));
     }
