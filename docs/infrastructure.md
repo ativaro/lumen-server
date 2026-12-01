@@ -1131,15 +1131,16 @@ Vermerk). Für diese Aufträge erzwingt der Server:
 4. **Protokoll.** Jeder Aufruf steht mit System und Befehl in `assistant_tool_calls`, bevor er
    läuft, und danach mit Ergebnis oder Ablehnungsgrund; die App zeigt ihn unter
    Verlauf → Protokoll und in den Arbeitsschritten.
-5. **Kein anderes Lumen-Werkzeug.** Der Lauf sieht nur `lumen_infrastructure_read`,
-   `lumen_infrastructure_record`, `lumen_infrastructure_plan`, `lumen_infrastructure_run`,
-   `lumen_infrastructure_propose`,
-   `lumen_notes_read`, `lumen_notes_create`, `lumen_notes_propose_edit`, `lumen_web_search`,
-   `lumen_web_read`, `lumen_wait` und `lumen_conversation_read` (`tool_dispatch::permitted`).
-   Die Notes-Werkzeuge gelten in einem solchen Lauf nur für Notizen in der einen Sammlung
-   „Infrastruktur“ des Besitzers (`infrastructure_guides::note_scope`). In Lumen ändert der Lauf
-   also nur: Befunde, Pläne und Änderungsvorschläge der App, Entwürfe und Vorschläge in dieser
-   Sammlung.
+5. **Dieselben Werkzeuge wie jeder Lauf.** Der Lauf bekommt, was die Rechte der Person erlauben
+   (`tool_dispatch::permitted`, [Werkzeuge](assistant-tools.md)); nur die Aufzeichnungs- und
+   Plan-Werkzeuge der App gibt es allein hier (`needs: infrastructure` im Vertrag). Ein Lauf, den
+   die Person im Gespräch verfolgt, ändert wie jedes Gespräch; ein Lauf ohne Zuschauer (Zeitplan,
+   Fenster einer Dauerfreigabe) ändert nichts auf einen Schlag, sondern legt Schritte und Vorschläge
+   an ([Lumen handelt](acts.md)). Notizen entwirft und schlägt der Lauf nur in der einen Sammlung
+   „Infrastruktur“ des Besitzers vor (`infrastructure_guides::note_scope`); lesen darf er jede
+   Notiz, die die Person lesen darf. Die Systeme bleiben nur lesend (1 bis 3), und hat der Lauf
+   Fremdes gelesen, ruft er nur noch Adressen ab, die er gesehen hat (Abfluss-Leitplanke). An
+   Verbindungen bekommt er seine Systeme und keine anderen.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
    Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
    keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz. Die Regeln
@@ -1803,10 +1804,9 @@ Fähigkeit `services` liest es über Lumens MCP-Endpunkt mit
 eines Infrastruktur-Auftrags nicht.
 
 **Regelmäßige Prüfung:** offen. Über die vorhandenen Routinen geht sie ohne neuen Mechanismus
-nicht: Ein Routinenlauf erhält nur die per Hintergrundfreigabe delegierten Dienstwerkzeuge und
-`lumen_wait`, also weder die Web-Werkzeuge noch die Werkzeuge der App, und er steht nicht
-unter der Leitplanke. Eine Routine mit Hintergrundfreigabe für ein System darf dort wie bisher
-auch ändern.
+nicht: Ein Routinenlauf erhält die Werkzeuge nach den Rechten der Person, aber nicht die der App
+(`needs: infrastructure`), und er steht wie jeder Lauf unter der Abfluss-Leitplanke. Eine
+Verbindung, die als System eingetragen ist, liest in jedem Lauf nur, auch in dem einer Routine.
 
 ## Daten und Schnittstellen
 

@@ -40,10 +40,13 @@ prüft jedes Ziel, begrenzt Anfragen/Streams und gibt keine echten Zugangswerte 
 Die Code-Sandbox braucht dafür ausschließlich ihren bereits freigegebenen Brokerport.
 
 **Hintergrundfreigaben** wählen eigene KI-Routinen ausdrücklich für Dienstaufrufe
-ohne offenen Chat aus, einschließlich angeforderter Änderungen. Der bestehende
-native OpenCode-Weg erhält dabei nur die delegierten MCP-Dienste und `lumen_wait`;
-ausgewählte Notizquellen und das strukturierte Ergebnis-/Mitteilungssystem bleiben
-erhalten. Revision, Aktivierung beziehungsweise expliziter manueller Lauf, Konto
+ohne offenen Chat aus. Sie erlauben das Lesen: In einem Lauf, dem niemand zuschaut, ruft eine
+Routine nur Werkzeuge auf, die der Dienst in einer Werkzeugliste als lesend ausgewiesen hat; eine
+Änderung lehnt die Leitplanke ab (nichts wird gesendet, der Beleg hält den Versuch fest) und
+geht als Schritt oder Vorschlag an die Person ([Lumen handelt](acts.md)). Der bestehende
+native OpenCode-Weg erhält dabei wie jeder Lauf die Lumen-Werkzeuge nach den Rechten der Person
+([Werkzeuge](assistant-tools.md)) und die delegierten MCP-Dienste; ausgewählte Notizquellen und
+das strukturierte Ergebnis-/Mitteilungssystem bleiben erhalten. Revision, Aktivierung beziehungsweise expliziter manueller Lauf, Konto
 und ursprüngliche Gerätefreigaben werden weiter geprüft. Routinen mit festen
 HTTP-Dienstquellen, Projektwächter und projektgebundene Ausführungen behalten ihren
 bisherigen Weg; diese Auswahl erweitert sie nicht stillschweigend. Vault verlangt
@@ -58,7 +61,8 @@ der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
 Eine eigene Routine kann den Auslöser **Externes Ereignis** haben (`trigger:"external"`).
 Damit startet ein Dienst außerhalb von Lumen, etwa eine Home-Assistant-Automation, einen
 Lauf. Zusammen mit einer Hintergrundfreigabe kann die Routine anschließend über die
-verbundenen Dienstwerkzeuge handeln. Es gibt auch hier keinen Home-Assistant-Sonderweg.
+verbundenen Dienstwerkzeuge lesen; Schalten im Haus ist ein Schritt mit `lumen_act` nach der
+Stufe des Bereichs Haus. Es gibt auch hier keinen Home-Assistant-Sonderweg.
 
 `POST /api/routines/{id}/event-key` mit `{revision}` erzeugt für die gespeicherte Routine
 einen Schlüssel und gibt einmalig `{url,token,authorization:"Bearer"}` zurück. Gespeichert

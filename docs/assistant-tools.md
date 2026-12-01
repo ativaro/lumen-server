@@ -24,7 +24,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
 | Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
 | Media | Read the permitted library and use explicitly requested bounded media jobs; no implicit microphone or automatic playback |
-| Infrastructure | Read the entered foreign IT systems with current findings, facts and upgrade plans; recording a finding, presenting a plan and running a reading command (SSH) or call (web interface, GET or HEAD) of an owner-approved guide (read only: Lumen changes nothing there; what a reading line itself reaches is the system's account to limit, see the outflow guard) and proposing a changing line of such a guide to the user exist only inside a conversation of the Infrastructure app; a proposal executes nothing, only the user's yes in the browser does, once; there the Notes tools work only in the systems' collections ([Infrastruktur](infrastructure.md)) |
+| Infrastructure | Read the entered foreign IT systems with current findings, facts and upgrade plans; recording a finding, presenting a plan and running a reading command (SSH) or call (web interface, GET or HEAD) of an owner-approved guide (read only: Lumen changes nothing there; what a reading line itself reaches is the system's account to limit, see the outflow guard) and proposing a changing line of such a guide to the user exist only where the Infrastructure app has a conversation (`needs` in the contract); a proposal executes nothing, only the user's yes in the browser does, once; there Notes drafts and proposals go only into the systems' collections, reading is open like in any run ([Infrastruktur](infrastructure.md)) |
 | External APIs | Existing selected, revision-bound service operations remain available in the same loop; writes retain approval/resume |
 | Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
@@ -127,6 +127,42 @@ its text and its start, and its run goes the one way of every routine. An overvi
 such a routine whose text asks for it; the skill `lumen-overview` is an ordinary skill the model
 loads when it fits.
 
+## One catalogue for every run
+
+What a run is offered follows three properties that are the same for every run, never the kind of the
+run (`Tools` in `rust/src/tool_dispatch.rs`, stage `werkzeugkatalog-20261201`):
+
+1. **The rights of the person** (`permitted`): data role of the destination, device and its areas,
+   `private`, the memory switch, and what the person saved: the policy of an automation step, the
+   levels per area, delegated services. A tool the rights exclude is neither offered nor run, in
+   every run alike.
+2. **Whether the person watches** (`acts::watched`, [Lumen handelt](acts.md)): the run is a turn of a
+   conversation she started. A run of a routine (clock, event, „Jetzt ausführen“), what the clock
+   starts in the Infrastructure app and a step of an automation have no spectator.
+3. **Whether the run has read foreign content** (the outflow guard below).
+
+So an ordinary routine is offered every tool its person may use and reads what she can read. A tool
+declares in the contract what it needs and what it may do:
+
+- `effect` and `area` for every tool with `writes`: `changes` (at once), `proposes` (waits for the
+  person's yes), `records` (Lumen's own record or message), `steps` (`lumen_act`). In a run nobody
+  watches nothing changes at once: changes are steps with `lumen_act` at the level of the area, a
+  preparation is offered unless its area is „nur lesen“, a record stays as it is. A conversation
+  the person watches has the tools themselves, as before.
+- `needs`: a tool that works on something only some conversations have (`project`: the sources of a
+  project conversation; `infrastructure`: the Infrastructure app) exists where that is.
+- `shared`: the tool answers only from what its own conversation grants and carries nothing of the
+  person's own. A project conversation is read by others, so only these tools are offered to it and
+  answer in it; the public web reaches as far as the project's saved context says (`permitted` and
+  the tool itself: search only in a research task, reading also the project's own web links).
+- Remote services: in a run nobody watches a call runs only if the service declared the tool
+  read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
+  sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.
+
+Two guardrails remain run-specific by decision: a Code turn has only its project's capabilities
+(shell and private data stay apart until the work computer is a tool of every run), and an
+Infrastructure run is offered its systems' connections and no other.
+
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
 schemas of up to eight selected tools. The overview intentionally omits schemas
@@ -195,8 +231,10 @@ One rule for every tool and every run (`tool_dispatch.rs` `answer` and `kept`, s
   checked once for each connection, not for each receipt.
 - `GET /api/tasks/<id>/tools` exposes the step name/state/error to authorized
   conversation readers. The conversation shows a compact expandable history, without raw inputs.
-- Existing queued tasks and scheduled routines retain their previous tool scope;
-  enabling this feature does not silently expand an existing automatic schedule.
+- A routine's run is offered the tools its person may use, as in a conversation, but changes
+  nothing without her yes unless she switched on „Von sich aus handeln“ and set the area to „ohne
+  Rückfrage“ (see „One catalogue for every run“). An existing routine, schedule or event gains
+  the reading tools of its person with it; nothing it could not do before turns into a change.
 
 ## Outflow guard
 
@@ -310,9 +348,10 @@ Not covered, by decision or still open:
   hosts) of which a person's calls hold more than 2000 different addresses (a long history on
   `github.com`, a routine that writes many links) no address of a mail or calendar is opened after
   foreign content unless the person names it.
-- Remote MCP connections: a changing call after foreign content is not refused, except on a
-  connection entered as an Infrastructure system, which only reads in every run
-  ([infrastructure.md](infrastructure.md)). Remote MCP calls and the reads of paired devices
+- Remote MCP connections: a changing call after foreign content is not refused in a conversation
+  the person watches, except on a connection entered as an Infrastructure system, which only reads
+  in every run ([infrastructure.md](infrastructure.md)); in a run nobody watches only calls declared
+  read-only run. Remote MCP calls and the reads of paired devices
   (`mcp_paired.rs`, `device_read`) do not run through `Tools::run` and are not under this guard.
 - A search of up to 200 characters still reaches the search provider. A link inside foreign
   content may be opened: it was seen, not put together.

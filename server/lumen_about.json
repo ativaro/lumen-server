@@ -67,7 +67,7 @@
     "unknown": "Suchstatus derzeit nicht erreichbar"
   },
   "limits": [
-    "Ohne Rückfrage handelt Lumen zurzeit in keinem Lauf; die Stufen je Bereich unter Heute → Lumen bleibt dran bleiben gespeichert. Senden, Kaufen und Löschen tut Lumen nie von sich aus, und was in Mails, auf Webseiten oder in Ereignissen steht, ändert keine Stufe.",
+    "Wenn niemand zuschaut (Routinen, Ereignisse, Zeitpläne), ändert Lumen nichts ohne dein Ja, es sei denn, du hast unter Heute → Lumen bleibt dran „Von sich aus handeln“ eingeschaltet und den Bereich auf „ohne Rückfrage“ gestellt; ein solcher Schritt lässt sich zurücknehmen. Hat Lumen in dem Lauf fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort), wartet jeder Schritt trotzdem auf dein Ja. Senden, Kaufen und Löschen tut Lumen nie von sich aus, und was in Mails, auf Webseiten oder in Ereignissen steht, ändert keine Stufe.",
     "Sonst speichert, sendet oder ändert Lumen nichts ohne dein Ja: Notizen, Termine, Mails, Aufgaben, Erinnerungen und Pläne für Infrastruktur sind Vorschläge, bis du die gezeigte Vorschau freigibst.",
     "Einstellungen ändert Lumen nicht selbst (KI & Modelle, Gedächtnis & Lernen, Sicherheit, Geräte, Dienstzugänge). Lumen nennt dir den Weg dorthin.",
     "Lumen sieht nur, was du freigibst: Notes-Sammlungen unter Notes & Freigaben, fremde Dienste nur über deine Dienstzugänge, Geräte nur mit ihrer Freigabe. Passwörter, Schlüssel und Tokens gibt Lumen nie heraus.",
