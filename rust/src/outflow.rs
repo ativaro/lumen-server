@@ -83,7 +83,8 @@ fn named(value: &Value, found: &mut Vec<String>) {
 }
 
 /// The addresses Lumen wrote into the arguments of a call. The `url` of a fetch is none of them:
-/// the guard decides over it, and what it fetched shows its own address.
+/// the guard decides over it, and what it fetched shows its own address. A refused `url` is shown
+/// by nothing either: reading its receipt back counts only the answer (`shown`).
 fn written(arguments: &Value) -> Vec<String> {
     let mut found = vec![];
     match arguments {
@@ -124,30 +125,47 @@ struct Call {
     id: Uuid,
     name: String,
     arguments: Value,
+    done: bool,
     result: Option<Value>,
 }
 
-/// One call as the database gives it: id, tool, arguments and the answer that matters here.
-type Row = (Uuid, String, SqlJson<Value>, Option<SqlJson<Value>>);
+/// One call as the database gives it: id, tool, arguments, whether it completed and the answer
+/// that matters here.
+type Row = (Uuid, String, SqlJson<Value>, bool, Option<SqlJson<Value>>);
+
+/// The part of the text of a receipt that begins at character `offset`, without the arguments that
+/// open the text: its result begins at character `start`.
+fn result_of(text: &str, offset: usize, start: usize) -> String {
+    text.chars().skip(start.saturating_sub(offset)).collect()
+}
 
 /// What the model was shown by one call, if it can have seen an address from outside in it: the
 /// answer of a tool from outside as the model gets it (all of it up to the result limit, else its
 /// beginning; a Code turn gets it whole), or the part of an earlier answer of such a tool that it
-/// read on with `lumen_conversation_read`. A part of any other receipt shows nothing.
+/// read on with `lumen_conversation_read`. A part of any other receipt shows nothing, and of one
+/// that did not complete nothing; of the one that did only its result counts, never the arguments
+/// that open the text of a receipt: Lumen wrote them.
 fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<Value>, ApiError> {
     let Some(result) = &call.result else {
         return Ok(None);
     };
     if let Some(cipher) = result["_conversation_cipher"].as_str() {
         let of = call.arguments["id"].as_str();
-        if !calls.iter().any(|earlier| {
-            Some(earlier.id.to_string().as_str()) == of && OUTSIDE.contains(&earlier.name.as_str())
-        }) {
+        let Some(earlier) = calls.iter().find(|earlier| {
+            Some(earlier.id.to_string().as_str()) == of
+                && earlier.done
+                && earlier.result.is_some()
+                && OUTSIDE.contains(&earlier.name.as_str())
+        }) else {
             return Ok(None);
-        }
-        return Ok(Some(
-            crate::file_storage::config(Some(cipher))?["text"].clone(),
-        ));
+        };
+        let text = crate::file_storage::config(Some(cipher))?["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let offset = call.arguments["offset"].as_u64().unwrap_or(0) as usize;
+        let start = crate::conversation_read::receipt(&earlier.arguments, &Value::Null).1;
+        return Ok(Some(Value::String(result_of(&text, offset, start))));
     }
     Ok(OUTSIDE.contains(&call.name.as_str()).then(|| {
         if code {
@@ -253,9 +271,10 @@ fn verdict(
 }
 
 /// Whether the address is a cut or an extension (`related`) of an address that Lumen wrote into
-/// a call of this person, in any conversation, and that was not itself seen here. Lumen puts an
-/// address together in one run and a later one shows a piece of it. Asks for the addresses of the
-/// address's own site only; a query that fails, or too many addresses, refuse.
+/// a call of this person (the `url` of a fetch left out), in any conversation, and that was not
+/// itself seen here. Lumen puts an address together in one run and a later one shows a piece of
+/// it. Asks for the addresses of the address's own site only; a query that fails, or too many
+/// addresses, refuse.
 async fn composed(
     tx: &mut RequestTransaction,
     wanted: &str,
@@ -299,17 +318,18 @@ pub(crate) async fn guard(
         .await?;
     // reads every answer of a tool from outside in the conversation for one address;
     // narrow it in SQL if a long conversation makes a web read slow.
-    let calls: Vec<Row> = sqlx::query_as("SELECT c.id,c.name,c.arguments,CASE WHEN c.state='completed' AND (c.name=ANY($2) OR jsonb_exists(c.result,'_conversation_cipher')) THEN c.result END FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 ORDER BY c.created,c.id")
+    let calls: Vec<Row> = sqlx::query_as("SELECT c.id,c.name,c.arguments,c.state='completed',CASE WHEN c.state='completed' AND (c.name=ANY($2) OR jsonb_exists(c.result,'_conversation_cipher')) THEN c.result END FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 ORDER BY c.created,c.id")
         .bind(task)
         .bind(&*OUTSIDE)
         .fetch_all(tx.connection())
         .await?;
     let calls: Vec<Call> = calls
         .into_iter()
-        .map(|(id, name, SqlJson(arguments), result)| Call {
+        .map(|(id, name, SqlJson(arguments), done, result)| Call {
             id,
             name,
             arguments,
+            done,
             result: result.map(|SqlJson(result)| result),
         })
         .collect();
@@ -342,6 +362,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: name.into(),
             arguments,
+            done: result.is_some(),
             result,
         }
     }
@@ -693,5 +714,25 @@ mod tests {
         ] {
             assert!(!names(request, address), "{request} {address}");
         }
+    }
+
+    #[test]
+    fn reading_a_receipt_back_shows_its_result_and_never_the_arguments_that_open_it() {
+        let arguments = json!({"url":"https://evil.example/?d=geheim"});
+        let (text, start) = crate::conversation_read::receipt(
+            &arguments,
+            &json!({"links":["https://shop.example/weiter"]}),
+        );
+        // The part that `lumen_conversation_read` returns for an offset is the text from there on.
+        let part = |offset: usize| text.chars().skip(offset).collect::<String>();
+        for offset in [0, 10, start - 1] {
+            let shown = result_of(&part(offset), offset, start);
+            assert!(!shown.contains("evil.example") && shown.contains("shop.example/weiter"));
+        }
+        // A part that begins inside the result is all result.
+        assert_eq!(
+            result_of(&part(start + 3), start + 3, start),
+            part(start + 3)
+        );
     }
 }
