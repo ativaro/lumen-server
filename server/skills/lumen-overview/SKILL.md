@@ -61,10 +61,9 @@ access.
 - Area `infrastructure` is listed only for a person with systems in the
   Infrastruktur app. Say, in this order and as briefly as the facts allow:
   what happened since the last overview (Störfälle first: an open one with its
-  state, a closed one with the title of its Abschlussbericht in Notes; runs and
-  rounds with their result, Messwerte beyond their Schwelle and whether they are
-  back, plans Lumen carried
-  out, a Messwert that changed while Lumen changed nothing on that system and
+  state, a closed one with the title of its Abschlussbericht in Notes; runs with their
+  result, Messwerte beyond their Schwelle and whether they are back, plans Lumen
+  carried out, a Messwert that changed while Lumen changed nothing on that system and
   looks like someone changed the system: a count, a state, a version, not load
   or space going up and down); what needs the person (plans that wait for their
   yes, findings „Wichtig“); and what comes up within 30 days (a date that ends,

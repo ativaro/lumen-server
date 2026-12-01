@@ -1,7 +1,7 @@
 """Infrastructure app, block 2f: a Soll Lumen proposes and the owner confirms is compared in every check, a point that does
 not hold becomes a finding, and a reading that changed while no plan of Lumen ran is a change that did not come from Lumen;
-a Herstellermeldung fits only a system at which this conversation read the version, and preparing its update is a round of
-runs whose plans each need their own yes.
+a Herstellermeldung fits only a system at which this conversation read the version, and preparing its update is one run
+whose plans each need their own yes.
 
 The systems are throw-away sshd instances of tests/test_infrastructure.py; the model is scripted."""
 import json
@@ -180,17 +180,16 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
     assert stranger.get("/api/infrastructure").json()["advisories"] == []
     assert stranger.post(f"/api/infrastructure/advisories/{advisory['id']}/dismiss", json={}).status_code == 404
 
-    # Preparing the update is a round over the systems the notice fits that may be changed: a run per system with the
-    # notice as data. Nothing runs; each plan a run proposes waits for its own yes.
+    # Preparing the update is one run over the systems the notice fits that may be changed, with the notice as data.
+    # Nothing runs; each plan the run proposes waits for its own yes.
     prepared = start(owner, "advisory", advisory=advisory["id"])
     assert prepared.status_code == 200, prepared.text
     assert "Herstellermeldung „Sicherheitslücke in der Firewall-Software 24.7“" in prepared.json()["prompt"]
-    assert "„fw-01“" in prepared.json()["prompt"] and "Behoben ab: 24.7.3" in prepared.json()["prompt"]
+    assert "nur das System „fw-01“" in prepared.json()["prompt"] and "Behoben ab: 24.7.3" in prepared.json()["prompt"]
     with connection() as db:
-        (row,) = db.execute("SELECT r.kind,r.systems,r.tasks,a.advisory_id FROM infrastructure_rounds r JOIN infrastructure_advisory_rounds a ON a.round_id=r.id WHERE r.user_id=%s",
-                            (user["id"],)).fetchall()
+        row = db.execute("SELECT kind,systems,standing_id FROM infrastructure_tasks WHERE task_id=%s", (prepared.json()["id"],)).fetchone()
         assert db.execute("SELECT count(*) FROM infrastructure_proposals WHERE user_id=%s", (user["id"],)).fetchone()["count"] == 0
-    assert (row["kind"], row["systems"], str(row["advisory_id"])) == ("patch", [], advisory["id"]) and len(row["tasks"]) == 1
+    assert (row["kind"], [str(system) for system in row["systems"]], row["standing_id"]) == ("ask", [one["id"]], None)
     assert start(owner, "advisory", advisory=advisory["id"], system_id=one["id"]).status_code == 422
 
     # „Betrifft mich nicht“ sets it aside; it stays so.

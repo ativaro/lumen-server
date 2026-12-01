@@ -5,9 +5,11 @@ once per service in 24 hours; some tasks never get one. „Weckt dich“ alone b
 settled in 15 minutes.
 
 The systems are throw-away sshd instances of tests/test_infrastructure.py; the clock is the API's own routine tick."""
+import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import pytest
 
@@ -86,23 +88,28 @@ def standing(owner, name):
 
 
 def runs_of(standing_id):
+    """The runs the windows of a Dauerfreigabe began, oldest first: the tasks it marks."""
     with connection() as db:
-        rows = db.execute("SELECT tasks FROM infrastructure_rounds WHERE standing_id=%s ORDER BY created", (standing_id,)).fetchall()
-    return [str(task) for row in rows for task in row["tasks"]]
+        rows = db.execute("SELECT task_id FROM infrastructure_tasks WHERE standing_id=%s ORDER BY created,task_id", (standing_id,)).fetchall()
+    return [str(row["task_id"]) for row in rows]
 
 
-def rounds(standing_id):
+def systems_of(task):
     with connection() as db:
-        return db.execute("SELECT count(*) AS n FROM infrastructure_rounds WHERE standing_id=%s", (standing_id,)).fetchone()["n"]
+        return [str(system) for system in db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (task,)).fetchone()["systems"]]
 
 
 def proposing(monkeypatch, plan_of, seen):
-    """Lumen in a run: it proposes the plan the test gives for the run's system."""
+    """Lumen in a run: it proposes what the test gives for the run, a (system, steps) or a list of them, one plan each.
+    `seen["results"]` has the answers; `seen["result"]` is the first."""
     def respond(task, context, check, progress):
         native = task["_native"]
         seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
-        sid, steps = plan_of(task)
-        seen["result"] = call(native, "lumen_infrastructure_propose", dict(system_id=sid, reason="Wartung im Fenster.", steps=steps), 30)
+        plans = plan_of(task)
+        plans = plans if isinstance(plans, list) else [plans]
+        seen["results"] = [call(native, "lumen_infrastructure_propose", dict(system_id=sid, reason="Wartung im Fenster.", steps=steps), 30 + number)
+                           for number, (sid, steps) in enumerate(plans)]
+        seen["result"] = seen["results"][0]
         check()
         return "Vorgeschlagen."
     monkeypatch.setattr(native_worker, "respond", respond)
@@ -120,14 +127,16 @@ def change(standing_id, **sql):
         db.execute(f"UPDATE infrastructure_standing SET {sets} WHERE id=%s", (standing_id,))
 
 
-def window(standing_id, seen, **sql):
-    """A new window begins now: the clock begins its round, and the first run proposes; `sql` is changed before it does."""
+def begin(standing_id):
+    """A new window begins now: the clock begins its run over the systems; its task."""
     change(standing_id, next_start="now()", window_start="NULL")
     native_worker.routine_tick()
-    # The first run of the round this window began (an earlier round may go on to its next system meanwhile).
-    with connection() as db:
-        task = str(db.execute("SELECT tasks[1] AS task FROM infrastructure_rounds WHERE standing_id=%s ORDER BY created DESC LIMIT 1",
-                              (standing_id,)).fetchone()["task"])
+    return runs_of(standing_id)[-1]
+
+
+def window(standing_id, seen, **sql):
+    """A new window begins now and the run it began proposes; `sql` is changed before it does."""
+    task = begin(standing_id)
     if sql:
         change(standing_id, **sql)
     run_task(task)
@@ -231,20 +240,18 @@ def test_a_dauerfreigabe_runs_alone_within_its_window_and_limits(monkeypatch, ta
     row = standing(owner, "Wartung")
     seen = {}
 
-    def plan_of(task):
-        """The run's own system: each run of a round is for one."""
-        with connection() as db:
-            system = db.execute("SELECT system_id FROM infrastructure_tasks WHERE task_id=%s", (task["id"],)).fetchone()["system_id"]
-        return str(system), work["plan"]
-
-    proposing(monkeypatch, plan_of, seen)
-    # The window has come: the clock begins a round of the task over its systems, one after the other.
+    # The window has come: the clock begins one run of the task over its systems, which names both; Lumen proposes a plan for each.
+    proposing(monkeypatch, lambda task: [(eins["id"], work["plan"]), (zwei["id"], work["plan"])], seen)
     native_worker.routine_tick()
     (first,) = runs_of(row["id"])
-    assert "Dauerfreigabe" in owner.get("/api/tasks/" + first).json()["prompt"]
+    said = owner.get("/api/tasks/" + first).json()["prompt"]
+    assert "Dauerfreigabe" in said and "nur auf „eins“ und „zwei“" in said and systems_of(first) == [eins["id"], zwei["id"]]
     run_task(first)
-    shown = value(seen["result"])
+    shown, waits = map(value, seen["results"])
     assert (shown["status"], shown["executed"]) == ("running_under_standing", False)
+    # The next system of the same run: at most one per window, so its plan waits for the yes.
+    assert waits["status"] == "proposed" and proposal(owner, waits["id"])["state"] == "pending"
+    owner.post(f"/api/infrastructure/proposals/{waits['id']}/decline").raise_for_status()
     native_worker.routine_tick()
     done = settled(owner, shown["id"], seconds=30)
     assert (done["state"], done["unasked"], done["standing_id"]) == ("completed", True, row["id"]), done
@@ -254,33 +261,25 @@ def test_a_dauerfreigabe_runs_alone_within_its_window_and_limits(monkeypatch, ta
     assert "Allein gelaufen, in den Grenzen der Dauerfreigabe: erteilt von Test am " in owner.get("/api/documents/" + profile["id"]).json()["body"]
     (told,) = [n for n in notices(user) if n["source_key"] == f"infrastructure-standing:{shown['id']}"]
     assert (told["title"], told["kind"], told["attention"], told["push_pending"]) == ("Infrastruktur: Allein gelaufen", "result", False, False)
-    # The next system of the round: at most one per window, so its plan waits for the yes.
-    native_worker.routine_tick()
-    (_, second) = runs_of(row["id"])
-    run_task(second)
-    waits = value(seen["result"])
-    assert waits["status"] == "proposed" and proposal(owner, waits["id"])["state"] == "pending"
-    owner.post(f"/api/infrastructure/proposals/{waits['id']}/decline").raise_for_status()
 
     work["state"].write_text("alt\n")
     # A new window, all limits hold: it runs again.
+    proposing(monkeypatch, lambda task: (eins["id"], work["plan"]), seen)
     again = window(row["id"], seen, most="2")
     assert again["status"] == "running_under_standing"
     native_worker.routine_tick()
     assert settled(owner, again["id"], seconds=30)["state"] == "completed"
-    native_worker.routine_tick()                                  # the round goes on to the next system
     # Outside its window, and past its last day: nothing runs; the plan waits for the yes.
     for sql in (dict(window_start="now()-interval '3 hours'"), dict(until="now()-interval '1 minute'")):
         shown = window(row["id"], seen, **sql)
         assert shown["status"] == "proposed", sql
         owner.post(f"/api/infrastructure/proposals/{shown['id']}/decline").raise_for_status()
         change(row["id"], until="now()+interval '30 days'")
-    # A run that is not one of its round: an ordinary question, whatever it proposes, waits.
-    proposing(monkeypatch, lambda task: (eins["id"], work["plan"]), seen)
+    # A run its window did not begin: an ordinary question, whatever it proposes, waits.
     run_task(start(owner, "ask", prompt="Spiel die Wartung ein.").json()["id"])
     assert value(seen["result"])["status"] == "proposed"
     owner.post(f"/api/infrastructure/proposals/{value(seen['result'])['id']}/decline").raise_for_status()
-    # The task changed: the Dauerfreigabe has lapsed, even approved anew; no window begins a round for it.
+    # The task changed: the Dauerfreigabe has lapsed, even approved anew; no window begins a run for it.
     note = guide(page(owner), "Wartung")
     current = owner.get("/api/documents/" + note["id"]).json()
     owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], body=current["body"].rstrip() + "\n- liest: `uname -s`\n",
@@ -288,12 +287,135 @@ def test_a_dauerfreigabe_runs_alone_within_its_window_and_limits(monkeypatch, ta
     approve(owner, "Wartung", [eins, zwei])
     assert standing(owner, "Wartung")["state"] == "lapsed"
     change(row["id"], next_start="now()", window_start="NULL")
-    before = rounds(row["id"])
+    before = runs_of(row["id"])
     native_worker.routine_tick()
-    assert rounds(row["id"]) == before                           # no round begins for a lapsed one
+    assert runs_of(row["id"]) == before                          # no run begins for a lapsed one
     # Given anew for the new content, by the person.
     assert grant(owner, "Wartung", [eins, zwei]).status_code == 200
     assert standing(owner, "Wartung")["state"] == "active"
+
+
+def test_only_the_plan_of_the_run_its_window_began_for_its_systems_runs_under_a_dauerfreigabe(monkeypatch, target, rust_server, tmp_path):
+    """The run its window began marks its task (`infrastructure_tasks.standing_id`) and names its systems; nothing else
+    runs under the Dauerfreigabe, each other case in the same window, with the same task and the same limits."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    eins, zwei, drei = systems(owner, target, "eins", "zwei", "drei")
+    work = maintenance(tmp_path)
+    task_for(owner, "Wartung", work["text"], [eins, zwei, drei])
+    task_for(owner, "Anderes", "Zweck: Liest.\n\n- liest: `uname -s`\n", [eins])
+    # Not for drei, though the task is approved there too.
+    assert grant(owner, "Wartung", [eins, zwei], most=5).status_code == 200
+    row = standing(owner, "Wartung")
+    seen = {}
+    page_url = "https://vendor.example/doku/wartung"
+
+    def waits(shown, why):
+        """The plan waits for the yes like any other; it is declined here."""
+        assert shown["status"] == "proposed", (why, shown)
+        assert proposal(owner, shown["id"])["state"] == "pending", why
+        owner.post(f"/api/infrastructure/proposals/{shown['id']}/decline").raise_for_status()
+
+    def runs_under(shown):
+        assert shown["status"] == "running_under_standing", shown
+        native_worker.routine_tick()
+        assert settled(owner, shown["id"], seconds=30)["state"] == "completed"
+        work["state"].write_text("alt\n")
+
+    def of(system, steps=None):
+        return lambda task: (system["id"], steps or work["plan"])
+
+    # What holds: the run its window began, for a system it names.
+    proposing(monkeypatch, of(eins), seen)
+    runs_under(window(row["id"], seen))
+    first, *_ = runs_of(row["id"])
+    assert systems_of(first) == [eins["id"], zwei["id"]]
+    # Another system in the same run: the task is approved there too, but the Dauerfreigabe does not name it.
+    proposing(monkeypatch, of(drei), seen)
+    waits(window(row["id"], seen), "anderes System")
+    # A system it names, but the run was not begun for: „nur lesen“ when the window began.
+    owner.post(f"/api/infrastructure/systems/{zwei['id']}/level", json={"level": "read"}).raise_for_status()
+    begun = begin(row["id"])
+    assert systems_of(begun) == [eins["id"]]
+    owner.post(f"/api/infrastructure/systems/{zwei['id']}/level", json={"level": "confirm"}).raise_for_status()
+    proposing(monkeypatch, of(zwei), seen)
+    run_task(begun)
+    waits(value(seen["result"]), "für das System nicht begonnen")
+    # The number for the window, in the same run: the second system waits.
+    change(row["id"], most="1")
+    proposing(monkeypatch, lambda task: [(eins["id"], work["plan"]), (zwei["id"], work["plan"])], seen)
+    run_task(begin(row["id"]))
+    shown, second = map(value, seen["results"])
+    waits(second, "zweites System bei Höchstzahl 1")
+    runs_under(shown)
+    change(row["id"], most="5")
+    # A plan of another scope: a line from another task, a line of its own, no way back, no check before.
+    other = work["plan"][:3] + [dict(command="uname -s")] + work["plan"][4:]
+    without_back, without_before = work["plan"][:4], work["plan"][1:]
+    for why, steps in (("Zeile einer anderen Aufgabe", other), ("ohne Rückweg", without_back), ("ohne Vorprüfung", without_before)):
+        proposing(monkeypatch, of(eins, steps), seen)
+        waits(window(row["id"], seen), why)
+
+    def own_line(task, context, check, progress):
+        native = task["_native"]
+        with connection() as db:
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,finished)
+                SELECT %s,id,data_owner,actor_id,'lumen_web_read',%s,'completed',now() FROM tasks WHERE id=%s""",
+                       (uuid4(), json.dumps({"url": page_url}), task["id"]))
+        value(call(native, "lumen_infrastructure_run", dict(system_id=eins["id"], command=f"cat {work['state']}"), 29))
+        steps = work["plan"][:3] + [dict(command="uname -r", kind="reads", source=page_url)] + work["plan"][4:]
+        seen["result"] = call(native, "lumen_infrastructure_propose", dict(
+            system_id=eins["id"], reason="Wartung im Fenster.", risk="low", rollback="Zurück auf den gesicherten Stand.",
+            sources=[dict(title="Doku", url=page_url)], steps=steps), 30)
+        check()
+        return "Vorgeschlagen."
+
+    monkeypatch.setattr(native_worker, "respond", own_line)
+    run_task(begin(row["id"]))
+    waits(value(seen["result"]), "freie Zeile")
+    # The run its window began, then the conversation goes on and the run is repeated: other tasks, not marked.
+    proposing(monkeypatch, of(eins), seen)
+    ran = begin(row["id"])
+    run_task(ran)
+    runs_under(value(seen["result"]))
+    revision = owner.get("/api/tasks/" + ran).json()["revision"]
+    latest = [ran]                      # each turn goes on from the one before
+    for why, follow in (
+            ("Folgezug", lambda: owner.post("/api/tasks", json=dict(prompt="Und jetzt ändern.", parent_id=latest[-1], idempotency_key=str(uuid4())))),
+            ("Folgezug der App", lambda: start(owner, "ask", prompt="Noch einmal die Wartung?", parent_id=latest[-1])),
+            ("wiederholter Auftrag", lambda: owner.post(f"/api/tasks/{ran}/rerun", json=dict(revision=revision, request_id=str(uuid4()))))):
+        made = follow()
+        assert made.status_code == 200, (why, made.text)
+        made = made.json()["id"]
+        latest.append(made)
+        run_task(made)
+        waits(value(seen["result"]), why)
+        assert made not in runs_of(row["id"])
+    # A run from before the Dauerfreigabe was taken up again: it rested meanwhile.
+    before = begin(row["id"])
+    change(row["id"], resting="now()", resting_detail="'Ein Lauf ging nicht gut aus.'")
+    assert owner.post(f"{STANDING}/{row['id']}/resume").status_code == 200
+    run_task(before)
+    waits(value(seen["result"]), "Lauf von vor dem Wiederaufnehmen")
+    fresh = begin(row["id"])
+    assert fresh != before
+    run_task(fresh)
+    runs_under(value(seen["result"]))
+    # A schedule over the same task in the same window: its run carries no mark.
+    plan = dict(guide="Wartung", systems=[eins["id"], zwei["id"]], every="daily", timezone="UTC")
+    assert owner.post("/api/infrastructure/schedules", json=plan).status_code == 200
+    assert native_worker.routine_tick(datetime.now(timezone.utc) + timedelta(days=1)) == 1
+    scheduled = owner.get("/api/infrastructure").json()["schedules"][0]["last"]["task_id"]
+    assert scheduled not in runs_of(row["id"]) and systems_of(scheduled) == [eins["id"], zwei["id"]]
+    run_task(scheduled)
+    waits(value(seen["result"]), "Lauf eines Zeitplans")
+    with connection() as db:
+        assert db.execute("SELECT standing_id FROM infrastructure_tasks WHERE task_id=%s", (scheduled,)).fetchone()["standing_id"] is None
+    # Taken back after its window began a run: nothing runs under it any more.
+    last = begin(row["id"])
+    assert owner.delete(f"{STANDING}/{row['id']}").status_code == 200
+    run_task(last)
+    waits(value(seen["result"]), "widerrufen")
 
 
 def test_a_failed_check_takes_the_way_back_and_stops_and_the_person_takes_it_up(monkeypatch, target, rust_server, tmp_path):
@@ -320,11 +442,11 @@ def test_a_failed_check_takes_the_way_back_and_stops_and_the_person_takes_it_up(
     assert resting["state"] == "resting" and "eins" in resting["resting_detail"]
     (told,) = [n for n in notices(user) if n["source_key"] == f"infrastructure-standing:{shown['id']}"]
     assert (told["kind"], told["attention"]) == ("problem", True) and "ruht, bis du sie wieder aufnimmst" in told["body"]
-    # While it rests no window begins a round.
-    before = rounds(row["id"])
+    # While it rests no window begins a run.
+    before = runs_of(row["id"])
     change(row["id"], next_start="now()")
     native_worker.routine_tick()
-    assert rounds(row["id"]) == before
+    assert runs_of(row["id"]) == before
     # Only the person takes it up, in the browser.
     assert device(owner).post(f"{STANDING}/{row['id']}/resume").status_code in (401, 403)
     assert owner.post(f"{STANDING}/{row['id']}/resume").status_code == 200 and standing(owner, "Wartung")["state"] == "active"

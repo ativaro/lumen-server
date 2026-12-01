@@ -387,8 +387,7 @@ async fn has_systems(call: &mut ToolCall) -> Result<bool, ApiError> {
 
 /// The Infrastruktur app since the moment, each list with its total: the open findings as its
 /// Heute tab counts them (`items`), Störfälle that are open or were closed since (`incidents`),
-/// the runs that ended (`runs`) and the rounds over several
-/// systems (`rounds`), Messwerte beyond their Schwelle (`breaches`), Lumen's plans and whether one
+/// the runs that ended (`runs`), Messwerte beyond their Schwelle (`breaches`), Lumen's plans and whether one
 /// waits for a yes (`plans`), Messwerte whose value changed and whether Lumen changed that system
 /// meanwhile (`changed`), and what comes up in 60 days (`coming`): a date read as a Messwert, the
 /// age of one, a part's due day, a draft plan. `total` adds them up.
@@ -398,10 +397,9 @@ async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiErr
     let findings = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('title',f.title,'text',f.body,'grade',CASE f.severity WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=f.system_id),'created',f.created,'due',f.due,'new',f.created>$1::text::timestamptz) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.kind='finding' AND f.severity IN ('notice','important') AND f.created>=", crate::infrastructure::baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.severity='important' DESC,f.created DESC,f.id LIMIT 200"))
         .bind(&since).fetch_all(call.request.connection()).await?);
     // Who started a run, by its key: a Messwert beyond its Schwelle, an event of a system, the
-    // closing of a Störfall (its report) or the person. A schedule starts a round.
-    let runs = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',i.kind,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=i.system_id),'title',t.title,'state',t.state,'error',nullif(t.error,''),'result',left(t.result,400),'started_by',CASE WHEN t.idempotency_key LIKE 'infrastructure-metric:%' THEN 'threshold' WHEN t.idempotency_key LIKE 'infrastructure-event:%' THEN 'event' WHEN t.idempotency_key LIKE 'infrastructure-incident-report:%' THEN 'report' ELSE 'person' END,'at',t.updated) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND t.state IN ('completed','failed','cancelled','interrupted') AND t.updated>$1::text::timestamptz AND NOT EXISTS(SELECT 1 FROM infrastructure_rounds r WHERE r.user_id=lumen_uid() AND t.id=ANY(r.tasks)) ORDER BY t.updated DESC,t.id LIMIT 200")
-        .bind(&since).fetch_all(call.request.connection()).await?);
-    let rounds = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',r.kind,'group',r.group_name,'guide',r.guide,'started_by',CASE WHEN r.schedule_id IS NULL THEN 'person' ELSE 'schedule' END,'started',r.created,'ended',r.ended,'waiting',cardinality(r.systems),'systems',(SELECT coalesce(jsonb_agg(jsonb_build_object('system',(SELECT s.name FROM infrastructure_tasks i JOIN infrastructure_systems s ON s.id=i.system_id WHERE i.task_id=t.id),'state',t.state,'error',nullif(t.error,'')) ORDER BY u.n),'[]'::jsonb) FROM unnest(r.tasks) WITH ORDINALITY u(id,n) JOIN tasks t ON t.id=u.id),'summary',(SELECT left(t.result,800) FROM tasks t WHERE t.id=r.summary AND t.state='completed')) FROM infrastructure_rounds r WHERE r.user_id=lumen_uid() AND (r.ended IS NULL OR r.ended>$1::text::timestamptz) ORDER BY r.created DESC,r.id LIMIT 200")
+    // closing of a Störfall (its report), a schedule or the window of a Dauerfreigabe, or the
+    // person. A run over several systems names them (`systems`).
+    let runs = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',i.kind,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=i.system_id),'systems',(SELECT jsonb_agg(s.name ORDER BY s.created,s.id) FROM infrastructure_systems s WHERE s.id=ANY(i.systems)),'title',t.title,'state',t.state,'error',nullif(t.error,''),'result',left(t.result,400),'started_by',CASE WHEN t.idempotency_key LIKE 'infrastructure-metric:%' THEN 'threshold' WHEN t.idempotency_key LIKE 'infrastructure-event:%' THEN 'event' WHEN t.idempotency_key LIKE 'infrastructure-incident-report:%' THEN 'report' WHEN t.idempotency_key LIKE 'infrastructure-schedule:%' THEN 'schedule' ELSE 'person' END,'at',t.updated) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND t.state IN ('completed','failed','cancelled','interrupted') AND t.updated>$1::text::timestamptz ORDER BY t.updated DESC,t.id LIMIT 200")
         .bind(&since).fetch_all(call.request.connection()).await?);
     // A Störfall that is open, with the latest entry of its Zeitleiste, or was closed since the
     // moment, with the Abschlussbericht Lumen laid down in Notes (or the state of its run).
@@ -426,7 +424,6 @@ async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiErr
     let lists = [
         ("incidents", incidents),
         ("runs", runs),
-        ("rounds", rounds),
         ("breaches", breaches),
         ("plans", plans),
         ("changed", changed),
@@ -652,7 +649,7 @@ mod tests {
                 .map(|i| json!({"n":i,"text":"ä".repeat(300)}))
                 .collect()
         };
-        let lists: Vec<(&str, Vec<Value>)> = ["incidents", "runs", "rounds", "plans"]
+        let lists: Vec<(&str, Vec<Value>)> = ["incidents", "runs", "breaches", "plans"]
             .into_iter()
             .map(|key| (key, long(30)))
             .collect();

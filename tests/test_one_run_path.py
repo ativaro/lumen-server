@@ -69,6 +69,15 @@ def test_kinds_of_infrastructure_run():
     assert kinds == {"check", "inventory", "patch", "fix", "advisory", "wish", "learn", "ask", "draft", "guide", "key"}, HINT
 
 
+def test_infrastructure_knows_no_rounds():
+    """Eine Arbeit über mehrere Systeme ist ein Auftrag, dessen Text die Systeme nennt; der Server zerlegt und kettet nichts."""
+    text = production("infrastructure.rs")
+    assert not [word for word in ("fn advance", "fn round", "fn summary_text", "Zusammenschau") if word in text], HINT
+    everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
+    assert "infrastructure_rounds" not in everything and "advisory_rounds" not in everything, HINT
+    assert "writes >= 12" not in production("tool_dispatch.rs"), HINT
+
+
 def test_tool_rules_by_kind_of_run():
     """Was ein Werkzeugaufruf nach der Art des Laufs entscheidet statt nach den Rechten der Person."""
     permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")

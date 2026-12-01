@@ -1,10 +1,11 @@
 //! Infrastructure, Dauerfreigabe (block 2e): the owner's yes in advance for many runs of one approved
 //! task that changes. It is given only by the person, in the browser, after reading the task, and it
 //! holds only for exactly the content read: per system the hash of its part of the task. Its limits
-//! are fixed: a window (days and hours) in which the server starts a round of the task over the chosen
+//! are fixed: a window (days and hours) in which the server starts one run of the task over the chosen
 //! systems, one system at a time and at most so many per window, or „bei einem Störfall“, where a run
 //! of an open Störfall may act at most once per service in 24 hours; the chosen systems; a last day.
-//! A plan Lumen proposes runs under it only when it comes from such a run, stands wholly in exactly
+//! A plan Lumen proposes runs under it only when it comes from such a run (the one its window began,
+//! for a system that run was begun for, while the window lasts), stands wholly in exactly
 //! this task and has all five parts (check before, restore point, change, check after, way back); it
 //! is then taken like a line „ohne Rückfrage“ and sent by the clock over the way of a yes. A run that
 //! does not end well takes its way back, stops and leaves the Dauerfreigabe resting until the person
@@ -587,7 +588,7 @@ pub(crate) async fn resume(
 }
 
 /// `DELETE /api/infrastructure/standing/{id}`: the person takes a Dauerfreigabe back, at once. A run
-/// under it asks before its next step and sends nothing more; its round ends.
+/// under it asks before its next step and sends nothing more.
 pub(crate) async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -604,19 +605,12 @@ pub(crate) async fn revoke(
     if taken != 1 {
         return Err(NO_STANDING);
     }
-    sqlx::query(
-        "UPDATE infrastructure_rounds SET ended=now() WHERE standing_id=$1 AND ended IS NULL",
-    )
-    .bind(id)
-    .execute(tx.connection())
-    .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
 
-/// The clock's part: a Dauerfreigabe whose window has come begins a round of its task over its
-/// systems, one after the other; a window that has passed meanwhile is left out. One's failure does
-/// not stop the others.
+/// The clock's part: a Dauerfreigabe whose window has come begins one run of its task over its
+/// systems; a window that has passed meanwhile is left out. One's failure does not stop the others.
 pub(crate) async fn due(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
     let mut count = 0;
     for (id, user) in db.infrastructure_standing_due(&now.to_string()).await? {
@@ -674,31 +668,37 @@ async fn window(db: &Database, id: Uuid, user: Uuid, now: Timestamp) -> Result<b
         .bind(serde_json::from_value::<Vec<Uuid>>(row["systems"].clone()).map_err(|_| invalid())?)
         .fetch_all(tx.connection())
         .await?;
+    let guide = row["guide"].as_str().unwrap_or_default();
+    let on = crate::infrastructure::guided(&mut tx, guide, &open).await?;
     if !going
         || crate::infrastructure_changes::stopped(&mut tx).await?
         || !current(&notes, &row)
-        || open.is_empty()
+        || on.is_empty()
         || crate::infrastructure::budget(&mut tx).await? < 1
     {
         tx.commit().await?;
         return Ok(false);
     }
-    // One round per window; taken up again within it, a new one.
-    let round = Uuid::new_v5(
+    // One run per window over its systems; taken up again within it, a new one. Only this run, for
+    // these systems, acts under the Dauerfreigabe (`verdict`).
+    let occurrence = Uuid::new_v5(
         &id,
         format!("{start}{}", row["resumed"].as_str().unwrap_or_default()).as_bytes(),
     );
-    sqlx::query("INSERT INTO infrastructure_rounds(id,user_id,kind,guide,standing_id,systems) VALUES($1,lumen_uid(),'guide',$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind(round)
-        .bind(row["guide"].as_str())
-        .bind(id)
-        .bind(&open)
-        .execute(tx.connection())
-        .await?;
-    crate::infrastructure::advance(&mut tx, round, db.origin()).await?;
+    crate::infrastructure::timed(
+        &mut tx,
+        format!("{}\n{RUN}", crate::infrastructure::guide_text(guide, &on)),
+        occurrence,
+        db.origin(),
+        (&on, Some(id)),
+    )
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
+
+/// What the run a window began is told beside the task.
+const RUN: &str = "Für diese Aufgabe hat die Person eine Dauerfreigabe erteilt. Schlage je System einen eigenen Plan nur aus Zeilen genau dieser Aufgabe vor, mit allen fünf Teilen in dieser Folge: Vorprüfung mit lesenden Zeilen, Sicherungspunkt (role before), Änderung, Nachprüfung mit lesenden Zeilen, Rückweg (role back). Liegt ein Plan in allen Grenzen der Dauerfreigabe, führt der Server ihn ohne Rückfrage aus; sonst wartet er auf das Ja. Steht nichts an, schlage nichts vor.";
 
 /// What a Dauerfreigabe says to a plan Lumen proposed for one system: it runs under it now, with
 /// the limits said for a Störfall's Zeitleiste, or one of them stops it and the plan waits for the
@@ -830,8 +830,9 @@ pub(crate) async fn verdict(
         }
         "In den letzten 24 Stunden 0 Mal für diesen Dienst.".to_owned()
     } else {
-        // Only a run of the round its window began, for this system, while the window lasts.
-        let inside: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_rounds r JOIN infrastructure_tasks i ON i.task_id=$2 AND i.system_id=$3 JOIN infrastructure_standing s ON s.id=r.standing_id WHERE r.standing_id=$1 AND $2=ANY(r.tasks) AND r.ended IS NULL AND r.created>=s.window_start AND s.window_start<=now() AND now()<s.window_start+make_interval(hours=>s.to_hour-s.from_hour))")
+        // Only the run its window began (`window` alone writes `standing_id`), for a system that
+        // run was begun for, not one from before it was last taken up, while the window lasts.
+        let inside: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN infrastructure_standing s ON s.id=i.standing_id WHERE i.task_id=$2 AND i.standing_id=$1 AND $3=ANY(i.systems) AND i.created>=s.window_start AND i.created>=coalesce(s.resumed,'-infinity') AND s.window_start<=now() AND now()<s.window_start+make_interval(hours=>s.to_hour-s.from_hour))")
             .bind(id)
             .bind(task)
             .bind(system)
@@ -903,7 +904,7 @@ pub(crate) async fn still(
 }
 
 /// A run under a Dauerfreigabe has ended, or never began: it rests after one that did not end well,
-/// its round ends then, and the owner hears of it. One that ended well is said only in Lumen,
+/// and the owner hears of it. One that ended well is said only in Lumen,
 /// without a push; it stands in the Verlauf and the change log.
 pub(crate) async fn ended(
     tx: &mut RequestTransaction,
@@ -927,12 +928,6 @@ pub(crate) async fn ended(
             .bind(format!("{system}: {detail}"))
             .execute(tx.connection())
             .await?;
-        sqlx::query(
-            "UPDATE infrastructure_rounds SET ended=now() WHERE standing_id=$1 AND ended IS NULL",
-        )
-        .bind(standing)
-        .execute(tx.connection())
-        .await?;
     }
     let did = if sent {
         format!(

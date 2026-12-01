@@ -373,14 +373,7 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
             json!({"event":"infrastructure.metrics_failed","status":error.0.as_u16()})
         ),
     }
-    // A round over several systems goes on system by system on the same clock.
-    if let Err(error) = crate::infrastructure::rounds(db).await {
-        eprintln!(
-            "{}",
-            json!({"event":"infrastructure.rounds_failed","status":error.0.as_u16()})
-        );
-    }
-    // A Dauerfreigabe whose window has come begins its round on the same clock.
+    // A Dauerfreigabe whose window has come begins its run on the same clock.
     match crate::infrastructure_standing::due(db, now).await {
         Ok(started) => count += started,
         Err(error) => eprintln!(

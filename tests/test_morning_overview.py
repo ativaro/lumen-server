@@ -47,11 +47,11 @@ def system(db, user, name):
     return identity
 
 
-def infra_run(db, user, system_id, state="completed", result="", error="", kind="check", **fields):
-    """A finished run of the Infrastruktur app on one system."""
+def infra_run(db, user, system_id, state="completed", result="", error="", kind="check", systems=(), **fields):
+    """A finished run of the Infrastruktur app on one system, or on the several its request names."""
     run = running_task(user, **fields)
     db.execute("UPDATE tasks SET state=%s,result=%s,error=%s WHERE id=%s", (state, result, error, run["id"]))
-    db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES(%s,%s,%s,%s)", (run["id"], user["id"], kind, system_id))
+    db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id,systems) VALUES(%s,%s,%s,%s,%s)", (run["id"], user["id"], kind, system_id, list(systems)))
     return run["id"]
 
 
@@ -176,10 +176,7 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
                            (incident, person["id"], now - timedelta(hours=3), incident, person["id"], now - timedelta(hours=2), prefix + "Lumen liest die Warteschlange."))
             infra_run(db, person, nas, kind="ask", result=prefix + "Ereignis gelesen.", idempotency_key=f"infrastructure-event:{nas}:{uuid4()}")
             single = infra_run(db, person, nas, result=prefix + "Alles gelesen.", title=prefix + "Prüfung nas-01")
-            parts = [infra_run(db, person, nas), infra_run(db, person, fw, state="failed", error="Zeit abgelaufen")]
-            summary = running_task(person)
-            db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (prefix + "fw-01 antwortete nicht.", summary["id"]))
-            db.execute("INSERT INTO infrastructure_rounds(id,user_id,kind,tasks,summary,ended) VALUES(%s,%s,'check',%s,%s,now())", (uuid4(), person["id"], parts, summary["id"]))
+            infra_run(db, person, None, kind="ask", result=prefix + "fw-01 antwortete nicht.", systems=[nas, fw], idempotency_key=f"infrastructure-schedule:{uuid4()}")
             breach = dict(since=(now - timedelta(hours=2)).isoformat(), value=93.0, threshold=90.0, above=True, urgency="important", task=None)
             metric(db, person, nas, prefix + "Belegt", 93.0, breach=breach)
             metric(db, person, fw, prefix + "Regeln", 87.0, before=86.0)
@@ -205,12 +202,12 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
     assert (opened["urgency"], opened["systems"], opened["latest"]["text"], opened["report"]) == ("Wichtig", ["nas-01"], "Lumen liest die Warteschlange.", None)
     assert (closed["state"], closed["report"], closed["report_run"]) == ("closed", "Abschlussbericht: Platte voll", "completed")
     runs = {row["started_by"]: row for row in infra["runs"]["items"]}
-    assert set(runs) == {"person", "event", "report"}
+    assert set(runs) == {"person", "event", "report", "schedule"}
     assert (runs["person"]["system"], runs["person"]["state"], runs["person"]["result"]) == ("nas-01", "completed", "Alles gelesen.")
     assert runs["event"]["result"] == "Ereignis gelesen."
-    (rounded,) = infra["rounds"]["items"]
-    assert rounded["systems"] == [dict(system="nas-01", state="completed", error=None), dict(system="fw-01", state="failed", error="Zeit abgelaufen")]
-    assert rounded["summary"] == "fw-01 antwortete nicht." and rounded["waiting"] == 0
+    # A run over several systems names them.
+    assert (runs["schedule"]["system"], sorted(runs["schedule"]["systems"]), runs["schedule"]["result"]) == (None, ["fw-01", "nas-01"], "fw-01 antwortete nicht.")
+    assert "rounds" not in infra
     (beyond,) = infra["breaches"]["items"]
     assert (beyond["metric"], beyond["system"], beyond["value"], beyond["threshold"], beyond["urgency"], beyond["holds"]) == ("Belegt", "nas-01", 93.0, 90.0, "Wichtig", True)
     plans = {row["plan"]: row for row in infra["plans"]["items"]}
@@ -226,7 +223,7 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
     assert (coming["Wartungsvertrag"]["kind"], coming["Wartungsvertrag"]["due"]) == ("due", (TODAY + timedelta(days=10)).isoformat())
     (finding,) = infra["items"]
     assert finding["title"] == "Speicher wird knapp" and finding["grade"] == "Wichtig"
-    assert infra["total"] == overview["count"] == 1 + 2 + 3 + 1 + 1 + 3 + 2 + 3
+    assert infra["total"] == overview["count"] == 1 + 2 + 4 + 1 + 3 + 2 + 3
     assert "fremd" not in json.dumps(infra).lower()
 
 

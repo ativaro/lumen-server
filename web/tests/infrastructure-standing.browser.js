@@ -36,7 +36,7 @@ async (page, screenshot) => {
       ["reads", "systemctl is-active postfix", "failed"], ["changes", "postsuper -H ALL", "completed", "back"]].map(([kind, line, state, role]) => ({kind, line, hash: "", guide: "Dienst neu starten", state, role, free: false}))};
   const state = {access: "confirm", systems: [db, mail], findings: [], plans: [], log: [], proposals: [alone], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
-    metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [restart], wake_groups: []};
+    metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [restart], wake_groups: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

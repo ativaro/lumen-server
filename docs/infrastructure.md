@@ -86,9 +86,9 @@ klappen auf Wunsch auf.
   besprechen“ öffnet die Lumen-Spalte bei der Frage; in schmalen Fenstern ist das ihr Zugang.
 - **Lumen-Spalte:** „Jetzt prüfen“ in der Kopfzeile startet eine Zustandsprüfung aller Systeme, darunter Fragen an Lumen. Beides
   sind gewöhnliche Lumen-Aufträge mit Arbeitsschritten; sie stehen auch unter den Gesprächen. Was mehrere Systeme angeht
-  (Prüfung aller Systeme oder einer Gruppe, Patchen, eine Aufgabe auf mehreren Systemen, ein Zeitplan), ist ein Lauf je
-  System, einer nach dem anderen, und am Ende eine Zusammenschau; die Kopfzeile sagt „Prüfung läuft: 2 von 5 …“, und die
-  Lumen-Spalte folgt bis zur Zusammenschau.
+  (Prüfung aller Systeme oder einer Gruppe, Patchen, eine Aufgabe auf mehreren Systemen, ein Zeitplan), ist ein Auftrag,
+  dessen Text die Systeme nennt; Lumen arbeitet sie in diesem einen Lauf nacheinander ab. Die Kopfzeile sagt
+  „Prüfung läuft …“, die Lumen-Spalte zeigt den Lauf.
 
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
@@ -363,8 +363,9 @@ gelesener Stand je System, Ziel, höchstens fünf offene Vorschläge je System);
 an einem System, wird nichts vorgeschlagen, und die Ablehnung nennt dessen Stelle in `systems`.
 Gespeichert wird je System ein Vorschlag mit derselben `series` (`<Auftrag>:plan-<8 Zeichen>`), der
 erste mit der Kennung des Aufrufs, die übrigen mit davon abgeleiteten Kennungen (eine Wiederholung
-legt nichts doppelt an). Lumen kann so 50 Systeme in einem Aufruf ansprechen; die Grenze von zwölf
-schreibenden Aufrufen je Verbindung gilt für den Aufruf, nicht für die Systeme. Die Vorschau zeigt
+legt nichts doppelt an). Lumen kann so 50 Systeme in einem Aufruf ansprechen. Eine eigene Höchstzahl schreibender Aufrufe
+je Lauf gibt es nicht mehr (die Grenzregel des Laufs begrenzt ihn); derselbe schreibende Aufruf ein
+zweites Mal und ein unklarer Ausgang beenden den Lauf weiterhin. Die Vorschau zeigt
 „Ein Plan für n Systeme, eines nach dem anderen“, die Systeme in ihrer Reihenfolge und die Zeilen
 einmal; „Ja – Plan an n Systemen ausführen“ ist das eine Ja (`approve-series` mit dem Hash jedes
 Systems, genau für die gezeigten offenen Vorschläge, sonst 409), „Nur dieses System“ gibt es dafür
@@ -393,10 +394,10 @@ Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein System davo
 endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Systeme davor fertig sind“;
 bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
 „Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Ja
-ändern“) startet den Auftrag `patch` ohne System: eine Runde (unten) mit einem Lauf je System auf
-„mit Ja ändern“. Jeder Lauf liest sein System und schlägt, wenn etwas ansteht, einen Plan für dieses
+ändern“) startet den Auftrag `patch` ohne System: ein Auftrag (unten), der die Systeme auf „mit Ja ändern“
+nennt. Der Lauf liest sie nacheinander und schlägt, wo etwas ansteht, einen Plan für dieses
 System vor; jeder Plan braucht sein eigenes Ja. Ein Ja für dieselben Zeilen an mehreren Systemen
-bleibt der Plan über mehrere Systeme (oben). Es patcht immer nur eine Runde (sonst 409).
+bleibt der Plan über mehrere Systeme (oben).
 
 **Befund beheben.** „Beheben …“ an einem Befund („Hinweis“ oder „Wichtig“) eines Systems auf Stufe
 „mit Ja ändern“ startet den Auftrag `fix` mit dem Befund (fester Wortlaut, der Befund als Daten):
@@ -1343,16 +1344,19 @@ diesen Vorschlag“; ihre Grenzen sind fest:
   Server erkennt das an festen Wörtern, nicht an der Wirkung einer Zeile; die Person liest den Inhalt
   vor dem Erteilen.
 
-**Ablauf.** Beginnt ein Fenster, startet der Takt eine Runde der Aufgabe über die gewählten Systeme
-(`infrastructure_rounds.standing_id`), ein System nach dem anderen, wie ein Zeitplan; ein Fenster,
-das schon vorbei ist, entfällt. Jeder Lauf liest sein System und schlägt den Plan aus Zeilen genau
-dieser Aufgabe vor. `lumen_infrastructure_propose` nimmt ihn an, statt auf das Ja zu warten
+**Ablauf.** Beginnt ein Fenster, startet der Takt einen Lauf der Aufgabe über die gewählten Systeme,
+die gerade auf „mit Ja ändern“ stehen, nicht gesperrt sind und die Aufgabe freigegeben haben, wie ein
+Zeitplan; ein Fenster, das schon vorbei ist, entfällt. Der Server vermerkt an diesem Auftrag die
+Dauerfreigabe und seine Systeme (`infrastructure_tasks.standing_id` und `systems`; nur
+`infrastructure_standing::window` schreibt `standing_id`). Der Lauf liest die Systeme nacheinander
+und schlägt je System einen Plan aus Zeilen genau dieser Aufgabe vor. `lumen_infrastructure_propose` nimmt ihn an, statt auf das Ja zu warten
 (`infrastructure_standing::verdict`), wenn alles zutrifft: nur dieses System (keine Serie), die
 Dauerfreigabe ruht nicht, ist nicht abgelaufen und nicht erloschen, die Aufgabe ist nicht ausgenommen,
 jede Zeile steht in genau dieser Aufgabe mit genau dem gelesenen Inhalt, der Plan hat alle fünf Teile
 (Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung, Rückweg `back`), und im Fenster stammt
-er aus einem Lauf ihrer Runde für dieses System, solange das Fenster läuft und die Höchstzahl nicht
-erreicht ist; bei einem Störfall aus einem Lauf eines offenen Störfalls mit diesem System, mit genau
+er aus genau dem Lauf, den dieses Fenster begonnen hat (kein Folgezug, keine Wiederholung, kein Lauf
+von vor dem letzten Wiederaufnehmen), der Aufruf zielt auf ein System, für das dieser Lauf begonnen
+wurde, das Fenster läuft noch und die Höchstzahl ist nicht erreicht; bei einem Störfall aus einem Lauf eines offenen Störfalls mit diesem System, mit genau
 einer Änderung, und keine ihrer ändernden Zeilen vor dem Rückweg (Änderung und Sicherungspunkt) lief
 unter ihr in den letzten 24 Stunden an diesem System („je Dienst“). Dann wird der Vorschlag wie eine Zeile „ohne
 Rückfrage“ übernommen (`unasked`, `standing_id`), und der Takt sendet ihn über den Weg eines Ja:
@@ -1364,7 +1368,8 @@ wirkt also vor dem nächsten Schritt, und nichts weiter wird gesendet (auch kein
 Not-Aus). Nur der Ablauf des letzten Tages mitten in einem Lauf hält den fälligen Rückweg nicht auf.
 
 **Fehlschlag.** Endet ein Schritt ab der Änderung nicht gut, laufen die Zeilen des Rückwegs, der Lauf
-endet „fehlgeschlagen … Rückweg: zurückgenommen“, die Dauerfreigabe **ruht**, ihre Runde endet, und
+endet „fehlgeschlagen … Rückweg: zurückgenommen“, die Dauerfreigabe **ruht** (was ihr Lauf danach
+noch vorschlägt, wartet auf das Ja), und
 die Person bekommt eine Mitteilung („Allein gelaufen – angehalten“, Art `problem`). Ein Lauf, den die
 Schranke nicht mehr zulässt oder dessen Ausgang unklar blieb (die API lief neu an), lässt sie ebenso
 ruhen. Nur die Person nimmt sie wieder auf
@@ -1397,9 +1402,8 @@ nur Daten, mit dem Werkzeug `lumen_news_since` im Bereich `infrastructure` (`rus
 kein System hat, sieht den Bereich nicht. Der Abendüberblick liest ihn ebenso. Der Bereich enthält seit dem letzten
 Morgen- oder Abendüberblick:
 
-- **Was lief:** beendete Läufe (Prüfung oder Frage, System, Ergebnis, ob eine Überschreitung, ein
-  Ereignis, das Schließen eines Störfalls oder die Person sie gestartet hat) und Runden über mehrere Systeme mit dem Stand je System und der
-  Zusammenschau;
+- **Was lief:** beendete Läufe (Prüfung oder Frage, System oder bei mehreren `systems`, Ergebnis, ob eine Überschreitung, ein
+  Ereignis, das Schließen eines Störfalls, ein Zeitplan oder die Person sie gestartet hat);
 - **Überschreitungen**, die begannen, wieder innerhalb sind oder noch halten, mit Wert, Schwelle
   und Dringlichkeit;
 - **Pläne** von Lumen mit Stand (wartet auf dein Ja, verfallen, ausgeführt, abgelehnt) und ob einer
@@ -1433,8 +1437,8 @@ und entfernen kann es nur der Besitzer im Browser (`POST /api/infrastructure/des
 `{name, points}`, `DELETE /api/infrastructure/desired/{id}`); ein bestätigtes ersetzt das vorige
 derselben Art oder Gruppe. Ein Vorschlag gilt nicht.
 
-**Vergleich:** Jede Zustandsprüfung (auch jede Prüfung einer Gruppe oder aller Systeme, Runde je
-System) bekommt das Soll ihres Systems mit seinen nummerierten Punkten in den Regeln und vergleicht
+**Vergleich:** Jede Zustandsprüfung (auch die Prüfung einer Gruppe oder aller Systeme in einem
+Lauf) bekommt das Soll ihres Systems mit seinen nummerierten Punkten in den Regeln und vergleicht
 jeden Punkt des bestätigten Solls mit dem gelesenen Ist: ein Befund je Punkt mit `desired` (Name des
 Solls, Nummer des Punkts, `reading`: das Ist, wie das System es zeigt, kurz und jedes Mal gleich
 geschrieben), „in Ordnung“, wenn der Punkt stimmt, „Hinweis“ oder „Wichtig“ nach dem Maßstab, wenn
@@ -1485,8 +1489,8 @@ ihren Systemen und der behobenen Version; der Dialog zeigt, wozu sie passt (Syst
 gelesen), was der Hersteller betroffen nennt, was hilft und die Quelle. „Betrifft mich nicht“
 (`POST /api/infrastructure/advisories/{id}/dismiss`) legt sie beiseite, auch wenn eine spätere
 Prüfung sie wieder findet. Nennt der Hersteller eine behobene Version, beginnt **„Aktualisierung
-vorbereiten“** (`POST /api/infrastructure/tasks` mit `kind:"advisory"` und `advisory`) eine Runde
-der Art „Patchen“ über die Systeme der Meldung auf „mit Ja ändern“ (`infrastructure_advisory_rounds`):
+vorbereiten“** (`POST /api/infrastructure/tasks` mit `kind:"advisory"` und `advisory`) einen Auftrag
+über die Systeme der Meldung auf „mit Ja ändern“ (sein Text nennt sie und die dort gelesene Version):
 Je System liest Lumen die Version neu und schlägt nur, wenn sie betroffen ist, einen Plan auf eine
 behobene Version vor, der wie jeder Plan sein eigenes Ja braucht. Ohne gelesene Version gibt es
 keinen Plan (Regel „A plan rests on the installed version you read“). Restgrenzen: Ob eine Seite vom
@@ -1667,46 +1671,34 @@ neu eintragen.
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
-**Runde über mehrere Systeme.** Die Runden entstanden, als ein Lauf für seinen Modellzug eine
-feste Frist hatte (180 s, die Prüfung eines Systems 360 s) und viele Systeme in einem Lauf nicht
-schaffte. Diese Fristen gibt es seit `lange-laeufe-20261130` nicht mehr: Für jeden Lauf gilt
-dieselbe Grenzregel (`LIMITS` in `taskexec_engine`: zehn Minuten Stillstand ohne Ausgabe des
-Modells und ohne Werkzeugschritt, 500 Schritte, 5 Millionen Token), und die Person kann jederzeit
-stoppen. Die Runden bleiben vorerst trotzdem; sie fallen weg, wenn der Agent seine Arbeit selbst
-aufteilt (Zielbild `docs/lumen-agent/zielbild.md`, Stufe 4). Bis dahin ist alles, was mehrere
-Systeme angeht, eine Runde mit einem Lauf je System, einer nach dem anderen: eine Prüfung ohne
-`system_id` (aller Systeme oder einer Gruppe), `patch` und `guide` (auch auf einem System) sowie ein
-Zeitplan. Jeder Lauf hat den Text für ein System (Prüfung, Patchen eines Systems, die Aufgabe mit
-ihren freigegebenen Zeilen dort). `infrastructure_rounds` hält Art (`check`, `patch`, `guide`),
-Gruppe, Aufgabe und Zeitplan, die Systeme beim Start in der Reihenfolge der Seite (`systems`, die
-noch warten), die begonnenen Läufe (`tasks`) und die Zusammenschau (`summary`). Der erste Lauf
-einer Runde aus dem Browser beginnt mit der Anfrage (seine Aufgabe ist die Antwort), der eines
-Zeitplans mit dem Termin; den Rest schaltet der Takt der Routinen (`infrastructure::rounds`, alle
-zwei Sekunden): Ist der Lauf eines Systems zu Ende, beginnt der nächste, gleich ob der vorige
-abgeschlossen, fehlgeschlagen oder unterbrochen ist; ein inzwischen entferntes System (oder eins,
-auf dem die Aufgabe nicht mehr freigegeben ist) wird übersprungen. Nach dem letzten fasst ein Lauf
-der App zusammen, was jeder am Ende gesagt hat (fremde Daten, je Lauf höchstens 600 Zeichen), ohne
-ein System zu lesen und ohne etwas vorzuschlagen; bei nur einem System entfällt sie. Hält der
-Besitzer einen der Läufe an, endet die ganze Runde; kann der Takt keinen Lauf anlegen, ebenfalls,
-damit eine neue beginnen kann; eine Runde eines Zeitplans endet auch, wenn das Tagesbudget für
-automatische Läufe aufgebraucht ist. So belegt eine Runde die Warteschlange der Aufträge nie mit
-mehr als einer Aufgabe. Ein Ja gilt nie über einen Lauf hinaus: Jeder Plan, den ein Lauf
-vorschlägt, braucht sein eigenes Ja, und eine `series` gehört weiter dem Lauf, der sie vorschlägt.
-Die Seite trägt `rounds` (Art, `group`, `guide`, `scheduled`, `task_id` des laufenden Laufs, `at`
-von `of`, `summary`); solange eine Prüfung darin steht, läuft keine zweite (409). Die Kopfzeile
-sagt „Prüfung läuft: 2 von 5 …“; die Lumen-Spalte folgt einer Runde, die man selbst begonnen hat,
-bis zur Zusammenschau.
+**Ein Auftrag über mehrere Systeme.** Was mehrere Systeme angeht, ist ein Auftrag, dessen Text die
+Systeme in der Reihenfolge der Seite nennt: eine Prüfung ohne `system_id` (aller Systeme oder einer
+Gruppe), `patch`, `advisory`, `guide` und ein Zeitplan. Der Lauf arbeitet sie selbst nacheinander ab,
+jedes für sich; was er an einem System nicht erreicht oder nicht fertig bekommt, hält er dort fest und
+geht zum nächsten. Am Ende sagt er in wenigen Sätzen, wie es um die Systeme steht, was über mehrere
+hinweg auffällt und welche Pläne auf das Ja warten. Der Server zerlegt nichts und fasst nichts
+zusammen: Es gibt keine Runden, keinen Takt dafür und keinen eigenen Lauf am Ende (entfernt mit
+`runden-weg-20261201`, Migration 258; die Sekundenfristen, derentwegen es sie gab, sind seit
+`lange-laeufe-20261130` durch die Grenzregel `LIMITS` in `taskexec_engine` ersetzt). Bei einem
+System bleibt der Text der für ein System. `infrastructure_tasks.systems` hält die Systeme des
+Auftrags (leer bei der Prüfung aller Systeme und bei einem einzelnen System mit `system_id`);
+`baseline!` liest daran, welche Befunde eine abgeschlossene Prüfung abgelöst hat. Schließt die
+Prüfung mehrerer Systeme ab, gelten ältere Befunde aller ihrer Systeme als abgelöst, auch die eines
+Systems, das der Lauf nicht erreicht hat; das hält er dort als Befund fest. Jeder Plan braucht sein
+eigenes Ja. Passt der Text nicht in einen Auftrag (20 000 Zeichen, höchstens 200 Systeme), lehnt der
+Server mit 409 ab („zu viele Systeme für einen Auftrag“). Solange eine Prüfung läuft, beginnt keine
+zweite (409).
 
 Eine Frage trägt
 den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
 `inventory` (Bestand einer Quelle einlesen) gelten einem System über SSH oder
 Web-Schnittstelle (`system_id`); `patch` (Updates als Plan vorschlagen) allen auf „mit Ja ändern“,
-als Runde. `draft` (Aufgabe entwerfen)
+in einem Auftrag. `draft` (Aufgabe entwerfen)
 und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Aufgabe (`draft` stattdessen
 auch `template`, die Kennung einer Vorlage aus `templates` der Seite; nie beides) und in `systems` ein
 bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Aufgabe dieses Namens für
-jedes davon freigegeben ist (sonst 409); sie läuft als Runde, jeder Lauf nennt die freigegebenen
-Zeilen seines Systems und dass er nur für dieses System gilt. Den Wortlaut legt der Server fest, vermerkt sind sie
+jedes davon freigegeben ist (sonst 409); der Auftrag nennt die Systeme und je System die
+freigegebenen Zeilen dort und gilt für kein anderes System. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
 
 **Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der feste erste Aufruf
@@ -1749,10 +1741,10 @@ auf jedem System, sonst 409) legt je Aufgabe einen Zeitplan an oder ersetzt ihn,
 `DELETE /api/infrastructure/schedules/{id}` nimmt ihn weg (Tabelle `infrastructure_schedules`,
 Migration 215). Die Seite liefert sie als `schedules` mit `next_run` und dem letzten Lauf. Die Uhr
 der Routinen (`routine_jobs::tick`) ruft `infrastructure::due`: Jeder fällige Zeitplan beginnt als
-sein Besitzer eine Runde der Aufgabe über die gewählten Systeme, auf denen sie gerade läuft (Läufe
-mit dem Schlüssel `infrastructure-schedule:<Runde>:<n>`), und rückt auf den nächsten Termin; der
-letzte Lauf des Zeitplans ist der, der gerade läuft. Ausgelassen wird ein Termin, solange der vorige Lauf noch
-arbeitet (auch zwischen zwei Läufen seiner Runde), wenn das Tagesbudget für automatische Läufe aufgebraucht ist (die Läufe zählen dort mit)
+sein Besitzer einen Lauf der Aufgabe über die gewählten Systeme, auf denen sie gerade läuft (Schlüssel
+`infrastructure-schedule:<Termin>`, einer je Termin), und rückt auf den nächsten Termin; der
+letzte Lauf des Zeitplans ist dieser. Ausgelassen wird ein Termin, solange der vorige Lauf noch
+arbeitet, wenn das Tagesbudget für automatische Läufe aufgebraucht ist (die Läufe zählen dort mit)
 oder wenn kein gewähltes System mehr eine freigegebene Aufgabe und einen offenen Zugang hat.
 Eine feste Stunde (7 Uhr), kein Wartungsfenster.
 
@@ -1836,20 +1828,22 @@ Migration `228_infrastructure_call_bodies.sql`: `command` und `line` eines Vorsc
 hat; nur die Grenzen wachsen, keine Zeile wird umgeschrieben.
 Migration `230_infrastructure_groups.sql`, additiv: je System `groups` (höchstens acht) und
 `operation` (Betrieb des Systems selbst, `unknown` bei allen bestehenden), je Auftrag `systems` (die
-Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle). Seit
-Migration 233 legt der Server keine Prüfung mehrerer Systeme mehr in einem Auftrag an (Runden); `systems` und
-Prüfungen ohne System bleiben für die so gespeicherten Prüfungen von 2a gültig, denn `baseline!`
-liest an ihnen, welche Befunde sie abgelöst haben.
+Systeme einer Prüfung einer Gruppe; leer bei allen bestehenden: ein System oder alle). `baseline!`
+liest an `systems` und an Prüfungen ohne System, welche Befunde sie abgelöst haben.
 Migration `233_infrastructure_metrics.sql`, additiv: vier neue Tabellen `infrastructure_metrics`
 (Messwerte), `infrastructure_samples` (ihr Verlauf), `infrastructure_thresholds` (Schwellen und
-Lumens Vorschläge) und `infrastructure_rounds` (Runden über mehrere Systeme), jede mit
+Lumens Vorschläge) und `infrastructure_rounds` (mit Migration 258 wieder entfernt), jede mit
 RLS wie die übrigen; keine bestehende Zeile ändert sich.
 Migration `240_infrastructure_desired.sql`, additiv: fünf neue Tabellen `infrastructure_desired`
 (Soll und Lumens Vorschläge), `infrastructure_desired_results` (das Ist je Punkt und System),
 `infrastructure_advisories` (Herstellermeldungen), `infrastructure_advisory_systems` (wozu sie passen,
-mit gelesener Version) und `infrastructure_advisory_rounds` (Runde einer Aktualisierung), jede mit RLS
+mit gelesener Version) und `infrastructure_advisory_rounds` (mit Migration 258 wieder entfernt), jede mit RLS
 wie die übrigen, die Verknüpfungen nur zu eigenen Systemen und Meldungen; keine bestehende Zeile
 ändert sich.
+Migration `258_infrastructure_rounds_removed.sql`: entfernt `infrastructure_rounds` und
+`infrastructure_advisory_rounds` (damit auch `infrastructure_rounds.standing_id`) und ergänzt
+`infrastructure_tasks.standing_id` (der Lauf, den ein Fenster einer Dauerfreigabe begonnen hat). Sie
+bricht mit einer Meldung ab, wenn eine der beiden Tabellen Zeilen hat; keine Zeile wird umgeschrieben.
 Migration `241_infrastructure_wishes.sql`, additiv: eine neue Tabelle `infrastructure_wishes` (Herkunft,
 Absender, wie die Mail ihn nennt, Wortlaut, was Lumen daraus gemacht hat, Stand), RLS wie die übrigen,
 ein System nur ein eigenes; keine bestehende Zeile ändert sich.
@@ -1926,7 +1920,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   einem Plan von Lumen heißt dieselbe Änderung „von Lumen“. `test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_update_needs_a_yes`:
   eine Meldung passt zu dem System, an dem 24.7 gelesen ist, nicht zu dem mit 24.7.3, nicht mit einer
   ungelesenen Version und nicht ohne gelesene Seite; fremdes Konto sieht nichts; „Aktualisierung
-  vorbereiten“ ist eine Runde „Patchen“ über das passende System mit der Meldung als Daten, ohne
+  vorbereiten“ ist ein Auftrag über das passende System mit der Meldung als Daten, ohne
   Vorschlag; „Betrifft mich nicht“ bleibt; die nächste Prüfung ohne die Meldung löst die Zuordnung.
   Rust: `infrastructure_desired::tests` (Ist-Vergleich, Punkte), `infrastructure_advisories::tests`
   (eine Version als Ganzes). Browser: `web/tests/infrastructure-desired.browser.js`.
@@ -1957,6 +1951,16 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   für „lesen“ nicht sichtbar; verliert jemand „verwalten“, ruht die Dauerfreigabe und „Ohne Rückfrage“
   ist zurückgenommen.
   Rust: `infrastructure_shares::tests`, `a_mitteilung_says_how_it_went_out`.
+- Block 2e, `tests/test_infrastructure_standing.py::test_only_the_plan_of_the_run_its_window_began_for_its_systems_runs_under_a_dauerfreigabe`:
+  im selben Fenster, mit derselben Aufgabe und denselben Grenzen läuft nur der Plan des Laufs, den das
+  Fenster begonnen hat, für ein System, das dieser Lauf nennt (Kontrolle: läuft). Es wartet auf das Ja: ein
+  System außerhalb der Dauerfreigabe, ein System, das beim Fensterbeginn auf „nur lesen“ stand, das zweite
+  System bei Höchstzahl 1, eine Zeile einer anderen Aufgabe, eine freie Zeile, ein Plan ohne Rückweg oder
+  ohne Vorprüfung, ein Folgezug im Gespräch des Laufs (auch aus der App), der wiederholte Auftrag, ein
+  Lauf von vor dem Wiederaufnehmen, der Lauf eines Zeitplans über dieselbe Aufgabe, nach dem Widerruf.
+  `test_a_dauerfreigabe_runs_alone_within_its_window_and_limits`: ein Lauf über zwei Systeme, der erste
+  Plan läuft allein, der zweite wartet; außerhalb des Fensters, nach dem Enddatum und eine gewöhnliche
+  Frage warten ebenfalls.
 - Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
   Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite
   zeigt sie; ein Plan über drei Systeme (Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung,
@@ -1967,14 +1971,13 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   (Rückweg übersprungen), zweites fehlgeschlagen und zurückgenommen, drittes nicht begonnen; „Neu
   starten“ und „Stoppen“ am System selbst mit Nachprüfung, Betrieb am System; „Löschen“ am System 422,
   ein System auf „nur lesen“ 403; Prüfung einer Gruppe: unbekannte Gruppe 404, mit `system_id` 422.
-  `tests/test_infrastructure.py::test_a_check_of_a_group_is_a_check_per_system_then_a_zusammenschau`:
-  eine Prüfung je System nacheinander, eine zweite Prüfung 409, ein entferntes System übersprungen,
-  eine fehlgeschlagene Prüfung hält die übrigen nicht auf, die Zusammenschau nennt, was jede sagte,
-  danach ist die Prüfung zu Ende; anhalten beendet die ganze.
-  `test_patching_and_a_guide_on_several_systems_go_system_by_system_also_by_schedule`: Patchen je
-  System auf „mit Ja ändern“ (ohne eines 409, zweites Patchen 409), ohne `series`, Zusammenschau mit
-  „jeder Plan braucht sein eigenes Ja“; eine Aufgabe auf zwei Systemen in der Reihenfolge der Seite;
-  ein Zeitplan über zwei Systeme: ein Lauf je System, als automatische Läufe gezählt, der nächste
+  `tests/test_infrastructure.py::test_a_check_of_a_group_is_one_run_that_names_its_systems`:
+  ein Auftrag nennt die Systeme der Gruppe, eine zweite Prüfung 409, die abgeschlossene Prüfung löst
+  die Befunde genau ihrer Systeme ab; alle Systeme: dieselbe Anfrage zweimal ist derselbe Auftrag.
+  `test_patching_and_a_guide_on_several_systems_are_one_run_also_by_schedule`: Patchen der
+  Systeme auf „mit Ja ändern“ in einem Auftrag (ohne eines 409), „jeder Plan braucht sein eigenes Ja“;
+  eine Aufgabe auf zwei Systemen in der Reihenfolge der Seite mit den Zeilen je System;
+  ein Zeitplan über zwei Systeme: ein Lauf je Termin, als automatischer Lauf gezählt, der nächste
   Termin wartet. Rust:
   `infrastructure_settings::tests` (Gruppennamen), `infrastructure_changes::tests` (Rolle im Hash,
   gespeichertes `back` und gelistete Rolle `back` ergeben denselben Hash). Browser:

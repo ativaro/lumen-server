@@ -1074,7 +1074,6 @@ impl Tools {
         // A Code turn repeats its own project steps freely; the project is its only target.
         let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
         let history = self.history().await?;
-        let mut writes = 0;
         for row in &history {
             if row["id"] == call.to_string() {
                 // A retried request returns its recorded result; it may not change its meaning.
@@ -1087,15 +1086,6 @@ impl Tools {
             if internal && row["name"] == name && &row["arguments"] == arguments {
                 return Err(ENDED);
             }
-            let earlier = row["name"]
-                .as_str()
-                .and_then(|name| tool_contract::get(name).ok());
-            if earlier.is_some_and(|spec| spec["writes"] == true && spec["external"] != true) {
-                writes += 1;
-            }
-        }
-        if internal && writes >= 12 {
-            return Err(ENDED);
         }
         let result = self.execute(name, arguments, call).await?;
         if result["uncertain"] == true {

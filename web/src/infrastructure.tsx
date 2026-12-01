@@ -164,9 +164,7 @@ type Entry = { id: string; at: string; name: string; state: string; refused: boo
   http?: number | null };
 type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
   last_check: { task_id: string; state: string; started: string; refused?: boolean | null; checked: string | null } | null; schedules: Schedule[]; templates: Template[];
-  // Rounds over several systems that go on (a check of a group or of all, patching, a guide on several systems, also by a schedule):
-  // a run per system, one after the other (`at` of `of`), then a Zusammenschau.
-  rounds: Round[]; metrics: Metric[]; thresholds: Threshold[]; incidents: Incident[]; events: EventInput[];
+  metrics: Metric[]; thresholds: Threshold[]; incidents: Incident[]; events: EventInput[];
   // The Soll with the latest Ist of each point at each system, and the Herstellermeldungen that fit a system now.
   desired: Desired[]; desired_results: Ist[]; advisories: Advisory[]; wishes: Wish[];
   // The Dauerfreigaben, live ones first, and the groups whose Störfälle wake the owner.
@@ -194,7 +192,6 @@ type Role = "owner" | "read" | "change" | "manage";
 type Bestand = { owner: { id: string; name: string }; me: string; own: boolean; role: Role;
   people: { id: string; name?: string; email?: string; role: Exclude<Role, "owner">; notify: boolean; added_name: string; added: string }[];
   shared: { owner_id: string; name: string; role: Exclude<Role, "owner"> }[] };
-type Round = { kind: "check" | "patch" | "guide"; group: string | null; guide: string | null; scheduled: boolean; task_id: string | null; at: number; of: number; summary: boolean };
 // A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
 // (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
 type Urgency = "notice" | "important" | "urgent";
@@ -678,7 +675,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     [standingFor, setStandingFor] = useState(""),
     // A system to enter at this Außenposten.
     [entering, setEntering] = useState<Outpost | null>(null);
-  const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null), following = useRef<Round["kind"] | "">("");
+  const alive = useRef(true), view = useRef<HTMLElement>(null), question = useRef<HTMLTextAreaElement>(null);
   // The Bestand comes from the address when the app opens (before its first load below); leaving the app returns to one's own.
   useEffect(() => { owner = new URLSearchParams(location.search).get("owner") ?? ""; return () => { owner = ""; }; }, []);
   const load = async () => {
@@ -689,7 +686,6 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     alive.current = true;
     // A check that is still running continues in the Lumen column.
     void load().then(async next => {
-      following.current = next?.rounds.find(row => !row.scheduled)?.kind ?? "";
       if (!next?.last_check || terminal(next.last_check.state)) return;
       try { const running = await api<Task>("/tasks/" + next.last_check.task_id); if (alive.current) { setTask(running); setAsked(tr("Zustandsprüfung")); } } catch { /* shown by its state */ }
     });
@@ -708,12 +704,6 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     }, 1500);
     return () => { controller.abort(); clearInterval(timer); };
   }, [task?.id, active]);
-  // A round the owner began goes on system by system; the Lumen column follows it to its Zusammenschau.
-  const along = state?.rounds.find(row => !row.scheduled && row.kind === following.current)?.task_id, going = !!state?.rounds.some(row => !row.scheduled);
-  useEffect(() => {
-    if (!along || !following.current || task?.id === along || (task && !terminal(task.state))) return;
-    void api<Task>("/tasks/" + along).then(next => { if (alive.current && following.current) setTask(next); }).catch(() => undefined);
-  }, [along, task?.state]);
   // A short word on what was just saved goes away by itself.
   useEffect(() => { if (!said) return; const timer = setTimeout(() => setSaid(""), 5000); return () => clearTimeout(timer); }, [said]);
   // What a finished run recorded becomes visible.
@@ -721,10 +711,10 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   // While Lumen works or a change runs, proposals and their outcome arrive without a reload.
   const executing = !!state?.proposals.some(row => row.state === "executing");
   useEffect(() => {
-    if (!active && !executing && !going) return;
+    if (!active && !executing) return;
     const timer = setInterval(() => { if (!document.hidden) void load(); }, executing ? 1500 : 3000);
     return () => clearInterval(timer);
-  }, [active, executing, going]);
+  }, [active, executing]);
   async function run(fn: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true); setError("");
@@ -735,7 +725,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   // `draft` and `guide` name a guide and the systems (`on`) it is drafted for or run on.
   // A draft from a ready-made task names the template instead of a text.
   // `check` with a system is about that one; `fix` asks for a plan for one finding of a system.
-  // `advisory` prepares the update a Herstellermeldung names: a run for each system it fits that may be changed.
+  // `advisory` prepares the update a Herstellermeldung names: one run over the systems it fits that may be changed.
   // `wish` has Lumen prepare a plan for a Wunsch of a known sender.
   const begin = async (kind: "check" | "ask" | "learn" | "draft" | "guide" | "inventory" | "patch" | "fix" | "advisory" | "wish", text = "", about?: { id: string; name: string }, on: System[] = [], template = "", finding = "", proposal = "", group = "", advisory = "", wish = "") => {
     const next = await api<Task>("/infrastructure/tasks", { kind, idempotency_key: crypto.randomUUID(), ...(about ? { system_id: about.id } : {}), ...(finding ? { finding } : {}),
@@ -745,7 +735,6 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
       ...(kind === "learn" && text.trim() ? { prompt: text.trim() } : {}),
       ...(kind === "ask" ? { prompt: text.trim(), ...(task && terminal(task.state) ? { parent_id: task.id } : {}) } : {}) });
     if (!alive.current) return;
-    following.current = kind === "check" && !about || kind === "patch" || kind === "guide" ? kind : kind === "advisory" ? "patch" : "";
     setTask(next); setPrompt(""); setSide(true);
     setAsked(kind === "check" ? about ? `${tr("Zustandsprüfung")}: ${about.name}` : group ? `${tr("Zustandsprüfung")}: ${tr("Gruppe")} „${group}“` : tr("Zustandsprüfung") : kind === "learn" ? `${tr("Lerne das System kennen")}: ${about!.name}`
       : kind === "inventory" ? `${tr("Lies ein, was darunter liegt")}: ${about!.name}`
@@ -767,7 +756,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   // A run the clock started continues or is read in the Lumen column like one started here.
   const showRun = (id: string, name: string) => run(async () => {
     const next = await api<Task>("/tasks/" + id);
-    if (alive.current) { following.current = ""; setTask(next); setPrompt(""); setAsked(name); setSide(true); }
+    if (alive.current) { setTask(next); setPrompt(""); setAsked(name); setSide(true); }
   });
   const top = () => { if (view.current) view.current.scrollTop = 0; };
   const go = (next: Tab) => { setTab(next); setOpened(""); setPane(""); setPart(""); setAspect(""); setSelected(""); setIncident(""); top(); };
@@ -782,17 +771,13 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     const url = new URL(location.href);
     if (id) url.searchParams.set("owner", id); else url.searchParams.delete("owner");
     history.replaceState(history.state, "", url);
-    owner = id; following.current = ""; setState(null); setTask(null); setAsked(""); setSide(false); setDeciding(""); setViewing(""); go("today"); void load();
+    owner = id; setState(null); setTask(null); setAsked(""); setSide(false); setDeciding(""); setViewing(""); go("today"); void load();
   };
   if (!state) return <div className="infra"><header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1></header>
     {error ? <p className="error" role="alert">{error}</p> : <p role="status" className="muted">{tr("Lädt")} …</p>}</div>;
 
   const { systems, findings, plans, objects, last_check: last } = state;
-  // How far a check of a group or of all systems is.
-  const round = state.rounds.find(row => row.kind === "check");
-  const checked = !!last?.checked, checking = !!round || (!!last && !terminal(last.state));
-  const progress = !round ? tr("Prüfung läuft") : round.summary ? `${tr("Prüfung läuft")}: ${tr("Zusammenschau")}`
-    : `${tr("Prüfung läuft")}: ${round.at} ${tr("von")} ${round.of}`;
+  const checked = !!last?.checked, checking = !!last && !terminal(last.state);
   const system = (id: string | null) => systems.find(row => row.id === id);
   // What stands in the way of reaching a system, in a few words; nothing when Lumen reaches it.
   const blocked = (row: System) => row.via === "mcp" ? row.connection?.usable ? "" : tr("Verbindung nicht nutzbar")
@@ -939,7 +924,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           <Status kind={risks[row.risk][0]}>{tr(risks[row.risk][1])}</Status>
           <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, row.duration].filter(Boolean).join(" · ")}</small></div><small>{tr("Plan ansehen")}</small></button></li>)}
       </ul> : <p className="muted">{tr("In den nächsten 60 Tagen läuft nichts ab, und Lumen hat keinen Plan vorgelegt.")}</p>}
-      {systems.filter(row => row.level === "confirm").length > 1 && <div className="infra-bar"><p className="muted">{tr("Lumen prüft bei allen Systemen auf „mit Ja ändern“, was ansteht, und schlägt je System einen Plan vor. Du gibst ein Ja für den ganzen Lauf.")}</p>
+      {systems.filter(row => row.level === "confirm").length > 1 && <div className="infra-bar"><p className="muted">{tr("Lumen prüft bei allen Systemen auf „mit Ja ändern“, was ansteht, und schlägt je System einen Plan vor. Jeder Plan braucht dein Ja.")}</p>
         <button data-need="change" className="secondary" disabled={busy || active || !canCreate} onClick={() => void start("patch")}>{tr("Alle Systeme patchen · nacheinander")}</button></div>}
       {deadlines.length > soon.length && <details className="infra-more"><summary>{tr("Alle Fristen")} <small>{deadlines.length}</small></summary>
         <table className="infra-table wide"><thead><tr><th>{tr("Frist")}</th><th>{tr("Am")}</th><th>{tr("Was")}</th><th>{tr("Betrifft")}</th><th>{tr("System")}</th><th>{tr("Hinweis")}</th></tr></thead>
@@ -1219,7 +1204,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const sollShown = state.desired.find(row => row.id === soll), noticeShown = state.advisories.find(row => row.id === notice), wishShown = state.wishes.find(row => row.id === wish);
   return <div className="infra" data-may={bestand.role}>
     <header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1>
-      <span className="muted infra-checked">{state.stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.") : checking ? progress + " …" : last?.checked ? `${tr("Zuletzt geprüft")}: ${when(last.checked)}` : tr("Noch nicht geprüft")}</span>
+      <span className="muted infra-checked">{state.stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.") : checking ? tr("Prüfung läuft") + " …" : last?.checked ? `${tr("Zuletzt geprüft")}: ${when(last.checked)}` : tr("Noch nicht geprüft")}</span>
       <button data-need="change" className="secondary" disabled={busy || checking || !systems.length || !canCreate} onClick={() => void start("check")}>{tr("Jetzt prüfen")}</button>
       <button data-need="change" className="primary" disabled={!systems.length || active} onClick={() => { setSide(true); requestAnimationFrame(() => question.current?.focus()); }}>{tr("Mit Lumen besprechen")}</button>
       <button data-need={state.stopped ? "change" : undefined} className={"infra-stop" + (state.stopped ? " on" : "")} aria-pressed={state.stopped} disabled={busy} onClick={() => {

@@ -25,7 +25,7 @@ async (page, screenshot) => {
     unasked: false, allowance_id: null, allowable: null, steps: [steps[0], step("changes", line), steps[2]]});
   const open = proposal(1, call, "a".repeat(64)), other = proposal(2, `PUT /api/v1/zones/lab.example/records ${records(60)}`, "b".repeat(64));
   const state = {access: "confirm", systems: [system], findings: [], plans: [], log: [], proposals: [open, other], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], rounds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {

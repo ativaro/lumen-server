@@ -67,13 +67,6 @@ impl Database {
             .await?)
     }
 
-    /// Rounds of the Infrastructure app over several systems that go on, across accounts, oldest first.
-    pub(crate) async fn infrastructure_rounds_open(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
-        Ok(sqlx::query_as("SELECT r.id,r.user_id FROM infrastructure_rounds r JOIN users u ON u.id=r.user_id WHERE u.active AND r.ended IS NULL ORDER BY r.created,r.id LIMIT 50")
-            .fetch_all(&self.pool)
-            .await?)
-    }
-
     /// Dauerfreigaben whose next window has come, across accounts.
     pub(crate) async fn infrastructure_standing_due(
         &self,

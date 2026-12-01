@@ -296,7 +296,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     empty = stranger.get("/api/infrastructure").json()
     assert empty.pop("intro")["title"] == "Kennenlernen" and empty.pop("can_add_ssh") is True and empty.pop("admin") is False
     assert empty == dict(access="read_only", systems=[], findings=[], plans=[], last_check=None, connections=[], services=[], log=[], schedules=[], templates=empty["templates"],
-                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[], rounds=[], incidents=[], events=[], desired=[], desired_results=[], advisories=[], wishes=[], standing=[], wake_groups=[],
+                         proposals=[], stopped=False, ranges=[], inventory=[], deadlines=[], objects=[], metrics=[], thresholds=[], incidents=[], events=[], desired=[], desired_results=[], advisories=[], wishes=[], standing=[], wake_groups=[],
                          bestand=empty["bestand"], stopped_name="", outposts=[])
     assert (empty["bestand"]["own"], empty["bestand"]["role"], empty["bestand"]["people"], empty["bestand"]["shared"]) == (True, "owner", [], [])
 
@@ -2337,126 +2337,122 @@ def test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself
         assert next(row for row in owner.get("/api/infrastructure").json()["systems"] if row["name"] == "eins")["operation"] == expected
     assert owner.post(ACTIONS, json=dict(system_id=ids["eins"], action="delete")).status_code == 422
     assert owner.post(ACTIONS, json=dict(system_id=ids["vier"], action="restart")).status_code == 403   # „nur lesen“
-    # A check of a group: exactly its systems, as the group stands now, each in a check of its own.
+    # A check of a group: exactly its systems, as the group stands now, in one run that names them.
     assert start(owner, "check", group="Niemand").status_code == 404
     assert start(owner, "check", group="Webserver", system_id=ids["eins"]).status_code == 422
     checked = start(owner, "check", group="webserver")
     assert checked.status_code == 200, checked.text
-    assert "Zustandsprüfung nur des Systems „eins“, an keinem anderen System" in checked.json()["prompt"]
+    assert "Zustandsprüfung der Systeme „eins“, „zwei“ und „drei“, an keinem anderen System." in checked.json()["prompt"]
     with connection() as db:
-        waiting = db.execute("SELECT systems FROM infrastructure_rounds WHERE tasks[1]=%s", (checked.json()["id"],)).fetchone()["systems"]
-    assert list(map(str, waiting)) == [ids["zwei"], ids["drei"]]
+        named = db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (checked.json()["id"],)).fetchone()["systems"]
+    assert list(map(str, named)) == [ids["eins"], ids["zwei"], ids["drei"]]
 
 
-def test_a_check_of_a_group_is_a_check_per_system_then_a_zusammenschau(target):
+def test_a_check_of_a_group_is_one_run_that_names_its_systems(target):
     owner, _ = administrator()
     for name in ("eins", "zwei", "drei", "vier"):
         assert enter_ssh(owner, target, name=name)[1].status_code == 200
     ids = {row["name"]: row["id"] for row in owner.get("/api/infrastructure").json()["systems"]}
     for name in ("eins", "zwei", "drei"):
         owner.post(f"/api/infrastructure/systems/{ids[name]}/general", json=dict(location="Außenstelle", kind="server", groups=["Webserver"])).raise_for_status()
-    page = lambda: next(iter(owner.get("/api/infrastructure").json()["rounds"]), None)  # noqa: E731
     prompt = lambda task: owner.get("/api/tasks/" + task).json()["prompt"]  # noqa: E731
 
-    def ended(task, state="completed", result=""):
+    def named(task):
         with connection() as db:
-            db.execute("UPDATE tasks SET state=%s,result=%s WHERE id=%s", (state, result, task))
-        native_worker.routine_tick()
+            return [str(system) for system in db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (task,)).fetchone()["systems"]]
 
     first = start(owner, "check", group="Webserver")
     assert first.status_code == 200, first.text
     first = first.json()["id"]
-    assert "Zustandsprüfung nur des Systems „eins“, an keinem anderen System" in prompt(first)
-    assert page() == dict(kind="check", group="Webserver", guide=None, scheduled=False, task_id=first, at=1, of=3, summary=False)
-    # One check at a time, also of one system; the clock waits while the check of a system runs.
+    said = prompt(first)
+    assert said.startswith("Zustandsprüfung der Systeme „eins“, „zwei“ und „drei“, an keinem anderen System. Arbeite sie nacheinander in dieser Reihenfolge ab")
+    assert "Zusammenschau" not in said and "vier" not in said and named(first) == [ids["eins"], ids["zwei"], ids["drei"]]
+    # One check at a time, also of one system; the clock begins no other run for it.
     assert start(owner).status_code == 409 and start(owner, "check", system_id=ids["vier"]).status_code == 409
     native_worker.routine_tick()
-    assert page()["task_id"] == first
-    ended(first, result="Alles in Ordnung.\nNichts wartet.")
-    second = page()
-    assert (second["at"], second["of"], second["summary"]) == (2, 3, False) and "„zwei“" in prompt(second["task_id"])
-    # A check that failed does not hold up the others; a system removed meanwhile is left out.
-    assert owner.delete("/api/infrastructure/systems/" + ids["drei"]).status_code == 200
-    ended(second["task_id"], "failed")
-    native_worker.routine_tick()
-    summary = page()
-    assert (summary["at"], summary["of"], summary["summary"]) == (2, 2, True)
-    said = prompt(summary["task_id"])
-    assert said.startswith("Zusammenschau der Zustandsprüfung der Gruppe „Webserver“.") and "Lies kein System" in said
-    assert "- „eins“: Alles in Ordnung. Nichts wartet.\n- „zwei“: Diese Prüfung ist nicht fertig geworden.\n" in said and "drei" not in said
     with connection() as db:
-        kinds = db.execute("SELECT task_id::text,kind,system_id::text FROM infrastructure_tasks WHERE task_id::text=ANY(%s)",
-                           ([first, second["task_id"], summary["task_id"]],)).fetchall()
-    assert sorted((row["kind"], row["system_id"]) for row in kinds) == sorted([("check", ids["eins"]), ("check", ids["zwei"]), ("ask", None)])
-    ended(summary["task_id"], result="Zwei Systeme geprüft.")
-    assert page() is None
-    # All systems, the same request twice is the same check; stopping one of its checks stops it.
+        assert db.execute("SELECT count(*) AS n FROM infrastructure_tasks").fetchone()["n"] == 1
+        assert [row["kind"] for row in db.execute("SELECT kind FROM infrastructure_tasks")] == ["check"]
+    assert "rounds" not in owner.get("/api/infrastructure").json()
+    # What an earlier check found at a system the completed check names is superseded, at one it does not name it stays.
+    with connection() as db:
+        for name in ("eins", "vier"):
+            db.execute("INSERT INTO infrastructure_findings(id,user_id,system_id,task_id,kind,area,severity,title,body,created) "
+                       "SELECT %s,user_id,%s,task_id,'finding','compute','notice',%s,'',now()-interval '1 hour' FROM infrastructure_tasks WHERE task_id=%s",
+                       (uuid4(), ids[name], "Alt " + name, first))
+        db.execute("UPDATE tasks SET state='completed',result='Drei Systeme geprüft.' WHERE id=%s", (first,))
+    assert [row["title"] for row in owner.get("/api/infrastructure").json()["findings"]] == ["Alt vier"]
+    # All systems, the same request twice is the same check; it names every system, but keeps no list: it holds for all.
     key = str(uuid4())
     begun = [owner.post("/api/infrastructure/tasks", json=dict(kind="check", idempotency_key=key)).json()["id"] for _ in range(2)]
-    assert begun[0] == begun[1] and "„eins“" in prompt(begun[0]) and page()["of"] == 3
-    ended(begun[0], "cancelled")
-    assert page() is None and start(owner).status_code == 200
+    assert begun[0] == begun[1] and named(begun[0]) == []
+    assert "Zustandsprüfung der Systeme „eins“, „zwei“, „drei“ und „vier“, an keinem anderen System." in prompt(begun[0])
+    # Stopping it stops the whole check.
+    assert owner.post("/api/tasks/" + begun[0] + "/cancel").status_code == 200 and start(owner).status_code == 200
 
 
-def test_patching_and_a_guide_on_several_systems_go_system_by_system_also_by_schedule(target):
+def test_patching_and_a_guide_on_several_systems_are_one_run_also_by_schedule(target):
     from datetime import datetime, timedelta, timezone
     owner, _ = administrator()
     for name in ("eins", "zwei", "drei"):
         assert enter_ssh(owner, target, name=name)[1].status_code == 200
     ids = {row["name"]: row["id"] for row in owner.get("/api/infrastructure").json()["systems"]}
-    rounds = lambda: owner.get("/api/infrastructure").json()["rounds"]  # noqa: E731
     prompt = lambda task: owner.get("/api/tasks/" + task).json()["prompt"]  # noqa: E731
+
+    def named(task):
+        with connection() as db:
+            row = db.execute("SELECT systems,standing_id FROM infrastructure_tasks WHERE task_id=%s", (task,)).fetchone()
+        assert row["standing_id"] is None            # only the window of a Dauerfreigabe marks a run
+        return [str(system) for system in row["systems"]]
 
     def ended(task, result="Erledigt."):
         with connection() as db:
             db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (result, task))
         native_worker.routine_tick()
 
-    # Patching: each system on „mit Ja ändern“ in a run of its own that proposes its own plan; one at a time.
+    # Patching: the systems on „mit Ja ändern“ in one run, each with a plan of its own and its own yes.
     assert start(owner, "patch").status_code == 409   # none may be changed yet
     for name in ("eins", "zwei"):
         assert owner.post(f"/api/infrastructure/systems/{ids[name]}/level", json={"level": "confirm"}).status_code == 200
     patch = start(owner, "patch")
     assert patch.status_code == 200, patch.text
-    assert "Patche nur das System „eins“, an keinem anderen System." in patch.json()["prompt"] and "series" not in patch.json()["prompt"]
-    assert [(row["kind"], row["at"], row["of"]) for row in rounds()] == [("patch", 1, 2)]
-    assert start(owner, "patch").json()["detail"] == "Lumen patcht bereits."
-    ended(patch.json()["id"], "eins: ein Update steht an, Plan vorgeschlagen.")
-    second, = rounds()
-    assert "Patche nur das System „zwei“" in prompt(second["task_id"])
-    ended(second["task_id"], "zwei: nichts steht an.")
-    summary, = rounds()
-    said = prompt(summary["task_id"])
-    assert summary["summary"] and said.startswith("Zusammenschau des Patchens aller Systeme, die auf „mit Ja ändern“ stehen.")
-    assert "- „eins“: eins: ein Update steht an, Plan vorgeschlagen.\n- „zwei“: zwei: nichts steht an.\n" in said and "jeder Plan braucht sein eigenes Ja" in said
-    ended(summary["task_id"])
-    assert rounds() == []
-    # A guide on the chosen systems: one run per system with its approved lines there.
+    said = patch.json()["prompt"]
+    assert said.startswith("Patche die Systeme „eins“ und „zwei“, kein anderes System. Arbeite sie nacheinander") and "Zusammenschau" not in said
+    assert "für dieses System einen eigenen Plan in einem einzigen Vorschlag, ohne gemeinsame series," in said and "jeder Plan braucht sein eigenes Ja" in said
+    assert named(patch.json()["id"]) == [ids["eins"], ids["zwei"]]
+    native_worker.routine_tick()
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM infrastructure_tasks").fetchone()["n"] == 1
+    ended(patch.json()["id"], "eins: ein Update steht an, Plan vorgeschlagen. zwei: nichts steht an.")
+    # One system alone keeps the request as it was.
+    owner.post(f"/api/infrastructure/systems/{ids['zwei']}/level", json={"level": "read"}).raise_for_status()
+    alone = start(owner, "patch")
+    assert alone.status_code == 200 and "Patche nur das System „eins“, an keinem anderen System." in alone.json()["prompt"]
+    assert named(alone.json()["id"]) == [ids["eins"]]
+    ended(alone.json()["id"])
+    # A guide on the chosen systems, in the order of the page: one run with its approved lines at each.
     run = start(owner, "guide", prompt="Kennenlernen", systems=[ids["drei"], ids["eins"]])
     assert run.status_code == 200, run.text
-    assert "Aufgabe „Kennenlernen“ aus, nur auf „eins“, auf keinem anderen System." in run.json()["prompt"]
-    assert [(row["kind"], row["guide"], row["of"]) for row in rounds()] == [("guide", "Kennenlernen", 2)]
+    said = run.json()["prompt"]
+    assert said.startswith("Führe die Aufgabe „Kennenlernen“ aus, nur auf „eins“ und „drei“, auf keinem anderen System. Arbeite sie nacheinander")
+    assert "- „eins“: " in said and "- „drei“: " in said and "ohne gemeinsame series" in said and "Zusammenschau" not in said
+    assert named(run.json()["id"]) == [ids["eins"], ids["drei"]]
     ended(run.json()["id"])
-    assert "nur auf „drei“" in prompt(rounds()[0]["task_id"])
-    ended(rounds()[0]["task_id"])
-    assert prompt(rounds()[0]["task_id"]).startswith("Zusammenschau der Aufgabe „Kennenlernen“.")
-    ended(rounds()[0]["task_id"])
-    # A schedule over two systems: a run per system, each counted as an automatic run, the schedule shows the one that goes on.
+    # A schedule over two systems: one run each time, counted as one automatic run; the schedule shows it.
     plan = dict(guide="Kennenlernen", systems=[ids["eins"], ids["zwei"]], every="daily", timezone="Europe/Berlin")
     assert owner.post("/api/infrastructure/schedules", json=plan).status_code == 200
     now = datetime.now(timezone.utc)
     assert native_worker.routine_tick(now + timedelta(days=1)) == 1
-    going, = rounds()
-    assert (going["kind"], going["scheduled"], going["at"], going["of"]) == ("guide", True, 1, 2)
     last = owner.get("/api/infrastructure").json()["schedules"][0]["last"]["task_id"]
-    assert last == going["task_id"] and "nur auf „eins“" in prompt(last)
+    assert "nur auf „eins“ und „zwei“" in prompt(last) and named(last) == [ids["eins"], ids["zwei"]]
     assert native_worker.routine_tick(now + timedelta(days=2)) == 0   # the next occurrence waits for this one
     ended(last)
+    assert native_worker.routine_tick(now + timedelta(days=3)) == 1     # the one left out is not made up; the next comes at its time
     following = owner.get("/api/infrastructure").json()["schedules"][0]["last"]["task_id"]
-    assert following != last and "nur auf „zwei“" in prompt(following)
+    assert following != last and named(following) == [ids["eins"], ids["zwei"]]
     with connection() as db:
         keys = [row["idempotency_key"] for row in db.execute("SELECT idempotency_key FROM tasks WHERE id::text=ANY(%s)", ([last, following],))]
-    assert all(key.startswith("infrastructure-schedule:") for key in keys), keys
+    assert len(set(keys)) == 2 and all(key.startswith("infrastructure-schedule:") for key in keys), keys
 
 
 ACTIONS = "/api/infrastructure/actions"
@@ -2777,12 +2773,11 @@ def test_three_states_a_standard_and_a_check_of_one_system(monkeypatch, peer, ru
     monkeypatch.setattr(native_worker, "respond", respond)
     step, task = run(start(owner).json()["id"])
     assert task["state"] == "completed", task["error"]
-    # The check of all goes on with b in a check of its own; the owner stops it, and with it the whole check.
+    # The check of all is this one run: it named both systems, and the clock begins no other.
+    assert "Zustandsprüfung der Systeme „virt-hauptsitz“ und „speicher“, an keinem anderen System." in task["prompt"]
     native_worker.routine_tick()
-    going, = owner.get("/api/infrastructure").json()["rounds"]
-    assert going["at"] == 2 and owner.post("/api/tasks/" + going["task_id"] + "/cancel").status_code == 200
-    native_worker.routine_tick()
-    assert owner.get("/api/infrastructure").json()["rounds"] == []
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM infrastructure_tasks").fetchone()["n"] == 1
     # The standard reaches the model with the systems; it is what Lumen grades by.
     assert "Hinweis ab 70 %." in seen["context"] and default in seen["context"]
     after = owner.get("/api/infrastructure").json()

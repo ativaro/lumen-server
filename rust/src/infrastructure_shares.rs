@@ -276,9 +276,9 @@ pub(crate) async fn share(
 
 /// A yes in advance does not outlive the role it was given with: when someone no longer manages the
 /// Bestand, the Dauerfreigaben they gave (or took up again) rest until someone who manages takes
-/// them up, their rounds end, and what they allowed „Ohne Rückfrage“ is withdrawn.
+/// them up, and what they allowed „Ohne Rückfrage“ is withdrawn.
 async fn withdraw(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
-    sqlx::query("WITH rested AS (UPDATE infrastructure_standing SET resting=now(),resting_detail='Wer sie erteilt hat, verwaltet den Bestand nicht mehr' WHERE user_id=lumen_uid() AND granted_by=$1 AND revoked IS NULL AND resting IS NULL RETURNING id) UPDATE infrastructure_rounds SET ended=now() WHERE standing_id IN (SELECT id FROM rested) AND ended IS NULL")
+    sqlx::query("UPDATE infrastructure_standing SET resting=now(),resting_detail='Wer sie erteilt hat, verwaltet den Bestand nicht mehr' WHERE user_id=lumen_uid() AND granted_by=$1 AND revoked IS NULL AND resting IS NULL")
         .bind(user)
         .execute(tx.connection())
         .await?;
