@@ -136,9 +136,10 @@ the model's decision, with `lumen_notification_send`: in a run nobody watches th
 proactive, so her switch for what Lumen tells her unasked ("also to the phone", where she chose no mode
 for the kind) and her quiet time hold for every proactive notice alike (`notification_delivery::publish_in`).
 So that a recurring run does not tell the same
-twice, `lumen_routine_history` shows it the answers of the earlier runs of its routine (without an
-id: its own; each cut after 1000 characters, the whole answer is the run's file), by the rights
-of the person like every read. The routine's page shows the same last runs with their answers.
+twice, `lumen_routine_history` shows it the last 30
+runs of its routine (without an id: its own; older ones are not shown): the answer of each and what
+it told the person (`told`, the title and text of its notices), each cut after 1000 characters (the
+whole answer is the run's file), by the rights of the person like every read. The routine's page shows the same last runs with their answers.
 Only an approved flow plan (its outputs) and a project run keep the fingerprint of their result
 (`routines.last_fingerprint`, `taskexec_routine::finish`). The notices of the former format
 (`source_key` `routine:<id>`) stay readable and open their run.

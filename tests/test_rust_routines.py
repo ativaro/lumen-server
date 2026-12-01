@@ -103,12 +103,16 @@ def test_a_recurring_run_reads_what_its_earlier_runs_answered_without_naming_the
     earlier = running(owner, user)
     with connection(user["id"]) as db:
         db.execute("UPDATE tasks SET state='completed',lease_until=NULL,routine_id=%s,routine_revision=%s,manual_run=true,result='Frist am Montag gemeldet' WHERE id=%s", (saved["id"], saved["revision"], earlier["id"]))
+        # What that run told the person: the notice of the run, cut like an answer.
+        db.execute("INSERT INTO notifications(user_id,data_owner,title,body,task_id) VALUES(%s,%s,'Vertrag kündigen',%s,%s)", (user["id"], user["data_owner"], "ä" * 1500, earlier["id"]))
     now = running(owner, user)
     with connection(user["id"]) as db:
         db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,watched=false WHERE id=%s", (saved["id"], saved["revision"], now["id"]))
     # Without an id: the routine this run belongs to, newest first, this run itself still without an answer.
     runs = invoke(now, "lumen_routine_history", {})
     assert [(row["id"], row["result"]) for row in runs] == [(str(now["id"]), ""), (str(earlier["id"]), "Frist am Montag gemeldet")]
+    # Each run says what it told the person, so that a run which only answered "Erledigt." is still known to have told her.
+    assert [row["told"] for row in runs] == [[], [dict(title="Vertrag kündigen", text="ä" * 1000, text_cut=True)]]
     assert runs == invoke(now, "lumen_routine_history", {"id": saved["id"]})
     # A conversation belongs to no routine: nothing to read, and no other routine is guessed.
     chat = running(owner, user)

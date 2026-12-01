@@ -750,7 +750,30 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         let runs = history_value(&mut call.request, id, None).await?;
         return Ok(json!({"runs": runs}));
     }
-    history_value(&mut call.request, id, owners).await
+    let mut runs = history_value(&mut call.request, id, owners).await?;
+    told(&mut call.request, &mut runs).await?;
+    Ok(runs)
+}
+/// What each run told the person: the notices of the run, cut like its answer. Only the run's own
+/// tool adds it (the person's notices, read with her rights), so that a recurring run can see what
+/// she already got and need not report it twice.
+async fn told(tx: &mut RequestTransaction, runs: &mut Value) -> Result<(), ApiError> {
+    let ids: Vec<Uuid> = runs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|run| run["id"].as_str()?.parse().ok())
+        .collect();
+    let rows:Vec<(Uuid,SqlJson<Value>)>=sqlx::query_as("SELECT task_id,jsonb_agg(jsonb_build_object('title',title,'text',left(body,$2),'text_cut',char_length(body)>$2) ORDER BY created,id) FROM notifications WHERE task_id=ANY($1) AND user_id=lumen_uid() GROUP BY task_id")
+        .bind(&ids).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
+    for run in runs.as_array_mut().into_iter().flatten() {
+        let told = rows
+            .iter()
+            .find(|(task, _)| run["id"] == json!(task))
+            .map_or_else(|| json!([]), |(_, told)| told.0.clone());
+        run["told"] = told;
+    }
+    Ok(())
 }
 
 pub(crate) async fn control_tool(
