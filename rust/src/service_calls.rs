@@ -401,6 +401,14 @@ pub(crate) async fn propose_as(
     }
     let proposal:SqlJson<Value>=sqlx::query_scalar("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,task_id,task_generation) SELECT $1,id,user_id,data_owner,revision,$3,$4,$5,$6 FROM service_access WHERE id=$2 AND user_id=lumen_uid() AND NOT revoked ON CONFLICT DO NOTHING RETURNING to_jsonb(service_calls)")
         .bind(body.id).bind(id).bind(body.operation).bind(SqlJson(body.body)).bind(binding.map(|v|v.0)).bind(binding.map(|v|v.1)).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+    // A run waits for the answer to a request it made: the request stays open as long as the run
+    // may wait. A request nobody waits for lasts what its column says, fifteen minutes.
+    let proposal = if binding.is_some() {
+        sqlx::query_scalar::<_, SqlJson<Value>>("UPDATE service_calls SET expires=now()+make_interval(days=>$2) WHERE id=$1 RETURNING to_jsonb(service_calls)")
+            .bind(body.id).bind(RUN_WAITS_DAYS).fetch_one(tx.connection()).await?
+    } else {
+        proposal
+    };
     if let Some((task, generation)) = binding {
         crate::service_jobs::live(&mut tx, task, generation).await?;
     }
@@ -412,6 +420,51 @@ pub(crate) async fn propose_as(
         Ok(service_decision::public(proposal.0))
     }
 }
+/// How many days a request stays open that a run waits for the answer to.
+pub(crate) const RUN_WAITS_DAYS: i32 = 7;
+/// What a request says that nobody answered in that time, and what one says whose task ended first.
+pub(crate) const UNANSWERED: &str = "keine Antwort innerhalb von sieben Tagen";
+const ENDED: &str = "Auftrag beendet";
+
+/// A request of a run that nobody answered in time counts as declined, and the task comes back as
+/// after a No; a request whose task is over is declined with it. The clock calls this, for every
+/// run alike. Returns how many requests it declined.
+pub(crate) async fn lapse(db: &Database) -> Result<usize, ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let due: Vec<(Uuid, Uuid, bool)> = sqlx::query_as("SELECT c.id,c.user_id,t.state IN ('cancelled','failed','interrupted','completed') FROM service_calls c JOIN tasks t ON t.id=c.task_id WHERE c.state='pending' AND (c.expires<clock_timestamp() OR t.state IN ('cancelled','failed','interrupted','completed')) ORDER BY c.expires,c.id LIMIT 100")
+        .fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let mut declined = 0;
+    for (id, user, ended) in due {
+        let result = if ended {
+            json!({"reason": ENDED})
+        } else {
+            json!({"expired": true, "reason": UNANSWERED})
+        };
+        let mut tx = db.mcp_actor(user).await?;
+        let call: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE service_calls SET state='declined',result=$2 WHERE id=$1 AND state='pending' RETURNING to_jsonb(service_calls)")
+            .bind(id).bind(SqlJson(result)).fetch_optional(tx.connection()).await?;
+        if let Some(SqlJson(call)) = call {
+            service_decision::resume(&mut tx, &call).await?;
+            if let Some(task) = call["task_id"]
+                .as_str()
+                .and_then(|task| task.parse::<Uuid>().ok())
+            {
+                crate::drive_edit::event(
+                    &mut tx,
+                    &crate::photo_publish::owner(&call)?,
+                    "task.changed",
+                    json!({"id": task}),
+                )
+                .await?;
+            }
+            declined += 1;
+        }
+        tx.commit().await?;
+    }
+    Ok(declined)
+}
+
 pub(crate) async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -486,4 +539,15 @@ pub(crate) async fn list(
     }
     tx.commit().await?;
     Ok(Json(json!(values)))
+}
+
+#[cfg(test)]
+mod lapse_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_a_run_waits_for_lasts_seven_days_and_says_so() {
+        assert_eq!(RUN_WAITS_DAYS, 7);
+        assert!(UNANSWERED.contains("sieben Tagen"));
+    }
 }

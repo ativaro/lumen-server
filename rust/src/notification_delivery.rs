@@ -75,6 +75,13 @@ fn unavailable() -> ApiError {
     )
 }
 
+impl Delivery {
+    /// The person's time zone, as the notices name times.
+    pub(crate) fn zone(&self) -> &str {
+        &self.timezone
+    }
+}
+
 pub(crate) async fn settings(tx: &mut RequestTransaction) -> Result<Delivery, ApiError> {
     let user = tx.session.id;
     let row: Option<Json<Value>> = sqlx::query_scalar(

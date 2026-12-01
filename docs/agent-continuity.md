@@ -118,6 +118,31 @@ hold for every run with tools; no kind of run has a path of its own.
   desktop sends it, sorted before older messages about every fifth time and put the new
   message at the wrong place (probe against OpenCode 1.18.34, below). The engine accepts any
   id that starts with `msg`; only that one is rejected with 400.
+- A request a run waits for stays open for seven days (decision of 1 December 2026, the same
+  for every run). The days are set in one place, when the request is made
+  (`service_calls::RUN_WAITS_DAYS`, in `propose_as` for a request of a run, whichever kind of
+  run it is). `service_calls.expires` otherwise keeps its column default of fifteen minutes
+  (`030_service_access.sql`): for a request nobody waits for, one the person or a paired
+  device made without a task (`POST /api/services/<id>/calls`, `Caller::Mcp`), it is the
+  shelf life of a proposal, so that an approval is a fresh decision on the exact preview. The
+  readers of the field are `service_calls::owned` and `service_decision::call` (`valid`,
+  which `service_decision::authorize` and a direct approval need), the list of approvals of a
+  task for devices (`task_approvals.rs`) and the list of requests of the web (`services.tsx`:
+  "Abgelaufen oder Zugang geändert"). Nothing swept such a request before, and none is swept
+  now: it stays `pending` and without effect. No existing row was changed.
+- When nobody answered a run's request in seven days the clock (`service_calls::lapse`,
+  every ten seconds, also `worker --once requests`) declines it (`result`:
+  `{"expired": true, "reason": "keine Antwort innerhalb von sieben Tagen"}`) and brings the task
+  back through the answer's own path (`service_decision::resume`: only when no other request of
+  it is open), so the run continues in its session with a notice that says that no answer came
+  within seven days, that this counts as declined and that nothing was sent. A request whose
+  task ended (cancelled, failed, interrupted) is declined with it ("Auftrag beendet"); the run
+  folder of such a task goes with the next sweep of the clock, within a minute.
+- The person sees what the run waits for and until when: the notice of the wait names the
+  operation, the service and the time ("Angefragt: … bei … Offen bis …; ohne Antwort gilt die
+  Anfrage danach als abgelehnt"), the list of requests (Dienstzugänge, "Dienstanfrage prüfen")
+  shows "Offen bis …" for an open request, and the status line of the waiting task says that it
+  counts as declined after seven days.
 - Steps and tokens count over the wait: the limits (`taskexec_engine::LIMITS`) read the
   assistant messages of the whole session. The standstill begins anew with each exchange; the
   time of the wait is none. Token usage is recorded once per session, when the run is over,
@@ -207,9 +232,8 @@ the service once, however the continuation asks for it again, and a different ca
 A tool in the native path that proposes a service operation for the person's approval
 (`service_calls::propose_as` with `Caller::Worker`) with its catalogue; tasks with `service_refs`
 reaching `Body::tooled` (`Body::connected` refuses them today) and the approval route accepting a
-task without `service_refs` (`service_decision::authorize` and `delegated` check them); what is
-done with a request nobody answers (`service_calls.expires` is 15 minutes, nothing sweeps a
-waiting task). The decision loop (`taskexec_service.rs`) is unchanged.
+task without `service_refs` (`service_decision::authorize` and `delegated` check them). The
+decision loop (`taskexec_service.rs`) is unchanged.
 
 ### Probe against the real engine (1 December 2026)
 

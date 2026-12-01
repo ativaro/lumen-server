@@ -577,6 +577,7 @@ async fn tick(shared: &Arc<Shared>, count: u64, runtime: &mut Option<tokio::task
     routines().await;
     report("devices", super::devices::tick(&shared.db).await);
     if count.is_multiple_of(5) {
+        report("requests", crate::service_calls::lapse(&shared.db).await);
         report("stalled", stalled(&shared.db).await);
         if runtime.as_ref().is_none_or(|t| t.is_finished()) {
             let shared = shared.clone();
@@ -757,6 +758,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
         "engines" => json!({"removed": crate::engine_process::sweep(db).await.map_err(failed)?}),
+        "requests" => json!({"declined": crate::service_calls::lapse(db).await.map_err(failed)?}),
         "updates" => {
             crate::server_updates::notify_administrators(db)
                 .await

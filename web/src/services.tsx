@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, Plus, LockKeyhole } from "lucide-react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { locale, tr } from "./i18n";
 import { RemoteMCP } from "./remote-mcp";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Operation = { id: string; title: string; method: string; path: string };
@@ -536,6 +536,13 @@ export function Services({
                   {op?.path}
                 </code>
                 <pre>{JSON.stringify(call.body, null, 2)}</pre>
+                {call.state === "pending" && valid && (
+                  <p role="status">
+                    {tr("Offen bis")}{" "}
+                    {new Date(call.expires).toLocaleString(locale())}.{" "}
+                    {tr("Ohne Antwort gilt die Anfrage danach als abgelehnt.")}
+                  </p>
+                )}
                 {call.state === "pending" && (
                   <div className="inline-form">
                     <button

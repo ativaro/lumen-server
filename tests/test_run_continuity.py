@@ -5,6 +5,7 @@ The model is scripted through the debug engine seam, which has no engine and no 
 does not reach is covered by the Rust tests of `engine_process.rs` and `taskexec_resume.rs` and by the
 probe with the real engine that `docs/agent-continuity.md` records.
 """
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -111,7 +112,9 @@ def leaves_request(service_id, query, tool="lumen_notes_search"):
                    "IF NEW.name='" + tool + "' AND (NEW.arguments->>'query'='" + query + "' OR '" + query + "'='') THEN "
                    "INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation) "
                    "SELECT gen_random_uuid(),'" + service_id + "',NEW.actor_id,NEW.data_owner,1,'change','{\"value\":7}','pending',NEW.task_id,t.generation "
-                   "FROM tasks t WHERE t.id=NEW.task_id; END IF; RETURN NEW; END $$")
+                   "FROM tasks t WHERE t.id=NEW.task_id; "
+                   # What `service_calls::propose_as` gives a request a run waits for: seven days.
+                   "UPDATE service_calls SET expires=now()+interval '7 days' WHERE task_id=NEW.task_id AND state='pending'; END IF; RETURN NEW; END $$")
         db.execute("CREATE TRIGGER leave_request AFTER INSERT ON assistant_tool_calls FOR EACH ROW EXECUTE FUNCTION leave_request()")
 
 
@@ -907,4 +910,145 @@ def scripted_engine():
     """The model seam for whole worker processes; request it after setting `native_worker.run`."""
     with native_worker.scripted() as engine:
         yield engine
+
+
+# ---------------------------------------------------------------------------------------------
+# F7 (decision of 1 December 2026): a request a run waits for lasts seven days, then it is declined
+# ---------------------------------------------------------------------------------------------
+
+SEVEN_DAYS = "keine Antwort innerhalb von sieben Tagen"
+
+
+def move(task, how_far):
+    """Time passes: what was created and what expires lies this much further back."""
+    with connection() as db:
+        db.execute("UPDATE service_calls SET created=created-%s::interval,expires=expires-%s::interval WHERE task_id=%s",
+                   (how_far, how_far, task))
+
+
+def waiting_run(monkeypatch, tmp_path, peer, rust_server, query="a"):
+    """A run with tools that leaves a request and waits for the answer to it."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, body = waiting_service(peer, rust_server)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    leaves_request(body["id"], query)
+    seen = {}
+
+    def script(task, context, check, progress):
+        if task["generation"] == 1:
+            value(call(task["_native"], "lumen_notes_search", {"query": query}, 2))
+            return "Never published"
+        seen["prompt"] = task["prompt"]
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "waiting_approval"
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    return owner, user, body, identity, seen
+
+
+@modern
+def test_a_request_a_run_waits_for_lasts_seven_days_and_a_direct_one_fifteen_minutes(peer, isolated_database, rust_server):
+    from test_rust_service_decisions import prepared
+
+    owner, user, config, task, call_, device, headers = prepared(peer)
+    direct = {"id": str(uuid4()), "operation": "change", "body": {"value": 8}}
+    response = rust_server.post(f"/api/services/{config['id']}/calls", headers=auth(owner), json=direct)
+    assert response.status_code == 200, response.text
+    with connection() as db:
+        lasts = {str(row["id"]): row["lasts"] for row in db.execute("SELECT id,expires-created AS lasts FROM service_calls").fetchall()}
+    assert lasts[call_["id"]] == timedelta(days=7)
+    assert lasts[direct["id"]] == timedelta(minutes=15)
+
+
+@modern
+def test_a_request_a_run_waits_for_can_still_be_decided_after_fifteen_minutes(peer, isolated_database, rust_server):
+    from test_rust_service_decisions import path, prepared
+
+    owner, user, config, task, call_, device, headers = prepared(peer)
+    move(task["id"], "16 minutes")
+    response = rust_server.post(path(task, call_), headers=headers, json={"allow": True})
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "completed" and peer["service_writes"] == [{"value": 7}]
+    with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "queued"
+
+
+@modern
+def test_a_request_nobody_answers_for_seven_days_is_declined_and_the_run_goes_on(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    owner, user, body, identity, seen = waiting_run(monkeypatch, tmp_path, peer, rust_server)
+    (request,) = requests(identity)
+    # What the person sees in the notice of the wait: what it waits for, and until when.
+    with connection() as db:
+        notice = db.execute("SELECT title,body FROM notifications WHERE task_id=%s", (identity,)).fetchone()
+    until = (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%d.%m.%Y")
+    assert notice["title"] == "Eine Dienstanfrage wartet auf deine Freigabe"
+    assert "change" in notice["body"] and "Native TLS test" in notice["body"] and "Offen bis " + until in notice["body"]
+    assert "gilt die Anfrage danach als abgelehnt" in notice["body"]
+    # After fifteen minutes and after almost seven days it is open still, and the run waits.
+    for how_far in ("16 minutes", "6 days 23 hours"):
+        move(identity, how_far)
+        assert native_worker.step("requests") == {"declined": 0}
+    with connection() as db:
+        assert db.execute("SELECT state FROM service_calls WHERE id=%s", (request,)).fetchone()["state"] == "pending"
+    assert settle(identity)["state"] == "waiting_approval"
+    # After seven days it counts as declined, with its reason, and the run is brought back like after a No.
+    move(identity, "2 hours")
+    assert native_worker.step("requests") == {"declined": 1}
+    with connection() as db:
+        declined = db.execute("SELECT state,result FROM service_calls WHERE id=%s", (request,)).fetchone()
+    assert declined == dict(state="declined", result={"expired": True, "reason": SEVEN_DAYS})
+    task = settle(identity)
+    assert (task["state"], task["generation"]) == ("queued", 2)
+    assert native_worker.step("requests") == {"declined": 0}
+    native_worker.execute(identity, generation=2)
+    assert settle(identity)["state"] == "completed"
+    assert "declined" in seen["prompt"] and "seven days" in seen["prompt"] and "nothing was sent" in seen["prompt"]
+    assert str(request) in seen["prompt"]
+    assert not folder(tmp_path, user, identity).exists()
+
+
+@modern
+def test_cancelling_a_run_that_waits_ends_task_request_and_folder(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    owner, user, body, identity, seen = waiting_run(monkeypatch, tmp_path, peer, rust_server)
+    (request,) = requests(identity)
+    assert folder(tmp_path, user, identity).is_dir()
+    cancelled = owner.post(f"/api/tasks/{identity}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    assert settle(identity)["state"] == "cancelled"
+    # The request ends with the task, and nothing brings the task back; the folder goes with the next sweep.
+    assert native_worker.step("requests") == {"declined": 1}
+    with connection() as db:
+        declined = db.execute("SELECT state,result FROM service_calls WHERE id=%s", (request,)).fetchone()
+    assert declined["state"] == "declined" and declined["result"]["reason"] == "Auftrag beendet"
+    task = settle(identity)
+    assert (task["state"], task["generation"]) == ("cancelled", 1)
+    assert native_worker.step("engines")["removed"] == 1
+    assert not folder(tmp_path, user, identity).exists()
+
+
+@modern
+def test_with_two_open_requests_one_expiring_the_run_waits_for_the_other(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, body = waiting_service(peer, rust_server)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    first, second = ask(user, identity, body["id"], 1), ask(user, identity, body["id"], 1)
+    with connection() as db:
+        db.execute("UPDATE service_calls SET expires=now()-interval '1 second' WHERE id=%s", (first,))
+        db.execute("UPDATE service_calls SET expires=now()+interval '1 day' WHERE id=%s", (second,))
+        db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL,engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    assert native_worker.step("requests") == {"declined": 1}
+    task = settle(identity)
+    assert (task["state"], task["generation"]) == ("waiting_approval", 1)
+    with connection() as db:
+        states = {row["id"]: row["state"] for row in db.execute("SELECT id,state FROM service_calls").fetchall()}
+        db.execute("UPDATE service_calls SET expires=now()-interval '1 second' WHERE id=%s", (second,))
+    assert states == {first: "declined", second: "pending"}
+    assert native_worker.step("requests") == {"declined": 1}
+    task = settle(identity)
+    assert (task["state"], task["generation"]) == ("queued", 2)
 

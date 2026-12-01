@@ -998,21 +998,45 @@ impl Body {
         let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now(),engine_trace=CASE WHEN engine_trace->'resume' IS NOT NULL THEN jsonb_set(engine_trace,'{resume,count}','0') ELSE engine_trace END WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
-            let call: Option<Uuid> = sqlx::query_scalar("SELECT id FROM service_calls WHERE task_id=$1 AND state='pending' ORDER BY created DESC LIMIT 1")
-                .bind(self.id).fetch_optional(tx.connection()).await?;
-            let origin = match call {
-                Some(call) => json!({"kind":"service_call","id":call}),
+            // What the run waits for: its open requests, the one that lapses first named.
+            let open: Vec<(Uuid, String, String, String)> = sqlx::query_as("SELECT c.id,c.operation,s.title,to_char(c.expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' ORDER BY c.expires,c.created,c.id")
+                .bind(self.id).fetch_all(tx.connection()).await?;
+            let origin = match open.last() {
+                Some((call, ..)) => json!({"kind":"service_call","id":call}),
                 None => json!({"kind":"task","id":self.id}),
             };
             let prefs = crate::notification_delivery::settings(&mut tx)
                 .await
                 .map_err(hidden)?;
+            let body = match open.first() {
+                Some((_, operation, service, until)) => {
+                    let until = until
+                        .parse::<jiff::Timestamp>()
+                        .ok()
+                        .map(|until| {
+                            let zone = jiff::tz::TimeZone::get(prefs.zone())
+                                .unwrap_or(jiff::tz::TimeZone::UTC);
+                            until
+                                .to_zoned_datetime(zone)
+                                .datetime()
+                                .strftime("%d.%m.%Y, %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    let more = match open.len() {
+                        1 => String::new(),
+                        count => format!(" und {} weitere", count - 1),
+                    };
+                    format!("Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.")
+                }
+                None => "Prüfe die angefragte Aktion. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.".to_owned(),
+            };
             crate::notification_delivery::publish_in(
                 &mut tx,
                 crate::notification_delivery::Notice {
                     task_id: Some(self.id),
                     title: "Eine Dienstanfrage wartet auf deine Freigabe",
-                    body: "Prüfe die angefragte Aktion. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.",
+                    body: &body,
                     kind: "decision",
                     key: &format!("task-approval:{}", self.id),
                     origin,

@@ -54,7 +54,7 @@ function statusDetail(task: Task) {
     case "device_running":
       return "Der Auftrag wird auf dem verbundenen Desktop ausgeführt.";
     case "waiting_approval":
-      return "Eine Dienstanfrage wartet auf deine Entscheidung.";
+      return "Eine Dienstanfrage wartet auf deine Entscheidung. Ohne Antwort gilt sie nach sieben Tagen als abgelehnt.";
     case "paused":
       return "Die Ausführung ist angehalten.";
     case "pause_requested":
