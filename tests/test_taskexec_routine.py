@@ -76,8 +76,9 @@ def test_a_routine_run_is_an_ordinary_turn_and_its_answer_is_its_result(monkeypa
         assert db.execute("SELECT last_fingerprint FROM routines WHERE id=%s", (routine,)).fetchone() == before
 
 
+@pytest.mark.parametrize("push", [None, False, True], ids=["no choice", "switch off", "switch on"])
 @pytest.mark.parametrize("quiet", [False, True], ids=["by day", "in the quiet time"])
-def test_a_routine_run_tells_the_person_itself_and_her_setting_and_quiet_time_hold(monkeypatch, isolated_database, rust_server, quiet):
+def test_a_routine_run_tells_the_person_itself_and_her_setting_and_quiet_time_hold(monkeypatch, isolated_database, rust_server, quiet, push):
     client, user = account()
 
     def script(task, context, check, progress):
@@ -90,20 +91,21 @@ def test_a_routine_run_tells_the_person_itself_and_her_setting_and_quiet_time_ho
     if quiet:
         hour = datetime.now(timezone.utc).hour
         quiet_time(user, hour, (hour + 2) % 24, "UTC")
+    if push is not None:
+        # Her choice as she makes it: the switch "also to the phone" for what Lumen tells her unasked.
+        client.put("/api/notifications/preferences", json=dict(revision=client.get("/api/notifications/preferences").json()["revision"], proactive_push=push)).raise_for_status()
     done = run(routine)
     assert done["state"] == "completed"
     (notice,) = notices(user)
     assert notice["task_id"] == done["id"] and notice["proactive"] is True and notice["title"] == "Vertrag kündigen"
     with connection() as db:
-        later = db.execute("SELECT visible_after>now() AS later FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()["later"]
-    assert later is quiet
-    # Her choice for proactive notices: off, and no push is selected for it (the selection of `Database::pending_push`).
-    with connection() as db:
-        db.execute("INSERT INTO notification_preferences(user_id,proactive_push) VALUES(%s,false) ON CONFLICT(user_id) DO UPDATE SET proactive_push=false", (user["id"],))
-        db.execute("UPDATE notifications SET push_pending=true WHERE user_id=%s", (user["id"],))
-        selected = db.execute("SELECT count(*) AS n FROM notifications n LEFT JOIN notification_preferences p ON p.user_id=n.user_id "
-                              "WHERE n.user_id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending", (user["id"],)).fetchone()["n"]
-    assert selected == 0
+        stored = db.execute("SELECT visible_after>now() AS later,push_pending,push_mode,push_after,visible_after FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()
+    assert stored["later"] is quiet
+    # The delivery the sender acts on: a push only when the switch is on, and then not before her quiet time ends.
+    assert stored["push_pending"] is bool(push)
+    if push:
+        assert stored["push_mode"] == "immediate" and stored["push_after"] >= stored["visible_after"]
+        assert (stored["push_after"] > datetime.now(timezone.utc)) is quiet
 
 
 def test_a_recurring_run_sees_what_the_run_before_answered_and_the_model_decides_not_to_repeat_it(monkeypatch, isolated_database, rust_server):

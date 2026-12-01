@@ -40,6 +40,14 @@ impl Default for Delivery {
     }
 }
 impl Delivery {
+    /// A notice nobody asked for takes the one switch "also to the phone" for its kind where the
+    /// person chose no mode of her own: the one rule for every proactive notice.
+    pub(crate) fn proactive(mut self, kind: &str, push: bool) -> Self {
+        self.modes
+            .entry(kind.into())
+            .or_insert(if push { Mode::Immediate } else { Mode::Inbox });
+        self
+    }
     /// The quiet hours and zone: the one quiet time.
     pub(crate) fn quiet(&self) -> (i8, i8, &str) {
         (self.quiet_from, self.quiet_until, &self.timezone)
@@ -238,6 +246,19 @@ pub(crate) async fn publish_in(
     let id:Option<i64>=sqlx::query_scalar("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,attention,proactive,visible_after,task_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10::text::timestamptz,$11) ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET title=excluded.title,body=excluded.body,kind=excluded.kind,task_id=excluded.task_id,origin=excluded.origin,attention=excluded.attention,proactive=excluded.proactive,visible_after=excluded.visible_after,updated=clock_timestamp(),read=false,archived=false,resolved=false,snoozed_until=NULL WHERE ROW(notifications.title,notifications.body,notifications.kind,notifications.origin,notifications.attention,notifications.task_id,notifications.proactive) IS DISTINCT FROM ROW(excluded.title,excluded.body,excluded.kind,excluded.origin,excluded.attention,excluded.task_id,excluded.proactive) RETURNING id")
         .bind(user).bind(owner.sql()).bind(notice.title).bind(notice.body).bind(notice.kind).bind(notice.key).bind(Json(notice.origin)).bind(notice.attention).bind(notice.proactive).bind(notice.visible.to_string()).bind(notice.task_id).fetch_optional(tx.connection()).await?;
     if let Some(id) = id {
+        let chosen;
+        let prefs = if notice.proactive && !prefs.modes.contains_key(notice.kind) {
+            let push: Option<bool> = sqlx::query_scalar(
+                "SELECT proactive_push FROM notification_preferences WHERE user_id=$1",
+            )
+            .bind(user)
+            .fetch_optional(tx.connection())
+            .await?;
+            chosen = prefs.clone().proactive(notice.kind, push.unwrap_or(false));
+            &chosen
+        } else {
+            prefs
+        };
         schedule(tx, id, notice.kind, notice.visible, prefs).await?;
         crate::drive_edit::event(
             tx,

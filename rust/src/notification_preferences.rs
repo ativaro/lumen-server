@@ -174,17 +174,11 @@ pub(crate) async fn change_delivery(
         let mut times = Vec::with_capacity(rows.len());
         let mut modes = Vec::with_capacity(rows.len());
         for (id, kind, is_proactive, stamp) in rows {
-            let mut prefs = body.clone();
-            if is_proactive && selected.is_none() {
-                prefs.modes.insert(
-                    "suggestion".into(),
-                    if proactive {
-                        Mode::Immediate
-                    } else {
-                        Mode::Inbox
-                    },
-                );
-            }
+            let prefs = if is_proactive {
+                body.clone().proactive(&kind, proactive)
+            } else {
+                body.clone()
+            };
             let (mode, ready) = crate::notification_delivery::due(
                 &prefs,
                 &kind,

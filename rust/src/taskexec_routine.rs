@@ -5,7 +5,7 @@ use crate::{
     access::RequestTransaction,
     api::ApiError,
     file_upload::Owner,
-    notification_delivery::{self, Mode, Notice},
+    notification_delivery::{self, Notice},
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -165,8 +165,8 @@ pub(crate) async fn finish(
     let visible = crate::notification_delivery::after_quiet(tx, now)
         .await?
         .unwrap_or(now);
-    let mut prefs = notification_delivery::settings(tx).await?;
-    let notice = notification_delivery::publish_in(
+    let prefs = notification_delivery::settings(tx).await?;
+    notification_delivery::publish_in(
         tx,
         Notice {
             task_id: Some(task_id),
@@ -183,16 +183,5 @@ pub(crate) async fn finish(
         owner,
     )
     .await?;
-    if !prefs.modes.contains_key("suggestion") {
-        let selected: Option<(bool, bool)> = sqlx::query_as("SELECT proactive_push,delivery!='{}'::jsonb FROM notification_preferences WHERE user_id=lumen_uid()")
-            .fetch_optional(tx.connection()).await?;
-        let (push, configured) = selected.unwrap_or((false, false));
-        sqlx::query("UPDATE notifications SET push_pending=$2,push_after=visible_after,push_mode='immediate' WHERE id=$1 AND NOT read AND NOT resolved AND NOT archived")
-            .bind(notice).bind(push).execute(tx.connection()).await?;
-        if push && configured {
-            prefs.modes.insert("suggestion".into(), Mode::Immediate);
-            notification_delivery::schedule(tx, notice, "suggestion", visible, &prefs).await?;
-        }
-    }
     Ok(())
 }

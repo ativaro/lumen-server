@@ -133,7 +133,9 @@ watching (`tasks.watched`). Its answer is the result of the run; there is no for
 list of what was found and no comparison of answers in the server (migration 267 dropped
 `routine_findings`; it stops where a row is left and changes nothing). Whether the person is told is
 the model's decision, with `lumen_notification_send`: in a run nobody watches the notice is
-proactive, so her setting and her quiet time hold. So that a recurring run does not tell the same
+proactive, so her switch for what Lumen tells her unasked ("also to the phone", where she chose no mode
+for the kind) and her quiet time hold for every proactive notice alike (`notification_delivery::publish_in`).
+So that a recurring run does not tell the same
 twice, `lumen_routine_history` shows it the answers of the earlier runs of its routine (without an
 id: its own; each cut after 1000 characters, the whole answer is the run's file), by the rights
 of the person like every read. The routine's page shows the same last runs with their answers.
