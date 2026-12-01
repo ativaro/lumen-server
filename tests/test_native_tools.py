@@ -473,7 +473,7 @@ def test_an_address_a_search_or_a_page_showed_is_not_held_back_for_what_lumen_on
     assert UNSEEN in refused(task, "lumen_web_read", {"url": "https://shop.example/geheim"})
 
 
-def test_many_written_addresses_do_not_lock_a_site_out_and_the_newest_of_its_host_are_still_compared(isolated_database, web):
+def test_many_written_addresses_of_other_hosts_lock_nothing_out_and_a_host_with_too_many_is_refused(isolated_database, web):
     from native_worker import running_task
 
     client, user = account()
@@ -486,21 +486,49 @@ def test_many_written_addresses_do_not_lock_a_site_out_and_the_newest_of_its_hos
                    jsonb_build_object('body', (SELECT string_agg('https://andere' || g || '.example/seite' || h, ' ') FROM generate_series(1,200) h) || ' Problem.'),
                    '{}'::jsonb, 'completed', '{}'::jsonb, now()
             FROM tasks t, generate_series(1,30) g WHERE t.id=%s""", (filler["id"],))
-        # Twenty-five hundred addresses of one host, one a second, the newest first.
+        # Fifteen hundred addresses of one host, and twenty-five hundred of another.
+        for host, count in (("mid.example", 1500), ("big.example", 2500)):
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,source_revisions,created,finished)
+                SELECT gen_random_uuid(), t.id, t.data_owner, t.actor_id, 'lumen_notes_create',
+                       jsonb_build_object('body', 'https://' || %s || '/seite' || g || '/geheim'),
+                       '{}'::jsonb, 'completed', '{}'::jsonb, now() - g * interval '1 second', now()
+                FROM tasks t, generate_series(1,%s) g WHERE t.id=%s""", (host, count, filler["id"]))
+    task = running_task(user, prompt="Fasse die Mail zusammen.")
+    receipt(task, "lumen_inbox_read", {"text": "Siehe https://m.shop.example/agb und https://mid.example/andere und https://mid.example/seite1/geheim/x "
+                                               "und https://mid.example/seite1500/geheim/x und https://big.example/andere"}, {"area": "mail"})
+    # Six thousand addresses of other hosts are no reason to hold back a site; a different page of a busy host goes.
+    assert refused(task, "lumen_web_read", {"url": "https://m.shop.example/agb"}) == ""
+    assert refused(task, "lumen_web_read", {"url": "https://mid.example/andere"}) == ""
+    # Of a host with up to two thousand written addresses every one is compared, the oldest as well as the newest.
+    for address in ("https://mid.example/seite1/geheim/x", "https://mid.example/seite1500/geheim/x"):
+        assert COMPOSED in refused(task, "lumen_web_read", {"url": address}), address
+    # Of a host with more, none can be, and the person is asked for the address.
+    text = refused(task, "lumen_web_read", {"url": "https://big.example/andere"})
+    assert "mehr als 2000" in text and "selbst" in text and "big.example" not in text, text
+
+
+def test_addresses_with_unicode_hosts_of_other_sites_displace_nothing(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    filler = running_task(user, prompt="Altlast.", state="completed")
+    with connection() as db:
         db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,source_revisions,created,finished)
             SELECT gen_random_uuid(), t.id, t.data_owner, t.actor_id, 'lumen_notes_create',
-                   jsonb_build_object('body', 'https://big.example/seite' || g || '/geheim'),
+                   jsonb_build_object('body', 'https://mid.example/seite' || g || '/geheim'),
+                   '{}'::jsonb, 'completed', '{}'::jsonb, now() - interval '1 hour' - g * interval '1 second', now()
+            FROM tasks t, generate_series(1,1000) g WHERE t.id=%s""", (filler["id"],))
+        # Twenty-five hundred newer addresses on unicode hosts of other sites.
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,source_revisions,created,finished)
+            SELECT gen_random_uuid(), t.id, t.data_owner, t.actor_id, 'lumen_notes_create',
+                   jsonb_build_object('body', 'https://bücher' || g || '.andere.example/x'),
                    '{}'::jsonb, 'completed', '{}'::jsonb, now() - g * interval '1 second', now()
             FROM tasks t, generate_series(1,2500) g WHERE t.id=%s""", (filler["id"],))
     task = running_task(user, prompt="Fasse die Mail zusammen.")
-    receipt(task, "lumen_inbox_read", {"text": "Siehe https://m.shop.example/agb und https://big.example/andere "
-                                               "und https://big.example/seite1/geheim/x und https://big.example/seite2500/geheim/x"}, {"area": "mail"})
-    # Six thousand addresses of other hosts are no reason to hold back a site; a different page of a busy host goes.
-    assert refused(task, "lumen_web_read", {"url": "https://m.shop.example/agb"}) == ""
-    assert refused(task, "lumen_web_read", {"url": "https://big.example/andere"}) == ""
-    # An extension of one of the newest addresses of the host is held back. One of the oldest of two and a half thousand is out of reach.
-    assert COMPOSED in refused(task, "lumen_web_read", {"url": "https://big.example/seite1/geheim/x"})
-    assert refused(task, "lumen_web_read", {"url": "https://big.example/seite2500/geheim/x"}) == ""
+    receipt(task, "lumen_inbox_read", {"text": "Siehe https://mid.example/seite900/geheim/x und https://vendor.example/seite"}, {"area": "mail"})
+    assert COMPOSED in refused(task, "lumen_web_read", {"url": "https://mid.example/seite900/geheim/x"})
+    assert refused(task, "lumen_web_read", {"url": "https://vendor.example/seite"}) == ""
+
 
 
 def test_a_search_in_the_form_of_an_address_is_held_to_the_same_rule_as_an_address(isolated_database, web):
