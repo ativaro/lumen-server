@@ -122,6 +122,19 @@ pub(crate) async fn configuration(
         ))?;
     crate::service_decision::delegated(tx, task, service, revision).await
 }
+/// Whether the person handed services to this task: where she did not, the tools of services do not exist.
+pub(crate) async fn delegated_to(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_array_length(service_refs)>0 FROM tasks WHERE id=$1 AND actor_id=lumen_uid()",
+    )
+    .bind(task)
+    .fetch_optional(tx.connection())
+    .await?
+    .unwrap_or(false))
+}
 /// A request of this task waits for the person's answer, or its answer is being carried out.
 pub(crate) async fn waiting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
@@ -146,7 +159,8 @@ async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
         let (row, cfg) =
             crate::service_decision::delegated(&mut tx, &task, service, revision).await?;
         let mut metadata = crate::service_access::metadata(&row, &cfg)?;
-        if task["routine_id"].is_string() {
+        // Nobody watching: nothing is sent to a service that changes something (`service_calls::propose_as`).
+        if task["watched"] != true {
             metadata["operations"]
                 .as_array_mut()
                 .ok_or_else(invalid)?

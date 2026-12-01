@@ -356,6 +356,26 @@ pub(crate) async fn execute_with(
                 .await
                 .map(|value| (value, limit));
         }
+        "lumen_service_read" => {
+            return crate::service_tool::read(
+                database,
+                call,
+                operation.ok_or_else(invalid)?,
+                input,
+            )
+            .await
+            .map(|value| (value, limit));
+        }
+        "lumen_service_propose" => {
+            return crate::service_tool::propose(
+                database,
+                call,
+                operation.ok_or_else(invalid)?,
+                input,
+            )
+            .await
+            .map(|value| (value, limit));
+        }
         "lumen_inbox_rule_sources" => {
             return crate::code_events::tool(database, call, input)
                 .await

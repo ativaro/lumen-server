@@ -360,7 +360,7 @@ def test_reading_a_refused_call_back_does_not_make_its_address_seen(isolated_dat
     assert UNSEEN in refused(task, "lumen_web_read", {"url": "https://shop.example/weiter?d=geheim"})
 
 
-@pytest.mark.parametrize("name", ["lumen_infrastructure_run", "lumen_browser_call", "lumen_house_read", "lumen_vault_request_status", "lumen_inbox_recipients"])
+@pytest.mark.parametrize("name", ["lumen_infrastructure_run", "lumen_browser_call", "lumen_house_read", "lumen_service_read", "lumen_vault_request_status", "lumen_inbox_recipients"])
 def test_a_tool_that_runs_what_lumen_wrote_shows_no_seen_address(isolated_database, web, name):
     from native_worker import running_task
 

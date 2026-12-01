@@ -361,6 +361,7 @@ mod media_tools; // r24: Audio Studio tools of the assistant
 pub mod migrate; // r24: native schema migrations and first-start files
 mod ops_tools;
 mod outflow;
+mod service_tool; // the tools of the services a person handed to a task
 mod taskexec_audio; // r24: local speech recognition and synthesis of a task
 mod taskexec_device; // r24: phone grants of a running task
 mod taskexec_pdf; // r24: the model exchange of a Compose PDF job

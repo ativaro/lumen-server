@@ -119,26 +119,25 @@ async fn guarded_actor(
 
 impl Body {
     /// Whether this run reaches its tools through the tool connection: every run of an assistant
-    /// task with tools and no service delegated to it, a routine's too (it has its tools by the
-    /// rights of its person like any run; the task authority for external services decides).
+    /// task with tools, services handed to it or not (their tools exist where the task has them,
+    /// `tool_dispatch::Tools::permitted`), a routine's too (it has its tools by the rights of its
+    /// person like any run; the task authority decides).
     async fn connected(&self, task: &Value) -> Result<bool, Failure> {
         if opted_out() || task["kind"] != "assistant" {
             return Ok(false);
         }
         if !task["routine_id"].is_null() {
-            let remote = crate::tool_remote::Run {
-                task: self.id,
-                actor: self.actor,
-                generation: self.generation,
-            };
-            return crate::tool_remote::reachable(&self.db, remote)
-                .await
-                .map_err(hidden);
+            let mut tx = self.actor().await?;
+            return Ok(crate::mcp_tasks::tool_connection(
+                &self.db,
+                &mut tx,
+                self.id,
+                self.generation,
+            )
+            .await
+            .is_ok());
         }
-        Ok(task["tools_enabled"] == true
-            && task["service_refs"]
-                .as_array()
-                .is_none_or(|refs| refs.is_empty()))
+        Ok(task["tools_enabled"] == true)
     }
 
     fn row(&self) -> Value {

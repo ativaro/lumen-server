@@ -497,7 +497,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_about" => ("tasks", false, &["tasks"]),
         "lumen_news_since" => ("tasks", true, &["tasks"]),
         "lumen_act" => ("tasks", true, &["tasks"]),
-        "lumen_house_read" => ("services", true, &["services"]),
+        "lumen_house_read" | "lumen_service_read" | "lumen_service_propose" => {
+            ("services", true, &["services"])
+        }
         "lumen_backups_status" => ("backup", true, &[]),
         "lumen_devices_list"
         | "lumen_desktop_diagnose"

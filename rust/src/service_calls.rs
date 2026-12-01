@@ -331,14 +331,12 @@ pub(crate) async fn propose_as(
     };
     let op = operation(&cfg, &json!({"operation":body.operation}))?;
     let read = op["method"] == "GET";
-    if task
-        .as_ref()
-        .is_some_and(|task| task["routine_id"].is_string())
-        && !read
-    {
+    // The same for every run: where nobody watches, a change is not stored for sending but left to the
+    // person to ask for (`tasks.watched`, written when the task was created).
+    if task.as_ref().is_some_and(|task| task["watched"] != true) && !read {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "Routinen dürfen freigegebene Dienste nur lesen.",
+            "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts an einem Dienst und sendet nichts. Schlage die Änderung der Person in deiner Meldung vor.",
         ));
     }
     if read && !body.body.is_empty() {

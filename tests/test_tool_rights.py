@@ -329,7 +329,7 @@ def test_every_tool_that_writes_says_what_it_does_and_in_which_area():
             assert spec["area"] is None or spec["area"] in areas, name
         else:
             assert "effect" not in spec and "area" not in spec, name
-        assert spec.get("needs") in {None, "project", "infrastructure"} and spec.get("shared") in {None, True} and spec.get("credentials") in {None, True}, name
+        assert spec.get("needs") in {None, "project", "infrastructure", "services"} and spec.get("shared") in {None, True} and spec.get("credentials") in {None, True}, name
         # What a conversation others read is answered by never writes and needs nothing but its own context.
         assert not (spec.get("shared") and spec["writes"]), name
     # Whatever carries a draft or a plan to the person's yes is not a direct change.
@@ -352,7 +352,8 @@ def test_nothing_changes_by_itself_in_any_run_nobody_watches(isolated_database, 
     assert ("lumen_notes_create" in names(run)) == (origin != "routine")
     for name in changing:
         status, text = refused(run, name, {})
-        assert status == 403 and ("nichts selbst" in text or name.startswith("lumen_code_")), (name, status, text)
+        # A tool of the services of a task exists only where the person gave the task services (tests/test_service_tools.py).
+        assert status == 403 and ("nichts selbst" in text or name.startswith("lumen_code_") or tool_dispatch.TOOLS[name].get("needs") == "services"), (name, status, text)
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM assistant_tool_calls WHERE task_id=%s AND state='completed'", (run["id"],)).fetchone()["n"] == 0
 
@@ -375,7 +376,9 @@ def test_every_tool_says_whether_it_shows_anything_of_the_person():
                       # (a check that reads only systems keeps its free lines); and what a note creation answers is the note Lumen wrote itself.
                       "lumen_infrastructure_read", "lumen_infrastructure_run", "lumen_infrastructure_record", "lumen_infrastructure_measure",
                       "lumen_infrastructure_desired", "lumen_infrastructure_incident", "lumen_infrastructure_plan", "lumen_infrastructure_propose",
-                      "lumen_infrastructure_inventory", "lumen_notes_create"}
+                      "lumen_infrastructure_inventory", "lumen_notes_create",
+                      # What a service of the task answers is the subject of its run, foreign (`reads_foreign`) but not the person's own store.
+                      "lumen_service_read"}
     for name in ("lumen_notes_read", "lumen_notes_search", "lumen_files_read", "lumen_files_search", "lumen_memory_list", "lumen_household_list",
                  "lumen_tasks_list", "lumen_about", "lumen_conversation_read", "lumen_inbox_read"):
         assert tool_dispatch.TOOLS[name]["reads_private"] is True, name

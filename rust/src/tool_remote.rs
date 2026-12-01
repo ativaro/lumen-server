@@ -256,17 +256,6 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
     Ok(remote)
 }
 
-/// Whether a routine run reaches its tools through a tool connection: the task authority for
-/// external services holds for it (a live personal routine without services delegated to it).
-pub(crate) async fn reachable(db: &Database, run: Run) -> Result<bool, ApiError> {
-    let mut tx = db.mcp_actor(run.actor).await?;
-    Ok(
-        crate::mcp_tasks::authority(db, &mut tx, run.task, run.generation, false)
-            .await
-            .is_ok(),
-    )
-}
-
 /// Every offered connection is unchanged, still allowed for this context and, for Vault
 /// references, still granted.
 pub(crate) async fn check(db: &Database, run: Run, refs: &[Value]) -> Result<(), ApiError> {

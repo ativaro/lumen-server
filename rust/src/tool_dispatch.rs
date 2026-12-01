@@ -213,6 +213,8 @@ fn mode(name: &str) -> (&'static str, u64) {
         // One command on a system: the runtime cuts it off after 30 seconds.
         "lumen_infrastructure_run" => ("tool", 50),
         "lumen_media_script" => ("tool", 45),
+        // One request to a service: it answers within 15 seconds, the call is proven again around it.
+        "lumen_service_read" => ("tool", 45),
         _ if name.starts_with("lumen_browser_")
             || name.starts_with("lumen_code_process_")
             || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
@@ -483,6 +485,12 @@ impl Tools {
             }
             Some("project") if project.is_none() => {
                 return Err(crate::access::Error::Scope.into());
+            }
+            Some("services") if !crate::service_jobs::delegated_to(tx, self.task).await? => {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Dieser Auftrag hat keine Dienste der Person: Sie hat ihm keinen übergeben.",
+                ));
             }
             _ => {}
         }

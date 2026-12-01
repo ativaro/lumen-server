@@ -115,6 +115,29 @@ pub(crate) async fn authority(
     generation: i32,
     relay: bool,
 ) -> Result<Scope, ApiError> {
+    scope(db, tx, id, generation, relay, false).await
+}
+
+/// `authority` for the tool connection of a run: a task the person handed services to
+/// (`service_refs`) reaches it too, with the tools of those services, but no remote connection
+/// (`tool_remote::configuration` still asks `authority`).
+pub(crate) async fn tool_connection(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    generation: i32,
+) -> Result<Scope, ApiError> {
+    scope(db, tx, id, generation, false, true).await
+}
+
+async fn scope(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    generation: i32,
+    relay: bool,
+    delegated: bool,
+) -> Result<Scope, ApiError> {
     let no = |text: &'static str| {
         if relay {
             denied()
@@ -144,9 +167,10 @@ pub(crate) async fn authority(
     if task["kind"] != "assistant"
         || task["target"] != "server"
         || task["tools_enabled"] != true && routine.is_none()
-        || task["service_refs"]
-            .as_array()
-            .is_none_or(|v| !v.is_empty())
+        || !delegated
+            && task["service_refs"]
+                .as_array()
+                .is_none_or(|v| !v.is_empty())
         || task["data_owner"] != json!(crate::file_upload::Owner(user, None).key())
     {
         return Err(no(PERSONAL));
@@ -244,7 +268,7 @@ pub(crate) async fn authority(
             || row["kind"] != "assistant"
             || row["data_owner"] != task["data_owner"]
             || !row["project_item_id"].is_null()
-            || row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
+            || !delegated && row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
         {
             return Err(no(BACKGROUND));
         }

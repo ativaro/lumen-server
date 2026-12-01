@@ -88,13 +88,24 @@ def test_catalogue_keeps_manual_routine_grant_but_only_exposes_reads(peer, rust_
     owner, _, cfg, task = running(peer, rust_server)
     routine = owner.post("/api/routines", json={"name": "Selected service check", "kind": "assistant", "service_ids": [cfg["id"]]}).json()
     with connection() as db:
-        db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=%s WHERE id=%s", (routine["id"], manual, task["id"]))
+        # A routine's run is one nobody watches (`tasks.watched`, written when it is created).
+        db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=%s,watched=false WHERE id=%s", (routine["id"], manual, task["id"]))
     response = context(rust_server, task)
     if manual:
         assert response.status_code == 200, response.text
         assert [op["id"] for op in response.json()["catalogue"][0]["operations"]] == ["status"]
     else:
         assert response.status_code == 409
+
+
+@pytest.mark.parametrize("watched", [False, True])
+def test_catalogue_exposes_only_reads_where_nobody_watches(peer, rust_server, watched):
+    """The same for every run, whatever began it: no routine is needed, `tasks.watched` decides."""
+    _, _, _, task = running(peer, rust_server)
+    with connection() as db:
+        db.execute("UPDATE tasks SET watched=%s WHERE id=%s", (watched, task["id"]))
+    operations = [op["id"] for op in context(rust_server, task).json()["catalogue"][0]["operations"]]
+    assert operations == (["change", "status"] if watched else ["status"])
 
 
 def test_service_history_has_seven_receipts_and_bounded_result_previews(peer, rust_server):
@@ -430,12 +441,12 @@ def test_worker_requests_use_native_read_or_pending_write_without_retry(peer, ru
     assert len(peer.get("metadata_requests", [])) == int(read)
 
 
-@pytest.mark.parametrize("boundary", ["six_calls", "pending", "duplicate_write", "routine_write", "other_task"])
+@pytest.mark.parametrize("boundary", ["six_calls", "pending", "duplicate_write", "routine_write", "unwatched_write", "other_task"])
 def test_worker_cannot_bypass_current_limits_or_receipt_binding(peer, rust_server, boundary):
     owner, user, cfg, task = running(peer, rust_server)
     identity = uuid4()
     with connection(user["id"]) as db:
-        count = 6 if boundary == "six_calls" else 0 if boundary == "routine_write" else 1
+        count = 6 if boundary == "six_calls" else 0 if boundary in ("routine_write", "unwatched_write") else 1
         for _ in range(count):
             db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation,result) VALUES(%s,%s,%s,%s,1,'change',%s,%s,%s,1,%s)",
                        (identity, cfg["id"], user["id"], user["data_owner"], Jsonb({"value": 30}),
@@ -446,9 +457,12 @@ def test_worker_cannot_bypass_current_limits_or_receipt_binding(peer, rust_serve
     if boundary == "routine_write":
         routine = owner.post("/api/routines", json={"name": "Read-only service routine", "kind": "assistant", "service_ids": [cfg["id"]]}).json()
         with connection() as db:
-            db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=true WHERE id=%s", (routine["id"], task["id"]))
+            db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=true,watched=false WHERE id=%s", (routine["id"], task["id"]))
+    if boundary == "unwatched_write":
+        with connection() as db:
+            db.execute("UPDATE tasks SET watched=false WHERE id=%s", (task["id"],))
     response = worker_request(rust_server, task, cfg["id"], identity, body={"value": 31 if boundary == "pending" else 30})
-    assert response.status_code == (429 if boundary == "six_calls" else 403 if boundary == "routine_write" else 409), response.text
+    assert response.status_code == (429 if boundary == "six_calls" else 403 if boundary in ("routine_write", "unwatched_write") else 409), response.text
     assert "Unrelated result" not in response.text
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) n FROM service_calls").fetchone()["n"] == count

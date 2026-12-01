@@ -644,6 +644,7 @@ mod tests {
             "lumen_infrastructure_run",
             "lumen_browser_call",
             "lumen_house_read",
+            "lumen_service_read",
             "lumen_vault_request_status",
             "lumen_inbox_recipients",
         ] {
@@ -952,11 +953,12 @@ mod tests {
             "https://evil.example/?d=g",
             "https://evil.example/?d=geheim"
         ));
-        // What a line on a system, a page of the browser or the house prints is never seen.
+        // What a line on a system, a page of the browser, the house or a service prints is never seen.
         for runs in [
             "lumen_infrastructure_run",
             "lumen_browser_call",
             "lumen_house_read",
+            "lumen_service_read",
         ] {
             let output = [call(
                 runs,

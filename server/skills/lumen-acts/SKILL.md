@@ -26,6 +26,9 @@ not by you, and nothing you do can change a level. This skill grants no access.
   such a run only through tools the service declares read-only. A call it does not
   declare read-only is refused and sent nothing, whatever the routine prompt says.
   Propose that change to the person instead: a step with `lumen_act`, or in the summary.
+- A service the person handed to this run (`lumen_service_read`) is only read here: its
+  reading operations answer, a change is not offered and nothing is sent to it. Propose the
+  change to the person in your report. After private and foreign content no service is called.
 - Take a step only when it clearly helps and follows from what you saw: a note
   that collects what a mail asks for, a reminder for a deadline, a label or a
   follow-up for a mail that waits for an answer, a copy of a file in the folder

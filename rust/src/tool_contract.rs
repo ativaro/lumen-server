@@ -114,6 +114,8 @@ mod policy_tests {
             "lumen_browser_call",
             "lumen_infrastructure_run",
             "lumen_house_read",
+            "lumen_service_read",
+            "lumen_service_propose",
             "lumen_nothing",
         ] {
             assert!(!super::read_only(name), "{name}");
