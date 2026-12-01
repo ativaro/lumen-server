@@ -93,6 +93,9 @@ def test_the_key_is_taken_by_the_task_route_and_the_ticket_and_by_no_other(isola
         ("get", f"/bridge/tasks/{made}", None),
         ("get", f"/bridge/tasks/{made}/history", None),
         ("post", f"/bridge/tasks/{made}/cancel", {}),
+        ("get", f"/bridge/tasks/{made}/approvals", None),
+        ("get", f"/bridge/code-library/{uuid4()}/runtime/targets", None),
+        ("post", f"/bridge/code-library/{uuid4()}/runtime/import", {}),
         ("get", "/bridge/conversations", None),
         ("get", "/bridge/sync", None),
         ("get", "/bridge/models", None),
@@ -319,3 +322,50 @@ def test_a_secret_no_device_has_gets_the_one_answer_the_service_takes_for_an_unk
         revoked = send(bearer(secret))
         assert revoked.status_code == 401 and revoked.json()["detail"] != UNKNOWN, revoked.text
         assert bearer(secret).post(ISSUE, json=ticket).json()["detail"] != UNKNOWN
+
+
+DECISION = "Eine Bestätigung gilt nur mit dem Schlüssel der Person."
+
+
+def test_a_decision_over_a_device_session_needs_the_persons_key(isolated_database, rust_server):
+    """Review 01.12.2026, Fund 4: a program with the device token alone must not say yes for her."""
+    owner, user = account()
+    desktop = pair(owner)
+    token, key = bearer(desktop["token"]), bearer(desktop["seat_token"])
+    made = send(token).json()["id"]
+    for path in (f"/bridge/tasks/{made}/approvals/proposal/{uuid4()}", f"/bridge/tasks/{made}/approvals/call/{uuid4()}"):
+        for allow in (True, False):
+            denied = token.post(path, json={"allow": allow})
+            assert denied.status_code == 403 and DECISION in denied.json()["detail"], (path, denied.text)
+            assert "neu verbinden" in denied.json()["detail"] and "Verbindung wiederherstellen" in denied.json()["detail"]
+            # Past the check of the key the request goes on to its own business: no such proposal or call.
+            reached = key.post(path, json={"allow": allow})
+            assert reached.status_code in (404, 409) and DECISION not in reached.text, (path, reached.status_code, reached.text)
+    # The key changes nothing about what the device may do: without the `approvals` right neither credential decides.
+    started = owner.post("/api/device-pairings", json={"name": "Ohne Freigabe", "capabilities": ["tasks", "services"]}).json()
+    plain = TestClient(app).post("/bridge/pairings/approve", json={"id": started["id"], "code": started["code"], "seat": True}).json()
+    for secret in (plain["token"], plain["seat_token"]):
+        refused = bearer(secret).post(f"/bridge/tasks/{made}/approvals/proposal/{uuid4()}", json={"allow": True})
+        assert refused.status_code == 403 and DECISION not in refused.text, refused.text
+    # Listing what waits is reading, and takes the device token alone.
+    assert token.get(f"/bridge/tasks/{made}/approvals").status_code == 200
+
+
+def test_a_follow_up_with_the_device_token_is_not_watched_even_after_a_watched_task(isolated_database, rust_server):
+    """The mark is a property of the request, never inherited from the conversation (the report's test 4)."""
+    owner, user = account()
+    desktop = pair(owner)
+    token, key = bearer(desktop["token"]), bearer(desktop["seat_token"])
+    first = send(key).json()["id"]
+    assert task(first)["watched"] is True
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='x',lease_until=NULL WHERE id=%s", (first,))
+    second = send(token, parent_id=first)
+    assert second.status_code == 200, second.text
+    assert task(second.json()["id"])["watched"] is False and task(second.json()["id"])["initiator_id"] is None
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='y',lease_until=NULL WHERE id=%s", (second.json()["id"],))
+    third = send(key, parent_id=second.json()["id"])
+    assert third.status_code == 200 and task(third.json()["id"])["watched"] is True
+    # There is no rerun over a device: the person's browser reruns, as the person.
+    assert token.post(f"/bridge/tasks/{first}/rerun", json={}).status_code in (404, 405)

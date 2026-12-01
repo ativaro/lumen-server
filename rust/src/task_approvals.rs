@@ -6,10 +6,17 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+
+/// What a decision over a device session without the person's key is told. A program that holds the device token
+/// must not confirm a proposal or a service call for her; her desktop does, with its own key.
+pub(crate) const KEY_NEEDED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Eine Bestätigung gilt nur mit dem Schlüssel der Person. Bitte die Desktop-Anwendung einmal neu verbinden (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).",
+);
 
 pub(crate) async fn list(
     State(db): State<Database>,

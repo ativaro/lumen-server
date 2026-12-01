@@ -51,11 +51,15 @@ pub(crate) async fn reply(
 ) -> Result<Json<Value>, ApiError> {
     let task = task.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
-    let (headers, value, _slot) = crate::notes::input(&db, request, 8192, None, "tasks").await?;
+    let (headers, value, _slot) = crate::notes::seat_input(&db, request, 8192, "tasks").await?;
     let decision: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
-    let mut tx = db.begin_device(&headers, "tasks").await?;
+    let mut tx = db.begin_seat(&headers, "tasks").await?;
     if !tx.session.capabilities.iter().any(|c| c == "approvals") {
         return Err(crate::access::Error::Scope.into());
+    }
+    // The person's yes comes from the person: a device session confirms only with her own key.
+    if !tx.person_key().await? {
+        return Err(crate::task_approvals::KEY_NEEDED);
     }
     let result = apply(&db, &mut tx, task, id, decision.allow, None, false).await?;
     tx.commit().await?;

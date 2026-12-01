@@ -157,6 +157,17 @@ pub struct RequestTransaction {
 }
 
 impl RequestTransaction {
+    /// Whether this transaction is the person's own at her desktop: it began with her own key of the device
+    /// (`Database::begin_seat`), or in an app session issued with it. The device token alone, which every program on
+    /// the computer may hold, never is. `task_create::mark` and the decisions of approvals read it.
+    pub(crate) async fn person_key(&mut self) -> Result<bool, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT coalesce(current_setting('lumen.seat',true),'')='on'")
+                .fetch_one(self.connection())
+                .await?,
+        )
+    }
+
     /// Only metadata of the device bound to this actor's visible stored task.
     pub(crate) async fn task_device(
         &mut self,

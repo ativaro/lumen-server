@@ -281,6 +281,21 @@ pub(crate) async fn input(
     body(request, limit).await
 }
 
+/// `input` for a bridge route that takes the person's own key of the desktop as well as the device token
+/// (`Database::begin_seat`): the credential is checked before the body is read.
+pub(crate) async fn seat_input(
+    db: &Database,
+    request: Request,
+    limit: usize,
+    capability: &str,
+) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    db.begin_seat(request.headers(), capability)
+        .await?
+        .commit()
+        .await?;
+    body(request, limit).await
+}
+
 /// A bounded JSON object body of an already authenticated request.
 pub(crate) async fn body(
     request: Request,

@@ -44,12 +44,16 @@ fn identity(v: &Value) -> Result<Uuid, ApiError> {
 }
 
 async fn receiver(db: &Database, headers: &HeaderMap) -> Result<RequestTransaction, ApiError> {
-    let tx = db.begin_device(headers, "tasks").await?;
+    let mut tx = db.begin_seat(headers, "tasks").await?;
     if !["approvals", "services"]
         .iter()
         .all(|s| tx.session.capabilities.iter().any(|v| v == s))
     {
         return Err(denied());
+    }
+    // The person's yes comes from the person: a device session confirms only with her own key.
+    if !tx.person_key().await? {
+        return Err(crate::task_approvals::KEY_NEEDED);
     }
     Ok(tx)
 }
@@ -145,7 +149,7 @@ pub(crate) async fn reply(
 ) -> Result<Json<Value>, ApiError> {
     let task = task.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
-    let (headers, value, slot) = crate::notes::input(&db, request, 8192, None, "tasks").await?;
+    let (headers, value, slot) = crate::notes::seat_input(&db, request, 8192, "tasks").await?;
     let decision: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move{
         let _slot=slot;

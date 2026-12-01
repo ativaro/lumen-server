@@ -1001,11 +1001,7 @@ async fn create_as(db: &Database, request: Request, seat: bool) -> Result<Respon
     let seat = seat && paired;
     let (headers, value, slot) = if seat {
         // The device token or the person's key of the desktop application's conversation.
-        db.begin_seat(request.headers(), "tasks")
-            .await?
-            .commit()
-            .await?;
-        crate::notes::body(request, 256 * 1024).await?
+        crate::notes::seat_input(&db, request, 256 * 1024, "tasks").await?
     } else {
         crate::notes::input(
             &db,

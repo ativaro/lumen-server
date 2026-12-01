@@ -46,6 +46,14 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Stopp und `session-renew`, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
   mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person
   im Browser; er dient allein der Unterscheidung, und das Gerät widerruft ihn mit sich (`revoked`).
+- **Bestätigungen:** Das „Ja“ der Person zu einem Vorschlag oder einem Dienstaufruf
+  (`POST /bridge/tasks/{id}/approvals/proposal|call/{id}`, auch das „Nein“) nimmt eine Gerätesitzung nur mit dem
+  Schlüssel an (`RequestTransaction::person_key`). Mit dem Gerätezugang allein antwortet der Server mit 403 und
+  dem Text „Eine Bestätigung gilt nur mit dem Schlüssel der Person …“ samt Weg zum Neuverbinden, auch wenn die
+  Person die Fähigkeit `approvals` für das Gerät freigegeben hat. Bestehende Freigaben bleiben stehen und wirken
+  erst mit dem Schlüssel; das Lesen der wartenden Bestätigungen geht weiter mit dem Gerätezugang. Die Desktop-Anwendung
+  sendet ihre Bestätigungen über den Dienst mit dem Schlüssel. Davor galt: Ein Programm mit nur dem Gerätezugang
+  konnte einen ungeschauten Auftrag anlegen und dessen Vorschläge selbst bestätigen.
 - **App-Sitzungen (`Device::Desktop`, Migration 264):** Auch sie lassen sich mit dem Gerätezugang allein
   ausstellen (`session-ticket` → `exchange`), also zählen sie nicht von selbst als die Person. Das Ticket nimmt
   darum den Schlüssel als Nachweis an und schreibt `desktop_app_logins.seated`, einmal und nirgends sonst;
