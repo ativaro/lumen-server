@@ -487,6 +487,62 @@ def test_only_a_completed_write_counts_as_written_and_an_unclear_one_still_ends_
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Synthetic note'").fetchone()["n"] == 1
 
 
+WRITES = "Lumen hat den Lauf nach 40 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben."  # `WRITES` in taskexec_engine.rs
+
+
+def write(native, number):
+    """One write with its own arguments, so that the repeat rule does not answer it."""
+    return call(native, "lumen_notes_create", {"title": f"Synthetic note {number}", "body": "x"}, number + 2)
+
+
+@pytest.mark.parametrize("count", [13, 40])
+def test_a_run_may_write_up_to_the_limit_and_refused_calls_do_not_count(monkeypatch, isolated_database, rust_server, count):
+    client, user = account()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        # 15 refused writes (a field the tool does not know) ran nothing and change nothing in the count.
+        seen["refused"] = [call(native, "lumen_notes_create", dict(ARGUMENTS, extra=True), 200 + n)["isError"] for n in range(15)]
+        seen["written"] = [value(write(native, n))["id"] for n in range(count)]
+        check()
+        return "Done"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert seen["refused"] == [True] * 15 and len(seen["written"]) == count
+    assert task["state"] == "completed" and task["result"] == "Done", task["error"]
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == count
+
+
+def test_the_write_after_the_limit_ends_the_run_with_its_message_and_keeps_what_was_written(monkeypatch, isolated_database, rust_server):
+    client, user = account()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen["written"] = [value(write(native, n))["id"] for n in range(40)]
+        check()
+        seen["forty_first"] = write(native, 40)
+        seen["later"] = call(native, "lumen_notes_search", {}, 500)
+        check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert len(seen["written"]) == 40
+    assert seen["forty_first"]["isError"] and seen["forty_first"]["content"][0]["text"] == STOPPED
+    assert seen["later"]["isError"] and seen["later"]["content"][0]["text"] == STOPPED
+    assert task["state"] == "failed" and task["error"] == WRITES
+    # The 41st ran nothing and left no receipt; the 40 notes stay.
+    assert [row["name"] for row in receipts(identity)] == ["lumen_notes_create"] * 40
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 40
+
+
 def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}

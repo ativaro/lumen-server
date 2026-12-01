@@ -9,7 +9,7 @@ use crate::{
     api::{ApiError, invalid},
     conversation_read::{bare, part, receipt},
     file_upload::{Owner, python_json},
-    taskexec_engine::Failure,
+    taskexec_engine::{Failure, LIMITS, WRITES},
     tool_contract,
 };
 use axum::http::StatusCode;
@@ -78,6 +78,8 @@ pub(crate) struct Tools {
     pub identity: Uuid,
     pub check: Check,
     pub failed: AtomicBool,
+    /// The message of the limit that ended the run (`taskexec_engine::LIMITS`), for the person.
+    pub limit: std::sync::OnceLock<&'static str>,
     /// Remote connections offered to this run; rechecked with every validation.
     pub remote: Vec<Value>,
     /// The device the task was started on; a phone needs each tool's own areas.
@@ -1068,6 +1070,7 @@ impl Tools {
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.
         let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
+        let mut writes = 0;
         for row in &self.earlier(name, call).await? {
             if row["id"] == call.to_string() {
                 // A retried request returns its recorded answer; it may not change its meaning.
@@ -1087,6 +1090,19 @@ impl Tools {
                     json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", row["id"].as_str().unwrap_or("")),"error_code":"already_written","call":row["id"]}),
                 );
             }
+            // The count of the one limit rule: writes that completed; a refused one wrote nothing.
+            let earlier = row["name"]
+                .as_str()
+                .and_then(|name| tool_contract::get(name).ok());
+            if row["state"] == "completed"
+                && earlier.is_some_and(|spec| spec["writes"] == true && spec["external"] != true)
+            {
+                writes += 1;
+            }
+        }
+        if internal && writes >= LIMITS.writes {
+            let _ = self.limit.set(WRITES);
+            return Err(ENDED);
         }
         let result = self.execute(name, arguments, call).await?;
         if result["uncertain"] == true {

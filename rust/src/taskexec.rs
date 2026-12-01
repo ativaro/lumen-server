@@ -643,6 +643,7 @@ impl Body {
             identity: Uuid::new_v4(),
             check,
             failed: AtomicBool::new(false),
+            limit: std::sync::OnceLock::new(),
             remote,
             device,
             mobile,
@@ -1044,7 +1045,13 @@ impl Guard for Tooled<'_> {
     async fn check(&self) -> Result<(), Failure> {
         // The body's consent first, then the offered remote connections.
         Body::check(self.body).await?;
-        self.tools.connections().await.map_err(|_| Failure::Other)
+        self.tools
+            .connections()
+            .await
+            .map_err(|_| match self.tools.limit.get() {
+                Some(text) => Failure::Shown((*text).into()),
+                None => Failure::Other,
+            })
     }
     async fn progress(&self, text: &str) -> Result<(), Failure> {
         if self.body.row()["routine_id"].is_null() {

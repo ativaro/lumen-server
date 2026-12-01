@@ -364,8 +364,9 @@ an einem System, wird nichts vorgeschlagen, und die Ablehnung nennt dessen Stell
 Gespeichert wird je System ein Vorschlag mit derselben `series` (`<Auftrag>:plan-<8 Zeichen>`), der
 erste mit der Kennung des Aufrufs, die übrigen mit davon abgeleiteten Kennungen (eine Wiederholung
 legt nichts doppelt an). Lumen kann so 50 Systeme in einem Aufruf ansprechen. Eine eigene Höchstzahl schreibender Aufrufe
-je Lauf gibt es nicht mehr (die Grenzregel des Laufs begrenzt ihn); derselbe schreibende Aufruf ein
-zweites Mal und ein unklarer Ausgang beenden den Lauf weiterhin. Die Vorschau zeigt
+für diese App gibt es nicht; es gilt der vierte Wert der Grenzregel des Laufs (`LIMITS.writes`,
+40 abgeschlossene schreibende Aufrufe je Lauf, für jeden Lauf gleich, mit eigener Meldung);
+derselbe schreibende Aufruf ein zweites Mal wird abgelehnt (`already_written`), ein unklarer Ausgang beendet den Lauf. Die Vorschau zeigt
 „Ein Plan für n Systeme, eines nach dem anderen“, die Systeme in ihrer Reihenfolge und die Zeilen
 einmal; „Ja – Plan an n Systemen ausführen“ ist das eine Ja (`approve-series` mit dem Hash jedes
 Systems, genau für die gezeigten offenen Vorschläge, sonst 409), „Nur dieses System“ gibt es dafür

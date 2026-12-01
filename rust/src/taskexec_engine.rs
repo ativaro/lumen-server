@@ -547,6 +547,9 @@ pub(crate) struct Limits {
     pub steps: usize,
     /// Tokens of all its steps, summed over the counters `token_usage` keeps.
     pub tokens: u64,
+    /// Own changes one run has made: tool calls that wrote and completed. A refused call did
+    /// not write and does not count; the tool dispatcher (`tool_dispatch`) counts and ends the run.
+    pub writes: usize,
 }
 /// - Standstill, ten minutes: longer than anything that may rightly be silent. The slowest tool
 ///   has 420 s (`tool_dispatch::mode`), and the engine gives one model request 300 s.
@@ -554,14 +557,20 @@ pub(crate) struct Limits {
 /// - 5 million tokens, cached ones included: a step with tools carries 20 000 to 50 000 (the
 ///   tool descriptions alone are most of it), so a run ends after roughly 100 to 250 steps, a
 ///   multiple of what 180 s allowed; 500 steps fit only with a lean context of 10 000.
+/// - 40 writes: what a run may change in Lumen itself, the same for every run. It stands against a
+///   run steered by content it read, which could otherwise make hundreds of changes with
+///   changing arguments; the old limit was 12 (decision of 01.12.2026: about three times that,
+///   so that work across several systems fits; the person may change the number).
 pub(crate) const LIMITS: Limits = Limits {
     stall: Duration::from_secs(600),
     steps: 500,
     tokens: 5_000_000,
+    writes: 40,
 };
 pub(crate) const STALLED: &str = "Lumen hat den Lauf beendet: Zehn Minuten lang kam weder eine Ausgabe des Modells noch ein Werkzeugschritt. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Bitte erneut versuchen.";
 pub(crate) const STEPS: &str = "Lumen hat den Lauf nach 500 Schritten beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
 pub(crate) const TOKENS: &str = "Lumen hat den Lauf nach 5 Millionen Token beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
+pub(crate) const WRITES: &str = "Lumen hat den Lauf nach 40 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
 
 /// What one run has done so far, measured against the rule.
 pub(crate) struct Progress {
@@ -1374,6 +1383,7 @@ mod tests {
             stall: Duration::from_secs(1),
             steps: 3,
             tokens: 100,
+            writes: 5,
         };
         let message = |id: &str, tokens: u64, steps: usize| {
             let mut parts = vec![json!({"type":"step-start"}); steps];
@@ -1394,13 +1404,17 @@ mod tests {
             progress.messages(&json!([message("a", 101, 1)])),
             Err(TOKENS)
         );
-        for text in [STALLED, STEPS, TOKENS] {
+        for text in [STALLED, STEPS, TOKENS, WRITES] {
             assert!(text.chars().count() <= 300, "the task shows 300 characters");
         }
         // The messages name the values of the rule.
         assert!(LIMITS.stall == Duration::from_secs(600) && STALLED.contains("Zehn Minuten"));
         assert!(STEPS.contains(&format!("nach {} Schritten", LIMITS.steps)));
         assert!(LIMITS.tokens == 5_000_000 && TOKENS.contains("nach 5 Millionen Token"));
+        assert!(
+            WRITES.contains(&format!("nach {} Schreibaufrufen", LIMITS.writes))
+                && LIMITS.writes == 40
+        );
     }
 
     #[test]
