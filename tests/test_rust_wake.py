@@ -572,7 +572,8 @@ def test_f4_a_wake_in_a_clean_conversation_carries_no_mark_and_no_notice_but_a_c
 
 
 @pytest.mark.parametrize("bad", [
-    "Prüfe​das", "Sieh nach\U000e0041\U000e0042\U000e0043", "abc‮def", "x⁦y⁩", "a﻿b", "a⁠b", "a\x07b", "a\x1bb",
+    "Pr\u00fcfe\u200bdas", "Sieh nach\U000e0041\U000e0042\U000e0043", "abc\u202edef", "x\u2066y\u2069", "a\ufeffb", "a\u2060b",
+    "a\x07b", "a\x1bb", "a\U0001d173b", "a\U0001d17ab",
     "x" * 1501,
 ])
 def test_f5_a_text_with_hidden_characters_or_over_the_limit_is_refused(bad):
