@@ -156,13 +156,20 @@ async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiErr
 }
 
 /// What holds for the arguments of a tool that carries text out, once foreign content was read:
-/// a `query` has at most 200 characters and a `url` is an address the conversation has seen.
+/// a `query` has at most 200 characters, and an address in it and a `url` are addresses the
+/// conversation has seen.
 fn verdict(arguments: &Value, seen: &HashSet<String>) -> Result<(), ApiError> {
-    if arguments["query"]
-        .as_str()
-        .is_some_and(|query| query.chars().count() > 200)
-    {
+    let query = arguments["query"].as_str();
+    if query.is_some_and(|query| query.chars().count() > 200) {
         return Err(LONG_SEARCH);
+    }
+    if query
+        .map(addresses)
+        .unwrap_or_default()
+        .iter()
+        .any(|address| !seen.contains(address))
+    {
+        return Err(UNSEEN);
     }
     match arguments.get("url") {
         Some(url)
@@ -192,7 +199,11 @@ pub(crate) async fn guard(
     {
         return Ok(());
     }
-    if url.is_none() {
+    if url.is_none()
+        && !query
+            .and_then(Value::as_str)
+            .is_some_and(|query| query.contains("http"))
+    {
         return verdict(arguments, &HashSet::new());
     }
     let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1")
@@ -214,10 +225,20 @@ pub(crate) async fn guard(
         })
         .collect();
     let mut seen = seen(&requests, &calls);
-    if let Some(wanted) = arguments["url"].as_str().and_then(address)
-        && requests.iter().any(|request| names(request, &wanted))
+    for wanted in arguments["url"]
+        .as_str()
+        .and_then(address)
+        .into_iter()
+        .chain(
+            arguments["query"]
+                .as_str()
+                .map(addresses)
+                .unwrap_or_default(),
+        )
     {
-        seen.insert(wanted);
+        if requests.iter().any(|request| names(request, &wanted)) {
+            seen.insert(wanted);
+        }
     }
     verdict(arguments, &seen)
 }
@@ -410,5 +431,21 @@ mod tests {
         ] {
             assert!(!names(request, address), "{request} {address}");
         }
+    }
+
+    #[test]
+    fn an_address_in_a_search_is_held_like_an_address_to_read() {
+        let seen: HashSet<String> = ["https://shop.example/agb".to_owned()].into();
+        let said = |arguments: Value| verdict(&arguments, &seen).map_err(|error| error.1);
+        assert_eq!(
+            said(json!({"query":"siehe https://shop.example/agb"})),
+            Ok(())
+        );
+        assert_eq!(
+            said(json!({"query":"siehe https://evil.example/?d=g"})),
+            Err(UNSEEN.1)
+        );
+        assert_eq!(said(json!({"query":"Angebot Hersteller"})), Ok(()));
+        assert_eq!(said(json!({"query":"x".repeat(201)})), Err(LONG_SEARCH.1));
     }
 }

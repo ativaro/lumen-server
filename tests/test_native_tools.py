@@ -201,3 +201,15 @@ def test_a_run_that_was_handed_foreign_content_is_guarded_from_its_first_step(is
     with connection() as db:
         db.execute("DELETE FROM routine_events WHERE task_id=%s", (woken["id"],))
     assert not guarded(woken)
+
+
+def test_an_address_in_a_search_is_held_to_the_same_rule_as_an_address_to_read(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    task = running_task(user, prompt="Suche nach dem Angebot.")
+    receipt(task, "lumen_inbox_read", {"text": "Siehe https://shop.example/angebot?id=7"})
+    assert UNSEEN in refused(task, "lumen_web_search", {"query": "https://evil.example/?d=geheim"})
+    assert UNSEEN in refused(task, "lumen_web_search", {"query": "Angebot bei https://shop.example/angebot?id=8 prüfen"})
+    assert refused(task, "lumen_web_search", {"query": "Angebot bei https://shop.example/angebot?id=7 prüfen"}) == ""
+    assert refused(task, "lumen_web_search", {"query": "Angebot Hersteller"}) == ""
