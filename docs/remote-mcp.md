@@ -43,7 +43,8 @@ Die Code-Sandbox braucht dafür ausschließlich ihren bereits freigegebenen Brok
 ohne offenen Chat aus. Sie erlauben das Lesen: In einem Lauf, dem niemand zuschaut, ruft eine
 Routine nur Werkzeuge auf, die der Dienst in einer Werkzeugliste als lesend ausgewiesen hat; eine
 Änderung lehnt die Leitplanke ab (nichts wird gesendet, der Beleg hält den Versuch fest) und
-geht als Schritt oder Vorschlag an die Person ([Lumen handelt](acts.md)). Der bestehende
+geht als Schritt oder Vorschlag an die Person ([Lumen handelt](acts.md)). Hat der Lauf Privates der
+Person und Fremdes gelesen, ruft er gar keinen Dienst mehr auf. Der bestehende
 native OpenCode-Weg erhält dabei wie jeder Lauf die Lumen-Werkzeuge nach den Rechten der Person
 ([Werkzeuge](assistant-tools.md)) und die delegierten MCP-Dienste; ausgewählte Notizquellen und
 das strukturierte Ergebnis-/Mitteilungssystem bleiben erhalten. Revision, Aktivierung beziehungsweise expliziter manueller Lauf, Konto

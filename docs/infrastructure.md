@@ -1140,7 +1140,10 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    „Infrastruktur“ des Besitzers vor (`infrastructure_guides::note_scope`); lesen darf er jede
    Notiz, die die Person lesen darf. Die Systeme bleiben nur lesend (1 bis 3), und hat der Lauf
    Fremdes gelesen, ruft er nur noch Adressen ab, die er gesehen hat (Abfluss-Leitplanke). An
-   Verbindungen bekommt er seine Systeme und keine anderen.
+   Verbindungen bekommt er seine Systeme und keine anderen. Ohne Zuschauer und nach gelesenem Privatem
+   und Fremdem sendet er nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen (keine freie Zeile am
+   Lesezugang), und richtet keinen Messwert ein ([Lumen handelt](acts.md)). Stellt ein Mitglied die Frage,
+   bekommt der Lauf nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
    Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
    keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz. Die Regeln

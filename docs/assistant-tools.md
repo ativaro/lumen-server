@@ -136,9 +136,12 @@ run (`Tools` in `rust/src/tool_dispatch.rs`, stage `werkzeugkatalog-20261201`):
    `private`, the memory switch, and what the person saved: the policy of an automation step, the
    levels per area, delegated services. A tool the rights exclude is neither offered nor run, in
    every run alike.
-2. **Whether the person watches** (`acts::watched`, [Lumen handelt](acts.md)): the run is a turn of a
-   conversation she started. A run of a routine (clock, event, „Jetzt ausführen“), what the clock
-   starts in the Infrastructure app and a step of an automation have no spectator.
+2. **Whether the person watches** (`tasks.watched`, written once when the task is created,
+   [Lumen handelt](acts.md)): she started it herself in a signed-in session and sees it run. Every other
+   way a task begins (a routine, a schedule, an event, a webhook, a threshold, a paired device without a
+   person) leaves it unwatched; the table of all ways is `tests/test_run_origins.py`. `tasks.initiator_id`
+   says who started it: where that is not the person whose rights the run uses (a member who asks in
+   someone's shared Bestand), the run gets only the tools of the shared context.
 3. **Whether the run has read foreign content** (the outflow guard below).
 
 So an ordinary routine is offered every tool its person may use and reads what she can read. A tool
@@ -158,6 +161,10 @@ declares in the contract what it needs and what it may do:
 - Remote services: in a run nobody watches a call runs only if the service declared the tool
   read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
   sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.
+  Once such a run has read private content (a completed receipt of a `private` tool, a source handed
+  along) and foreign content, no call goes at all (`acts::exposed`), nor does a free line over a
+  Lesezugang, a standing reading from `lumen_infrastructure_measure` or a request for access
+  (`credentials`).
 
 Two guardrails remain run-specific by decision: a Code turn has only its project's capabilities
 (shell and private data stay apart until the work computer is a tool of every run), and an

@@ -4,12 +4,23 @@ Ein Lauf ohne Zuschauer darf in den Bereichen der Person kleine Schritte tun. Wa
 legt die Person je Bereich fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
 
 Stand 01.12.2026 (Stufe „Werkzeugkatalog“): Das gilt für jeden Lauf ohne Zuschauer gleich, nicht für
-eine Art von Lauf. Ob jemand zuschaut, entscheidet eine Stelle (`acts::watched`): Zugeschaut wird bei
-einem Gespräch, das die Person begonnen hat und laufen sieht. Ohne Zuschauer laufen eine Routine (nach
-ihrem Zeitplan, auf ein Ereignis oder mit „Jetzt ausführen“, das wie der Zeitplan handeln soll), was
-der Zeitplan oder das Fenster einer Dauerfreigabe der Infrastruktur-App beginnt (Schlüssel
-`infrastructure-schedule:`) und ein Schritt einer Automation (`block:`). Ein neuer Ursprung ohne
-Routine muss hier ergänzt werden, sonst gälte sein Lauf als zugeschaut.
+eine Art von Lauf. Ob jemand zuschaut, steht einmal am Auftrag (`tasks.watched`, Voreinstellung
+„schaut nicht zu“, Migration 261) und wird beim Anlegen geschrieben (`task_create::mark`), nirgends sonst
+und nie an einem Schlüssel-Präfix: Zugeschaut wird nur bei dem, was die Person selbst in einer
+angemeldeten Sitzung auslöst und laufen sieht (Nachricht im Gespräch über Web, Desktop-Anwendung oder
+Handy, Wiederholen, Frage im Projektgespräch oder im Infrastruktur-Gespräch, Nachfrage in der Inbox,
+Code-Zug). Alles andere läuft ohne Zuschauer: Routinen (Zeitplan, Ereignis, Webhook, „Jetzt ausführen“),
+Zeitplan und Fenster einer Dauerfreigabe, Schwellenverletzung, Ereignis eines Systems und Bericht eines
+Störfalls in der Infrastruktur-App, Schritte einer Automation, der Zeitplan eines Projekts und ein
+gekoppeltes Gerät ohne Person. Eine Tabelle aller Wege steht in `tests/test_run_origins.py`; ein neuer Weg
+bricht sie, bis er eingeordnet ist. Bestehende Aufträge lesen als „schaut nicht zu“.
+
+`tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
+Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:
+Werkzeuge des geteilten Bestands (`needs: infrastructure`, `members`) und `shared`, nichts Persönliches des
+Besitzers und keine direkten Änderungen (`Tools.member`, `permitted`). Das ist der einzige Weg, auf dem eine
+Person im Namen eines anderen einen Lauf auslöst (`infrastructure_shares::enter`); Projektgespräche und
+-läufe gehören dem Mitglied selbst und stehen unter der Regel „andere lesen mit“ (`project_chat::shared`).
 
 ## Der Schalter „Von sich aus handeln“
 
@@ -29,6 +40,19 @@ Anhänge und Kontext ohne Werkzeugaufruf zählt die Feststellung nicht (siehe
 [Werkzeuge](assistant-tools.md), Abschnitt „Outflow guard“). Das Haus (`lumen_house_read`, eine
 Dienstantwort) und ein Ereignis wie „Haustür offen“ zählen mit: Ein Schritt im Haus ohne Rückfrage
 gibt es danach in diesem Lauf nicht.
+
+Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperre in Läufen ohne Zuschauer:
+
+- **Fremdes und Privates gelesen:** Hat der Lauf Privates der Person gelesen (ein abgeschlossener Beleg eines
+  Werkzeugs mit `private`, eine mitgegebene Quelle) **und** Fremdes (`acts::exposed`), ruft er keinen
+  Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug; am Lesezugang
+  nimmt `lumen_infrastructure_run` nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen;
+  `lumen_infrastructure_measure` richtet keinen Messwert mehr ein (Schwellen bleiben Vorschläge); die drei
+  Anfragen nach Zugangsdaten (`credentials`) werden nicht mehr angeboten. Die Antwort sagt warum. Wo ein
+  Lauf nichts Privates gelesen hat (eine Routine mit ihrem Dienst, eine Systemprüfung), bleibt alles wie bisher.
+- **Automatische Übernahme von Notizvorschlägen** am Ende des Laufs (`proposal_decision::finish`, Regel
+  `edit_notes` der Sammlung) folgt derselben Regel wie ein Schritt: ohne Zuschauer nur bei „ohne Rückfrage“
+  im Bereich Notizen, Schalter an und nichts Fremdes gelesen; sonst bleibt es ein Vorschlag.
 
 ## Stufen
 
@@ -57,6 +81,7 @@ Ein Lauf ohne Zuschauer ändert nichts auf einen Schlag:
 | `changes` | ändert sofort (Notiz anlegen, Erinnerung, Mail sortieren, Datei kopieren oder ändern, Kontakt, Aufgabe, Projekt, Medien-Auftrag, Gerät, Browser) | wird nicht angeboten; die Änderung ist ein Schritt mit `lumen_act` und folgt der Stufe des Bereichs |
 | `proposes` | bereitet etwas vor, das erst nach dem Ja der Person gilt (Mail- und Terminentwurf, Vorschlag zu Notiz oder Gedächtnis, pausierte Routine oder Automation, Plan, Vault-Anfrage) | wird angeboten, außer die Stufe seines Bereichs ist „nur lesen“ |
 | `records` | Lumens eigener Befund oder eine Meldung an die Person (Aufzeichnungen der Infrastruktur-App, `lumen_notification_send`) | unverändert |
+| `sets_up` | richtet etwas ein, das der Server danach dauerhaft von sich aus tut (`lumen_infrastructure_measure`) | angeboten, aber nach Privatem und Fremdem geschlossen (s. o.) |
 | `steps` | `lumen_act` | nur in einem Lauf ohne Zuschauer |
 
 Bereich je Werkzeug (`area`): Haus, Mail, Kalender, Aufgaben, Notizen, Dateien. Wo es keinen passenden
