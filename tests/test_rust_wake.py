@@ -215,16 +215,18 @@ def test_a_wake_in_the_quiet_time_starts_after_it_but_the_routine_of_the_person_
 def test_a_spent_budget_holds_a_wake_back_and_it_stays_until_the_budget_returns():
     client, user = account()
     turn = conversation(client, user)
-    client.put("/api/automation-budget", json={"daily_limit": 1, "revision": 0}).raise_for_status()
-    own = client.post("/api/routines", json={"name": "Counted", "kind": "assistant"}).json()
-    client.patch("/api/routines/" + own["id"], json={"enabled": True, "revision": own["revision"]}).raise_for_status()
-    with connection() as db:
-        db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (own["id"],))
-    now = datetime.now(timezone.utc)
-    assert tick(now) == 1
-    assert client.get("/api/automation-budget").json()["remaining"] == 0
+    # Two runs a day: the wakes may use one of them, the routines of the person use both.
+    client.put("/api/automation-budget", json={"daily_limit": 2, "revision": 0}).raise_for_status()
     made = wake(turn, at=stamp(2))
     finish(turn["id"])
+    for name in ("Counted", "Counted too"):
+        own = client.post("/api/routines", json={"name": name, "kind": "assistant"}).json()
+        client.patch("/api/routines/" + own["id"], json={"enabled": True, "revision": own["revision"]}).raise_for_status()
+        with connection() as db:
+            db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (own["id"],))
+    now = datetime.now(timezone.utc)
+    assert tick(now) == 2
+    assert client.get("/api/automation-budget").json()["remaining"] == 0
     assert tick(now + timedelta(minutes=3)) == 0
     saved = row(made["id"])
     assert saved["ended"] is None and saved["enabled"] and tasks_of(made["id"]) == []
