@@ -301,7 +301,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
               {used.length > 0 && (
                 <label className="routine-flow-choice">
                   <input type="checkbox" required checked={consent} onChange={event => setConsent(event.target.checked)} />
-                  <span>{tr("Ich erlaube den ausgewählten Routinen alle Werkzeuge dieses Dienstes im Hintergrund, auch Änderungen ohne offenen Chat.")}</span>
+                  <span>{tr("Ich erlaube den ausgewählten Routinen die lesenden Werkzeuge dieses Dienstes im Hintergrund. Eine Änderung führt eine Routine nicht selbst aus; sie schlägt sie dir vor.")}</span>
                 </label>
               )}
               {used.length > 0 && <small className="muted">{tr("Das Speichern der Freigabe beendet den Dienstzugriff gerade laufender Aufträge.")}</small>}

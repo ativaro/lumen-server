@@ -73,7 +73,7 @@ export function MCPContextGrants({ kind, selected, vault, busy, onSave, onClose 
     </div>
     {chosen.size > 0 && <label className="checkbox-label"><input type="checkbox" required checked={consent} disabled={busy}
       onChange={event => setConsent(event.target.checked)} />{tr(kind === "routines"
-        ? "Ich erlaube den ausgewählten Routinen alle Werkzeuge dieses Dienstes im Hintergrund, auch Änderungen ohne offenen Chat."
+        ? "Ich erlaube den ausgewählten Routinen die lesenden Werkzeuge dieses Dienstes im Hintergrund. Eine Änderung führt eine Routine nicht selbst aus; sie schlägt sie dir vor."
         : "Ich erlaube alle Werkzeuge dieses Dienstes in der gewählten Auswahl, einschließlich Änderungen auf meinen Auftrag hin.")}</label>}
     <p className="muted">{tr("Änderungen beenden den Dienstzugriff laufender Aufträge. Persönliche Gespräche behalten ihre getrennte Freigabe.")}
       {vault && <> {tr("Bei Lumen Vault ist danach eine erneute Sitzungsfreigabe im Tresor nötig.")}</>}</p>

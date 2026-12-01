@@ -4,11 +4,12 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 
 /** Heute → Lumen bleibt dran: the guardrails of runs nobody watches. What Lumen may do per area
- * (the levels and the house) and its steps with Ja, Nein and Zurücknehmen are `rust/src/acts.rs`;
- * the one quiet time and the push of its notices are Lumen Notification's. */
+ * (the levels, the one switch of acting on its own and the house) and its steps with Ja, Nein and
+ * Zurücknehmen are `rust/src/acts.rs`; the one quiet time and the push of its notices are Lumen
+ * Notification's. */
 type Level = "read" | "confirm" | "unasked";
 type Step = { id: string; area: string; title: string; state: string; asked: boolean; error: string; created: string; why: string[]; step: Record<string, unknown> };
-type Levels = { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; revision: number };
+type Levels = { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; autonomous: boolean; revision: number };
 type Delivery = Record<string, unknown> & { quiet_from: number; quiet_until: number };
 type Push = { revision: number; proactive_push: boolean };
 
@@ -77,10 +78,23 @@ function Allow({ area, close, allow }: { area: string; close: () => void; allow:
   </dialog>;
 }
 
+/** Asks once before „ohne Rückfrage“ holds in runs nobody watches. */
+function Switch({ close, on }: { close: () => void; on: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} className="watch-dialog" aria-labelledby="watch-switch-title" onClose={close}>
+    <h2 id="watch-switch-title">{tr("Lumen darf von sich aus handeln?")}</h2>
+    <p>{tr("Dann gilt „ohne Rückfrage“ auch in Läufen, bei denen niemand zuschaut. Bereiche, die auf „mit Ja ändern“ stehen, bleiben bei deinem Ja.")}</p>
+    <ul><li>{tr("Jeder Schritt steht danach hier unter Schritte.")}</li><li>{tr("Dort nimmst du ihn mit „Zurücknehmen“ zurück, solange nichts anderes ihn geändert hat.")}</li><li>{tr("Du kannst das jederzeit wieder ausschalten.")}</li></ul>
+    <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
+      <button type="button" className="primary" onClick={() => { on(); dialog.current?.close(); }}>{tr("Einschalten")}</button></footer>
+  </dialog>;
+}
+
 export function ActsSetup() {
   const [levels, setLevels] = useState<Levels | null>(null), [steps, setSteps] = useState<Step[]>([]);
   const [quiet, setQuiet] = useState<Delivery | null>(null), [push, setPush] = useState<Push | null>(null);
-  const [error, setError] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState<string | null>(null);
+  const [error, setError] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState<string | null>(null), [switching, setSwitching] = useState(false);
   const load = useCallback(() => Promise.all([api<Levels>("/acts/levels"), api<Step[]>("/acts"), api<Delivery>("/notifications/delivery"), api<Push>("/notifications/preferences")])
     .then(([l, s, q, p]) => { setLevels(l); setSteps(s); setQuiet(q); setPush(p); setError(""); }, e => setError(message(e))), []);
   useEffect(() => { void load(); }, [load]);
@@ -94,7 +108,9 @@ export function ActsSetup() {
   return <div className="watch-setup">
     <section aria-labelledby="watch-levels-title"><h2 id="watch-levels-title">{tr("Was darf Lumen von sich aus tun?")}</h2>
       <p className="muted">{tr("Nur lesen: Lumen sieht hin und meldet sich, ändert aber nichts. Mit Ja ändern: Lumen schlägt es vor und wartet auf dein Ja. Ohne Rückfrage: Lumen erledigt es und sagt dir danach Bescheid.")}</p>
-      <p className="small muted">{tr("Zurzeit nimmt Lumen in keinem Lauf von sich aus Schritte vor. Deine Stufen bleiben gespeichert.")}</p>
+      <div className="watch-line"><div><h3>{tr("Von sich aus handeln")}</h3><small className="muted">{tr("Gilt, wenn niemand zuschaut: bei Routinen, Ereignissen und Zeitplänen. Ausgeschaltet schlägt Lumen auch bei „ohne Rückfrage“ nur vor und wartet auf dein Ja. Eingeschaltet gilt die Stufe, die du je Bereich gewählt hast – außer Lumen hat in diesem Lauf fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort): Dann wartet jeder Schritt auf dein Ja.")}</small></div>
+        <div className="watch-seg" role="group" aria-label={tr("Von sich aus handeln")}>{[false, true].map(value => <button key={String(value)} type="button" aria-pressed={levels.autonomous === value} disabled={busy}
+          onClick={() => value === levels.autonomous ? undefined : value ? setSwitching(true) : save({ autonomous: false })}>{tr(value ? "Eingeschaltet" : "Ausgeschaltet")}</button>)}</div></div>
       <div className="watch-levels">{levels.levels.map(({ area, level, highest }) => {
         const [name, Icon] = AREAS[area];
         return <div key={area} className="watch-level"><Icon size={18} aria-hidden="true"/><div><h3>{tr(name)}</h3>
@@ -108,6 +124,7 @@ export function ActsSetup() {
       })}</div>
       <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht.")}</p>
       {asking && <Allow area={asking} close={() => setAsking(null)} allow={() => save({ levels: { [asking]: "unasked" } })}/>}
+      {switching && <Switch close={() => setSwitching(false)} on={() => save({ autonomous: true })}/>}
     </section>
 
     {steps.length > 0 && <section aria-labelledby="watch-steps-title"><h2 id="watch-steps-title">{tr("Schritte")}</h2>
