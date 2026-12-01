@@ -1049,11 +1049,19 @@ impl Tools {
             result.clone()
         };
         let mut tx = self.actor().await?;
-        sqlx::query("UPDATE assistant_tool_calls SET result=$1,sources=$2,source_revisions=$3,state=$4,error=$5,finished=now() WHERE id=$6")
-            .bind(SqlJson(&sealed)).bind(SqlJson(&refs)).bind(SqlJson(&revisions))
-            .bind(if error.is_some() { "failed" } else { "completed" }).bind(error).bind(call)
-            .execute(tx.connection()).await?;
-        self.changed(&mut tx).await?;
+        // The receipt is closed by the run that began it, and only while the task is still this
+        // run's: its generation, and a lease that has not run out. A worker that only hung and
+        // comes back after the next generation took over leaves the receipt as it is: begun,
+        // outcome not secured. The key lock keeps the takeover from slipping in before the commit.
+        let owned: Option<i32> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR KEY SHARE")
+            .bind(self.task).bind(self.generation).fetch_optional(tx.connection()).await?;
+        if owned.is_some() {
+            sqlx::query("UPDATE assistant_tool_calls SET result=$1,sources=$2,source_revisions=$3,state=$4,error=$5,finished=now() WHERE id=$6 AND state='started'")
+                .bind(SqlJson(&sealed)).bind(SqlJson(&refs)).bind(SqlJson(&revisions))
+                .bind(if error.is_some() { "failed" } else { "completed" }).bind(error).bind(call)
+                .execute(tx.connection()).await?;
+            self.changed(&mut tx).await?;
+        }
         tx.commit().await?;
         self.validate().await?;
         Ok(whole.unwrap_or_else(|| self.shown(call, arguments, result)))

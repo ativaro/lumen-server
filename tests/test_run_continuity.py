@@ -1052,3 +1052,49 @@ def test_with_two_open_requests_one_expiring_the_run_waits_for_the_other(monkeyp
     task = settle(identity)
     assert (task["state"], task["generation"]) == ("queued", 2)
 
+
+# ---------------------------------------------------------------------------------------------
+# Follow-ups of the second review
+# ---------------------------------------------------------------------------------------------
+
+
+def test_an_old_run_cannot_close_a_receipt_after_the_next_generation_took_over(monkeypatch, tmp_path, isolated_database, rust_server):
+    """F2, internal way: the worker hangs inside a call, the next generation takes the task over, and the
+    old one comes back to close its receipt. The receipt stays as it is: begun, outcome not secured."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    with connection() as db:
+        # The takeover happens while the call is open: after its receipt, before its end.
+        db.execute("CREATE FUNCTION take_over() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL WHERE id=NEW.task_id; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER take_over AFTER INSERT ON assistant_tool_calls FOR EACH ROW EXECUTE FUNCTION take_over()")
+    seen = {}
+
+    def script(task, context, check, progress):
+        seen["answer"] = call(task["_native"], "lumen_notes_search", {"query": "a"}, 2)
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    (receipt,) = receipts(identity)
+    assert settle(identity)["generation"] == 2
+    assert receipt["state"] == "started" and receipt["result"] is None and receipt["finished"] is None
+    assert seen["answer"]["isError"]
+
+
+def test_the_run_that_owns_a_receipt_still_closes_it_even_after_a_stop(monkeypatch, tmp_path, isolated_database, rust_server):
+    """The normal case stays: the same run closes its receipt, also when the person stopped the task
+    while the call was open (the lease is still the run's)."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    with connection() as db:
+        db.execute("CREATE FUNCTION stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "UPDATE tasks SET state='cancelled' WHERE id=NEW.task_id; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER stop AFTER INSERT ON assistant_tool_calls FOR EACH ROW EXECUTE FUNCTION stop()")
+    monkeypatch.setattr(native_worker, "run", lambda task, *args: call(task["_native"], "lumen_notes_search", {"query": "a"}, 2) and "Never published")
+    native_worker.execute(identity)
+    (receipt,) = receipts(identity)
+    assert settle(identity)["state"] == "cancelled" and receipt["state"] in ("completed", "failed") and receipt["finished"]
+
