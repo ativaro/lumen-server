@@ -54,16 +54,14 @@ fn bearer_hash(headers: &HeaderMap) -> Result<String, ApiError> {
 
 /// Proves the bearer in `tx`, holding the account and the device row until `tx` ends: user, device and whether
 /// the proof was the person's own key of this desktop (`devices.seat_hash`). With `seat` false only the device
-/// token proves; a secret that no device has is `SeatUnknown` where the key is taken.
+/// token proves.
 async fn prove(
     tx: &mut Transaction<'static, Postgres>,
     hash: &str,
     seat: bool,
 ) -> Result<(Uuid, Uuid, bool), ApiError> {
-    let Some(user): Option<Uuid> = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
-        .bind(hash).bind(seat).fetch_optional(&mut **tx).await? else {
-        return Err(super::unknown_secret(tx, hash, seat).await?.into());
-    };
+    let user: Uuid = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
+        .bind(hash).bind(seat).fetch_optional(&mut **tx).await?.ok_or(Error::RevokedDeviceToken)?;
     let (device, seated): (Uuid, Option<bool>) = sqlx::query_as(
         "SELECT id,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE",
     )

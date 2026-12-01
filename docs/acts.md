@@ -38,10 +38,11 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
 - **Annehmen:** dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`, `Database::begin_seat`; die Prüfung des
   Modells des Auftrags in `provider_models::available` öffnet eigene Transaktionen mit denselben Headern und nimmt
   den Schlüssel darum ebenfalls), und beim Ticket einer App-Sitzung (`POST /bridge/apps/session-ticket`, siehe unten).
-  Ein Geheimnis, das kein Gerät hat (weder als Gerätezugang noch als Schlüssel, auch kein widerrufenes), beantworten
-  diese Routen mit 401 und dem eigenen Text „Dieser Zugangsschlüssel ist dem Server nicht bekannt.“ (`Error::SeatUnknown`):
-  Nur darauf sendet der Dienst der Desktop-Anwendung den Auftrag mit dem Gerätezugang erneut; jedes andere 401 und
-  jeder Fehler bleibt, was er ist.
+  Der Dienst der Desktop-Anwendung sendet den Auftrag und das Ticket mit dem Schlüssel; antwortet der Server darauf
+  mit irgendeinem 401 (der Schlüssel wurde durch ein Neukoppeln ersetzt, oder der Server kennt keine Schlüssel), sendet
+  er dieselbe Anfrage einmal mit dem Gerätezugang allein. Ein widerrufenes Gerät bekommt so zweimal 401 und nichts
+  weiter; jede andere Antwort, auch ein Fehler, bleibt die Antwort auf den Schlüssel. Ein 401 kommt vor jeder Wirkung
+  der Route, die Wiederholung legt also nichts doppelt an.
   Jeder andere Weg, auch MCP (`paired_tasks.rs` ruft `create_by_program`), Dateien, Synchronisierung, Lesen,
   Stopp und `session-renew`, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
   mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person
@@ -106,7 +107,9 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Auftrag kennt kein solches Feld, jedes unbekannte Feld wird abgelehnt.
 - **Ältere Anwendung, Rückweg:** Eine Anwendung ohne Schlüssel arbeitet unverändert weiter; ihre Aufträge gelten
   als „schaut nicht zu“. Eine Anwendung mit Schlüssel gegen einen Server, der ihn nicht kennt (zurückgerollt),
-  bekommt 401 und sendet denselben Auftrag danach mit dem Gerätezugang.
+  bekommt dessen allgemeines 401 und sendet denselben Auftrag danach mit dem Gerätezugang: Gespräch und Fenster
+  arbeiten weiter, ihre Aufträge gelten als „schaut nicht zu“, und `seat.json` kann bleiben (der Dienst meldet
+  dann „rejected“, und die Oberfläche zeigt ihre eine ruhige Zeile).
 
 - **Ticket und Sichtbarkeit (Review 01.12.2026, Fund 5):** Das Ticket beweist den Aufrufer ein zweites Mal in der
   Transaktion, die es schreibt (`auth_desktop::ticket`, `prove`): Ein Neukoppeln dazwischen kann kein Ticket mit der

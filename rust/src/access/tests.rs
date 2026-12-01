@@ -380,7 +380,7 @@ async fn postgres_contract() {
     wrong.insert("authorization", "Bearer not-a-key".parse().unwrap());
     assert_eq!(
         db.begin_seat(&wrong, "tasks").await.err(),
-        Some(Error::SeatUnknown)
+        Some(Error::RevokedDeviceToken)
     );
     assert!(marked_bearer(&db, &key).await);
     assert!(!marked_bearer(&db, &token).await);
