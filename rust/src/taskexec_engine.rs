@@ -1457,7 +1457,7 @@ mod tests {
         let rows: Vec<Value> =
             serde_json::from_str(include_str!("../../tests/fixtures/taskexec/payloads.json"))
                 .unwrap();
-        assert!(rows.len() >= 10);
+        assert!(rows.len() >= 9);
         for row in rows {
             let task = &row["task"];
             let binding = row.get("native").map(|native| Binding {

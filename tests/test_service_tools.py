@@ -265,3 +265,59 @@ def test_after_a_restart_an_open_call_to_a_service_is_unclear_and_never_repeated
     assert closed["state"]["status"] == "error"
     assert "Outcome unclear" in closed["state"]["error"] and "Do not repeat it" in closed["state"]["error"]
     assert "Interrupted" not in closed["state"]["error"] and "Call it again" not in closed["state"]["error"]
+
+
+@modern
+def test_a_request_left_before_the_run_could_wait_is_still_to_decide_after_a_restart(monkeypatch, tmp_path, isolated_database, service_fixture, peer, rust_server):
+    """The worker died after the request was stored and before the run waited: the next generation begins by waiting
+    again, asks the model nothing, and the person can still say yes (the request moves to it)."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, service = service_fixture(always=True)
+    identity = task_with(owner, service)
+    keep(folder(tmp_path, user, identity))
+    seen = {"asked": 0}
+
+    def script(task, context, check, progress):
+        seen["asked"] += 1
+        if task["generation"] == 1:
+            seen["proposed"] = value(call(task["_native"], "lumen_service_propose", dict(service_id=service["id"], **CHANGE), 2))
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "waiting_approval" and seen["asked"] == 1
+    # The state the worker left when it died between the request and the wait.
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()-interval '1 second',engine_session='ses_synthetic',"
+                   "engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 0}}), identity))
+        db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (identity,))
+    native_worker.recover_expired()
+    assert settle(identity)["generation"] == 2
+    native_worker.execute(identity, generation=2)
+    waiting = settle(identity)
+    assert seen["asked"] == 1 and waiting["state"] == "waiting_approval" and waiting["generation"] == 2
+    approved = rust_server.post("/api/services/calls/" + seen["proposed"]["request"] + "/approve", headers=auth(owner))
+    assert approved.status_code == 200 and peer["service_writes"] == [CHANGE["body"]]
+
+
+@modern
+def test_a_task_with_services_is_offered_no_remote_connection(monkeypatch, tmp_path, isolated_database, service_fixture, peer, rust_server):
+    from test_run_continuity import connected
+    from test_taskexec import submit
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, service = service_fixture(always=True)
+    connected(monkeypatch, peer, rust_server, owner)
+    seen = {}
+
+    def script(task, context, check, progress):
+        seen[task["prompt"]] = dict(task["_native"]["remote_mcp"])
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    plain = submit(owner, "Plain question", tools=True)
+    delegated = task_with(owner, service)
+    native_worker.execute(plain)
+    native_worker.execute(delegated)
+    # The person's remote connections reach an ordinary run; the services handed to a task replace them there.
+    assert seen["Plain question"] and seen["Read and change the selected service"] == {}
