@@ -22,7 +22,7 @@ from test_taskexec_routine import due
 CHANGING = sorted(name for name, spec in tool_dispatch.TOOLS.items() if spec.get("effect") == "changes")
 CHANGES = {"lumen_notes_create", "lumen_notification_remind", "lumen_inbox_organize", "lumen_drive_copy", "lumen_drive_edit",
            "lumen_inbox_task_create", "lumen_project_task_update"}
-STEP = dict(title="Notiz angelegt", why=["Mail von 11:31"], step=dict(kind="note", title="Zählertausch", body="Donnerstag 10 Uhr"))
+STEP = dict(title="Notiz anlegen", why=["Mail von 11:31"], step=dict(kind="note", title="Zählertausch", body="Donnerstag 10 Uhr"))
 
 
 def receipt(task, name, result):

@@ -7367,7 +7367,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "description": "What Lumen does, as the person reads it: „Heizung im Bad auf Frostschutz gestellt“."
+            "description": "Names the step as an action, whether it runs at once or waits for the person's yes: „Heizung im Bad auf Frostschutz stellen“."
           },
           "why": {
             "type": "array",

@@ -49,9 +49,10 @@ not by you, and nothing you do can change a level. This skill grants no access.
   call that restores that state and `undo_title` in one short sentence. If you
   cannot name a call that restores the old state, take no step and tell the
   person instead. Never use a tool the house marks as destructive.
-- `title` says what Lumen does, in the person's language and with names exactly
-  as the tools return them ("Heizung im Bad auf Frostschutz gestellt", "Notiz
-  „Zählertausch Donnerstag“ angelegt"). `why` gives one to four reasons, each
+- `title` names the step as an action, never as done, because it may wait for the
+  person's yes or be declined; in the person's language and with names exactly
+  as the tools return them ("Heizung im Bad auf Frostschutz stellen", "Notiz
+  „Zählertausch Donnerstag“ anlegen"). `why` gives one to four reasons, each
   with its source ("Home Assistant: Fensterkontakt Bad, offen seit 13:25"). Notes
   go to the collection „Von Lumen“ by themselves.
 - Lumen shows every step under Heute, with Zurücknehmen or with Ja and Nein. Do

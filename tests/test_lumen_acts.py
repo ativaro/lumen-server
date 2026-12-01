@@ -237,7 +237,7 @@ def connected_house(house):
     return client, user, service.json()
 
 
-def house_step(user, service, tool, arguments, undo, title="Heizung im Bad auf Frostschutz gestellt"):
+def house_step(user, service, tool, arguments, undo, title="Heizung im Bad auf Frostschutz stellen"):
     return stored_step(user, "household", "household", dict(kind="household", tool=tool, arguments=arguments, undo=undo,
                                                             undo_title="Heizung im Bad wieder auf 21 °C", service=service["id"], revision=service["revision"]), title)
 
