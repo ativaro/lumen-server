@@ -754,6 +754,14 @@ def test_a_schedule_below_fifteen_minutes_anywhere_is_refused():
         refused = client.post("/api/routines", json={"name": "Dicht", "kind": "assistant", "trigger": "schedule", "cron": pattern})
         assert refused.status_code == 422, (pattern, refused.text)
     assert client.post("/api/routines", json={"name": "Ok", "kind": "assistant", "trigger": "schedule", "cron": "0,15,30,45 * * * *"}).status_code == 200
+    # Rare but valid plans are not refused, for a wake and for a routine of the person alike; saving again works.
+    turn = conversation(client, user)
+    for pattern in ("0 9 29 2 *", "0 0 1 1 *", "30 6 * * 1", "0 9 31 * *"):
+        saved = client.post("/api/routines", json={"name": "Selten", "kind": "assistant", "trigger": "schedule", "cron": pattern})
+        assert saved.status_code == 200, (pattern, saved.text)
+        again = client.put("/api/routines/" + saved.json()["id"], json={"name": "Selten", "kind": "assistant", "trigger": "schedule", "cron": pattern, "revision": saved.json()["revision"]})
+        assert again.status_code == 200, (pattern, again.text)
+    assert wake(turn, every={"cron": "0 9 29 2 *"})["id"]
 
 
 def test_the_twenty_wakes_hold_when_many_are_set_at_the_same_time():

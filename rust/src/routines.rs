@@ -64,14 +64,18 @@ impl Routine {
         let zone = jiff::tz::TimeZone::get(&body.timezone).map_err(|_| invalid())?;
         let cron = crate::routine_clock::cron(&body.cron)?;
         if body.trigger == "schedule" {
-            // Every distance counts, not only the first: `0,15,16 * * * *` has one of a minute.
+            // Every distance of the starts of the next year counts, not only the first: `0,15,16 * * * *` has
+            // one of a minute. The end of the computable starts is no error: a plan like `0 9 29 2 *` has few.
+            let horizon = now + SignedDuration::from_secs(366 * 86400);
             let mut at = cron
                 .find_next_occurrence(&now.to_zoned_datetime(zone), false)
                 .map_err(|_| invalid())?;
-            for _ in 0..2000 {
-                let next = cron
-                    .find_next_occurrence(&at, false)
-                    .map_err(|_| invalid())?;
+            for step in 0..2000 {
+                let next = match cron.find_next_occurrence(&at, false) {
+                    Ok(next) => next,
+                    Err(_) if step > 0 => break,
+                    Err(_) => return Err(invalid()),
+                };
                 if at.timestamp().duration_until(next.timestamp()) < SignedDuration::from_secs(900)
                 {
                     return Err(ApiError(
@@ -80,6 +84,9 @@ impl Routine {
                     ));
                 }
                 at = next;
+                if step > 0 && at.timestamp() > horizon {
+                    break;
+                }
             }
         }
         Ok(body)
