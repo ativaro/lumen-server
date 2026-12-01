@@ -714,7 +714,7 @@ impl Tools {
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
         // Every run alike: after foreign content only seen addresses and short searches go out.
-        crate::outflow::guard(&mut tx, self.task, name, arguments).await?;
+        crate::outflow::guard(&mut tx, self.task, name, arguments, self.code.is_some()).await?;
         tx.commit().await?;
         if let Err(why) = crate::mcp_schema::check(&spec["inputSchema"], arguments) {
             return Err(Fault::Told(
@@ -1200,7 +1200,7 @@ fn kept(result: Value) -> Value {
 
 /// What reaches the model of a kept result: all of it up to `RESULT_LIMIT` characters of its text,
 /// else its beginning, its size and where to read on. Alike for every tool and every run.
-fn answer(call: Uuid, arguments: &Value, result: &Value) -> Value {
+pub(crate) fn answer(call: Uuid, arguments: &Value, result: &Value) -> Value {
     let (text, start) = receipt(arguments, result);
     let size = text.chars().count() - start - 1;
     if size <= RESULT_LIMIT {

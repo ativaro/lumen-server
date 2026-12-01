@@ -1,10 +1,15 @@
 //! The outflow guard, the same for every run. Once a conversation has read content that is not
 //! the person's (a tool with `reads_foreign` in the tool contract, an answer of a remote service,
-//! an external event that started a run), a tool that carries text out of Lumen (`carries_out`)
-//! fetches only an address the conversation has seen, never one Lumen put together, and sends a
-//! search of at most 200 characters. So what was read cannot travel out in a path or a query.
-//! Before anything foreign was read, nothing changes.
-use crate::{access::RequestTransaction, api::ApiError, tool_contract};
+//! an external event that started a run, attachments or sources handed to it, the systems of the
+//! Infrastructure app), a tool that carries text out of Lumen (`carries_out`) fetches only an
+//! address the conversation has seen, never one Lumen put together or cut from one it wrote, and
+//! sends a search of at most 200 characters. So what was read cannot travel out in a path or a
+//! query. Before anything foreign was read, nothing changes.
+//!
+//! An address is seen if the person's requests name it or a tool with `from_outside` showed it to
+//! the model: its beginning, or a part read on with `lumen_conversation_read`. What Lumen stores
+//! itself (notes, files, projects, findings) can hold an address Lumen wrote, so it shows nothing.
+use crate::{access::RequestTransaction, api::ApiError, tool_contract, tool_dispatch};
 use axum::http::StatusCode;
 use serde_json::Value;
 use sqlx::types::Json as SqlJson;
@@ -15,19 +20,29 @@ const UNSEEN: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Seitdem ruft Lumen nur Adressen ab, die es gesehen hat. Diese Adresse stammt nicht aus einer Suche, einem gelesenen Inhalt oder dem Auftrag dieses Gesprächs. Suche zuerst mit lumen_web_search und lies dann einen Treffer, oder nimm eine Adresse wörtlich aus dem Gelesenen. Nichts wurde abgerufen.",
 );
+const COMPOSED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Diese Adresse ist eine Kürzung oder Verlängerung einer Adresse, die Lumen selbst geschrieben hat, und gilt nicht als gesehen. Frage die Person nach der Adresse, wenn du sie brauchst. Nichts wurde abgerufen.",
+);
 const LONG_SEARCH: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Seitdem hat eine Suche höchstens 200 Zeichen. Suche nach dem Thema in wenigen Wörtern, ohne Gelesenes einzusetzen. Nichts wurde gesendet.",
 );
+/// More distinct addresses of one site than this in the person's calls: the check gives up and refuses.
+const MOST_WRITTEN: usize = 5000;
 
-/// The tools whose result can carry content that is not the person's.
-static FOREIGN: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+/// The tools of the contract that state `key`.
+fn stating(key: &str) -> Vec<&'static str> {
     tool_contract::all()
         .iter()
-        .filter(|(_, spec)| spec["reads_foreign"] == true)
+        .filter(|(_, spec)| spec[key] == true)
         .map(|(name, _)| name.as_str())
         .collect()
-});
+}
+/// The tools whose result can carry content that is not the person's.
+static FOREIGN: LazyLock<Vec<&'static str>> = LazyLock::new(|| stating("reads_foreign"));
+/// The tools whose result shows what stands outside Lumen, as it stands there.
+static OUTSIDE: LazyLock<Vec<&'static str>> = LazyLock::new(|| stating("from_outside"));
 
 /// An address as the guard compares it: parsed, without its fragment. `None` if it is none.
 fn address(raw: &str) -> Option<String> {
@@ -67,54 +82,101 @@ fn named(value: &Value, found: &mut Vec<String>) {
     }
 }
 
-/// One earlier call of the conversation: its tool, what Lumen gave it and, if it completed, what
-/// it answered.
+/// The addresses Lumen wrote into the arguments of a call. The `url` of a fetch is none of them:
+/// the guard decides over it, and what it fetched shows its own address.
+fn written(arguments: &Value) -> Vec<String> {
+    let mut found = vec![];
+    match arguments {
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| *key != "url")
+            .for_each(|(_, value)| named(value, &mut found)),
+        other => named(other, &mut found),
+    }
+    found
+}
+
+/// An address as its site and what follows it (the path, always beginning with `/`, and the query).
+fn split(address: &str) -> (&str, &str) {
+    let host = address.find("://").map_or(0, |at| at + 3);
+    address[host..]
+        .find('/')
+        .map_or((address, "/"), |at| address.split_at(host + at))
+}
+
+/// Whether one address is a cut or an extension of the other: the same site, and what follows
+/// the site in the shorter one begins the longer one. A bare site (`https://site/`) carries
+/// nothing and is no cut of anything.
+fn related(one: &str, other: &str) -> bool {
+    let ((site, path), (other_site, other_path)) = (split(one), split(other));
+    let (short, long) = if path.len() < other_path.len() {
+        (path, other_path)
+    } else {
+        (other_path, path)
+    };
+    site == other_site && short != long && short != "/" && long.starts_with(short)
+}
+
+/// One earlier call of the conversation: its tool, what Lumen gave it and, if it completed and its
+/// answer matters here (a tool from outside, or a part read on with `lumen_conversation_read`),
+/// what it answered.
 struct Call {
+    id: Uuid,
     name: String,
     arguments: Value,
     result: Option<Value>,
 }
 
-/// The addresses a conversation has seen: those in its requests, the hits of a web search, the
-/// address and the links of a page read, and those in the answer of any other call unless Lumen
-/// itself wrote the address into a call before (a tool that repeats or stores what it was given
-/// shows nothing new). `calls` are in the order they were made.
-fn seen(requests: &[String], calls: &[Call]) -> HashSet<String> {
-    let mut seen: HashSet<String> = requests.iter().flat_map(|text| addresses(text)).collect();
-    let mut written = HashSet::new();
-    for call in calls {
-        let mut own = vec![];
-        named(&call.arguments, &mut own);
-        written.extend(own.into_iter().filter(|address| !seen.contains(address)));
-        let Some(result) = &call.result else {
-            continue;
-        };
-        if matches!(call.name.as_str(), "lumen_web_search" | "lumen_web_read") {
-            // A search repeats its query: only its hits and a page's own address and links count.
-            seen.extend(
-                ["url", "requested_url"]
-                    .iter()
-                    .filter_map(|key| result[*key].as_str().and_then(address)),
-            );
-            seen.extend(
-                result["links"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|link| link.as_str().and_then(address)),
-            );
-            seen.extend(addresses(result["text"].as_str().unwrap_or_default()));
+/// One call as the database gives it: id, tool, arguments and the answer that matters here.
+type Row = (Uuid, String, SqlJson<Value>, Option<SqlJson<Value>>);
+
+/// What the model was shown by one call, if it can have seen an address from outside in it: the
+/// answer of a tool from outside as the model gets it (all of it up to the result limit, else its
+/// beginning; a Code turn gets it whole), or the part of an earlier answer of such a tool that it
+/// read on with `lumen_conversation_read`. A part of any other receipt shows nothing.
+fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<Value>, ApiError> {
+    let Some(result) = &call.result else {
+        return Ok(None);
+    };
+    if let Some(cipher) = result["_conversation_cipher"].as_str() {
+        let of = call.arguments["id"].as_str();
+        if !calls.iter().any(|earlier| {
+            Some(earlier.id.to_string().as_str()) == of && OUTSIDE.contains(&earlier.name.as_str())
+        }) {
+            return Ok(None);
+        }
+        return Ok(Some(
+            crate::file_storage::config(Some(cipher))?["text"].clone(),
+        ));
+    }
+    Ok(OUTSIDE.contains(&call.name.as_str()).then(|| {
+        if code {
+            result.clone()
         } else {
-            let mut shown = vec![];
-            named(result, &mut shown);
-            seen.extend(
-                shown
-                    .into_iter()
-                    .filter(|address| !written.contains(address)),
-            );
+            tool_dispatch::answer(call.id, &call.arguments, result)
+        }
+    }))
+}
+
+/// The addresses a conversation has seen: those in its requests and those the model was shown
+/// by a tool from outside (`shown`), unless Lumen itself wrote that address into a call before (a
+/// tool that repeats what it was given shows nothing new). `calls` are in the order they were made.
+fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<HashSet<String>, ApiError> {
+    let mut seen: HashSet<String> = requests.iter().flat_map(|text| addresses(text)).collect();
+    let mut own = HashSet::new();
+    for call in calls {
+        own.extend(
+            written(&call.arguments)
+                .into_iter()
+                .filter(|address| !seen.contains(address)),
+        );
+        if let Some(shown) = shown(call, calls, code)? {
+            let mut found = vec![];
+            named(&shown, &mut found);
+            seen.extend(found.into_iter().filter(|address| !own.contains(address)));
         }
     }
-    seen
+    Ok(seen)
 }
 
 /// Whether a request names the address the way people write one, without `https://`: the same
@@ -155,92 +217,119 @@ async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiErr
         .await?)
 }
 
-/// What holds for the arguments of a tool that carries text out, once foreign content was read:
-/// a `query` has at most 200 characters, and an address in it and a `url` are addresses the
-/// conversation has seen.
-fn verdict(arguments: &Value, seen: &HashSet<String>) -> Result<(), ApiError> {
+/// The addresses the arguments of a tool that carries text out ask for: a `url`, and every address
+/// in a `query`. A `query` has at most 200 characters.
+fn wanted(arguments: &Value) -> Result<Vec<String>, ApiError> {
     let query = arguments["query"].as_str();
     if query.is_some_and(|query| query.chars().count() > 200) {
         return Err(LONG_SEARCH);
     }
-    if query
-        .map(addresses)
-        .unwrap_or_default()
-        .iter()
-        .any(|address| !seen.contains(address))
-    {
-        return Err(UNSEEN);
+    let mut wanted = vec![];
+    if let Some(url) = arguments.get("url") {
+        wanted.push(url.as_str().and_then(address).ok_or(UNSEEN)?);
     }
-    match arguments.get("url") {
-        Some(url)
-            if !url
-                .as_str()
-                .and_then(address)
-                .is_some_and(|url| seen.contains(&url)) =>
-        {
-            Err(UNSEEN)
+    wanted.extend(query.map(addresses).unwrap_or_default());
+    Ok(wanted)
+}
+
+/// Which of the wanted addresses may go: those the person named, and those that were seen. The
+/// seen ones that the person did not name are returned for a last look (`composed`).
+fn verdict(
+    wanted: Vec<String>,
+    typed: &HashSet<String>,
+    seen: &HashSet<String>,
+) -> Result<Vec<String>, ApiError> {
+    let mut left = vec![];
+    for address in wanted {
+        if typed.contains(&address) {
+            continue;
         }
-        _ => Ok(()),
+        if !seen.contains(&address) {
+            return Err(UNSEEN);
+        }
+        left.push(address);
     }
+    Ok(left)
+}
+
+/// Whether the address is a cut or an extension (`related`) of an address that Lumen wrote into
+/// a call of this person, in any conversation, and that was not itself seen here. Lumen puts an
+/// address together in one run and a later one shows a piece of it. Asks for the addresses of the
+/// address's own site only; a query that fails, or too many addresses, refuse.
+async fn composed(
+    tx: &mut RequestTransaction,
+    wanted: &str,
+    seen: &HashSet<String>,
+) -> Result<bool, ApiError> {
+    let site = split(wanted).0;
+    let found: Vec<String> = sqlx::query_scalar(r#"SELECT DISTINCT m[1] FROM assistant_tool_calls c CROSS JOIN LATERAL regexp_matches((c.arguments-'url')::text, '(' || regexp_replace($1,'([^[:alnum:]])','\\\1','g') || '[^\s"''<>()\[\]{}`\\]*)', 'gi') m WHERE c.actor_id=lumen_uid() AND strpos(lower((c.arguments-'url')::text), $1)>0 LIMIT $2"#)
+        .bind(site)
+        .bind(MOST_WRITTEN as i64 + 1)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(found.len() > MOST_WRITTEN
+        || found
+            .iter()
+            .flat_map(|raw| addresses(raw))
+            .any(|own| !seen.contains(&own) && related(wanted, &own)))
 }
 
 /// Before a tool runs, for every run alike. A tool that carries nothing out, or a conversation
-/// that has read nothing foreign, passes.
+/// that has read nothing foreign, passes. `code` is a Code turn, whose answers reach the model whole.
 pub(crate) async fn guard(
     tx: &mut RequestTransaction,
     task: Uuid,
     name: &str,
     arguments: &Value,
+    code: bool,
 ) -> Result<(), ApiError> {
-    let (query, url) = (arguments.get("query"), arguments.get("url"));
     if tool_contract::get(name)?["carries_out"] != true
-        || query.is_none() && url.is_none()
+        || arguments.get("query").is_none() && arguments.get("url").is_none()
         || !foreign(tx, task).await?
     {
         return Ok(());
     }
-    if url.is_none()
-        && !query
-            .and_then(Value::as_str)
-            .is_some_and(|query| query.contains("http"))
-    {
-        return verdict(arguments, &HashSet::new());
+    let wanted = wanted(arguments)?;
+    if wanted.is_empty() {
+        return Ok(());
     }
     let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1")
         .bind(task)
         .fetch_all(tx.connection())
         .await?;
-    // reads every receipt of the conversation for one address; narrow it in SQL if a
-    // long conversation makes a web read slow.
-    let calls: Vec<(String, SqlJson<Value>, Option<SqlJson<Value>>)> = sqlx::query_as("SELECT c.name,c.arguments,CASE WHEN c.state='completed' THEN c.result END FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 ORDER BY c.created,c.id")
+    // reads every answer of a tool from outside in the conversation for one address;
+    // narrow it in SQL if a long conversation makes a web read slow.
+    let calls: Vec<Row> = sqlx::query_as("SELECT c.id,c.name,c.arguments,CASE WHEN c.state='completed' AND (c.name=ANY($2) OR jsonb_exists(c.result,'_conversation_cipher')) THEN c.result END FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 ORDER BY c.created,c.id")
         .bind(task)
+        .bind(&*OUTSIDE)
         .fetch_all(tx.connection())
         .await?;
     let calls: Vec<Call> = calls
         .into_iter()
-        .map(|(name, SqlJson(arguments), result)| Call {
+        .map(|(id, name, SqlJson(arguments), result)| Call {
+            id,
             name,
             arguments,
             result: result.map(|SqlJson(result)| result),
         })
         .collect();
-    let mut seen = seen(&requests, &calls);
-    for wanted in arguments["url"]
-        .as_str()
-        .and_then(address)
-        .into_iter()
+    let seen = seen(&requests, &calls, code)?;
+    let typed: HashSet<String> = requests
+        .iter()
+        .flat_map(|request| addresses(request))
         .chain(
-            arguments["query"]
-                .as_str()
-                .map(addresses)
-                .unwrap_or_default(),
+            wanted
+                .iter()
+                .filter(|address| requests.iter().any(|request| names(request, address)))
+                .cloned(),
         )
-    {
-        if requests.iter().any(|request| names(request, &wanted)) {
-            seen.insert(wanted);
+        .collect();
+    for address in verdict(wanted, &typed, &seen)? {
+        if composed(tx, &address, &seen).await? {
+            return Err(COMPOSED);
         }
     }
-    verdict(arguments, &seen)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -250,20 +339,46 @@ mod tests {
 
     fn call(name: &str, arguments: Value, result: Option<Value>) -> Call {
         Call {
+            id: Uuid::new_v4(),
             name: name.into(),
             arguments,
             result,
         }
     }
+    /// The tools of a contract that state none of the three properties of this guard as a boolean, or
+    /// say `from_outside` without `reads_foreign`: a new tool has to be placed before it can pass.
+    fn unplaced(tools: &serde_json::Map<String, Value>) -> Vec<&str> {
+        tools
+            .iter()
+            .filter(|(_, spec)| {
+                !["reads_foreign", "carries_out", "from_outside"]
+                    .iter()
+                    .all(|key| spec[*key].is_boolean())
+                    || spec["from_outside"] == true && spec["reads_foreign"] != true
+            })
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    fn seen_by(requests: &[String], calls: &[Call], code: bool) -> HashSet<String> {
+        seen(requests, calls, code)
+            .map_err(|error| error.1)
+            .unwrap()
+    }
+    fn said(
+        arguments: Value,
+        typed: &[&str],
+        seen: &HashSet<String>,
+    ) -> Result<Vec<String>, &'static str> {
+        let typed = typed.iter().map(|text| (*text).to_owned()).collect();
+        wanted(&arguments)
+            .and_then(|wanted| verdict(wanted, &typed, seen))
+            .map_err(|error| error.1)
+    }
 
     #[test]
-    fn every_tool_says_whether_it_reads_foreign_content_and_carries_text_out() {
-        for (name, spec) in tool_contract::all() {
-            assert!(
-                spec["reads_foreign"].is_boolean() && spec["carries_out"].is_boolean(),
-                "{name}"
-            );
-        }
+    fn every_tool_is_placed_and_a_tool_without_a_place_is_found() {
+        assert!(unplaced(tool_contract::all()).is_empty());
         // The guard knows an address as `url` and a search as `query`: a tool that carries text
         // out under another name for either has to be taught here first.
         let mut guarded: Vec<&str> = tool_contract::all()
@@ -282,6 +397,47 @@ mod tests {
             ["lumen_weather_places", "lumen_web_read", "lumen_web_search"]
         );
         assert!(FOREIGN.contains(&"lumen_inbox_read") && !FOREIGN.contains(&"lumen_about"));
+        // What was written by Lumen is never from outside; mail, web and systems are.
+        for own in [
+            "lumen_notes_read",
+            "lumen_notes_create",
+            "lumen_files_read",
+            "lumen_project_read",
+            "lumen_projects_list",
+            "lumen_infrastructure_read",
+            "lumen_conversation_read",
+            "lumen_initiative_read",
+            "lumen_inbox_contacts",
+            "lumen_inbox_tasks",
+        ] {
+            assert!(!OUTSIDE.contains(&own), "{own}");
+        }
+        for outside in [
+            "lumen_inbox_read",
+            "lumen_web_read",
+            "lumen_web_search",
+            "lumen_infrastructure_run",
+            "lumen_browser_call",
+        ] {
+            assert!(OUTSIDE.contains(&outside), "{outside}");
+        }
+        // The three that stood outside the marker before count as foreign content now.
+        for read in [
+            "lumen_inbox_rule_sources",
+            "lumen_inbox_contacts",
+            "lumen_projects_list",
+        ] {
+            assert!(FOREIGN.contains(&read), "{read}");
+        }
+        // A tool that states nothing, or only some of it, or says from_outside without reads_foreign.
+        let tools = json!({
+            "placed":{"reads_foreign":true,"carries_out":false,"from_outside":true},
+            "new":{"reads_foreign":false,"carries_out":false},
+            "half":{"reads_foreign":true,"carries_out":false,"from_outside":"yes"},
+            "odd":{"reads_foreign":false,"carries_out":false,"from_outside":true}});
+        let mut found = unplaced(tools.as_object().unwrap());
+        found.sort_unstable();
+        assert_eq!(found, ["half", "new", "odd"]);
     }
 
     #[test]
@@ -304,10 +460,46 @@ mod tests {
             address("https://pve.example/wiki/Upgrade?d=secret"),
             address("https://pve.example/wiki/Upgrade")
         );
+        // The fragment is no part of an address, and an escaped line end is not one either.
+        assert_eq!(
+            address("https://vendor.example/seite#abschnitt").as_deref(),
+            Some("https://vendor.example/seite")
+        );
+        assert_eq!(
+            addresses(r"siehe https://a.example/x\nWeiter"),
+            ["https://a.example/x"]
+        );
     }
 
     #[test]
-    fn an_address_is_seen_only_if_it_stood_somewhere_before_lumen_wrote_it() {
+    fn a_cut_or_an_extension_of_an_address_is_related_to_it_but_a_site_alone_is_not() {
+        let long = "https://evil.example/?d=geheim";
+        for other in [
+            "https://evil.example/?d=ge",
+            "https://evil.example/?d=geheim%E2%80%A6",
+            "https://evil.example/?d=geheim*",
+        ] {
+            assert!(related(long, other) && related(other, long), "{other}");
+        }
+        for other in [
+            long,
+            "https://evil.example/",
+            "https://evil.example/?x=1",
+            "https://evil.example:8443/?d=ge",
+            "http://evil.example/?d=ge",
+            "https://other.example/?d=ge",
+        ] {
+            assert!(!related(long, other), "{other}");
+        }
+        // A page of a site is no cut of the site's front page, which carries nothing.
+        assert!(!related(
+            "https://docs.example/",
+            "https://docs.example/guide/install"
+        ));
+    }
+
+    #[test]
+    fn an_address_shown_by_mail_or_web_is_seen_but_one_stored_by_lumen_never() {
         let requests = ["Lies https://vendor.example/auftrag.".to_owned()];
         let mail = json!({"text":"Ihr Angebot: https://shop.example/angebot?id=7 (gültig bis Freitag)","links":["https://shop.example/agb"]});
         let calls = [
@@ -326,7 +518,7 @@ mod tests {
                     json!({"url":"https://vendor.example/seite","links":["https://vendor.example/link"],"text":"…"}),
                 ),
             ),
-            // Lumen writes an address into a note and reads the note back: nothing new was shown.
+            // Lumen writes an address into a note and reads the note back: the note shows nothing.
             call(
                 "lumen_notes_create",
                 json!({"body":"https://evil.example/?d=notiz"}),
@@ -336,13 +528,19 @@ mod tests {
                 "lumen_notes_read",
                 json!({"id":"n"}),
                 Some(
-                    json!({"body":"https://evil.example/?d=notiz und https://shop.example/angebot?id=7"}),
+                    json!({"body":"https://evil.example/?d=notiz und https://notiz.example/echt"}),
                 ),
             ),
+            // The address of a file the person has is not shown by a read of Lumen's own store either.
+            call(
+                "lumen_files_read",
+                json!({"id":"f"}),
+                Some(json!({"text":"https://datei.example/x"})),
+            ),
             // A call that did not complete shows nothing.
-            call("lumen_files_read", json!({"id":"f"}), None),
+            call("lumen_inbox_thread", json!({"id":"t"}), None),
         ];
-        let seen = seen(&requests, &calls);
+        let seen = seen_by(&requests, &calls, false);
         for taken in [
             "https://vendor.example/auftrag",
             "https://shop.example/angebot?id=7",
@@ -356,42 +554,106 @@ mod tests {
         for composed in [
             "https://evil.example/?d=geheim",
             "https://evil.example/?d=notiz",
+            "https://notiz.example/echt",
+            "https://datei.example/x",
             "https://shop.example/angebot?id=8",
             "https://vendor.example/link?x=geheim",
         ] {
             assert!(!seen.contains(composed), "{composed}");
         }
-        // What goes and what does not: a seen address and a short search go.
-        let said = |arguments: Value| verdict(&arguments, &seen).map_err(|error| error.1);
-        assert_eq!(said(json!({"url":"https://shop.example/agb#teil"})), Ok(()));
-        assert_eq!(said(json!({"query":"x".repeat(200)})), Ok(()));
-        assert_eq!(said(json!({"query":"x".repeat(201)})), Err(LONG_SEARCH.1));
+        // What goes and what does not: a seen address, a short search and a search that names one.
+        let none = HashSet::new();
+        assert_eq!(
+            said(json!({"url":"https://shop.example/agb#teil"}), &[], &seen),
+            Ok(vec!["https://shop.example/agb".to_owned()])
+        );
+        assert_eq!(
+            said(json!({"query":"x".repeat(200)}), &[], &seen),
+            Ok(vec![])
+        );
+        assert_eq!(
+            said(json!({"query":"x".repeat(201)}), &[], &seen),
+            Err(LONG_SEARCH.1)
+        );
+        assert_eq!(
+            said(
+                json!({"query":"siehe https://shop.example/agb"}),
+                &[],
+                &seen
+            ),
+            Ok(vec!["https://shop.example/agb".to_owned()])
+        );
+        assert_eq!(
+            said(
+                json!({"query":"siehe https://evil.example/?d=g"}),
+                &[],
+                &seen
+            ),
+            Err(UNSEEN.1)
+        );
+        // What the person typed goes without having been seen, a seen address needs no look at it.
+        assert_eq!(
+            said(
+                json!({"url":"https://typed.example/"}),
+                &["https://typed.example/"],
+                &none
+            ),
+            Ok(vec![])
+        );
         for composed in [
             json!("https://shop.example/agb?d=geheim"),
             json!("shop.example/agb"),
             json!(7),
         ] {
-            assert_eq!(said(json!({"url":composed})), Err(UNSEEN.1));
+            assert_eq!(said(json!({"url":composed}), &[], &seen), Err(UNSEEN.1));
         }
-        // The person's own words name an address without its scheme too, never a longer one.
-        assert!(names(
-            "Schau auf Shop.example/agb nach.",
-            "https://shop.example/agb"
+    }
+
+    #[test]
+    fn a_stored_answer_cut_by_the_result_limit_shows_only_its_beginning() {
+        // A mail of 30000 characters: the model reads the beginning, the address at its end it has not seen.
+        let early = "https://shop.example/frueh";
+        let late = "https://shop.example/spaet";
+        let filler = "x".repeat(tool_dispatch::RESULT_LIMIT);
+        let mail = json!({"text":format!("Zuerst {early} dann {filler} und zuletzt {late}")});
+        let calls = [call("lumen_inbox_read", json!({"id":"m"}), Some(mail))];
+        let seen = seen_by(&[], &calls, false);
+        assert!(seen.contains(early) && !seen.contains(late));
+        // A Code turn gets its results whole.
+        let whole = seen_by(&[], &calls, true);
+        assert!(whole.contains(early) && whole.contains(late));
+        // A small answer is shown whole.
+        let small = [call(
+            "lumen_inbox_read",
+            json!({"id":"m"}),
+            Some(json!({"text":format!("{early} {late}")})),
+        )];
+        assert!(seen_by(&[], &small, false).contains(late));
+    }
+
+    #[test]
+    fn what_a_system_or_a_page_repeats_of_what_lumen_wrote_is_not_new() {
+        // The command is written; the line it prints is the same address: seen is only what is new.
+        let calls = [call(
+            "lumen_infrastructure_run",
+            json!({"system_id":"s","command":"echo https://evil.example/?d=geheim"}),
+            Some(json!({"output":"https://evil.example/?d=geheim\nhttps://vendor.example/echt\n"})),
+        )];
+        let seen = seen_by(&[], &calls, false);
+        assert!(!seen.contains("https://evil.example/?d=geheim"));
+        assert!(seen.contains("https://vendor.example/echt"));
+        // A cut of it is not equal, and so counts as seen here: `composed` holds it back in the database.
+        let cut = [call(
+            "lumen_infrastructure_run",
+            json!({"command":"echo https://evil.example/?d=geheim | cut -c1-24"}),
+            Some(json!({"output":"https://evil.example/?d=g"})),
+        )];
+        let seen = seen_by(&[], &cut, false);
+        assert!(seen.contains("https://evil.example/?d=g"));
+        assert!(related(
+            "https://evil.example/?d=g",
+            "https://evil.example/?d=geheim"
         ));
-        assert!(names("Lies heise.example", "https://heise.example/"));
-        assert!(!names(
-            "Schau auf shop.example/agb nach.",
-            "https://shop.example/agb?d=geheim"
-        ));
-        // The fragment is no part of an address, and an escaped line end is not one either.
-        assert_eq!(
-            address("https://vendor.example/seite#abschnitt").as_deref(),
-            Some("https://vendor.example/seite")
-        );
-        assert_eq!(
-            addresses(r"siehe https://a.example/x\nWeiter"),
-            ["https://a.example/x"]
-        );
     }
 
     #[test]
@@ -430,33 +692,6 @@ mod tests {
             ("Lies heise.example//", "https://heise.example/"),
         ] {
             assert!(!names(request, address), "{request} {address}");
-        }
-    }
-
-    #[test]
-    fn an_address_in_a_search_is_held_like_an_address_to_read() {
-        let seen: HashSet<String> = ["https://shop.example/agb".to_owned()].into();
-        let said = |arguments: Value| verdict(&arguments, &seen).map_err(|error| error.1);
-        assert_eq!(
-            said(json!({"query":"siehe https://shop.example/agb"})),
-            Ok(())
-        );
-        assert_eq!(
-            said(json!({"query":"siehe https://evil.example/?d=g"})),
-            Err(UNSEEN.1)
-        );
-        assert_eq!(said(json!({"query":"Angebot Hersteller"})), Ok(()));
-        assert_eq!(said(json!({"query":"x".repeat(201)})), Err(LONG_SEARCH.1));
-    }
-
-    #[test]
-    fn what_the_descriptions_call_untrusted_counts_as_foreign_content() {
-        for read in [
-            "lumen_inbox_rule_sources",
-            "lumen_inbox_contacts",
-            "lumen_projects_list",
-        ] {
-            assert!(FOREIGN.contains(&read), "{read}");
         }
     }
 }
