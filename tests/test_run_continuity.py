@@ -1216,6 +1216,7 @@ def test_two_answers_at_the_same_moment_still_wake_the_run(peer, isolated_databa
     """Two requests are approved at the same time. Each settlement looks whether another request is open, and
     each would see the other still open: the run would never be woken. The task row is locked first, and the
     second settlement looks again after the first is committed."""
+    from test_desktop_seat import keyed_device
     from test_rust_service_decisions import path, prepared
 
     owner, user, config, task, call_, device, headers = prepared(peer)
@@ -1226,8 +1227,8 @@ def test_two_answers_at_the_same_moment_still_wake_the_run(peer, isolated_databa
                    "IF NEW.state='completed' THEN PERFORM pg_sleep(0.8); END IF; RETURN NEW; END $$")
         db.execute("CREATE TRIGGER linger AFTER UPDATE ON service_calls FOR EACH ROW EXECUTE FUNCTION linger()")
     # Two devices of the person answer: one device is served one answer at a time.
-    other = owner.post("/api/devices", json=dict(name="Second receiver", capabilities=["tasks", "approvals", "services"])).json()
-    tokens = (headers, {"Authorization": "Bearer " + other["token"]})
+    other = keyed_device(owner, "Second receiver", ["tasks", "approvals", "services"])
+    tokens = (headers, {"Authorization": "Bearer " + other["seat_token"]})
 
     def decide(arguments):
         call_id, authorization = arguments

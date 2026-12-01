@@ -178,14 +178,16 @@ def test_a_second_answer_waiting_on_the_request_does_not_deadlock_with_the_settl
     request row, looks at the task as well. Both must take the request first and the task second; with the
     task first in the settlement each waited for what the other held (PostgreSQL 40P01) and the request stayed
     `executing` although the service had written."""
+    from test_desktop_seat import keyed_device
+
     owner, user, config, task, call, device, headers = prepared(peer)
-    other = owner.post("/api/devices", json=dict(name="Second receiver", capabilities=["tasks", "approvals", "services"])).json()
-    second = {"Authorization": "Bearer " + other["token"]}
+    other = keyed_device(owner, "Second receiver", ["tasks", "approvals", "services"])
+    second = {"Authorization": "Bearer " + other["seat_token"]}
     for repetition in range(6):
         if repetition:
             owner, user, config, task, call, device, headers = prepared(peer)
-            other = owner.post("/api/devices", json=dict(name="Second receiver", capabilities=["tasks", "approvals", "services"])).json()
-            second = {"Authorization": "Bearer " + other["token"]}
+            other = keyed_device(owner, "Second receiver", ["tasks", "approvals", "services"])
+            second = {"Authorization": "Bearer " + other["seat_token"]}
         writes = len(peer.get("service_writes", []))
         peer["call_ready"].clear(), peer["call_release"].clear()
         peer["block_call"] = True
