@@ -308,6 +308,33 @@ def test_no_run_takes_a_step_and_no_run_reads_the_house_for_one(isolated_databas
     assert client.get("/api/acts/levels").json()["levels"] != []
 
 
+def test_a_run_is_offered_no_step_and_its_listener_refuses_one_whatever_the_levels_say(monkeypatch, isolated_database, rust_server):
+    """The listener of a run with tools: neither `lumen_act` nor `lumen_house_read` is in its catalogue, and a call of either is
+    refused, even with every area on „ohne Rückfrage“. While `acts::acting()` is false no run acts of itself. Whoever lets it
+    answer true must bring the cap for „ohne Rückfrage“ back first, and replaces this test."""
+    from test_native_tools import rpc
+    from test_taskexec import submit
+    from test_taskexec_tools import STOPPED, call, run
+    client, user = account()
+    levels(client, notes="unasked", tasks="unasked", files="unasked", household="unasked")
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["act"] = call(native, "lumen_act", dict(title="Notiz angelegt", step=dict(kind="note", title="Chat", body="x")), 2)
+        seen["house"] = call(native, "lumen_house_read", dict(tool="GetLiveContext"), 3)
+        return "Done"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    run(submit(client, tools=True))
+    assert seen["names"] and not {"lumen_act", "lumen_house_read"} & seen["names"]
+    for name in ("act", "house"):
+        assert seen[name]["isError"] and seen[name]["content"][0]["text"] == STOPPED, (name, seen[name])
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM acts WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+
+
 # One quiet time instead of four (migration 229): taken over once, then the old fields are gone.
 @pytest.fixture
 def before_one_quiet_time(monkeypatch, request):
