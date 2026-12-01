@@ -43,6 +43,35 @@ def test_the_task_remembers_whether_a_missing_key_is_why_nobody_watches(isolated
     assert routine_task(owner, user)["device_key_missing"] is False
 
 
+def test_a_program_on_the_desktop_is_no_reason_to_reconnect(isolated_database, rust_server):
+    """Review 01.12.2026, M3: only her own desktop application could have shown the key and did not. A program that
+    holds the device token (an MCP client) or reaches a route that offers no key (a project question over the bridge)
+    left nothing out; telling the model to reconnect would name a cause that is not why nobody watches."""
+    from uuid import uuid4
+
+    from test_mcp_native_tasks import client as mcp_client, rpc
+
+    owner, user = account()
+    desktop = pair(owner)
+    token, key = bearer(desktop["token"]), bearer(desktop["seat_token"])
+    # Over MCP (`create_by_program`: the device token alone, no key is taken here).
+    with mcp_client(desktop) as native:
+        submitted = rpc(native, "lumen_server_submit", {"prompt": "Vom Programm", "idempotency_key": str(uuid4())})
+    program = task(submitted["id"])
+    assert program["watched"] is False and program["device_key_missing"] is False
+    # A project question over the bridge: the route takes the device token alone.
+    project = create(owner, "Projekt")
+    current = owner.get("/api/project-collections/" + project["id"]).json()["project"]
+    asked = token.post("/bridge/project-collections/" + project["id"] + "/questions", json=dict(
+        request_id=str(uuid4()), revision=current["revision"], question="Welche Quellen gibt es?", project_chat=True, sources=[]))
+    assert asked.status_code == 200, asked.text
+    over_bridge = task(asked.json()["task"]["id"])
+    assert over_bridge["watched"] is False and over_bridge["device_key_missing"] is False
+    # Her conversation (the route that offers the key) without it is the one case that is flagged; with it, nothing is.
+    assert flag(send(token).json()["id"]) is True
+    assert flag(send(key).json()["id"]) is False
+
+
 def test_a_refused_changing_tool_names_the_reason_and_the_way_only_when_the_key_is_why(isolated_database):
     client, user = account()
     keyless = native_worker.running_task(user, watched=False, device_key_missing=True)

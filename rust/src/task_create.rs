@@ -374,11 +374,12 @@ pub(crate) async fn mark(
     id: Uuid,
     start: Start,
 ) -> Result<(), ApiError> {
-    let (member, key): (Option<String>, Option<bool>) = sqlx::query_as(
-        "SELECT nullif(current_setting('lumen.infrastructure_member',true),''),current_setting('lumen.seat',true)='on'",
+    let (member, key): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT nullif(current_setting('lumen.infrastructure_member',true),''),nullif(current_setting('lumen.seat',true),'')",
     )
     .fetch_one(tx.connection())
     .await?;
+    let key = key.as_deref();
     // A browser or the phone is the person's own sign-in. A session bound to a paired desktop is hers only when
     // it was issued with her own key of that desktop (`Database::begin_seat`, `auth_desktop::ticket`), which
     // `lumen.seat` says: the device token alone, which every program on the computer may hold, never is.
@@ -386,16 +387,15 @@ pub(crate) async fn mark(
         || (matches!(
             tx.session.device,
             Device::Paired(_) | Device::Desktop { .. }
-        ) && key == Some(true));
+        ) && key == Some("on"));
     let member = member.and_then(|member| member.parse::<Uuid>().ok());
-    // The person typed it, but in a session bound to her desktop that is not hers for the Server (issued without
-    // her own key): the one reason a refusal can name and send her to the way out.
+    // The person typed it in her desktop application, which could have shown her key and did not: a route that
+    // offers the key and was shown the device token only (`lumen.seat` is `off`), or an app session of the desktop
+    // issued without it. Not a program on that desktop (MCP, a repeat, a project question over the bridge): those
+    // routes offer no key, so nothing was left out. The one reason a refusal can name and send her to the way out.
     // (Only a start by a person can be watched at all: `classify` says so for a seated session.)
     let keyless = !seated
-        && matches!(
-            tx.session.device,
-            Device::Paired(_) | Device::Desktop { .. }
-        )
+        && (key == Some("off") || matches!(tx.session.device, Device::Desktop { .. }))
         && classify(start, true, None, tx.session.id).is_some();
     let Some((watched, initiator)) = classify(start, seated, member, tx.session.id) else {
         if keyless {

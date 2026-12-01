@@ -70,12 +70,19 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   `mcp_vault::approve`, Bereich `vault_sync`): Ihr Rumpf trägt das entschlüsselte Geheimnis des Tresors, das ein
   Programm mit dem Gerätezugang allein nicht hat.
 - **Ohne Schlüssel sagt der Lauf es selbst (Migration 265):** `task_create::mark` schreibt bei einem Auftrag, den die
-  Person in einer an ihr Gerät gebundenen Sitzung ohne Schlüssel tippt, zusätzlich `tasks.device_key_missing`. Ein
+  Person in ihrer Desktop-Anwendung tippt und dabei den Schlüssel hätte zeigen können und nicht gezeigt hat, zusätzlich
+  `tasks.device_key_missing`: bei einer Brückenroute, die den Schlüssel anbietet und nur den Gerätezugang sah
+  (`begin_seat` setzt dann `lumen.seat` auf `off`, mit dem Schlüssel auf `on`), und bei einer App-Sitzung, die ohne
+  ihn ausgestellt wurde. Bei Programmen nicht: MCP (`create_by_program`), das Wiederholen und Projektfragen über die
+  Brücke (`begin_device`) und jede andere Route ohne Schlüsselangebot setzen nichts, denn dort fehlte kein Schlüssel
+  (`tests/test_desktop_seat_reason.py`). Die Kommandozeile `task` sendet an dieselbe Route wie das Gespräch
+  (`POST /bridge/tasks`) und nur den Gerätezugang; der Server kann sie vom Gespräch ohne Schlüssel nicht
+  unterscheiden, auch ihr Lauf gilt als „Schlüssel fehlt“. Das ändert nur die Begründung im Lauf, keine Rechte. Ein
   direkt änderndes Werkzeug (`effect: changes`), das in einem solchen Lauf verweigert wird, antwortet dem Modell mit
   genau diesem Grund und dem Weg („Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist
   noch nicht neu verbunden …, Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte
   ‚Verbindung wiederherstellen‘“), und derselbe Satz steht in den Regeln, die ein Lauf ohne Zuschauer bekommt, damit
-  das Modell es der Person sagen kann. Andere Läufe ohne Zuschauer (Routine, Ereignis) behalten den alten Text.
+  das Modell es der Person sagen kann. Andere Läufe ohne Zuschauer (Routine, Ereignis, MCP) behalten den alten Text.
   **Was die Code-App ohne Schlüssel noch kann:** Ihre Fenster arbeiten, und der Code-Zug liest, plant und bearbeitet
   mit den eigenen Werkzeugen der Engine (Dateien, Shell im Profil des Projekts; sie laufen nicht über den
   Werkzeugkatalog). Verweigert werden dem Modell die Werkzeuge des Katalogs, die sofort ändern: `lumen_code_git`,

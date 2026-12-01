@@ -555,8 +555,10 @@ impl Database {
     /// paired route, or the person's own key of that desktop (`devices.seat_hash`, issued only when she pairs).
     /// Only the route that creates a task asks for it; every other route, MCP included, takes the token alone.
     /// The key gives the rights of the device and nothing more. It marks the transaction for
-    /// `task_create::mark` (`lumen.seat`, local to the transaction), which is the one place that reads it. An
-    /// app session issued with the key (`auth_desktop::ticket`) marks its transactions the same way.
+    /// `task_create::mark` (`lumen.seat`, local to the transaction: `on` with the key, `off` with the device token
+    /// on such a route), which is the one place that reads it, and for the decisions of approvals
+    /// (`person_key`). An app session issued with the key (`auth_desktop::ticket`) marks its transactions `on` the
+    /// same way.
     pub(crate) async fn begin_seat(
         &self,
         headers: &HeaderMap,
@@ -625,8 +627,12 @@ impl Database {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
-        if seated {
-            sqlx::query("SELECT set_config('lumen.seat','on',true)")
+        // `on`: the person's own key. `off`: a route that offers the key was shown the device token only, which
+        // `task_create::mark` reads as "her desktop could have shown it and did not". A route that offers no key
+        // (`begin_device`, MCP) sets nothing: nobody sat there to show it.
+        if seated || seat {
+            sqlx::query("SELECT set_config('lumen.seat',$1,true)")
+                .bind(if seated { "on" } else { "off" })
                 .execute(&mut *tx)
                 .await?;
         }
