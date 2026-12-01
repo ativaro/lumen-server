@@ -4,7 +4,7 @@
 //! whether a mail needs a reaction is what the existing mail check stored, and what matters is the
 //! model's decision. Read-only, personal conversations and routines only.
 use crate::{
-    access::{Database, Device, ToolCall},
+    access::{Database, Device, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
 };
 use axum::http::StatusCode;
@@ -12,6 +12,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
 
 /// The areas in the order the overview lists them.
 pub(crate) const AREAS: [&str; 10] = [
@@ -344,14 +345,24 @@ async fn projects(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 async fn household(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let events = values(sqlx::query_scalar("SELECT jsonb_build_object('at',e.at,'event',e.event,'routine',r.name,'outcome',e.outcome,'data',e.data) FROM routine_events e JOIN routines r ON r.id=e.routine_id WHERE r.user_id=lumen_uid() AND e.at>$1::text::timestamptz ORDER BY e.at DESC,e.id LIMIT 200")
         .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
-    let due: Vec<Value> =
-        crate::taskexec_routine::household_due(&mut call.request, w.today, &call.destination)
-            .await?
-            .into_iter()
-            .take(ITEMS)
-            .map(|(_, title, due)| json!({"title":title,"due":due}))
-            .collect();
+    let due: Vec<Value> = household_due(&mut call.request, w.today, &call.destination)
+        .await?
+        .into_iter()
+        .take(ITEMS)
+        .map(|(_, title, due)| json!({"title":title,"due":due}))
+        .collect();
     Ok(page(events, json!({"due_entries":due})))
+}
+
+/// Household entries whose reminder window is open on `today`, of the owners everyone reading
+/// `destination` may see.
+async fn household_due(
+    tx: &mut RequestTransaction,
+    today: jiff::civil::Date,
+    destination: &str,
+) -> Result<Vec<(Uuid, String, String)>, ApiError> {
+    Ok(sqlx::query_as("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT h.id,h.title,h.due::text FROM household h WHERE NOT h.archived AND h.due IS NOT NULL AND h.due-h.remind_days<=$2::text::date AND h.data_owner IN (SELECT owner FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))) ORDER BY h.due,h.id LIMIT 500")
+        .bind(destination).bind(today.to_string()).fetch_all(tx.connection()).await?)
 }
 
 /// Whether the caller has entered a system in the Infrastruktur app: without one the area is not

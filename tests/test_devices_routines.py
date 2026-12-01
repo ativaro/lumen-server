@@ -1,6 +1,5 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
-import json
 from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from gateway_app import app
@@ -54,12 +53,10 @@ def test_pair_scopes_revocation_and_memories():
     assert device.get("/bridge/me").status_code == 401
 
 
-def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
-    answer = json.dumps(dict(summary="Ein offener Punkt.", findings=[dict(key="digest:1", title="Vertrag kündigen", detail="Bis Monatsende", due=None)]))
-
+def test_routine_durable_and_deduplicated(isolated_database, monkeypatch):
     def respond(task, context, check, progress):
         check()
-        return answer
+        return "Ein offener Punkt."
 
     monkeypatch.setattr("native_worker.respond", respond)
     a, user = account()
@@ -87,12 +84,12 @@ def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
     execute(str(tasks[0]["id"]))
     execute(str(tasks[0]["id"]))
     with connection() as db:
-        assert db.execute("SELECT state FROM tasks WHERE id=%s", (tasks[0]["id"],)).fetchone()["state"] == "completed"
+        assert db.execute("SELECT state,result FROM tasks WHERE id=%s", (tasks[0]["id"],)).fetchone() == dict(state="completed", result="Ein offener Punkt.")
         assert (
             db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()[
                 "n"
             ]
-            == 1
+            == 0  # the run answers; it tells the person only if the model uses the tool (tests/test_taskexec_routine.py)
         )
         db.execute("UPDATE routines SET next_run=now()+interval '16 minutes' WHERE id=%s", (r["id"],))
     from datetime import timedelta
@@ -108,7 +105,7 @@ def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
             db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()[
                 "n"
             ]
-            == 1
+            == 0  # the run answers; it tells the person only if the model uses the tool (tests/test_taskexec_routine.py)
         )
 
 

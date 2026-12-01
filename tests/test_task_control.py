@@ -151,7 +151,7 @@ def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
 
 
 def test_manual_automation_run_does_not_enable_schedule_and_can_be_disabled(monkeypatch):
-    monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Nichts Neues.","findings":[]}')
+    monkeypatch.setattr("native_worker.respond", lambda *args: "Nichts Neues.")
     owner, user = account()
     no_quiet(owner)
     routine = owner.post(

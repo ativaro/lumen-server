@@ -309,7 +309,7 @@ def test_a_remote_service_changes_nothing_in_a_run_without_spectator(monkeypatch
         read_all(task, reads)
         seen["after_mail"] = post(dict(id=6, method="tools/call", params=dict(name="read_state", arguments=dict(limit=2))))
         check()
-        return json.dumps(dict(summary="Gelesen.", findings=[]))
+        return "Gelesen."
 
     monkeypatch.setattr(native_worker, "respond", respond)
     task = routine_run(routine)
@@ -501,8 +501,7 @@ def test_an_automatic_note_proposal_follows_the_rule_of_a_step(monkeypatch, isol
         value(call(task["_native"], "lumen_notes_propose_edit", dict(id=note["id"], revision=current["revision"], title="Vertrag", body=f"Nachher {state['n']}",
                                                                      reason="Neue Frist."), 2))
         check()
-        # A finding keeps the run on the page: a run that says nothing new is dismissed and takes nothing over.
-        return json.dumps(dict(summary="Vorgeschlagen.", findings=[dict(key=f"{note['id']}:frist:{state['n']}", title=f"Frist {state['n']}", detail="Neue Frist.", due=None)]))
+        return "Vorgeschlagen."
 
     monkeypatch.setattr(native_worker, "respond", respond)
     routine = due(client, dict(name="Notizen", kind="assistant", prompt="Prüfe die Notiz."))

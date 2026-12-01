@@ -1,6 +1,5 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
-import json
 import pytest
 from uuid import uuid4
 from test_auth import account
@@ -202,15 +201,14 @@ def test_six_requests_per_task_and_a_declined_change_stay_hard_limits(monkeypatc
 
 
 @pytest.mark.parametrize("peer", ["modern"], indirect=True)
-def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_database, monkeypatch, tmp_path, service_fixture, peer):
+def test_service_routine_reads_and_cannot_write(isolated_database, monkeypatch, tmp_path, service_fixture, peer):
     from datetime import datetime, timedelta, timezone
     from database import connection
     from native_worker import routine_tick as tick
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user, service = service_fixture(always=True)
-    findings = lambda minutes: json.dumps({"summary": "Status checked", "findings": [  # noqa: E731
-        {"key": "service-high", "title": "Needs attention " + str(minutes), "detail": "value high", "due": None}]})
+    answer = lambda minutes: "Status checked " + str(minutes)  # noqa: E731
     plan = []
     seen = []
 
@@ -223,7 +221,7 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
             # Nobody watches this run: the change is not offered and nothing is stored or sent. Calling it ends the run.
             seen.append(call(native, "lumen_service_propose", dict(service_id=service["id"], operation="change", body={}), 3))
             check()
-        return findings(minutes)
+        return answer(minutes)
 
     monkeypatch.setattr(task_execution, "run", run)
     body = {
@@ -261,9 +259,8 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
     assert len(peer["metadata_requests"]) == 3 and not peer.get("service_writes")
     with connection() as db:
         notices = db.execute("SELECT kind,proactive,task_id FROM notifications WHERE user_id=%s", (user['id'],)).fetchall()
-        assert len(notices) == 2
-        assert sum(row['proactive'] for row in notices) == 1
-        assert [str(row['task_id']) for row in notices if row['kind'] == 'problem'] == [str(task['id'])]
+        # The server tells nothing about a run that answered; only the failed run has a notice.
+        assert [(row['kind'], str(row['task_id'])) for row in notices] == [('problem', str(task['id']))]
         assert (
             db.execute(
                 "SELECT count(*) AS n FROM service_calls WHERE user_id=%s AND operation=%s",

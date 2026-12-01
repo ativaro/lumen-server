@@ -10,7 +10,7 @@ from accounts import no_quiet, quiet_time
 
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
+    monkeypatch.setattr("native_worker.respond", lambda *args: "Keine Änderung")
     a, user = account()
     b, other = account()
     no_quiet(a)
@@ -141,7 +141,14 @@ def test_external_events_share_the_burst_pause_and_the_saved_start_and_are_taken
     from gateway_app import app
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Haus gemeldet.","findings":[{"key":"haus:8","title":"Haus meldet etwas","detail":"Tür offen","due":null}]}')
+
+    def script(task, context, check, progress):
+        # The run tells the person what the house reported, with the tool every run has.
+        from test_taskexec_tools import call, value
+        value(call(task["_native"], "lumen_notification_send", dict(kind="result", title="Haus meldet etwas", body="Tür offen"), 3))
+        return "Haus gemeldet."
+
+    monkeypatch.setattr("native_worker.run", script)
     a, _ = account()
     routine, path, token = _external(a)
     remote = TestClient(app)

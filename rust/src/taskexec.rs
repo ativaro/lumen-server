@@ -65,8 +65,6 @@ struct Body {
     bound: AtomicBool,
     /// The phone grant revision this run began with.
     phone: Mutex<Option<i32>>,
-    /// The structured report of a routine check, kept for its completion.
-    evaluation: Mutex<Option<crate::taskexec_routine::Evaluation>>,
     /// A proposed service operation waits for the user's approval; nothing is published yet.
     waiting: AtomicBool,
     /// The audio of a rendering; it becomes the task's result file.
@@ -502,11 +500,6 @@ impl Body {
                     persona_choice: task["persona_choice"].as_str().unwrap_or(""),
                     ..Default::default()
                 };
-                let routine = !task["routine_id"].is_null();
-                // A woken turn answers in its conversation like any run: no finding format.
-                let woken = task["woken"] == true;
-                let mut run = run;
-                run.routine = routine && kind == "assistant" && !self.project_run && !woken;
                 let tools = self.connected(&task).await?;
                 // A run nobody watches is told what it may do for the person and at which level.
                 let text = if tools && !Self::watched(&task) {
@@ -526,13 +519,13 @@ impl Body {
                 };
                 let mut answer = if tools {
                     self.tooled(run, &text).await?
-                } else if routine {
-                    // A background check shows no partial text.
+                } else if self.project_run {
+                    // A background project run shows no partial text.
                     engine::respond(&self.db, &run, &text, &Silent(self)).await?
                 } else {
                     engine::respond(&self.db, &run, &text, &**self).await?
                 };
-                // A run that waits for the person's answer has no result to repair or to parse: its
+                // A run that waits for the person's answer has no result to repair: its
                 // work resumes when the answer is in.
                 if self.waiting.load(Ordering::Acquire) {
                     return Ok(String::new());
@@ -596,15 +589,7 @@ impl Body {
                         answer = engine::respond(&self.db, &again, &context, &Silent(self)).await?;
                     }
                 }
-                if !(routine && kind == "assistant") || self.project_run || woken {
-                    return Ok(answer);
-                }
-                let evaluation = crate::taskexec_routine::parse(&answer)?;
-                let summary = evaluation.summary.clone();
-                if let Ok(mut kept) = self.evaluation.lock() {
-                    *kept = Some(evaluation);
-                }
-                Ok(summary)
+                Ok(answer)
             }
         }
     }
@@ -936,17 +921,9 @@ impl Body {
             .await?;
         }
         if let Some(routine) = &routine {
-            let evaluation = self.evaluation.lock().ok().and_then(|mut kept| kept.take());
-            crate::taskexec_routine::finish(
-                &mut tx,
-                &task,
-                routine,
-                evaluation.as_ref(),
-                result,
-                &self.owner,
-            )
-            .await
-            .map_err(hidden)?;
+            crate::taskexec_routine::finish(&mut tx, &task, routine, result, &self.owner)
+                .await
+                .map_err(hidden)?;
         }
         if task["inbox_notice"] == true {
             sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
@@ -1383,7 +1360,6 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         turns: Mutex::default(),
         bound: AtomicBool::new(false),
         phone: Mutex::default(),
-        evaluation: Mutex::default(),
         waiting: AtomicBool::new(false),
         audio: Mutex::default(),
         project_run: row["project_run"] == true,
@@ -1532,7 +1508,6 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         turns: Mutex::default(),
         bound: AtomicBool::new(false),
         phone: Mutex::default(),
-        evaluation: Mutex::default(),
         waiting: AtomicBool::new(false),
         audio: Mutex::default(),
         project_run: row["project_run"] == true,

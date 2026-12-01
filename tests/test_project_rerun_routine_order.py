@@ -112,7 +112,7 @@ def test_disabled_item_routine_metadata_is_reused_without_enabling():
 
 
 def test_plain_and_real_standard_routine_reruns_remain_supported(monkeypatch):
-    monkeypatch.setattr('native_worker.respond', lambda *args: '{"summary":"Nichts Neues.","findings":[]}')
+    monkeypatch.setattr('native_worker.respond', lambda *args: 'Nichts Neues.')
     owner, user = account()
     plain = owner.post('/api/tasks', json=dict(prompt='Plain', idempotency_key=str(uuid4()))).json()
     plain = owner.post('/api/tasks/'+plain['id']+'/cancel').json()

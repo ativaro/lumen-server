@@ -1,11 +1,6 @@
-from uuid import uuid4
-from datetime import datetime, timezone, timedelta
-import json
-import pytest
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_auth import account
 from database import connection
-from accounts import no_quiet
 
 
 
@@ -30,56 +25,3 @@ def test_quiet_notifications_do_not_skip_cursor(isolated_database):
     with connection() as db:
         db.execute("UPDATE notifications SET visible_after=now()-interval '1 second' WHERE id=%s", (later,))
     assert [n["title"] for n in native.get("/bridge/sync").json()["notifications"]] == ["Quiet", "Following"]
-
-
-def test_proactive_worker_emits_one_finding_and_reports_invalid_output(
-    isolated_database, monkeypatch, tmp_path
-):
-    from native_worker import execute
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, user = account()
-    no_quiet(client)
-    routine = client.post(
-        "/api/routines",
-        json=dict(
-            name="Proactive",
-            kind="assistant",
-        ),
-    ).json()
-    client.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1})
-    for output in (
-        '{"summary":"Neue Frist","findings":[{"key":"stable-deadline","title":"Frist","detail":"morgen"}]}',
-        '{"summary":"A deadline exists","findings":[{"key":"stable-deadline","title":"Deadline","detail":"tomorrow"}]}',
-        "invalid model output",
-    ):
-        task = client.post(
-            "/api/tasks",
-            json=dict(
-                prompt="Proactive", idempotency_key=str(uuid4())
-            ),
-        ).json()
-        with connection() as db:
-            db.execute(
-                "UPDATE tasks SET routine_id=%s,routine_revision=2 WHERE id=%s", (routine["id"], task["id"])
-            )
-        monkeypatch.setattr("native_worker.respond", lambda *args: output)
-        execute(task["id"])
-        if output != "invalid model output":
-            with connection() as db:
-                result = db.execute('SELECT state,error FROM tasks WHERE id=%s', (task['id'],)).fetchone()
-                assert result['state'] == 'completed', result
-    with connection() as db:
-        notices = db.execute("SELECT kind,task_id FROM notifications WHERE user_id=%s ORDER BY kind", (user['id'],)).fetchall()
-        assert [row['kind'] for row in notices] == ['problem','suggestion']
-        assert str(notices[0]['task_id']) == task['id']
-        failed = db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-        assert failed['state']=='failed' and not failed['result']
-        assert (
-            db.execute(
-                "SELECT count(*) AS n FROM tasks WHERE routine_id=%s AND dismissed", (routine["id"],)
-            ).fetchone()["n"]
-            == 1
-        )
-        assert (
-            db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "failed"
-        )

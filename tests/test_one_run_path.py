@@ -49,7 +49,7 @@ def test_kinds_of_run_in_the_engine_exchange():
     """Was ein Lauf heute über sich wissen muss, damit der Server ihn anders behandelt."""
     fields = set(re.findall(r"^    pub (\w+):", block(production("taskexec_engine.rs"), "pub(crate) struct Run<'a> {", "\n}\n"), re.M))
     general = {"task", "actor", "generation", "title", "prompt", "model", "persona_choice", "native"}
-    assert fields - general == {"ephemeral", "structured_schema", "routine"}, HINT
+    assert fields - general == {"ephemeral", "structured_schema"}, HINT
 
 
 def test_no_loop_of_decisions_returns():

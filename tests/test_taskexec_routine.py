@@ -1,4 +1,11 @@
-"""Routine runs of the native task body: findings, one proactive notice, quiet repeats."""
+"""Routine runs of the native task body: an ordinary turn on the one run path.
+
+A routine is a text and a start. Its run has the person's rights like any run and no spectator
+(`tasks.watched`); the answer of the turn is the result of the run. Whether the person is told is
+the model's decision, with the tool every run has (`lumen_notification_send`); the server keeps no
+list of what was found and compares no answers. What an earlier run answered is read with
+`lumen_routine_history`.
+"""
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -8,7 +15,8 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_devices_routines import tick
-from accounts import no_quiet
+from test_taskexec_tools import call, value
+from accounts import no_quiet, quiet_time
 
 
 def due(client, body):
@@ -38,35 +46,112 @@ def notices(user):
                           (user["id"],)).fetchall()
 
 
-def test_findings_are_recorded_and_told_once(monkeypatch, isolated_database, rust_server):
+def tell(native, title="Vertrag kündigen"):
+    """What a model does to tell the person something: the tool every run has."""
+    return value(call(native, "lumen_notification_send", dict(kind="result", title=title, body="Bis Monatsende"), 7))
+
+
+def test_a_routine_run_is_an_ordinary_turn_and_its_answer_is_its_result(monkeypatch, isolated_database, rust_server):
     client, user = account()
-    note = client.post("/api/documents", json=dict(kind="note", title="Frist", body="Vertrag endet bald", ai_allowed=True)).json()
-    answers = []
+    seen = []
 
     def respond(task, context, check, *_):
         check()
-        return answers.pop(0)
+        seen.append(dict(prompt=task["prompt"], system=task["_system"], schema=task.get("_structured_schema"), tools="_native" in task))
+        return "Nichts Neues."
 
     monkeypatch.setattr(native_worker, "respond", respond)
-    routine = due(client, dict(name="Review", kind="assistant", source_ids=[note["id"]]))
-    finding = dict(key=note["id"] + ":deadline", title="Vertrag kündigen", detail="Bis Monatsende", due=None)
-    answers.append(json.dumps(dict(summary="Ein offener Punkt.", findings=[finding])))
-    first = run(routine)
-    assert first["state"] == "completed", first["error"]
-    assert first["result"] == "Ein offener Punkt."
-    (notice,) = notices(user)
-    assert notice["title"] == "Vertrag kündigen" and notice["body"] == "Vertrag kündigen\nBis Monatsende"
+    routine = due(client, dict(name="Review", kind="assistant", prompt="Prüfe die Fristen."))
     with connection() as db:
-        rows = db.execute("SELECT key,title,active FROM routine_findings WHERE routine_id=%s", (routine,)).fetchall()
-    assert rows == [dict(key=finding["key"], title="Vertrag kündigen", active=True)]
-    # The same finding in other words is not news.
-    answers.append(json.dumps(dict(summary="Unverändert.", findings=[{**finding, "title": "Kündigung offen"}])))
+        before = db.execute("SELECT last_fingerprint FROM routines WHERE id=%s", (routine,)).fetchone()
+    done = run(routine)
+    # The text of the routine and the tools of her rights; no format of findings, no text of a kind of run.
+    ((one,),) = [seen]
+    assert one["prompt"].startswith("Prüfe die Fristen.") and one["tools"] and one["schema"] is None
+    assert "proactive check" not in one["system"] and "findings" not in one["system"].lower()
+    # The answer is the result. The server tells the person nothing, keeps nothing about it and compares nothing.
+    assert done["state"] == "completed" and done["result"] == "Nichts Neues." and not done["dismissed"] and not done["watched"]
+    assert notices(user) == []
+    with connection() as db:
+        assert db.execute("SELECT last_fingerprint FROM routines WHERE id=%s", (routine,)).fetchone() == before
+
+
+@pytest.mark.parametrize("quiet", [False, True], ids=["by day", "in the quiet time"])
+def test_a_routine_run_tells_the_person_itself_and_her_setting_and_quiet_time_hold(monkeypatch, isolated_database, rust_server, quiet):
+    client, user = account()
+
+    def script(task, context, check, progress):
+        told = tell(task["_native"])
+        assert told["title"] == "Vertrag kündigen"
+        return "Gemeldet: Vertrag kündigen."
+
+    monkeypatch.setattr(native_worker, "run", script)
+    routine = due(client, dict(name="Review", kind="assistant", prompt="Prüfe die Fristen."))
+    if quiet:
+        hour = datetime.now(timezone.utc).hour
+        quiet_time(user, hour, (hour + 2) % 24, "UTC")
+    done = run(routine)
+    assert done["state"] == "completed"
+    (notice,) = notices(user)
+    assert notice["task_id"] == done["id"] and notice["proactive"] is True and notice["title"] == "Vertrag kündigen"
+    with connection() as db:
+        later = db.execute("SELECT visible_after>now() AS later FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()["later"]
+    assert later is quiet
+    # Her choice for proactive notices: off, and no push is selected for it (the selection of `Database::pending_push`).
+    with connection() as db:
+        db.execute("INSERT INTO notification_preferences(user_id,proactive_push) VALUES(%s,false) ON CONFLICT(user_id) DO UPDATE SET proactive_push=false", (user["id"],))
+        db.execute("UPDATE notifications SET push_pending=true WHERE user_id=%s", (user["id"],))
+        selected = db.execute("SELECT count(*) AS n FROM notifications n LEFT JOIN notification_preferences p ON p.user_id=n.user_id "
+                              "WHERE n.user_id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending", (user["id"],)).fetchone()["n"]
+    assert selected == 0
+
+
+def test_a_recurring_run_sees_what_the_run_before_answered_and_the_model_decides_not_to_repeat_it(monkeypatch, isolated_database, rust_server):
+    client, user = account()
+    history = []
+
+    def script(task, context, check, progress):
+        native = task["_native"]
+        # The rules every run nobody watches is given say it once, for all of them: no text of a kind of run.
+        assert "lumen_routine_history" in context and "do not tell the person again" in context
+        earlier = value(call(native, "lumen_routine_history", {}, 5))
+        history.append([(row["state"], row["result"]) for row in earlier])
+        if any("Vertrag kündigen" in row["result"] for row in earlier):
+            return "Nichts Neues: Vertrag kündigen ist schon gemeldet."
+        tell(native)
+        return "Gemeldet: Vertrag kündigen."
+
+    monkeypatch.setattr(native_worker, "run", script)
+    routine = due(client, dict(name="Review", kind="assistant", prompt="Prüfe die Fristen."))
+    first = run(routine)
     second = run(routine, later=20)
-    assert second["state"] == "completed" and second["dismissed"] and len(notices(user)) == 1
-    answers.append("not a structured result")
     third = run(routine, later=40)
-    assert third["state"] == "failed"
-    assert third["error"] == "Die proaktive Prüfung hat kein gültiges Ergebnis geliefert. Es wurde keine Meldung verschickt."
+    # The first run sees only itself, still without an answer; each later one the answers before it, newest first.
+    assert history[0] == [("running", "")]
+    assert history[1] == [("running", ""), ("completed", "Gemeldet: Vertrag kündigen.")]
+    assert history[2][1:] == [("completed", second["result"]), ("completed", first["result"])]
+    assert [row["state"] for row in (first, second, third)] == ["completed"] * 3
+    assert second["result"].startswith("Nichts Neues") and not second["dismissed"]
+    # One notice, from the run that had something to say; the other two said nothing and sent nothing.
+    (notice,) = notices(user)
+    assert notice["task_id"] == first["id"]
+
+
+def test_an_old_notice_of_a_routine_still_opens_its_run(isolated_database, rust_server):
+    """Notices of the former finding format (key `routine:<id>`, a run's task, no origin) stay readable and open that run."""
+    client, user = account()
+    routine = due(client, dict(name="Review", kind="assistant", prompt="Prüfe die Fristen."))
+    old = native_worker.running_task(user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',lease_until=NULL,routine_id=%s,result='Ein offener Punkt.' WHERE id=%s", (routine, old["id"]))
+        identity = db.execute("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,task_id,proactive) "
+                              "VALUES(%s,%s,'Vertrag kündigen','Vertrag kündigen\nBis Monatsende','suggestion',%s,%s,true) RETURNING id",
+                              (user["id"], user["data_owner"], "routine:" + routine, old["id"])).fetchone()["id"]
+    shown = client.get(f"/api/notifications/{identity}")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["task_id"] == str(old["id"]) and shown.json()["title"] == "Vertrag kündigen"
+    opened = client.get("/api/tasks/" + str(old["id"]))
+    assert opened.status_code == 200 and opened.json()["result"] == "Ein offener Punkt."
 
 
 def test_audio_studio_script_is_a_plain_model_run(monkeypatch, isolated_database, rust_server):

@@ -46,7 +46,7 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
     def respond(task, context, check, progress):
         if str(task["id"]) != task_id:
             # Every other run is answered at once: a person's report, and the periodic routine's check.
-            return json.dumps(dict(summary="Synthetic report.", findings=[])) if task["routine_id"] else "Synthetic report."
+            return "Synthetic report."
         calls.append(str(task["id"]))
         Event().wait()  # This model never answers; the worker is killed during the run.
 
