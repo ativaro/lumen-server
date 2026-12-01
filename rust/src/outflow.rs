@@ -28,9 +28,11 @@ const LONG_SEARCH: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Seitdem hat eine Suche höchstens 200 Zeichen. Suche nach dem Thema in wenigen Wörtern, ohne Gelesenes einzusetzen. Nichts wurde gesendet.",
 );
-/// More distinct addresses than this in the person's calls that hold a trace of a host: the check
-/// gives up and refuses.
-const MOST_WRITTEN: usize = 5000;
+/// How many of the newest distinct addresses on related hosts in the person's calls `composed`
+/// compares. The scan of the calls costs the same whatever this is; it keeps the answer small
+/// (2000 addresses are about 150 KB) and covers what a person wrote about a host in the last
+/// weeks unless a bulk writer put 2000 more on the same host after it.
+const NEWEST_WRITTEN: i64 = 2000;
 
 /// The tools of the contract that state `key`.
 fn stating(key: &str) -> Vec<&'static str> {
@@ -366,23 +368,23 @@ fn traces(address: &str) -> Vec<String> {
 /// Whether the address is a cut or an extension (`related`) of an address that Lumen wrote into
 /// a call of this person (the `url` of a fetch left out), in any conversation, and that was not
 /// itself seen here. Lumen puts an address together in one run and a later one shows a piece of
-/// it. Reads only the calls that hold a trace of the host (`traces`); a query that fails, or too
-/// many addresses, refuse.
+/// it. Reads the calls that hold a trace of the host (`traces`) and of these only the addresses on
+/// a related host, the newest `NEWEST_WRITTEN`; a query that fails refuses.
 async fn composed(
     tx: &mut RequestTransaction,
     wanted: &str,
     seen: &Seen,
 ) -> Result<bool, ApiError> {
-    let found: Vec<String> = sqlx::query_scalar(r#"SELECT DISTINCT m[1] FROM (SELECT (c.arguments-'url')::text t FROM assistant_tool_calls c WHERE c.actor_id=lumen_uid() AND EXISTS(SELECT 1 FROM unnest($1::text[]) p WHERE strpos(lower((c.arguments-'url')::text), p)>0)) a CROSS JOIN LATERAL regexp_matches(a.t, 'https?://[^\s"''<>()\[\]{}`\\]*', 'gi') m LIMIT $2"#)
+    let found: Vec<String> = sqlx::query_scalar(r#"SELECT m[1] FROM (SELECT c.created, (c.arguments-'url')::text t FROM assistant_tool_calls c WHERE c.actor_id=lumen_uid() AND EXISTS(SELECT 1 FROM unnest($1::text[]) p WHERE strpos(lower((c.arguments-'url')::text), p)>0)) a CROSS JOIN LATERAL regexp_matches(a.t, 'https?://[^\s"''<>()\[\]{}`\\]*', 'gi') m CROSS JOIN LATERAL (SELECT regexp_replace(lower(m[1]), '^https?://([^/?#@]*@)?(www\.)?([^/?#:]*).*$', '\3') h) x WHERE x.h<>'' AND (x.h=$2 OR starts_with(x.h,$2) OR starts_with($2,x.h) OR right(x.h,length($2)+1)='.'||$2 OR right($2,length(x.h)+1)='.'||x.h) GROUP BY m[1] ORDER BY max(a.created) DESC LIMIT $3"#)
         .bind(traces(wanted))
-        .bind(MOST_WRITTEN as i64 + 1)
+        .bind(host(wanted).to_lowercase())
+        .bind(NEWEST_WRITTEN)
         .fetch_all(tx.connection())
         .await?;
-    Ok(found.len() > MOST_WRITTEN
-        || found
-            .iter()
-            .flat_map(|raw| addresses(raw))
-            .any(|own| !seen.all.contains(&own) && related(wanted, &own)))
+    Ok(found
+        .iter()
+        .flat_map(|raw| addresses(raw))
+        .any(|own| !seen.all.contains(&own) && related(wanted, &own)))
 }
 
 /// Before a tool runs, for every run alike. A tool that carries nothing out, or a conversation
