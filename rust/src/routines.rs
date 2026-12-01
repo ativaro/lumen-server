@@ -64,18 +64,22 @@ impl Routine {
         let zone = jiff::tz::TimeZone::get(&body.timezone).map_err(|_| invalid())?;
         let cron = crate::routine_clock::cron(&body.cron)?;
         if body.trigger == "schedule" {
-            let first = cron
+            // Every distance counts, not only the first: `0,15,16 * * * *` has one of a minute.
+            let mut at = cron
                 .find_next_occurrence(&now.to_zoned_datetime(zone), false)
                 .map_err(|_| invalid())?;
-            let second = cron
-                .find_next_occurrence(&first, false)
-                .map_err(|_| invalid())?;
-            if first.timestamp().duration_until(second.timestamp()) < SignedDuration::from_secs(900)
-            {
-                return Err(ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Mindestens 15 Minuten Abstand wählen.",
-                ));
+            for _ in 0..2000 {
+                let next = cron
+                    .find_next_occurrence(&at, false)
+                    .map_err(|_| invalid())?;
+                if at.timestamp().duration_until(next.timestamp()) < SignedDuration::from_secs(900)
+                {
+                    return Err(ApiError(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Mindestens 15 Minuten Abstand wählen.",
+                    ));
+                }
+                at = next;
             }
         }
         Ok(body)
@@ -554,7 +558,6 @@ async fn enable_value(
         return Err(invalid());
     }
     let (row, owner) = writable(tx, id).await?;
-    crate::wake::not_here(&row)?;
     if !row["project_item_id"].is_null() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -563,6 +566,10 @@ async fn enable_value(
     }
     if row["revision"].as_i64() != Some(body.revision) {
         return Err(changed());
+    }
+    // A wake of Lumen's can only be let go on by the person once it was stopped.
+    if row["origin"] == "lumen" {
+        return crate::wake::resume(tx, &row, body.enabled).await;
     }
     if body.enabled {
         let archived:Vec<bool>=sqlx::query_scalar("SELECT archived FROM code_library WHERE definition->>'routine_id'=$1 ORDER BY id FOR UPDATE").bind(id.to_string()).fetch_all(tx.connection()).await?;
@@ -606,7 +613,7 @@ pub(crate) async fn delete(
         ));
     }
     if row["origin"] == "lumen" {
-        crate::wake::end(&mut tx, id).await?;
+        crate::wake::stop(&mut tx, id).await?;
     } else {
         sqlx::query("DELETE FROM routines WHERE id=$1")
             .bind(id)

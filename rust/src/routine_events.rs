@@ -88,6 +88,7 @@ fn code(outcome: &External) -> &'static str {
         External::Duplicate => "duplicate",
         External::Closed => "closed",
         External::Deferred(code, _) => code,
+        External::Later => "later",
     }
 }
 
@@ -169,7 +170,7 @@ pub(crate) async fn receive(
     .await?;
     tx.commit().await?;
     let duplicate = match outcome {
-        External::Started(_) => false,
+        External::Started(_) | External::Later => false,
         External::Duplicate => true,
         External::Closed => return Err(KEY),
         External::Deferred(_, reason) => {

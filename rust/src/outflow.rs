@@ -488,7 +488,8 @@ pub(crate) async fn guard(
     if wanted.is_empty() {
         return Ok(());
     }
-    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1")
+    // The text of a woken turn (its wake text and what an event brought) is Lumen's or from outside, not the person's words.
+    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1 AND NOT jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken')")
         .bind(task)
         .fetch_all(tx.connection())
         .await?;

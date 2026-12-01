@@ -136,9 +136,9 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
         // for every other account; it stays due and is reported once per tick.
         match due(db, seed, now).await {
             Ok(queued) => count += queued,
-            Err(_) => eprintln!(
+            Err(error) => eprintln!(
                 "{}",
-                json!({"event":"routine.tick_failed","routine":seed["id"]})
+                json!({"event":"routine.tick_failed","routine":seed["id"],"status":error.0.as_u16(),"detail":error.1})
             ),
         }
     }
@@ -293,11 +293,13 @@ async fn ordinary(
 ) -> Result<bool, ApiError> {
     let id = policy::id(row, "id")?;
     let trigger = row["trigger"].as_str().ok_or_else(invalid)?;
-    if trigger == "external" {
+    // Events of a wake that came in the quiet time wait for their one run after it.
+    let waiting = crate::wake::pending(row);
+    if trigger == "external" && waiting.is_empty() {
         // Only an authenticated event starts this routine; a policy pause merely woke the clock.
         return Ok(false);
     }
-    let scheduled = matches!(trigger, "interval" | "schedule");
+    let scheduled = !waiting.is_empty() || matches!(trigger, "interval" | "schedule");
     let latest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE kind=$1")
         .bind(trigger)
         .fetch_one(tx.connection())
@@ -341,11 +343,11 @@ async fn ordinary(
         latest.to_string()
     };
     let key = format!("{id}:{occurrence}");
-    let started = publish(tx, row, &key, &origin, "").await?.is_some();
-    if started {
-        crate::wake::started(tx, row).await?;
+    let started = publish(tx, row, &key, &origin, &crate::wake::input(row, "")).await?;
+    if let Some(task) = started {
+        crate::wake::started(tx, row, task).await?;
     }
-    Ok(started)
+    Ok(started.is_some())
 }
 
 /// One automatic run of a stored routine in the account's ordinary queue; `None` for a known key.
@@ -384,20 +386,20 @@ pub(crate) enum External {
     Closed,
     /// A short code for the owner's status view and the text answered to the sender.
     Deferred(&'static str, &'static str),
+    /// Taken, and it starts its run after the quiet time of the person (a wake of Lumen's own).
+    Later,
 }
 
 pub(crate) const EVENT_BUSY: &str =
     "Diese Routine läuft noch. Das Ereignis wurde nicht übernommen.";
 pub(crate) const EVENT_BUDGET: &str =
     "Das KI-Budget für automatische Läufe ist ausgeschöpft. Das Ereignis wurde nicht übernommen.";
-pub(crate) const EVENT_QUIET: &str =
-    "Dieses Wecken startet erst nach der Ruhezeit. Das Ereignis wurde nicht übernommen.";
 
 /// The external event start: the same locks, pauses and budget as a clock or change start, without
 /// a queue of its own. `input` is the event as data below the routine's stored prompt.
 // an event that meets a running routine or a pause is refused, not queued; add a pending
-// table if events must survive that. The quiet time refuses an event only for a wake of Lumen's own;
-// for a routine of the person only the run's notice waits.
+// table if events must survive that. The quiet time refuses none: a wake of Lumen's own keeps the
+// event until the quiet time ends; for a routine of the person only the run's notice waits.
 pub(crate) async fn external(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -424,12 +426,12 @@ pub(crate) async fn external(
     {
         return Ok(External::Closed);
     }
-    let key = format!("{id}:x:{key}");
+    let run_key = format!("{id}:x:{key}");
     let known: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE actor_id=$1 AND idempotency_key=$2)",
     )
     .bind(actor)
-    .bind(&key)
+    .bind(&run_key)
     .fetch_one(tx.connection())
     .await?;
     if known {
@@ -446,12 +448,20 @@ pub(crate) async fn external(
     }
     if let Some(hold) = crate::wake::gate(tx, &row, now).await? {
         return Ok(match hold {
-            crate::wake::Hold::Over => {
+            // The event is not lost: it waits, and the events of the quiet time start one run after it.
+            crate::wake::Hold::Quiet(end) => {
+                if crate::wake::later(tx, &row, key, input, end).await? {
+                    External::Later
+                } else {
+                    External::Duplicate
+                }
+            }
+            crate::wake::Hold::Over | crate::wake::Hold::Idle => {
                 crate::wake::hold(tx, id, hold).await?;
                 External::Closed
             }
-            crate::wake::Hold::Quiet(_) => External::Deferred("quiet", EVENT_QUIET),
             crate::wake::Hold::Wait(_) => External::Deferred("busy", EVENT_BUSY),
+            crate::wake::Hold::Share(_) => External::Deferred("budget", EVENT_BUDGET),
         });
     }
     if policy::burst(tx, &row, now).await? {
@@ -469,13 +479,23 @@ pub(crate) async fn external(
         .bind(policy::BURST)
         .execute(tx.connection())
         .await?;
-    Ok(match publish(tx, &row, &key, &origin, input).await? {
-        Some(task) => {
-            crate::wake::started(tx, &row).await?;
-            External::Started(task)
-        }
-        None => External::Duplicate,
-    })
+    Ok(
+        match publish(
+            tx,
+            &row,
+            &run_key,
+            &origin,
+            &crate::wake::input(&row, input),
+        )
+        .await?
+        {
+            Some(task) => {
+                crate::wake::started(tx, &row, task).await?;
+                External::Started(task)
+            }
+            None => External::Duplicate,
+        },
+    )
 }
 
 async fn project_defer(db: &Database, seed: &Value, at: Timestamp) -> Result<(), ApiError> {

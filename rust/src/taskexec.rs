@@ -1239,7 +1239,7 @@ async fn artifact(
 
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb)),'woken',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.origin='lumen')) FROM tasks t WHERE id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb)),'woken',jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken')) FROM tasks t WHERE id=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|row| row.0))
 }

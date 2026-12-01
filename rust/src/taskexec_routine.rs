@@ -210,7 +210,7 @@ pub(crate) async fn finish(
 ) -> Result<(), ApiError> {
     // A woken turn has its answer in the conversation and tells the person nothing by itself.
     if routine["origin"] == "lumen" {
-        return crate::wake::finished(tx, task, routine, owner).await;
+        return Ok(());
     }
     let invalid = crate::api::invalid;
     let id: Uuid = routine["id"]
