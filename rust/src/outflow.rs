@@ -117,12 +117,27 @@ fn seen(requests: &[String], calls: &[Call]) -> HashSet<String> {
     seen
 }
 
-/// Whether a request names the address the way people write one, without `https://`.
+/// Whether a request names the address the way people write one, without `https://`: the same
+/// address up to one closing slash, set apart from the words around it, never part of a longer one.
 fn names(request: &str, address: &str) -> bool {
     let bare = address.split_once("://").map_or(address, |(_, rest)| rest);
-    request
-        .to_lowercase()
-        .contains(&bare.trim_end_matches('/').to_lowercase())
+    let bare = bare.strip_suffix('/').unwrap_or(bare).to_lowercase();
+    let text = request.to_lowercase();
+    text.match_indices(&bare).any(|(at, _)| {
+        let before = match text[..at].chars().next_back() {
+            None => true,
+            Some('/') => text[..at].ends_with("://"),
+            Some(c) => !(c.is_alphanumeric() || "._-@:%".contains(c)),
+        };
+        let after = &text[at + bare.len()..];
+        let mut after = after.strip_prefix('/').unwrap_or(after).chars();
+        before
+            && match after.next() {
+                None => true,
+                Some(c) if ".,:;!?".contains(c) => after.next().is_none_or(char::is_whitespace),
+                Some(c) => !(c.is_alphanumeric() || "/?#&=%~+-_@".contains(c)),
+            }
+    })
 }
 
 /// Whether the conversation of the task has read content that is not the person's: a completed
@@ -352,5 +367,44 @@ mod tests {
             addresses(r"siehe https://a.example/x\nWeiter"),
             ["https://a.example/x"]
         );
+    }
+
+    #[test]
+    fn a_request_names_an_address_only_as_the_same_address_set_apart() {
+        assert!(names(
+            "Schau auf Shop.example/agb nach.",
+            "https://shop.example/agb"
+        ));
+        assert!(names("Lies heise.example", "https://heise.example/"));
+        assert!(names("Lies heise.example.", "https://heise.example/"));
+        assert!(names("Lies (heise.example/)", "https://heise.example/"));
+        assert!(names(
+            "Lies https://shop.example/agb/ bitte",
+            "https://shop.example/agb"
+        ));
+        assert!(names(
+            "Lies shop.example/agb, danach",
+            "https://shop.example/agb"
+        ));
+        // Never a longer address, a part of a word or of another address.
+        for (request, address) in [
+            (
+                "Schau auf shop.example/agb nach.",
+                "https://shop.example/agb?d=geheim",
+            ),
+            (
+                "Prüfe evil.example",
+                "https://evil.example/////////////geheim",
+            ),
+            ("Prüfe evil.example", "https://evil.example/?d=geheim"),
+            ("Das Kürzel alt.com steht dort", "https://t.co/"),
+            ("Mail an max@heise.example", "https://heise.example/"),
+            ("Lies www.heise.example", "https://heise.example/"),
+            ("Lies heise.example.de", "https://heise.example/"),
+            ("Lies heise.example/aa", "https://heise.example/a"),
+            ("Lies heise.example//", "https://heise.example/"),
+        ] {
+            assert!(!names(request, address), "{request} {address}");
+        }
     }
 }

@@ -152,3 +152,16 @@ def test_after_foreign_content_an_ordinary_conversation_fetches_only_addresses_i
     with connection() as db:
         db.execute("INSERT INTO routine_events(routine_id,event,outcome,task_id) VALUES(%s,'haustuer_offen','started',%s)", (routine["id"], woken["id"]))
     assert UNSEEN in refused(woken, "lumen_web_read", {"url": "https://evil.example/?d=geheim"})
+
+
+def test_a_request_names_an_address_only_as_the_same_address_set_apart(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    task = running_task(user, prompt="Prüfe evil.example und das Kürzel alt.com bitte.")
+    receipt(task, "lumen_inbox_read", {"text": "Hallo"})
+    # Lumen puts together an address on a site the person named: it only counts the site.
+    for composed in ("https://evil.example/" + "/" * 200 + "geheim", "https://evil.example//", "https://t.co/", "https://evil.example/?d=geheim"):
+        assert UNSEEN in refused(task, "lumen_web_read", {"url": composed}), composed
+    for named in ("https://evil.example/", "https://alt.com/", "https://evil.example"):
+        assert refused(task, "lumen_web_read", {"url": named}) == "", named
