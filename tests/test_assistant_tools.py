@@ -324,5 +324,11 @@ def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch, fake_runtim
         spec = tools.TOOLS[name]
         schema = spec["inputSchema"]
         if not spec["writes"] and not schema.get("required"):
+            if name == "lumen_routine_history":
+                # Without an id it reads the routine this run belongs to; a conversation belongs to none.
+                with pytest.raises(HTTPException) as none:
+                    tools.execute(task, name, {}, uuid4(), lambda: None)
+                assert none.value.status_code == 404, name
+                continue
             result = tools.execute(task, name, {}, uuid4(), lambda: None)
             assert isinstance(result, (dict, list)), name

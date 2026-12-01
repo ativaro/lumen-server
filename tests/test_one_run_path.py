@@ -79,6 +79,32 @@ def test_routines_have_no_templates():
     assert not [word for word in ('"summary"', '"backup_check"', '"household_check"') if word in executor], HINT
 
 
+def test_a_routine_run_has_no_format_of_findings_and_the_server_compares_no_answer():
+    """Fund-Format: Ein Routinenlauf ist ein gewöhnlicher Zug. Die Antwort ist das Ergebnis; ob die Person eine Mitteilung bekommt,
+    entscheidet das Modell mit `lumen_notification_send`; was frühere Läufe antworteten, liest es mit `lumen_routine_history`.
+    Es gibt kein Ergebnis-Schema, keinen eigenen Systemtext, keine Tabelle der Funde und keinen Schlüssel-Abgleich im Server."""
+    everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
+    for word in ("findings_schema", "routine_findings", "proactive check", "proaktive Prüfung", "fn findings", "findings_value"):
+        assert word not in everything, (word, HINT)
+    assert "findings_schema" not in (ROOT / "server/engine_contract.json").read_text(), HINT
+    assert "/findings" not in production("api.rs"), HINT
+    routine = production("taskexec_routine.rs")
+    assert not [word for word in ("Evaluation", "fn parse", "fn record", "Deserialize") if word in routine], HINT
+    # `finish` bleibt für den Ablauf mit freigegebenem Plan und den Projektlauf; ein gewöhnlicher Routinenlauf tut dort nichts.
+    assert re.findall(r"pub\(crate\) async fn finish\(([^)]*)\)", routine)[0].count(":") == 5, HINT
+    assert 'routine["project_item_id"].is_null()' in routine and 'plan.is_none()' in routine, HINT
+    # Der Vergleich der Antwort (Fingerabdruck) gehört nur zu diesen beiden und steht an keiner anderen Stelle des Servers.
+    assert [path.name for path in sorted(RUST.rglob("*.rs")) if "last_fingerprint" in production(str(path.relative_to(RUST)))] == ["taskexec_routine.rs"], HINT
+    # Der Lauf entscheidet nicht nach der Art, sondern nach `watched`: kein Feld und keine Verzweigung „ist Routine“ im Austausch mit der Engine.
+    assert "run.routine" not in production("taskexec_engine.rs") and "evaluation" not in production("taskexec.rs"), HINT
+    # Die Tabelle fällt mit einer Migration, die bei vorhandenen Zeilen anhält (nichts wird umgeschrieben).
+    migration = (ROOT / "server/migrations/267_routine_findings_removed.sql").read_text()
+    assert "DROP TABLE routine_findings;" in migration and "RAISE EXCEPTION" in migration and "DELETE" not in migration.upper().replace("ON DELETE", ""), HINT
+    # Die Oberfläche kennt keine Liste der Funde mehr.
+    detail = (ROOT / "web/src/routine-detail.tsx").read_text()
+    assert "/findings" not in detail and "Finding" not in detail, HINT
+
+
 def test_no_run_kind_of_observation():
     """Mitdenken und Projektbeobachtung: kein Schnappschuss, kein Vergleichslauf, keine eigene Warteschlange."""
     gone = ("taskexec_watch.rs", "project_watch.rs", "observation_prepare.rs", "observation_result.rs")

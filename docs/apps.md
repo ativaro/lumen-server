@@ -131,9 +131,10 @@ Zugriffsrechte; Leser können ansehen, Bearbeiter ändern. Revisionskonflikte ü
 Archivieren behält Daten/Belege; das Archiv kann nachgeladen werden.
 
 „Erinnerung einrichten“ öffnet die vorhandenen Routinen mit dem Fristencheck als
-Vorauswahl. Erst ausdrücklich aktivieren: Zeitzone, Vorlauf und die Ruhezeit gelten,
-unveränderte Fristen bleiben still, neue Funde und der tatsächliche Fristbeginn
-melden sich einmal. Kein LLM für Datumsvergleich, keine automatische Kündigung,
+Vorauswahl. Erst ausdrücklich aktivieren: Zeitzone, Vorlauf und die Ruhezeit gelten.
+Welche Fristen ihren Vorlauf offen haben, rechnet der Server (`lumen_news_since`, Bereich
+Haushalt); ob und was gemeldet wird, entscheidet der Lauf mit `lumen_notification_send`,
+nachdem er gesehen hat, was frühere Läufe meldeten. Keine automatische Kündigung,
 Zahlung oder Nachricht. MCP benötigt die neue, standardmäßig ausgeschaltete
 Haushalt-Fähigkeit; Dateiverknüpfungen zusätzlich Artefaktrecht.
 Siehe [Haushaltsvertrag](household-contract.md).

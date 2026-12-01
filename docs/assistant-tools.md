@@ -128,6 +128,19 @@ its text and its start, and its run goes the one way of every routine. An overvi
 such a routine whose text asks for it; the skill `lumen-overview` is an ordinary skill the model
 loads when it fits.
 
+A routine run is an ordinary turn: the text of the routine, the rights of its person, nobody
+watching (`tasks.watched`). Its answer is the result of the run; there is no format of findings, no
+list of what was found and no comparison of answers in the server (migration 267 dropped
+`routine_findings`; it stops where a row is left and changes nothing). Whether the person is told is
+the model's decision, with `lumen_notification_send`: in a run nobody watches the notice is
+proactive, so her setting and her quiet time hold. So that a recurring run does not tell the same
+twice, `lumen_routine_history` shows it the answers of the earlier runs of its routine (without an
+id: its own; each cut after 1000 characters, the whole answer is the run's file), by the rights
+of the person like every read. The routine's page shows the same last runs with their answers.
+Only an approved flow plan (its outputs) and a project run keep the fingerprint of their result
+(`routines.last_fingerprint`, `taskexec_routine::finish`). The notices of the former format
+(`source_key` `routine:<id>`) stay readable and open their run.
+
 ## One catalogue for every run
 
 What a run is offered follows three properties that are the same for every run, never the kind of the
