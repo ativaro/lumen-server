@@ -3,11 +3,11 @@ async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
-  const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[];
+  const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[],resumes=[];
   const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:{},code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
-  const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00'});
-  const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Dreimal hintereinander nichts gemeldet, nichts geändert und das Wecken nicht angepasst. Lumen hat dieses Wecken angehalten.'});
-  const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00'});
+  const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
+  const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet, nichts geändert und nicht geantwortet. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
+  const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
   let rows=[once,stopped,changes],next=1;
   const stamp=()=>new Date().toISOString();
   page.on('pageerror',e=>errors.push(e.message));
@@ -25,6 +25,7 @@ async page => {
     if(found&&path==='/api/routines/'+found.id&&method==='DELETE'){deletes.push(found.id);rows=rows.filter(row=>row!==found);return send({ok:true});}
     if(path.startsWith('/api/conversations/')&&method==='GET'){opened.push(path);return send({id:'80000000-0000-4000-8000-000000000001',kind:'assistant',state:'completed',prompt:'Setze ein Wecken.',result:'Erledigt.',title:'Pakete',created:stamp(),conversation_id:path.split('/').pop(),can_write:true});}
     if(found&&path==='/api/routines/'+found.id&&method==='PUT'){const body=request.postDataJSON();puts.push(body);Object.assign(found,body,{revision:found.revision+1});return send(found);}
+    if(found&&found.origin==='lumen'&&path==='/api/routines/'+found.id&&method==='PATCH'){resumes.push(request.postDataJSON());found.enabled=true;found.project_error='';return send({ok:true});}
     if(found&&path==='/api/routines/'+found.id&&method==='PATCH'){const body=request.postDataJSON();patches.push(body);Object.assign(found,{enabled:body.enabled,revision:found.revision+1,next_run:body.enabled&&found.trigger==='schedule'?stamp():null});return send(found);}
     if(found&&path.endsWith('/event-key')){found.event_key=true;found.revision++;return send({url:origin+'/api/routine-events/'+found.id,token:'synthetic-token'});}
     if(found&&path.endsWith('/event-test')){tests.push(path);return send({outcome:'started'});}
@@ -48,12 +49,18 @@ async page => {
   const wakes=main.getByRole('region',{name:'Von Lumen gesetzt'});
   await wakes.getByRole('heading',{name:'Von Lumen gesetzt'}).waitFor();
   const wording=await wakes.innerText();
-  for(const part of ['Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.','Lumen meldet sich wieder am','Fasse jeden Montag die offenen Aufgaben zusammen.','Angehalten','Lumen hat dieses Wecken angehalten.','Lumen meldet sich wieder bei einer geänderten Notiz','Bis '])assert(wording.includes(part),'The list shows: '+part+' in '+wording);
+  for(const part of ['Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.','Lumen meldet sich wieder am','Fasse jeden Montag die offenen Aufgaben zusammen.','Angehalten','Lumen hat dieses Wecken angehalten','Lumen meldet sich wieder bei einer geänderten Notiz','Bis ','Nach gelesenem fremdem Inhalt gesetzt','Auftrag zuletzt geändert am','von Lumen'])assert(wording.includes(part),'The list shows: '+part+' in '+wording);
   assert(await wakes.getByRole('listitem').count()===3&&await wakes.getByRole('button',{name:'Beenden'}).count()===3,'Three wakes, each with its end button');
   for(const width of [1440,390]){
     await page.setViewportSize({width,height:900});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the wakes at '+width);
   }
+  // A stopped wake is let go on by the person, with its revision; the model cannot.
+  assert(await wakes.getByRole('button',{name:'Weiterlaufen lassen'}).count()===1,'One stopped wake offers to go on');
+  await wakes.getByRole('button',{name:'Weiterlaufen lassen'}).click();
+  await wakes.getByRole('button',{name:'Weiterlaufen lassen'}).waitFor({state:'detached'});
+  assert(resumes.length===1&&resumes[0].enabled===true&&resumes[0].revision===1,'The person let it go on: '+JSON.stringify(resumes));
+  assert(!(await wakes.innerText()).includes('Angehalten'),'No stopped wake is left in the list');
   // End one with the keyboard: it is gone at once, the others stay.
   const first=wakes.getByRole('listitem').first().getByRole('button',{name:'Beenden'});
   await first.focus();await page.keyboard.press('Enter');

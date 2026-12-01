@@ -7308,7 +7308,13 @@
   "Noch kein Schlüssel: ohne ihn kommt kein Ereignis an.": "No key yet: without it no event arrives.",
   "Schlüssel einrichten": "Set up key",
   "Neuen Schlüssel erzeugen": "Create new key",
-  "Dreimal hintereinander nichts gemeldet, nichts geändert und das Wecken nicht angepasst. Lumen hat dieses Wecken angehalten.": "Three runs in a row reported nothing, changed nothing and did not adapt the wake-up. Lumen stopped this wake-up.",
+  "Zwölfmal hintereinander nichts gemeldet, nichts geändert und nicht geantwortet. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.": "Twelve runs in a row reported nothing, changed nothing and gave no answer. Lumen stopped this wake-up; you can let it go on.",
+  "Nach gelesenem fremdem Inhalt gesetzt": "Set after reading content from outside",
+  "Auftrag zuletzt geändert am ": "Task last changed on ",
+  ", von Lumen": ", by Lumen",
+  "Ereignisse warten auf das Ende der Ruhezeit: ": "Events waiting for the end of the quiet time: ",
+  "Weiterlaufen lassen": "Let it go on",
+  "Angenommen, startet nach der Ruhezeit": "Accepted, starts after the quiet time",
   "Dieses Wecken hat Lumen selbst gesetzt. Du kannst es beenden; ändern kann es nur Lumen.": "Lumen set this wake-up itself. You can end it; only Lumen can change it.",
   "Wecken setzen": "Set wake-up"
 }

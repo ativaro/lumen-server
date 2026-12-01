@@ -45,6 +45,9 @@ export function Wakes({ rows, action, reload, openConversation }: {
                     <span>
                       <p className="routine-wake-text">{wake.prompt}</p>
                       <small>{wakeLine(wake)}</small>
+                      {wake.after_foreign && <small className="routine-wake-mark" role="status"><strong>{tr("Nach gelesenem fremdem Inhalt gesetzt")}</strong></small>}
+                      {wake.edited && <small>{tr("Auftrag zuletzt geändert am ")}{new Date(wake.edited).toLocaleString()}{tr(", von Lumen")}</small>}
+                      {!!wake.pending?.length && <small>{tr("Ereignisse warten auf das Ende der Ruhezeit: ")}{wake.pending.length}</small>}
                       {wake.project_error && <small role="status">{tr(wake.project_error)}</small>}
                       {wake.trigger === "external" && !wake.event_key && <small>{tr("Noch kein Schlüssel: ohne ihn kommt kein Ereignis an.")}</small>}
                     </span>
@@ -55,6 +58,12 @@ export function Wakes({ rows, action, reload, openConversation }: {
                           setSecret({ id: wake.id, token: made.token, url: made.url }); setCopied(false);
                           await reload();
                         })}>{tr(wake.event_key ? "Neuen Schlüssel erzeugen" : "Schlüssel einrichten")}</button>
+                      )}
+                      {!wake.enabled && (
+                        <button type="button" onClick={() => action(async () => {
+                          await api("/routines/" + wake.id, { enabled: true, revision: wake.revision }, "PATCH");
+                          await reload();
+                        })}>{tr("Weiterlaufen lassen")}</button>
                       )}
                       {openConversation && wake.wake_conversation && (
                         <button type="button" onClick={() => openConversation(wake.wake_conversation!)}>{tr("Gespräch öffnen")}</button>

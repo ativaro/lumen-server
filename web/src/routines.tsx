@@ -19,6 +19,8 @@ export type Routine = {
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
   origin?: string; wake_conversation?: string | null; once?: boolean; until?: string | null;
+  /** Set after Lumen read content that is not the person's; `edited`: Lumen changed the text after setting it; `pending`: events waiting for the end of the quiet time. */
+  after_foreign?: boolean; edited?: string | null; pending?: unknown[];
 };
 
 /** What an event did, in the words of the status lines. */
@@ -29,6 +31,7 @@ export const eventOutcomes: Record<string, string> = {
   busy: "Abgelehnt: Routine lief noch",
   // Only events recorded earlier: the quiet time refuses no event any more.
   quiet: "Abgelehnt: Ruhezeit",
+  later: "Angenommen, startet nach der Ruhezeit",
   burst: "Abgelehnt: zu viele Starts in kurzer Zeit",
   budget: "Abgelehnt: KI-Budget ausgeschöpft",
   invalid: "Abgelehnt: Meldung nicht lesbar",
