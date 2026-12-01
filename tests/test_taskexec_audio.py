@@ -247,12 +247,14 @@ def test_recognizer_dies_with_the_worker_and_its_scratch_is_removed(isolated_dat
 
 
 # The real speaker model and a synthetic two-voice recording, when the host has them (the gate sets both); the
-# ONNX Runtime library comes from the memory search bundle, as for the encoder test.
+# ONNX Runtime library comes from the memory search bundle, as for the encoder test: only through
+# LUMEN_TEST_MEMORY_HOME (read only), never derived from the home folder, which test runs seal away from the installation.
 SPEAKER_MODEL, SPEAKER_SAMPLE = os.environ.get("LUMEN_TEST_SPEAKER_MODEL"), os.environ.get("LUMEN_TEST_SPEAKER_SAMPLE")
-ONNX_RUNTIME = Path(os.environ.get("LUMEN_TEST_MEMORY_HOME") or Path.home() / ".local/share/lumen/memory-search") / "runtime/libonnxruntime.so.1.30.0"
+MEMORY_BUNDLE = os.environ.get("LUMEN_TEST_MEMORY_HOME")
+ONNX_RUNTIME = Path(MEMORY_BUNDLE, "runtime/libonnxruntime.so.1.30.0") if MEMORY_BUNDLE else None
 
 
-@pytest.mark.skipif(not (SPEAKER_MODEL and SPEAKER_SAMPLE and ONNX_RUNTIME.is_file()), reason="speaker model, sample or ONNX Runtime missing")
+@pytest.mark.skipif(not (SPEAKER_MODEL and SPEAKER_SAMPLE and ONNX_RUNTIME and ONNX_RUNTIME.is_file()), reason="speaker model, sample or ONNX Runtime missing")
 def test_two_voices_are_told_apart_within_the_recording_only(isolated_database, rust_server, media, monkeypatch):
     """36 s of two synthetic voices taking turns, recognized in 3 s Stellen: each Stelle names its voice."""
     client, user = account()

@@ -1,4 +1,5 @@
 """Synthetic native disconnect UI: cancellation, lost acknowledgement, safe retry."""
+# Manuell, nicht in Prüfläufen: lenkt nur XDG_CONFIG_HOME/XDG_DATA_HOME um, nicht HOME und XDG_RUNTIME_DIR.
 
 import json
 import os

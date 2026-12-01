@@ -6,6 +6,12 @@
 #                                          only when named: it needs cargo-audit, npm and the network (CI image)
 #   scripts/test-server.sh pytest -- ARGS  pytest ARGS (files, -k ...) in one process instead of the full suite
 #
+# Sealed: before the first stage HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME, XDG_STATE_HOME and
+# XDG_RUNTIME_DIR become fresh folders below LUMEN_TEST_ROOT, and LUMEN_BIN_DIR and DBUS_SESSION_BUS_ADDRESS are
+# dropped, so no stage reaches the Lumen installed on this machine (its service, connection and data).
+# CARGO_HOME, RUSTUP_HOME and DOCKER_CONFIG (with Go: GOPATH, GOMODCACHE, GOENV) are resolved first and passed on.
+# tests/conftest.py stops a pytest run in which anything still points at the installation.
+#
 # Optional environment:
 #   LUMEN_TEST_DATABASE_URL  postgresql://user:password@host:port/postgres of a PostgreSQL superuser. The gate only
 #                            creates and drops its own lumen_acceptance_test_* databases there. Without it the gate
@@ -28,7 +34,9 @@
 #   LUMEN_TEST_MEMORY_HOME   an installed memory search bundle (model/, runtime/): cargo test then also checks the
 #                            encoder's vectors and measures the search with the model against its floors
 #                            (rust/src/worker/encoder.rs); default: ${XDG_DATA_HOME:-~/.local/share}/lumen/memory-search
-#                            when it holds one (the desktop's installed bundle); set it empty to leave both out
+#                            when it holds one (the desktop's installed bundle); set it empty to leave both out.
+#                            The only reach into the installation, resolved before HOME moves and only read; pytest
+#                            sees it only when you export it yourself
 set -uo pipefail
 
 POSTGRES_IMAGE=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
@@ -36,6 +44,31 @@ CADDY_IMAGE=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031f
 STAGES=(audit fmt clippy build cargo pytest)
 
 random_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
+
+# Keep a tool's real folder (its default comes from HOME) unless the caller chose one: pin_folder VARIABLE PATH
+pin_folder() { [ -n "${!1:-}" ] || [ ! -e "$2" ] || export "$1=$2"; }
+
+# Seal the run from the installed Lumen. The folders are
+# short and 0700: tests bind UNIX sockets below them. What the stages need from the real environment is resolved
+# first.
+seal_environment() {
+  local user_home sealed=$TEST_ROOT/home
+  user_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+  user_home=${user_home:-$HOME}
+  pin_folder CARGO_HOME "$user_home/.cargo"
+  pin_folder RUSTUP_HOME "$user_home/.rustup"
+  pin_folder DOCKER_CONFIG "$user_home/.docker"
+  if command -v go >/dev/null; then
+    pin_folder GOPATH "$(go env GOPATH)"; pin_folder GOMODCACHE "$(go env GOMODCACHE)"; pin_folder GOENV "$(go env GOENV)"
+  fi
+  # The one reach into the installation: the public search model and ONNX Runtime of the desktop's bundle, read only.
+  MEMORY_BUNDLE=${LUMEN_TEST_MEMORY_HOME-${XDG_DATA_HOME:-$user_home/.local/share}/lumen/memory-search}
+  [ -f "$MEMORY_BUNDLE/model/model.onnx" ] || MEMORY_BUNDLE=
+  (umask 077 && mkdir -p "$sealed"/{.config,.cache,.local/share,.local/state} "$TEST_ROOT/run") || return 1
+  export HOME=$sealed XDG_CONFIG_HOME=$sealed/.config XDG_DATA_HOME=$sealed/.local/share XDG_CACHE_HOME=$sealed/.cache \
+    XDG_STATE_HOME=$sealed/.local/state XDG_RUNTIME_DIR=$TEST_ROOT/run LUMEN_TEST_SEALED=$sealed
+  unset LUMEN_BIN_DIR DBUS_SESSION_BUS_ADDRESS
+}
 
 # Statements against the administration database, each in autocommit.
 sql() {
@@ -152,8 +185,7 @@ run_cargo() {
   local url manifest
   # rust/tests/lifecycle.rs starts the API on an empty database of its own.
   url=$(database 65535) || return 1
-  local memory=${LUMEN_TEST_MEMORY_HOME-${XDG_DATA_HOME:-$HOME/.local/share}/lumen/memory-search}
-  [ -f "$memory/model/model.onnx" ] || memory=
+  local memory=$MEMORY_BUNDLE  # resolved by seal_environment, before HOME moved
   if [ -n "$memory" ]; then echo "cargo test: memory search measured with the model in $memory"
   else echo "cargo test: memory search with the model left out (no bundle)"; fi
   for manifest in $(crates); do
@@ -272,6 +304,7 @@ main() {
   DB_CONTAINER= GROUPS_STARTED=()
   trap cleanup EXIT
   trap 'exit 130' INT TERM
+  seal_environment || { echo "the sealed test environment could not be created below $TEST_ROOT" >&2; exit 2; }
 
   local -A took=() status=()
   local ran=() start code=0

@@ -1,8 +1,83 @@
+import atexit
 import pytest
 import os
+import pwd
 import re  # code-content
+import shutil
+import tempfile
 from pathlib import Path
 from dotenv import dotenv_values
+
+# Seal: no test run reaches the Lumen installed on this machine.
+# scripts/test-server.sh seals the whole gate and sets SEAL_MARKER; a bare pytest run is
+# sealed here, before anything below imports. Either way pytest_sessionstart refuses to run while something
+# still points at the installation. UNIX sockets bind below these folders, so the root stays short.
+REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+SEAL_MARKER = "LUMEN_TEST_SEALED"
+SEALED_FOLDERS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+                  "XDG_RUNTIME_DIR")
+# What belongs to the installed Lumen: its program and data folder, the server connection, the shared files
+# and everything below /run/user (service socket).
+INSTALLED = (REAL_HOME / ".local/share/lumen", REAL_HOME / ".config/lumen-server", Path("/usr/share/lumen"),
+             Path("/run/user"))
+# Desktop source trees the adapter tests load; a source tree is fine, the installed programs are not.
+DESKTOP_SOURCES = ("LUMEN_TEST_DESKTOP_FILES", "LUMEN_DESKTOP_SOURCE", "LUMEN_DESKTOP_FILES")
+
+
+def seal_environment():
+    if os.environ.get(SEAL_MARKER):
+        return
+    # The Rust toolchain and Docker keep their real folders (defaults come from HOME, as in test-server.sh).
+    for name, folder in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup"), ("DOCKER_CONFIG", ".docker")):
+        if not os.environ.get(name) and (REAL_HOME / folder).exists():
+            os.environ[name] = str(REAL_HOME / folder)
+    root = Path(tempfile.mkdtemp(prefix="lumen-seal-"))
+    atexit.register(shutil.rmtree, root, True)
+    home = root / "home"
+    folders = dict(HOME=home, XDG_CONFIG_HOME=home / ".config", XDG_DATA_HOME=home / ".local/share",
+                   XDG_CACHE_HOME=home / ".cache", XDG_STATE_HOME=home / ".local/state",
+                   XDG_RUNTIME_DIR=root / "run")
+    for name, folder in folders.items():
+        folder.mkdir(parents=True, mode=0o700)
+        os.environ[name] = str(folder)
+    for name in ("LUMEN_BIN_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+        os.environ.pop(name, None)
+    os.environ[SEAL_MARKER] = str(root)
+
+
+def installation_reach(env, installed=INSTALLED):
+    """What in `env` still points at the installed Lumen (a message each); nothing when the run is sealed."""
+    def reaches(value):
+        path = Path(os.path.realpath(value))
+        return any(path == root or root in path.parents or path in root.parents
+                   for root in map(Path, map(os.path.realpath, installed)))
+
+    found = []
+    for name in SEALED_FOLDERS:
+        value = env.get(name)
+        if not value or not os.path.isabs(value):
+            found.append(f"{name} ist nicht auf einen eigenen Ordner gesetzt ({value or 'leer'})")
+        elif reaches(value):
+            found.append(f"{name} zeigt auf die Installation: {value}")
+    if "LUMEN_BIN_DIR" in env:
+        found.append("LUMEN_BIN_DIR ist gesetzt (installierte Programme)")
+    for name in DESKTOP_SOURCES:
+        if env.get(name) and reaches(env[name]):
+            found.append(f"{name} zeigt auf die Installation: {env[name]}")
+    return found
+
+
+seal_environment()
+
+
+def pytest_sessionstart(session):
+    found = installation_reach(os.environ)
+    if found:
+        pytest.exit("Abbruch: Dieser Testlauf ist nicht von der installierten Lumen-Version abgeschottet "
+                    "(Tests nie gegen die laufende Installation):\n  " + "\n  ".join(found)
+                    + "\nTests über scripts/test-server.sh starten oder HOME und XDG_* auf frische Ordner "
+                    "setzen.", returncode=2)
+
 
 # scripts/test-server.sh sets all three; a bare pytest run reads them from the development checkout.
 if not all(os.environ.get(name) for name in ("LUMEN_DATABASE_URL", "LUMEN_SETUP_TOKEN", "LUMEN_SECRET_KEY")):

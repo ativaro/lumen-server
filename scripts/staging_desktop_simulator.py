@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Two synthetic desktop profiles against this installation's staging origin only."""
+# Manuell: benutzt die installierte Lumen-Version; Agenten starten es nicht in Prüfläufen.
 
 import argparse
 from datetime import datetime, timezone
