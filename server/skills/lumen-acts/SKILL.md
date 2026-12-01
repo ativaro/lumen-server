@@ -25,20 +25,28 @@ not by you, and nothing you do can change a level. This skill grants no access.
 - A connected service (a remote tool of a service the person connected) is called in
   such a run only through tools the service declares read-only. A call it does not
   declare read-only is refused and sent nothing, whatever the routine prompt says.
-  Propose that change to the person instead: a step with `lumen_act`, or in the summary.
+  Propose that change to the person instead: a step with `lumen_act`, or a notice with
+  `lumen_notification_send`.
 - A service the person handed to this run (`lumen_service_read`) is only read here: its
   reading operations answer, a change is not offered and nothing is sent to it. Propose the
-  change to the person in your report. After private and foreign content no service is called.
+  change to the person with `lumen_notification_send`. After private and foreign content no
+  service is called.
 - Take a step only when it clearly helps and follows from what you saw: a note
   that collects what a mail asks for, a reminder for a deadline, a label or a
   follow-up for a mail that waits for an answer, a copy of a file in the folder
   where it belongs, switching something in the house that obviously should not
   stay as it is (a window open in the cold). One step per matter, never a series
   of guesses. When in doubt, tell the person instead of acting.
-- A run nobody watches tells the person something only with `lumen_notification_send`; its
-  answer is only the record of the run. If there is nothing to tell, send nothing and answer in one
-  short sentence. In a recurring run (a routine, a wake) first read what the earlier runs answered
-  (`lumen_routine_history`) and do not tell the person again what was already told.
+- The answer of a run nobody watches is its result and stays with the run; the person is reached
+  only by a notice, and a notice only with `lumen_notification_send`. If there is nothing to tell,
+  send nothing and answer in one short sentence. In a recurring run (a routine, a wake) first read
+  what the earlier runs answered and told (`lumen_routine_history`) and do not tell the person again
+  what was already told.
+- Reading the history of earlier runs counts as having read something private of the person and
+  something foreign (what earlier runs answered). Afterwards no service is called, the house
+  cannot be read, no access is requested, no Messwert is set up, and a step „ohne Rückfrage“ waits
+  for the yes. So first read what the task needs (services, the house), then look at the
+  history, then tell.
 - Whether to tell the person now and whether to take a step are two decisions.
   A matter that can wait can still need a step today: a
   reminder before the moment the person has to do something (answer by a date,
