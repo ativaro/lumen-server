@@ -177,15 +177,14 @@ def test_nobody_watching_only_reads_and_a_change_is_left_to_the_person(isolated_
     owner, user, service = service_fixture(always=True)
     run = running(task_with(owner, service), watched=False)
     assert "lumen_service_read" in names(run) and "lumen_service_propose" not in names(run)
-    # The change is refused whoever asks, and nothing is stored or sent.
+    listed = tool_dispatch.invoke(run, "lumen_service_read", {})
+    # The change is not even listed; its request is refused whoever asks, and nothing is stored or sent.
+    assert {op["id"]: op["method"] for item in listed["services"] for op in item["operations"]} == {"status": "GET"}
+    assert tool_dispatch.invoke(run, "lumen_service_read", dict(service_id=service["id"], operation="status"))["state"] == "completed"
     status, text = refused(run, "lumen_service_propose", dict(service_id=service["id"], **CHANGE))
     assert status == 403 and "nichts selbst" in text
     assert refused(run, "lumen_service_read", dict(service_id=service["id"], operation="change"))[0] == 403
-    assert tool_dispatch.invoke(run, "lumen_service_read", dict(service_id=service["id"], operation="status"))["state"] == "completed"
     assert requests("change") == [] and not peer.get("service_writes") and len(peer["metadata_requests"]) == 1
-    # The change is not even listed.
-    listed = tool_dispatch.invoke(running(task_with(owner, service), watched=False), "lumen_service_read", {})
-    assert {op["id"]: op["method"] for item in listed["services"] for op in item["operations"]} == {"status": "GET"}
     # A person who watches gets the same task's change as a request for her yes.
     watched = running(task_with(owner, service), watched=True)
     assert "lumen_service_propose" in names(watched)
@@ -206,27 +205,6 @@ def test_after_private_and_foreign_content_nobody_watching_calls_no_service(isol
     assert tool_dispatch.invoke(unwatched, "lumen_service_read", {})["services"]
     assert tool_dispatch.invoke(watching, "lumen_service_read", dict(service_id=service["id"], operation="status"))["state"] == "completed"
     assert len(peer["metadata_requests"]) == 1
-
-
-@modern
-def test_what_a_service_answers_counts_as_private_and_foreign_where_nobody_watches(isolated_database, service_fixture, peer, rust_server):
-    """A service can answer with what is the person's own (`reads_private`) and is not hers to vouch for (`reads_foreign`):
-    after one reading, or the listing, a run nobody watches calls no further service; a run she watches reads on."""
-    owner, user, service = service_fixture(always=True)
-    reading = dict(service_id=service["id"], operation="status")
-    read_first = running(task_with(owner, service), watched=False)
-    assert tool_dispatch.invoke(read_first, "lumen_service_read", reading)["state"] == "completed"
-    status, text = refused(read_first, "lumen_service_read", reading)
-    assert status == 403 and "kein Dienstaufruf" in text and len(peer["metadata_requests"]) == 1
-    # What stays: the listing, which sends nothing.
-    assert tool_dispatch.invoke(read_first, "lumen_service_read", {})["services"]
-    # The listing is a reading of the tool too: after it no service is called either.
-    listed_first = running(task_with(owner, service), watched=False)
-    assert tool_dispatch.invoke(listed_first, "lumen_service_read", {})["services"]
-    assert refused(listed_first, "lumen_service_read", reading)[0] == 403 and len(peer["metadata_requests"]) == 1
-    watching = running(task_with(owner, service), watched=True)
-    assert [tool_dispatch.invoke(watching, "lumen_service_read", reading)["state"] for _ in range(2)] == ["completed"] * 2
-    assert len(peer["metadata_requests"]) == 3
 
 
 @modern

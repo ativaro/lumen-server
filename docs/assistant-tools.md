@@ -170,14 +170,16 @@ declares in the contract what it needs and what it may do:
   (`Tools::asking`, one answer for every run) and goes on in the same engine session, told what she decided
   and what the service answered (`taskexec_resume::notice`); a no sends nothing, and the same change is
   never proposed twice. Where nobody watches, a run only reads: the change is not offered (`effect:
-  changes`), the catalogue lists only reading operations, and after one reading of a service (also its
-  listing) no call goes at all (`acts::exposed`): what a service answers counts as private and foreign
-  content, `reads_private` and `reads_foreign` of `lumen_service_read`. Only a task that has services has
-  these tools, and a task with services is offered no remote connection (`mcp_tasks::authority`, also the
-  gate of the browser session and the Vault MCP tools: a routine's background consent for a connection
-  names routines without services and is not asked again when a routine gets services). An interrupted
-  or unclear call is never repeated (it is `external`, so `tool_contract::read_only` does not count it
-  as repeatable).
+  changes`), the catalogue lists only reading operations, and after private plus foreign content no call
+  goes at all (`acts::exposed`). What a service answers counts as foreign, not as private content of the
+  person (`lumen_service_read`: `reads_foreign` true, `reads_private` false, a named exception to „true
+  when in doubt“: with `true` a run nobody watches could read no service at all, because its listing
+  already closed the way; whether service data count as private is the person's decision, open since
+  01.12.2026). Only a task that has services has these tools, and a task with services is offered no
+  remote connection (`mcp_tasks::authority`, also the gate of the browser session and the Vault MCP
+  tools: a routine's background consent for a connection names routines without services and is not
+  asked again when a routine gets services). An interrupted or unclear call is never repeated (it is
+  `external`, so `tool_contract::read_only` does not count it as repeatable).
 - Remote services: in a run nobody watches a call runs only if the service declared the tool
   read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
   sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.

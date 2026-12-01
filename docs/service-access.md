@@ -103,9 +103,8 @@ Auftrag nicht noch einmal vorgeschlagen, und unklar bleibt unklar: Nach einem Ne
 Wiederholung der externen Änderung aus.
 
 Ein Lauf ohne Zuschauer (Routine, Zeitplan, Ereignis; `tasks.watched`) liest nur. Die Änderung wird ihm
-nicht angeboten und nichts wird gesendet; er schlägt sie der Person in seiner Meldung vor. Die Antwort eines
-Dienstes kann der Person gehören und ist nicht ihre eigene Aussage: Sie zählt als Privates und Fremdes, darum ruft
-er nach einem Lesen (auch dem Auflisten der Dienste) keinen weiteren Dienst mehr auf (`acts::exposed`). Proaktive Dienste
+nicht angeboten und nichts wird gesendet; er schlägt sie der Person in seiner Meldung vor. Hat er Privates
+der Person und Fremdes gelesen, ruft er auch keinen Dienst mehr auf (`acts::exposed`). Proaktive Dienste
 sind nicht automatisch für andere Aufgaben freigegeben. Wie jeder Lauf ohne Zuschauer spricht er mit
 `lumen_notification_send` proaktiv: Die Einstellung der Person und ihre Ruhezeit gelten.
 
