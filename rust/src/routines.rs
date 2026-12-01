@@ -760,6 +760,8 @@ pub(crate) async fn control_tool(
             .and_then(|v| v.remove("id"))
             .and_then(|v| v.as_str().and_then(|s| s.parse::<Uuid>().ok()))
             .ok_or_else(invalid)?;
+        // A model on the paired desktop cannot let a wake of Lumen's go on: only the person does, in the list.
+        crate::wake::not_here(&writable(&mut call.request, id).await?.0)?;
         let body = serde_json::from_value(value).map_err(|_| invalid())?;
         return enable_value(&mut call.request, id, body).await;
     }

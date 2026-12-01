@@ -27,7 +27,7 @@ const LIMIT: i64 = 20;
 /// Auch beendete Zeilen der letzten zwei Tage zählen, damit eine Setzen-und-Beenden-Schleife nicht
 /// unbegrenzt Zeilen erzeugt: fünfmal die Obergrenze der bestehenden.
 const ROWS: i64 = 100;
-/// So viele Läufe in Folge ohne Meldung, ohne Änderung und ohne Antwort halten ein Wecken an. Stilles
+/// So viele Läufe in Folge ohne Meldung und ohne Änderung halten ein Wecken an. Stilles
 /// Beobachten soll möglich sein (der Budgetanteil begrenzt es ohnehin); drei Läufe waren dafür zu streng,
 /// zwölf sind ein halber Tag bei stündlichem Wecken und ein klares Muster. Fortschritt ist ein
 /// abgeschlossener Schreibaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer.
@@ -44,7 +44,7 @@ const AHEAD: SignedDuration = SignedDuration::from_secs(366 * 24 * 3600);
 const TEXT: usize = 1500;
 /// So viele Ereignisse aus der Ruhezeit warten höchstens auf den einen Lauf danach.
 const PENDING: usize = 20;
-const IDLE_REASON: &str = "Zwölfmal hintereinander nichts gemeldet, nichts geändert und nicht geantwortet. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.";
+const IDLE_REASON: &str = "Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.";
 const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 
 fn refuse(text: &'static str) -> ApiError {
@@ -155,7 +155,7 @@ pub(crate) async fn hold(
                     task_id: None,
                     title: "Lumen hat ein Wecken angehalten",
                     body: &format!(
-                        "Das Wecken „{name}“ hat zwölfmal hintereinander nichts gemeldet, nichts geändert und nicht geantwortet. Du siehst es unter Routinen → Von Lumen gesetzt; dort kannst du es weiterlaufen lassen oder beenden."
+                        "Das Wecken „{name}“ hat zwölfmal hintereinander nichts gemeldet und nichts geändert. Du siehst es unter Routinen → Von Lumen gesetzt; dort kannst du es weiterlaufen lassen oder beenden."
                     ),
                     kind: "message",
                     key: &format!("wake.idle:{id}"),

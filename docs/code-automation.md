@@ -165,7 +165,7 @@ Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 | Abstand | Zwei Starts in einem Gespräch liegen mindestens 15 Minuten auseinander; läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. |
 | Kette | Die Kette des setzenden Laufs wird mit dem Wecken gespeichert; Länge (32) und Rückkopplung gelten, auch wenn Wecken einander setzen. Zusätzlich Burst-Schutz und kein zweiter Lauf neben einem laufenden. |
 | Obergrenze | Höchstens 20 gleichzeitig bestehende Wecken je Person; mit den beendeten der letzten zwei Tage höchstens 100 Zeilen, damit eine Setzen-und-Beenden-Schleife nicht unbegrenzt Zeilen erzeugt. |
-| Leerlauf | Hat ein Wecken zwölfmal in Folge einen Lauf ausgelöst, der nichts gemeldet, nichts geändert und nicht geantwortet hat (kein abgeschlossener schreibender Werkzeugaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer), startet das nächste nicht: Es wird angehalten und die Person erfährt es einmal. Stilles Beobachten soll möglich sein; der Budgetanteil begrenzt es. |
+| Leerlauf | Hat ein Wecken zwölfmal in Folge einen Lauf ausgelöst, der nichts gemeldet und nichts geändert hat (kein abgeschlossener schreibender Werkzeugaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer), startet das nächste nicht: Es wird angehalten und die Person erfährt es einmal. Stilles Beobachten soll möglich sein; der Budgetanteil begrenzt es. |
 | Rechte | Beim Start gelten die Rechte von dann: ein gesperrtes Konto oder eine Rolle ohne Schreibrecht startet nichts. Der Auftragstext bekommt keine Rechte, die ein gewöhnlicher Lauf ohne Zuschauer nicht hat. |
 
 Ein Wecken mit `on: external` braucht Adresse und Schlüssel; die Person richtet sie in der Liste ein

@@ -637,6 +637,7 @@ def test_f6_twelve_idle_runs_stop_a_wake_eleven_do_not_and_the_person_lets_it_go
     assert tick(base + timedelta(minutes=16 * 13)) == 0 and len(tasks_of(made["id"])) == 12
     saved = row(made["id"])
     assert saved["enabled"] is False and saved["ended"] is None and "Zwölfmal" in saved["project_error"]
+    assert "geantwortet" not in saved["project_error"] and "geantwortet" not in notices()[0]["body"]
     assert [n["source_key"] for n in notices()] == ["wake.idle:" + made["id"]]
     assert tick(base + timedelta(minutes=16 * 14)) == 0 and len(notices()) == 1
     # The model cannot turn it on again; the person can, and the count starts anew from there.
@@ -910,3 +911,23 @@ def test_n4_a_woken_turn_teaches_the_memory_nothing_also_when_its_wake_row_is_go
         woken = db.execute("UPDATE tasks SET state='completed',result='Antwort',routine_id=NULL,engine_trace='{\"woken\":true}' WHERE id=%s RETURNING *", (response.json()["id"],)).fetchone()
     learn(woken)
     assert calls == []
+
+
+def test_n5_the_paired_desktop_cannot_resume_a_wake_either(monkeypatch):
+    import paired_mcp as mcp
+    from paired_mcp import token_user
+
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, every={"minutes": 60})
+    with connection() as db:
+        db.execute("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s", (made["id"],))
+    device = client.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        with pytest.raises(HTTPException) as refused:
+            mcp.lumen_server_routine_enable(made["id"], row(made["id"])["revision"], True)
+        assert refused.value.status_code == 409
+    finally:
+        mcp.caller.reset(marker)
+    assert row(made["id"])["enabled"] is False
