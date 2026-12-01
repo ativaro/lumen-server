@@ -3,6 +3,7 @@ use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     file_upload::{self, Owner},
+    task_create::Start,
     task_read,
 };
 use axum::{
@@ -309,6 +310,7 @@ pub(crate) async fn analyze(
         &mut tx,
         &prompt,
         &format!("inbox-analysis:{}", body.operation_id),
+        Start::Person,
     )
     .await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("INSERT INTO inbox_mail_analyses(id,owner_id,message_id,task_id,purpose,original_device,device_revision,automatic,preference_revision) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,false,NULL) ON CONFLICT DO NOTHING RETURNING to_jsonb(inbox_mail_analyses)")
@@ -325,8 +327,14 @@ pub(crate) async fn analyze(
     Ok(Json(value))
 }
 
-/// A server-owned text transformation of exactly this snapshot: no tools and no device grant.
-async fn submit(tx: &mut RequestTransaction, prompt: &str, key: &str) -> Result<Uuid, ApiError> {
+/// A server-owned text transformation of exactly this snapshot: no tools and no device grant. `start`: the person
+/// asked for it, or Lumen on its own (the automatic check of a mail that arrived).
+async fn submit(
+    tx: &mut RequestTransaction,
+    prompt: &str,
+    key: &str,
+    start: Start,
+) -> Result<Uuid, ApiError> {
     let actor = tx.session.id;
     let owner = Owner(actor, None);
     crate::task_create::lock_submission(tx, &owner).await?;
@@ -353,6 +361,7 @@ async fn submit(tx: &mut RequestTransaction, prompt: &str, key: &str) -> Result<
     sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'text_transform','server','[]',$6,$7,NULL,$1,'[]','[]','auto','',false,NULL,false,false)")
         .bind(id).bind(owner.sql()).bind(actor).bind(prompt.chars().take(100).collect::<String>()).bind(prompt).bind(key).bind(&fingerprint)
         .execute(tx.connection()).await?;
+    crate::task_create::mark(tx, id, start).await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
         .bind(id)
         .execute(tx.connection())
@@ -492,7 +501,13 @@ pub(crate) async fn automatic(
             "Automatische Mailprüfung ist ausgeschaltet.",
         ));
     };
-    let task = submit(&mut tx, &text, &format!("inbox-analysis:{operation}")).await?;
+    let task = submit(
+        &mut tx,
+        &text,
+        &format!("inbox-analysis:{operation}"),
+        Start::Clock,
+    )
+    .await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("INSERT INTO inbox_mail_analyses(id,owner_id,message_id,task_id,purpose,original_device,device_revision,automatic,preference_revision) VALUES($1,lumen_uid(),$2,$3,$4,NULL,NULL,true,$5) ON CONFLICT DO NOTHING RETURNING to_jsonb(inbox_mail_analyses)")
         .bind(operation).bind(source).bind(task).bind(purpose).bind(revision)
         .fetch_optional(tx.connection()).await?;

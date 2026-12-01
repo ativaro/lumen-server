@@ -339,9 +339,10 @@ async fn submit(
     .await
 }
 
-/// Who starts a task: the person herself, in a signed-in session, seeing it run, or the server's own
-/// clock, an event, a webhook or a paired device without a person. Only the first can be watched;
-/// the answer is written once, here (`mark`), and read from the task everywhere else.
+/// Who begins a task: the person herself (or a program in her name: a message, a repeat, a follow-up, MCP,
+/// the command line), or Lumen on its own: a clock, an event, a wake, a routine, a schedule. Only the first
+/// can be watched; both answers are written once, here (`mark`: `tasks.asked`, `tasks.watched`), and read
+/// from the task everywhere else.
 #[derive(Clone, Copy)]
 pub(crate) enum Start {
     Person,
@@ -368,7 +369,9 @@ fn classify(
     }
 }
 
-/// Writes who started the task and whether she watches it (`classify`), once, where it is created.
+/// Writes who began the task (`asked`: the person, or Lumen on its own), who started it and whether she watches
+/// it (`classify`), once, where it is created. The one writer of these columns: a place that creates a task
+/// and begins it for Lumen, not for the person, calls it with the clock start.
 pub(crate) async fn mark(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -397,22 +400,19 @@ pub(crate) async fn mark(
     let keyless = !seated
         && (key == Some("off") || matches!(tx.session.device, Device::Desktop { .. }))
         && classify(start, true, None, tx.session.id).is_some();
-    let Some((watched, initiator)) = classify(start, seated, member, tx.session.id) else {
-        if keyless {
-            sqlx::query("UPDATE tasks SET device_key_missing=true WHERE id=$1")
-                .bind(id)
-                .execute(tx.connection())
-                .await?;
-        }
-        return Ok(());
-    };
-    sqlx::query("UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4 WHERE id=$1")
-        .bind(id)
-        .bind(watched)
-        .bind(initiator)
-        .bind(keyless)
-        .execute(tx.connection())
-        .await?;
+    // Nobody watches and no member asks: no initiator (the defaults of the columns).
+    let (watched, initiator) = classify(start, seated, member, tx.session.id)
+        .map_or((false, None), |(w, who)| (w, Some(who)));
+    sqlx::query(
+        "UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4,asked=$5 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(watched)
+    .bind(initiator)
+    .bind(keyless)
+    .bind(matches!(start, Start::Person))
+    .execute(tx.connection())
+    .await?;
     Ok(())
 }
 
@@ -607,8 +607,8 @@ async fn submit_to(
     Ok(id)
 }
 
-/// A repeat is the same kind of start as its original: a run nobody watched is repeated unwatched
-/// (`start`, from the original's `watched`), whoever presses „Wiederholen“.
+/// A repeat is the same kind of start as its original: a run Lumen began on its own is repeated as its
+/// own (`start`, from the original's `asked`), whoever presses „Wiederholen“.
 pub(crate) async fn repeat(
     tx: &mut RequestTransaction,
     saved: &Value,

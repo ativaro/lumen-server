@@ -44,7 +44,7 @@ def arrive(imap_server, user, *uids, extra=None):
         imap_server["messages"][uid] = header(uid)
     run(user, extra)
     with connection(user["id"]) as db:
-        return db.execute("""SELECT a.*,t.prompt,t.kind,t.tools_enabled,t.tool_device_id FROM inbox_mail_analyses a
+        return db.execute("""SELECT a.*,t.prompt,t.kind,t.tools_enabled,t.tool_device_id,t.asked AS task_asked FROM inbox_mail_analyses a
             JOIN tasks t ON t.id=a.task_id ORDER BY a.created""").fetchall()
 
 
@@ -64,6 +64,7 @@ def test_relevant_mail_becomes_one_model_selected_notice(imap_server, monkeypatc
     owner, user, pref = prepared(imap_server, monkeypatch, tmp_path)
     [analysis] = arrive(imap_server, user, 2)
     assert analysis["automatic"] and analysis["purpose"] == "summary"
+    assert analysis["task_asked"] is False, "the check of mail that arrived is Lumen's own, not hers"
     assert analysis["preference_revision"] == pref["revision"] and analysis["original_device"] is None
     assert analysis["kind"] == "text_transform" and not analysis["tools_enabled"] and analysis["tool_device_id"] is None
     assert analysis["prompt"].startswith("Prüfe, ob diese neu eingegangene Mail")

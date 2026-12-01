@@ -784,7 +784,15 @@ async fn typed_task(
         prompt = stored;
         // Drafts admitted before the digest envelope replay under their original hash.
         if stored.chars().count() <= 20000 {
-            match crate::translate::enqueue(tx, stored, stored, key).await {
+            match crate::translate::enqueue(
+                tx,
+                stored,
+                stored,
+                key,
+                crate::task_create::Start::Person,
+            )
+            .await
+            {
                 Ok((id, _)) => return Ok(id),
                 Err(error) if error.0 == StatusCode::CONFLICT => {}
                 Err(error) => return Err(error),
@@ -792,7 +800,14 @@ async fn typed_task(
         }
     }
     let envelope = format!("Lumen Ablaufvorschlag {}", digest(prompt));
-    let (id, _) = crate::translate::enqueue(tx, &envelope, prompt, key).await?;
+    let (id, _) = crate::translate::enqueue(
+        tx,
+        &envelope,
+        prompt,
+        key,
+        crate::task_create::Start::Person,
+    )
+    .await?;
     if old.is_none() {
         let title: String = description.trim().chars().take(100).collect();
         sqlx::query("UPDATE tasks SET title=$2,tools_enabled=false WHERE id=$1")
@@ -858,9 +873,15 @@ pub(crate) async fn proposal(
             }
             prompt = stored.to_owned();
         }
-        crate::translate::enqueue(&mut tx, &prompt, &prompt, &key)
-            .await?
-            .0
+        crate::translate::enqueue(
+            &mut tx,
+            &prompt,
+            &prompt,
+            &key,
+            crate::task_create::Start::Person,
+        )
+        .await?
+        .0
     };
     sqlx::query("UPDATE code_library SET last_task=$1,last_used=now() WHERE id=$2")
         .bind(task)

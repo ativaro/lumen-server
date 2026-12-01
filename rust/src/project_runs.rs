@@ -601,9 +601,9 @@ impl Launch {
             .await?;
         }
         // A repeat is the same kind of start as its original.
-        let original_watched = match &retry {
+        let original_asked = match &retry {
             Some(retry) => {
-                sqlx::query_scalar("SELECT watched FROM tasks WHERE id=$1")
+                sqlx::query_scalar("SELECT asked FROM tasks WHERE id=$1")
                     .bind(retry.task)
                     .fetch_one(tx.connection())
                     .await?
@@ -618,7 +618,7 @@ impl Launch {
             &format!("project:{}", body.request_id),
             db.origin(),
             None,
-            if original_watched {
+            if original_asked {
                 crate::task_create::Start::Person
             } else {
                 crate::task_create::Start::Clock

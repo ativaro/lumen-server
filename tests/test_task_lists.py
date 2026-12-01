@@ -1,66 +1,165 @@
-"""The standard lists of tasks and conversations leave out a run nobody watched when nothing came of it.
+"""The standard lists of tasks and conversations leave out a run that Lumen began on its own when nothing came of it.
 
-One read condition (`task_read::listed!`) for every list, whatever kind of run it is: nobody watched it, it
-is finished, it did not reach the person (no notice of its own) and nothing waits on her. `dismissed` is not
-used for it: that is the person's own removal of a conversation. A list that can show everything still does.
+One read condition (`task_read::listed!`) for every list, whatever kind of run it is: Lumen began it on its own
+(`tasks.asked` is false: a clock, an event, a wake, a routine), it is finished, it did not reach the person (no notice
+of its own) and nothing waits on her. What the person began herself, or a program in her name, is always listed,
+whether she watched it or not. `dismissed` is not used for it: that is the person's own removal of a conversation. A
+list that can show everything still does.
 """
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from fastapi.testclient import TestClient
+
+from accounts import no_quiet
+from code_fixtures import case as case, credential
 from database import connection
+from gateway_app import app
+from native_worker import routine_tick as tick
 from rust_tool_fixture import invoke, running
 from test_auth import account
+from test_mcp_native_tasks import client as mcp, pair, rpc
 from test_rust_api import auth, rust_server as rust_server
+from test_taskexec_routine import due
 
-SEEN = ("old", "chat", "told", "asked", "silent", "failed")
+EVERYWHERE = {"tasks", "all", "conversations", "model"}
+ONLY_ALL = {"all"}
 
 
-def stored(user, name, ago, watched=False, state="completed"):
+def stored(user, name, ago, state="completed", **columns):
+    """A finished task of the account. A column that is not named keeps its default (`asked` is true)."""
     identity = uuid4()
+    values = dict(id=identity, conversation_id=identity, data_owner=user["data_owner"], actor_id=user["id"], prompt=name,
+                  title=name, idempotency_key=str(identity), request_hash="test", state=state, result="Antwort") | columns
     with connection() as db:
-        db.execute("""INSERT INTO tasks(id,conversation_id,data_owner,actor_id,prompt,title,idempotency_key,request_hash,
-                      state,watched,result,created) VALUES(%s,%s,%s,%s,%s,%s,%s,'test',%s,%s,'Antwort',now()-%s::interval)""",
-                   (identity, identity, user["data_owner"], user["id"], name, name, str(identity), state, watched, ago))
+        db.execute("INSERT INTO tasks(" + ",".join(values) + ",created) VALUES(" + ",".join(["%s"] * len(values))
+                   + ",now()-%s::interval)", [*values.values(), ago])
     return str(identity)
 
 
-def test_a_run_nobody_watched_and_nothing_came_of_is_left_out_of_the_standard_lists(rust_server):
-    client, user = account()
-    this = running(client, user)
-    ids = {
-        # Written before anybody's watching was recorded: its watching is unknown, so it stays listed.
-        "old": stored(user, "old", "3 days"),
-        "chat": stored(user, "chat", "2 days", watched=True),
-        "told": stored(user, "told", "5 hours"),
-        "asked": stored(user, "asked", "4 hours"),
-        "silent": stored(user, "silent", "3 hours"),
-        # Not finished well: the person should see that it failed.
-        "failed": stored(user, "failed", "2 hours", state="failed"),
-    }
-    with connection() as db:
-        # It reached her (a notice of its own) ...
-        db.execute("INSERT INTO notifications(user_id,data_owner,title,task_id) VALUES(%s,%s,'Gemeldet',%s)", (user["id"], user["data_owner"], ids["told"]))
-        # ... or something waits on her.
-        db.execute("""INSERT INTO acts(id,user_id,task_id,kind,area,title,step,asked,state) VALUES(gen_random_uuid(),%s,%s,'note','notes','Notiz','{}'::jsonb,true,'proposed')""",
-                   (user["id"], ids["asked"]))
-
+def shown(client, rust_server, this, ids):
+    """For every name in `ids`: the lists it shows in. `tasks` and `conversations` are the standard lists of the
+    application, `all` is the task list that shows everything and `model` the list of the model's own tool."""
     def listed(path):
         response = rust_server.get(path, headers=auth(client))
         assert response.status_code == 200, response.text
         return {row["id"] for row in response.json()}
 
-    shown = {name for name in SEEN if ids[name] in listed("/api/tasks?limit=100")}
-    assert shown == set(SEEN) - {"silent"}
-    # What can show everything, shows everything.
-    assert {name for name in SEEN if ids[name] in listed("/api/tasks?limit=100&include_dismissed=true")} == set(SEEN)
-    # The list of conversations (five to a page): the same condition, and no extra parameter.
     pages, path = set(), "/api/conversations"
     while path:
         page = rust_server.get(path, headers=auth(client)).json()
         pages |= {row["id"] for row in page["items"]}
         path = page["next"] and "/api/conversations?before=" + page["next"]
-    assert {name for name in SEEN if ids[name] in pages} == set(SEEN) - {"silent"}
-    # The model's own list of recent tasks.
-    assert {name for name in SEEN if ids[name] in {row["id"] for row in invoke(this, "lumen_tasks_list", {})}} == set(SEEN) - {"silent"}
-    # The run is not removed: it is whole, readable by its id and `dismissed` is not set.
+    found = {"tasks": listed("/api/tasks?limit=100"), "all": listed("/api/tasks?limit=100&include_dismissed=true"),
+             "conversations": pages, "model": {row["id"] for row in invoke(this, "lumen_tasks_list", {})}}
+    return {name: {key for key, seen in found.items() if identity in seen} for name, identity in ids.items()}
+
+
+def finish(identity):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Nichts Neues',lease_until=NULL WHERE id=%s", (identity,))
+
+
+def routine_run(client):
+    """A routine and its run, started by its clock and finished without a word."""
+    routine = due(client, dict(name="Prüfung", kind="assistant", prompt="Prüfe."))
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (routine,))
+    assert tick(datetime.now(timezone.utc)) == 1
+    with connection() as db:
+        run = db.execute("SELECT id,asked,watched FROM tasks WHERE routine_id=%s", (routine,)).fetchone()
+    assert (run["asked"], run["watched"]) == (False, False)
+    finish(run["id"])
+    return routine, str(run["id"])
+
+
+def test_a_run_lumen_began_on_its_own_and_nothing_came_of_is_left_out_of_the_standard_lists(rust_server):
+    client, user = account()
+    this = running(client, user)
+    ids = {
+        # (f) An old row, written before the column existed: it keeps the default (the person asked) and stays listed.
+        "old": stored(user, "old", "3 days"),
+        "chat": stored(user, "chat", "2 days", watched=True),
+        # A program's conversation, started in her name, was never watched: still hers.
+        "program": stored(user, "program", "1 day", watched=False),
+        "silent": stored(user, "silent", "3 hours", asked=False),
+        # It reached her (a notice of its own) ...
+        "told": stored(user, "told", "5 hours", asked=False),
+        # ... or something waits on her.
+        "waits": stored(user, "waits", "4 hours", asked=False),
+        # Not finished well: the person should see that it failed.
+        "failed": stored(user, "failed", "2 hours", state="failed", asked=False),
+    }
+    with connection() as db:
+        db.execute("INSERT INTO notifications(user_id,data_owner,title,task_id) VALUES(%s,%s,'Gemeldet',%s)", (user["id"], user["data_owner"], ids["told"]))
+        db.execute("""INSERT INTO acts(id,user_id,task_id,kind,area,title,step,asked,state) VALUES(gen_random_uuid(),%s,%s,'note','notes','Notiz','{}'::jsonb,true,'proposed')""",
+                   (user["id"], ids["waits"]))
+    lists = shown(client, rust_server, this, ids)
+    assert {name for name, where in lists.items() if where == EVERYWHERE} == set(ids) - {"silent"}
+    # What can show everything, shows everything; the run is whole, readable by its id, and `dismissed` is not set.
+    assert lists["silent"] == ONLY_ALL
     one = rust_server.get("/api/tasks/" + ids["silent"], headers=auth(client))
-    assert one.status_code == 200 and one.json()["dismissed"] is False
+    assert one.status_code == 200 and one.json()["dismissed"] is False and one.json()["asked"] is False
+
+
+def test_what_the_person_began_herself_is_listed_however_she_began_it_and_whether_she_watched(isolated_database, rust_server):
+    client, user = account()
+    this = running(client, user)
+    ids = {}
+    # In the browser (watched).
+    made = client.post("/api/tasks", json=dict(prompt="Im Browser", idempotency_key=str(uuid4()))).json()
+    ids["browser"] = made["id"]
+    # (a) Over the bridge of her desktop application without her key: nobody watches, and it is hers.
+    paired = client.post("/api/devices", json={"name": "Synthetic desktop"}).json()
+    bridge = TestClient(app, headers={"Authorization": "Bearer " + paired["token"]})
+    ids["bridge"] = bridge.post("/bridge/tasks", json=dict(prompt="Ohne Schlüssel", idempotency_key=str(uuid4()))).json()["id"]
+    # (b) A program of hers (MCP, the command line) over the device token.
+    program = client.post("/api/devices", json={"name": "MCP", "capabilities": ["tasks", "desktop", "artifacts"]}).json()
+    with mcp(program) as native:
+        ids["program"] = rpc(native, "lumen_server_submit", dict(prompt="Vom Programm", idempotency_key=str(uuid4())))["id"]
+    for identity in ids.values():
+        finish(identity)
+    with connection() as db:
+        rows = {name: db.execute("SELECT asked,watched FROM tasks WHERE id=%s", (identity,)).fetchone() for name, identity in ids.items()}
+    assert rows["browser"] == dict(asked=True, watched=True)
+    assert rows["bridge"] == dict(asked=True, watched=False) and rows["program"] == dict(asked=True, watched=False)
+    assert {name: where for name, where in shown(client, rust_server, this, ids).items()} == {name: EVERYWHERE for name in ids}
+
+
+def test_a_routine_run_and_a_woken_run_that_ended_quietly_are_left_out_but_not_gone(case, rust_server):
+    client, user = case[:2]
+    this = running(client, user)
+    ids = {}
+    # (c) A routine's run, finished without a word.
+    routine, ids["routine"] = routine_run(client)
+    # A routine's run that the person pressed „Jetzt ausführen“ for on her phone is Lumen's own start as well.
+    phone, _, _ = credential(case, "mobile", ["code", "tasks"])
+    manual = rust_server.post(f"/api/routines/{routine}/runs", headers=auth(phone),
+                              json=dict(revision=client.get("/api/routines").json()[0]["revision"], idempotency_key=str(uuid4())))
+    assert manual.status_code == 200, manual.text
+    ids["manual"] = manual.json()["id"]
+    finish(ids["manual"])
+    # A woken run: a new turn in the conversation in which Lumen set the wake.
+    no_quiet(client)
+    turn = running(client, user)
+    made = invoke(turn, "lumen_wake", {"action": "set", "auftrag": "Prüfe, ob die Pakete angekommen sind.", "at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()})
+    finish(turn["id"])
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=11)) == 1
+    with connection() as db:
+        woken = db.execute("SELECT id,asked,watched FROM tasks WHERE routine_id=%s", (made["id"],)).fetchone()
+    assert (woken["asked"], woken["watched"]) == (False, False)
+    ids["woken"] = str(woken["id"])
+    finish(woken["id"])
+    lists = shown(client, rust_server, this, ids)
+    assert lists == {name: ONLY_ALL for name in ids}
+    # The routine's page still shows its runs with their answers.
+    history = rust_server.get(f"/api/routines/{routine}/history", headers=auth(client))
+    assert history.status_code == 200 and {run["id"] for run in history.json()} == {ids["routine"], ids["manual"]}
+    # (d) The run told her: it is listed. (e) A step waits on her: it is listed.
+    _, told = routine_run(client)
+    _, waits = routine_run(client)
+    with connection() as db:
+        db.execute("INSERT INTO notifications(user_id,data_owner,title,task_id) VALUES(%s,%s,'Gemeldet',%s)", (user["id"], user["data_owner"], told))
+        db.execute("""INSERT INTO acts(id,user_id,task_id,kind,area,title,step,asked,state) VALUES(gen_random_uuid(),%s,%s,'note','notes','Notiz','{}'::jsonb,true,'proposed')""",
+                   (user["id"], waits))
+    assert shown(client, rust_server, this, dict(told=told, waits=waits)) == dict(told=EVERYWHERE, waits=EVERYWHERE)

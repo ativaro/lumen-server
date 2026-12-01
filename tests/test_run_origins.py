@@ -5,6 +5,10 @@ signed-in session and sees it run (a message in a conversation over the web, the
 the phone). Every other way a task begins leaves it unwatched. `tasks.initiator_id` names the person who
 started it; where that is not the person whose rights the run works with (a member who asks in someone's
 shared Infrastruktur Bestand), the run gets only what belongs to both.
+
+`tasks.asked` says who began it: the person, or a program in her name (true, also the default of the column and of
+every row written before it), or Lumen on its own (false: a clock, an event, a wake, a routine, a schedule). It is
+written in the same place as `watched`, from the same `Start`, and read by the standard lists (`task_read::listed!`).
 """
 import re
 from pathlib import Path
@@ -28,19 +32,28 @@ INSERTS = {
     "task_create.rs": 1,       # the one door of conversations: classified per caller by `Start` (below)
     "project_runs.rs": 1,      # a project's own run: its caller says by `Start`
     "routine_jobs.rs": 1,      # a routine's clock, an event, a webhook, „Jetzt ausführen“: nobody watches
-    "memory_learning.rs": 1,   # the learning pass: no tools, nobody watches
-    "inbox_calendar.rs": 1,    # a mail analysis: no tools, nobody watches
+    "memory_learning.rs": 1,   # the learning pass: no tools, Lumen's own
+    "inbox_calendar.rs": 1,    # a mail analysis: no tools; she asked for it, or Lumen checks the mail that arrived (`Start`)
     "compose_pdf.rs": 1,       # a job without a model run
     "photo_submit.rs": 1,      # a job without a model run
-    "translate.rs": 1,         # a job without a tool run; an automation step's own run (`block:`) starts here: nobody watches
+    "translate.rs": 1,         # a job without a tool run: her translation, a draft she asked for, and an automation step's own run (`block:`): `Start` says which
     "wake.rs": 1,              # a woken run (`wake::publish`): it continues its conversation, nobody watches (`tasks.watched` stays false), its text is Lumen's, not the person's (`engine_trace.woken`)
 }
-# `Start::Person` (watched) and `Start::Clock` (not) per file: (person, clock).
+# `Start::Person` (hers: asked, watched when she sits at it) and `Start::Clock` (Lumen's own: not asked, not watched) per
+# file: (person, clock). A file that inserts a task and names no `Start` is a job the person starts and no model runs;
+# it keeps the default of `asked` (below).
 STARTS = {
     # task_create.rs: a message (submit, also the reply to a notice), a repeat, an Inbox handoff and chat, a Code
-    # turn and Code authoring: the person starts and sees them (6); a routine and the audio tool's child task are the
-    # server's own (2).
-    "task_create.rs": (6, 2),
+    # turn and Code authoring: the person starts and sees them (6); `mark` writes `asked` from it (1). A routine and the
+    # audio tool's child task are the server's own (2).
+    "task_create.rs": (7, 2),
+    "translate.rs": (1, 0),               # the translation she asks for
+    "code_block_runs.rs": (3, 0),         # the draft of an automation she describes
+    "code_flow.rs": (0, 1),               # the step of an automation that asks the model (`block:`): its trigger starts it
+    "inbox_calendar.rs": (1, 1),          # the analysis she asks for / the check of mail that arrived
+    "memory_learning.rs": (0, 1),         # the learning pass of the desktop
+    "routine_jobs.rs": (0, 1),            # a routine's clock, an event, a webhook
+    "wake.rs": (0, 1),                    # a wake of Lumen's own
     "infrastructure.rs": (1, 2),          # the question she types in the app / a button of the app, the schedule and the window of a Dauerfreigabe
     "infrastructure_metrics.rs": (0, 1),  # a threshold breach and an event a system sends: both here, nobody watches
     "infrastructure_incidents.rs": (0, 1),  # the report of a closed Störfall
@@ -48,8 +61,10 @@ STARTS = {
     "task_rerun.rs": (1, 1),              # „Wiederholen“: the same kind of start as the original
     "project_question.rs": (1, 0),        # a question in a project conversation
     "project_code.rs": (1, 0),            # the person starts a Code action of a project task
-    "code_v3.rs": (0, 1),                 # a step of an automation: its trigger starts it, nobody watches
+    "code_v3.rs": (0, 3),                 # a step of an automation, tested or run: its trigger starts it, nobody watches
 }
+# Jobs the person starts without a model run: they never begin a task on their own, `asked` stays at its default (true).
+BY_DEFAULT = {"compose_pdf.rs", "photo_submit.rs"}
 
 
 def counted(pattern, suffix="*.rs", root=RUST):
@@ -72,8 +87,12 @@ def test_every_way_a_task_begins_is_classified():
     assert counted(r"(?i)\bINTO\s+tasks\b(?!\s*\()") == {}, "an insert without a column list"
     person, clock = counted(r"Start::Person\b"), counted(r"Start::Clock\b")
     assert {name: (person.get(name, 0), clock.get(name, 0)) for name in set(person) | set(clock)} == STARTS
-    # Nothing but the creation of a task writes `watched`, and no decision is made at a key of a task.
+    # Every way a task begins says who begins it, or is a job of hers that keeps the default.
+    assert set(INSERTS) - set(STARTS) == BY_DEFAULT
+    # Nothing but the creation of a task writes `watched` and `asked` (`mark`, from the one `Start`), and no insert names them.
     assert counted(r"(?i)SET\s+watched\s*=") == {"task_create.rs": 1}
+    assert counted(r"(?i)UPDATE\s+tasks\s+SET[^\"]*\basked\s*=") == {"task_create.rs": 1}
+    assert counted(r"(?i)INSERT\s+INTO\s+tasks\s*\([^)]*\basked\b") == {}
     for name in ("acts.rs", "tool_dispatch.rs"):
         text = (RUST / name).read_text()
         assert "AUTOMATIC" not in text and not re.search(r'starts_with\("[a-z-]+:"\)', text), name
@@ -124,29 +143,30 @@ def test_the_desktop_application_over_its_own_key_is_a_start_the_person_watches(
     over_key = TestClient(app, headers={"Authorization": "Bearer " + desktop["seat_token"]})
     over_token = TestClient(app, headers={"Authorization": "Bearer " + desktop["token"]})
     mine = over_key.post("/bridge/tasks", json=dict(prompt="Im Gespräch", idempotency_key=str(uuid4()))).json()
-    assert task(mine["id"])["watched"] is True and task(mine["id"])["initiator_id"] == user["id"]
-    # The same application's program (an MCP client holding the device token) is a paired device without a person.
+    assert task(mine["id"])["watched"] is True and task(mine["id"])["initiator_id"] == user["id"] and task(mine["id"])["asked"] is True
+    # The same application's program (an MCP client holding the device token) is a paired device without a person:
+    # nobody watches, but the program works in her name, so it is hers (`asked`).
     theirs = over_token.post("/bridge/tasks", json=dict(prompt="Vom Programm", idempotency_key=str(uuid4()))).json()
-    assert task(theirs["id"])["watched"] is False and task(theirs["id"])["initiator_id"] is None
+    assert task(theirs["id"])["watched"] is False and task(theirs["id"])["initiator_id"] is None and task(theirs["id"])["asked"] is True
 
 
 def test_only_a_person_in_a_signed_in_session_starts_a_watched_task(isolated_database, rust_server):
     client, user = account()
     made = client.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()))).json()
     row = task(made["id"])
-    assert row["watched"] is True and row["initiator_id"] == user["id"]
+    assert row["watched"] is True and row["initiator_id"] == user["id"] and row["asked"] is True
     # A follow-up and a repeat are the person's as well.
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='x' WHERE id=%s", (made["id"],))
     follow = client.post("/api/tasks", json=dict(prompt="Weiter", parent_id=made["id"], idempotency_key=str(uuid4()))).json()
-    assert task(follow["id"])["watched"] is True
+    assert task(follow["id"])["watched"] is True and task(follow["id"])["asked"] is True
     # A paired device submits without a person at the screen.
     paired = client.post("/api/devices", json={"name": "Synthetic desktop"}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + paired["token"]})
     sent = native.post("/bridge/tasks", json=dict(prompt="Ohne Person", idempotency_key=str(uuid4()))).json()
     row = task(sent["id"])
-    assert row["watched"] is False and row["initiator_id"] is None
-    # A routine's run, however it starts.
+    assert row["watched"] is False and row["initiator_id"] is None and row["asked"] is True
+    # A routine's run, however it starts: Lumen's own.
     from datetime import datetime, timezone
     from test_devices_routines import tick
     from test_taskexec_routine import due
@@ -155,8 +175,8 @@ def test_only_a_person_in_a_signed_in_session_starts_a_watched_task(isolated_dat
         db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (routine,))
     tick(datetime.now(timezone.utc))
     with connection() as db:
-        queued = db.execute("SELECT watched,initiator_id FROM tasks WHERE routine_id=%s", (routine,)).fetchone()
-    assert queued == dict(watched=False, initiator_id=None)
+        queued = db.execute("SELECT watched,initiator_id,asked FROM tasks WHERE routine_id=%s", (routine,)).fetchone()
+    assert queued == dict(watched=False, initiator_id=None, asked=False)
 
 
 PRIVATE = {"lumen_inbox_search", "lumen_inbox_read", "lumen_notes_search", "lumen_notes_read", "lumen_files_search", "lumen_files_read",
@@ -216,17 +236,23 @@ def test_a_repeat_is_the_same_kind_of_start_as_its_original(isolated_database, r
     with connection() as db:
         queued = db.execute("SELECT id FROM tasks WHERE routine_id=%s", (routine,)).fetchone()
     again = rerun(finished(queued["id"]))
-    assert again["watched"] is False and again["initiator_id"] is None and str(again["routine_id"]) == routine
-    # An event of a system carries its text in the order: repeated, it is still a run nobody watches.
-    event = native_worker.running_task(user, watched=False, idempotency_key=f"infrastructure-event:{uuid4()}:x")
+    assert again["watched"] is False and again["initiator_id"] is None and again["asked"] is False and str(again["routine_id"]) == routine
+    # An event of a system carries its text in the order: repeated, it is still Lumen's own run.
+    event = native_worker.running_task(user, watched=False, asked=False, idempotency_key=f"infrastructure-event:{uuid4()}:x")
     with connection() as db:
         db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (event["id"], user["id"]))
     again = rerun(finished(event["id"]))
-    assert again["watched"] is False and again["initiator_id"] is None
+    assert again["watched"] is False and again["initiator_id"] is None and again["asked"] is False
     # What the person typed herself, repeated by her, is still hers.
     typed = client.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()))).json()
     again = rerun(finished(typed["id"]))
-    assert again["watched"] is True and again["initiator_id"] == user["id"]
+    assert again["watched"] is True and again["initiator_id"] == user["id"] and again["asked"] is True
+    # What her program began in her name (nobody watched it) is hers, and so is its repeat: it does not vanish from her lists.
+    program = TestClient(app, headers={"Authorization": "Bearer " + client.post("/api/devices", json={"name": "Synthetic desktop"}).json()["token"]})
+    sent = program.post("/bridge/tasks", json=dict(prompt="Vom Programm", idempotency_key=str(uuid4()))).json()
+    assert task(sent["id"])["watched"] is False and task(sent["id"])["asked"] is True
+    again = rerun(finished(sent["id"]))
+    assert again["asked"] is True
 
 
 def test_a_button_of_the_infrastructure_app_is_a_run_nobody_watches_and_only_the_typed_question_is(peer, isolated_database, rust_server):
@@ -237,11 +263,11 @@ def test_a_button_of_the_infrastructure_app_is_a_run_nobody_watches_and_only_the
     button = start(owner, "check")
     assert button.status_code == 200, button.text
     row = task(button.json()["id"])
-    assert row["watched"] is False and row["initiator_id"] is None
+    assert row["watched"] is False and row["initiator_id"] is None and row["asked"] is False
     typed = start(owner, "ask", prompt="Wie geht es dem System?")
     assert typed.status_code == 200, typed.text
     row = task(typed.json()["id"])
-    assert row["watched"] is True and row["initiator_id"] == user["id"]
+    assert row["watched"] is True and row["initiator_id"] == user["id"] and row["asked"] is True
 
 
 def test_a_member_continues_only_a_conversation_of_her_own(peer, isolated_database, rust_server):

@@ -446,6 +446,7 @@ pub(crate) async fn publish(
     let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,parent_id,persona_choice,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,$4,'assistant',$2,$2,r.id,r.revision,'[]'::jsonb,r.wake_conversation,$5,coalesce((SELECT p.persona_choice FROM tasks p WHERE p.id=$5),''),'[]'::jsonb FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
         .bind(task).bind(key).bind(id).bind(text).bind(parent).fetch_optional(tx.connection()).await?;
     if inserted.is_some() {
+        crate::task_create::mark(tx, task, crate::task_create::Start::Clock).await?;
         sqlx::query("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}') || $2 WHERE id=$1")
             .bind(task)
             .bind(Json(json!({"automation_origin":origin,"woken":true})))

@@ -339,9 +339,9 @@ pub(crate) async fn rerun(
         &selected["attachments"],
         &key,
         db.origin(),
-        // The same kind of start as the original: what nobody watched stays unwatched, and a
-        // routine's run is no conversation either way.
-        if old["watched"] == true && routine.is_none() {
+        // The same kind of start as the original: what Lumen began on its own is repeated as its own, whoever
+        // presses „Wiederholen“, and a routine's run is no conversation either way.
+        if old["asked"] == true && routine.is_none() {
             crate::task_create::Start::Person
         } else {
             crate::task_create::Start::Clock

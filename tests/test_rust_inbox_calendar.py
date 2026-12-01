@@ -45,6 +45,7 @@ def test_native_analysis_is_text_only_idempotent_and_fenced_by_device(imap_serve
         task = db.execute('SELECT * FROM tasks WHERE id=%s', (value['task_id'],)).fetchone()
         row = db.execute('SELECT * FROM inbox_mail_analyses WHERE id=%s', (body['operation_id'],)).fetchone()
     assert task['kind'] == 'text_transform' and not task['tools_enabled'] and task['tool_device_id'] is None
+    assert task['asked'] is True, 'an analysis she asks for is hers'
     assert task['attachments'] == [] and task['context_ids'] == [] and source['body'] in task['prompt']
     assert task['prompt'].startswith('Welche konkreten nächsten Schritte') and str(row['original_device']) == device['id']
     assert [a['id'] for a in client.get(path).json()] == [body['operation_id']]

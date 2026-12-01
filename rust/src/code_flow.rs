@@ -315,7 +315,14 @@ pub(crate) async fn advance(
                 node["id"].as_str().ok_or_else(invalid)?,
                 step["attempt"].as_i64().ok_or_else(invalid)?
             );
-            let (id, _) = crate::translate::enqueue(tx, &envelope, &prompt, &key).await?;
+            let (id, _) = crate::translate::enqueue(
+                tx,
+                &envelope,
+                &prompt,
+                &key,
+                crate::task_create::Start::Clock,
+            )
+            .await?;
             run["value"]["steps"][cursor]["task_id"] = json!(id);
             run["value"]["steps"][cursor]["state"] = json!("running");
             run["value"]["steps"][cursor]["input"] = run["value"]["text"].clone();

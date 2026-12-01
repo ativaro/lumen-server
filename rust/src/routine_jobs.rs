@@ -366,6 +366,7 @@ pub(crate) async fn publish(
     let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,coalesce(nullif(r.prompt,''),r.name)||$4,r.kind,$2,$2,r.id,r.revision,r.source_ids,$1,r.service_refs FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
         .bind(task).bind(key).bind(id).bind(input).fetch_optional(tx.connection()).await?;
     if inserted.is_some() {
+        crate::task_create::mark(tx, task, crate::task_create::Start::Clock).await?;
         policy::bind(tx, task, origin).await?;
         if row["code_plan"].as_object().is_some_and(|v| !v.is_empty()) {
             sqlx::query("UPDATE code_library SET last_task=$1,last_used=now() WHERE owner_id=$2 AND kind='automation' AND NOT archived AND definition->>'routine_id'=$3").bind(task).bind(tx.session.id).bind(id.to_string()).execute(tx.connection()).await?;

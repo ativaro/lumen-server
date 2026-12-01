@@ -39,6 +39,7 @@ def test_intake_consent_idempotency_bounds_and_account_isolation(paired):
     assert response.status_code==200,response.text
     receipt=response.json()
     assert receipt['state']=='queued' and receipt['saved']==receipt['pending']==0
+    with connection() as db: assert db.execute('SELECT asked FROM tasks WHERE id=%s',(receipt['task_id'],)).fetchone()['asked'] is False  # the learning pass is Lumen's own
     assert client.post('/bridge/memory-learning',json=body).json()==receipt
     assert client.post('/bridge/memory-learning',json=dict(body,text='Changed')).status_code==409
     assert client.post('/bridge/memory-learning',json=dict(body,event_id=str(uuid4()),text=' ')).status_code==422

@@ -143,7 +143,14 @@ async fn submit(tx: &mut RequestTransaction, body: Body, origin: &str) -> Result
                 .map_err(|e| task_read::policy(e, task_read::DENIED))?;
         }
     }
-    let (id, created) = enqueue(tx, &prompt, &prompt, &body.idempotency_key).await?;
+    let (id, created) = enqueue(
+        tx,
+        &prompt,
+        &prompt,
+        &body.idempotency_key,
+        crate::task_create::Start::Person,
+    )
+    .await?;
     if created
         && let Device::Desktop {
             id: device,
@@ -242,12 +249,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Reuse admission and receipt hashes while storing the caller's full, bounded prompt.
+/// Reuse admission and receipt hashes while storing the caller's full, bounded prompt. `start`: the person asked for
+/// it, or Lumen on its own (a step of an automation).
 pub(crate) async fn enqueue(
     tx: &mut RequestTransaction,
     request_prompt: &str,
     stored_prompt: &str,
     key: &str,
+    start: crate::task_create::Start,
 ) -> Result<(Uuid, bool), ApiError> {
     let actor = tx.session.id;
     let owner = Owner(actor, None);
@@ -289,6 +298,7 @@ pub(crate) async fn enqueue(
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'text_transform','server','[]',$6,$7,NULL,$1,'[]','[]','auto','',false,$8,false,false)")
         .bind(id).bind(owner.sql()).bind(actor).bind(prompt.chars().take(100).collect::<String>()).bind(stored_prompt).bind(key).bind(&fingerprint).bind(task_read::device(tx)).execute(tx.connection()).await?;
+    crate::task_create::mark(tx, id, start).await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
         .bind(id)
         .execute(tx.connection())

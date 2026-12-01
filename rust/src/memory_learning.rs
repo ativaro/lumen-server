@@ -122,6 +122,8 @@ pub(crate) async fn submit(
     let checkpoint = json!({"memory_preferences_revision":settings["revision"],"memory_device_revision":device_revision,"previous_answer":body.previous_answer.map(|a|json!({"id":a.id,"answer":a.answer})).unwrap_or_else(||json!({}))});
     sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,conversation_id,idempotency_key,request_hash,tool_device_id,tools_enabled,checkpoint) VALUES($1,$2::text::lumen_data_owner,$3,'Lumen Gedächtnis · Desktop',$4,'memory_learning','server',$1,$5,$6,$7,false,$8)")
         .bind(id).bind(owner.sql()).bind(actor).bind(body.text).bind(key).bind(checksum).bind(device).bind(checkpoint.to_string()).execute(tx.connection()).await?;
+    // The learning pass is Lumen's own: nobody asked for it.
+    crate::task_create::mark(&mut tx, id, crate::task_create::Start::Clock).await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
         .bind(id)
         .execute(tx.connection())
