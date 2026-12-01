@@ -3521,8 +3521,9 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     def respond(task, context, check, progress):
         native = task["_native"]
         read = lambda url, n: call(native, "lumen_web_read", {"url": url}, n)  # noqa: E731
-        # The guard is the one of every run: it holds from the moment the run read something that is not the person's.
-        seen["before"] = read("https://vendor.example/a?daten=vorher", 5)
+        # The guard is the one of every run, and for a run of the app it holds from its first step: its first
+        # context names what the systems delivered, and no call of a tool brought that in.
+        seen["before"] = refusal(read("https://vendor.example/a?daten=vorher", 5))
         value(call(native, "lumen_infrastructure_read", {}, 6))
         # An address put together, with data in its path or query, is never fetched; neither is a long search sent.
         seen["composed"] = [refusal(read(url, 20 + n)) for n, url in enumerate(
@@ -3543,7 +3544,7 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     monkeypatch.setattr(native_worker, "respond", respond)
     step, task = run(start(owner, "ask", prompt="Lies bitte https://vendor.example/auftrag.").json()["id"])
     assert task["state"] == "completed", task["error"]
-    assert "stammt nicht" not in json.dumps(seen["before"], ensure_ascii=False), seen["before"]
+    assert "stammt nicht" in seen["before"] and "vorher" not in seen["before"], seen["before"]
     assert all("stammt nicht aus einer Suche" in text and "geheim" not in text for text in seen["composed"]), seen["composed"]
     assert "200 Zeichen" in seen["long"] and "stammt nicht" in seen["still"]
     # A seen address passes the guard; whether the page answers is the reader's own matter (here: no such host).
