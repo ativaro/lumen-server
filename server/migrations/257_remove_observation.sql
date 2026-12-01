@@ -1,6 +1,8 @@
 -- The run kind „Beobachtung / Mitdenken“ is gone (user decision of 01.12.2026): no snapshot, no
 -- comparison run, no review time, no proposals of its own. Nothing is rewritten: where an account
 -- still holds such data this migration stops, so that nothing is dropped unseen.
+-- The tables are locked first, so that no row of the removed data appears between the check and the drop.
+LOCK TABLE routines, tasks, routine_findings IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
  IF EXISTS(SELECT 1 FROM routines WHERE watch_project) THEN

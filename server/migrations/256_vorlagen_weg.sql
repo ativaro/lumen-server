@@ -3,6 +3,8 @@
 -- household_check) are gone. A routine is its text and its start. This removes their tables,
 -- columns and indexes. No row is rewritten: where such data exists the migration stops, and the
 -- person decides what happens to it.
+-- The tables are locked first, so that no row of the removed data appears between the check and the drop.
+LOCK TABLE initiative_work, initiative_proposals, day_watch_looks, routines IN ACCESS EXCLUSIVE MODE;
 DO $$
 DECLARE found text;
 BEGIN
