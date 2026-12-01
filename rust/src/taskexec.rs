@@ -1079,7 +1079,8 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
-            if !row["routine_id"].is_null() {
+            // A routine's turn and a woken turn (marked on the task, the wake row may be gone) teach nothing.
+            if !row["routine_id"].is_null() || row["engine_trace"]["woken"] == true {
                 return Ok(());
             }
             // A project conversation teaches the personal memory nothing.

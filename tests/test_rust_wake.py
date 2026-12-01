@@ -894,3 +894,19 @@ def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_
         db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (made["id"],))
     finish(again["id"])
     assert tick(datetime.now(timezone.utc) + timedelta(minutes=5)) == 1
+
+
+def test_n4_a_woken_turn_teaches_the_memory_nothing_also_when_its_wake_row_is_gone(monkeypatch):
+    import native_worker
+    from native_worker import learn
+
+    client, user = account()
+    calls = []
+    monkeypatch.setattr(native_worker, "respond", lambda task, context, check: calls.append(task) or "Erledigt.")
+    settings = client.get("/api/memory/preferences").json()
+    client.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True)).raise_for_status()
+    response = client.post("/api/tasks", json=dict(kind="assistant", prompt="Merke dir: ich esse keinen Fisch.", idempotency_key=str(uuid4())))
+    with connection() as db:
+        woken = db.execute("UPDATE tasks SET state='completed',result='Antwort',routine_id=NULL,engine_trace='{\"woken\":true}' WHERE id=%s RETURNING *", (response.json()["id"],)).fetchone()
+    learn(woken)
+    assert calls == []
