@@ -977,19 +977,23 @@ Schnittstelle, die bei `GET` ändert, und die tatsächlichen Rechte des Tokens e
 „Lumen ruft nur Adressen ab, die es gesehen hat, nie eine selbst zusammengesetzte“; seit Stufe
 `abfluss-20261201` für alle Läufe gleich, `outflow::guard` im Dispatch, beschrieben in
 [assistant-tools.md](assistant-tools.md), Abschnitt „Outflow guard“). Ein Infrastruktur-Lauf ist
-dafür kein Sonderfall mehr: Die Prüfung gilt, sobald das Gespräch etwas gelesen hat, das nicht von
-der Person stammt, also ab dem ersten `lumen_infrastructure_read`, `lumen_infrastructure_run` oder
-Aufruf eines Systems über MCP. `lumen_web_read` nimmt dann eine Adresse nur, wenn sie wortgleich
-(geparst, ohne Fragment) im Auftragstext des Gesprächs steht, Treffer einer `lumen_web_search` ist,
-Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert) einer gelesenen Seite ist
-oder im Ergebnis eines anderen Werkzeugs des Gesprächs stand, bevor Lumen sie selbst in einen
-Aufruf schrieb; Weiterleitungen wie bisher. Sonst: „Diese Adresse stammt nicht aus einer Suche,
-einem gelesenen Inhalt oder dem Auftrag dieses Gesprächs …“, ohne die Adresse zu wiederholen, und
-nichts wird abgerufen. `lumen_web_search` nimmt dann höchstens 200 Zeichen. Offen bleibt: die
-Suchanfrage selbst (bis 200 Zeichen) geht an den Suchanbieter; eine Adresse, die ein
-eingeschleuster Inhalt als Link führt, darf gelesen werden (sie ist gesehen, nicht
-zusammengesetzt); vor dem ersten Lesen gilt die Prüfung nicht, obwohl der Regeltext des Laufs schon
-Namen von Bausteinen nennt, die ein System geliefert hat.
+dafür kein Sonderfall mehr, nur der Zeitpunkt hängt an ihm: Sein erster Kontext nennt schon, was die
+Systeme geliefert haben (Namen von Bausteinen, Soll-Punkte), und kein Werkzeugaufruf hat es gebracht.
+Darum gilt die Prüfung hier von seinem ersten Schritt an; in jedem anderen Lauf, sobald das Gespräch
+etwas gelesen hat, das nicht von der Person stammt (auch Anhänge und mitgegebene Quellen).
+`lumen_web_read` nimmt dann eine Adresse nur, wenn die Person sie im Auftrag nennt (geparst, ohne
+Fragment, auch ohne `https://`, nie als Teil einer längeren Adresse), sie Treffer einer
+`lumen_web_search` ist, Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert) einer
+gelesenen Seite ist oder in dem stand, was ein Werkzeug von außen (Mail, Web, die Ausgabe von
+`lumen_infrastructure_run`) dem Modell zeigte, und keine Kürzung oder Verlängerung einer Adresse ist,
+die Lumen selbst geschrieben hat; Weiterleitungen wie bisher. Was in Notizen, Dateien, Befunden oder
+früheren Gesprächen steht, zählt nicht als gesehen: Lumen kann es selbst dort hingeschrieben haben.
+Sonst: „Diese Adresse stammt nicht aus einer Suche, einem gelesenen Inhalt oder dem Auftrag dieses
+Gesprächs …“, ohne die Adresse zu wiederholen, und nichts wird abgerufen. `lumen_web_search` nimmt
+dann höchstens 200 Zeichen. Offen bleibt: die Suchanfrage selbst (bis 200 Zeichen) geht an den
+Suchanbieter; eine Adresse, die ein eingeschleuster Inhalt als Link führt, darf gelesen werden (sie
+ist gesehen, nicht zusammengesetzt); die Leitplanke begrenzt die Bandbreite und schließt nicht jeden
+Kanal, denn unter vielen gesehenen Adressen wählt Lumen eine aus.
 `lumen_web_read` liest (in allen Gesprächen) neben HTML und Text auch Markdown, JSON und YAML als Text,
 so wie sie stehen: Viele Hersteller veröffentlichen ihre Schnittstellen so (etwa UniFi unter
 `developer.ui.com/llms.txt` und `…/openapi.json`), während ihre HTML-Seiten erst mit JavaScript Text
@@ -1161,7 +1165,12 @@ Browser-Sitzung des Kontos; eine zweite Bestätigung auf einem anderen Gerät gi
 
 Grenzen über SSH: Ob ein Befehl wirklich nur liest, sagt die Aufgabe, und der Besitzer gibt sie
 frei; der Server prüft die Wirkung eines Befehls nicht. Ein als lesend freigegebener Befehl, der
-doch ändert, wird ausgeführt. Deshalb zählt ein SSH-Konto, das nur lesen darf. Der Server sieht
+doch ändert, wird ausgeführt. Deshalb zählt ein SSH-Konto, das nur lesen darf. „Nur lesen“ heißt,
+dass Lumen am System nichts ändert, nicht, dass über das Lesekonto nichts hinausgehen kann: Über
+einen Lesezugang gilt jede lesende Befehlszeile (Pipes erlaubt), und eine Zeile kann selbst ins Netz
+gehen (etwa `curl` oder `dig`) und Gelesenes in eine Adresse packen. Die Leitplanke gegen Abfluss
+(siehe oben) sieht nur, was das Modell zurückbekommt. Wirksam dagegen ist allein, dem Lesekonto auf
+dem System den Ausgang ins Netz zu sperren (Firewall, Netzwerk-Namensraum oder Proxy ohne Freigabe). Der Server sieht
 nicht, was die Shell oder das Gerät aus einer freigegebenen Zeile macht (Aliasse, Glob-Zeichen
 `* ? [ ]`, `~`). Die Quelle einer Aufgabe wird angezeigt, aber nicht gegen gelesene Seiten
 geprüft. Zwischen Prüfung und Ausführung liegen höchstens die 30 Sekunden des Befehls; eine in

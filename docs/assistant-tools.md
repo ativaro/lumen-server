@@ -24,7 +24,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
 | Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
 | Media | Read the permitted library and use explicitly requested bounded media jobs; no implicit microphone or automatic playback |
-| Infrastructure | Read the entered foreign IT systems with current findings, facts and upgrade plans; recording a finding, presenting a plan and running a reading command (SSH) or call (web interface, GET or HEAD) of an owner-approved guide and proposing a changing line of such a guide to the user exist only inside a conversation of the Infrastructure app; a proposal executes nothing, only the user's yes in the browser does, once; there the Notes tools work only in the systems' collections ([Infrastruktur](infrastructure.md)) |
+| Infrastructure | Read the entered foreign IT systems with current findings, facts and upgrade plans; recording a finding, presenting a plan and running a reading command (SSH) or call (web interface, GET or HEAD) of an owner-approved guide (read only: Lumen changes nothing there; what a reading line itself reaches is the system's account to limit, see the outflow guard) and proposing a changing line of such a guide to the user exist only inside a conversation of the Infrastructure app; a proposal executes nothing, only the user's yes in the browser does, once; there the Notes tools work only in the systems' collections ([Infrastruktur](infrastructure.md)) |
 | External APIs | Existing selected, revision-bound service operations remain available in the same loop; writes retain approval/resume |
 | Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
@@ -201,46 +201,92 @@ One rule for every tool and every run (`tool_dispatch.rs` `answer` and `kept`, s
 ## Outflow guard
 
 One guard for every run, whatever started it (`rust/src/outflow.rs`, called from
-`tool_dispatch::Tools::run` before a tool runs; stage `abfluss-20261201`). It replaces the
-special case that held only in runs of the Infrastructure app.
+`tool_dispatch::Tools::run` before a tool runs; stage `abfluss-20261201`, tightened after an
+independent review the same day). It replaces the special case that held only in runs of the
+Infrastructure app.
 
-Every tool in `server/tool_contract.json` states two things. `external` keeps its own meaning
-(a write outside Lumen's data, left out of the replay rules).
+Every tool in `server/tool_contract.json` states three things besides `external` (a write outside
+Lumen's data, left out of the replay rules). A unit test fails for a tool that states one of them
+as anything but a boolean, so a new tool has to be placed before it can pass.
 
 - `reads_foreign`: its result can carry content that is not the person's: mail, web pages,
-  files, notes, calendar entries, answers of services and systems, and what Lumen recorded from
-  those (earlier turns, notifications, the state of a Vorhaben or of the Infrastructure app).
+  files, notes, calendar entries, contacts and projects (their text is untrusted), answers of
+  services and systems, and what Lumen recorded from those (earlier turns, notifications, the
+  state of the Infrastructure app).
+- `from_outside`: its result shows what stands outside Lumen, as it stands there: mail and
+  calendar entries, web pages, the output of a system, the answer of a service. Never what Lumen
+  stores itself (notes, files, projects, tasks, contacts, notifications, findings of the
+  Infrastructure app, earlier turns): a run may have written an address there. Implies
+  `reads_foreign`.
 - `carries_out`: the tool itself can bring text Lumen chose to a place outside Lumen.
 
-A conversation has read foreign content once one of its tasks has a completed receipt of a
-`reads_foreign` tool or an answer of a remote MCP service in `assistant_tool_calls`, or was started
-by an external event (`routine_events`). From then on, for a `carries_out` tool:
+A conversation has read foreign content once one of these holds for one of its tasks:
 
-- an argument `url` must be an address the conversation has seen, compared parsed and without
-  its fragment: an address in a request of the conversation (also written without `https://`), a hit of `lumen_web_search`, the
-  address or a link of a page read with `lumen_web_read`, or an address in the result of any other
-  call, unless Lumen itself had written that address into the arguments of a call before (a tool
-  that repeats or stores what it was given shows nothing new);
-- an argument `query` has at most 200 characters.
+- a completed receipt of a `reads_foreign` tool in `assistant_tool_calls`;
+- the answer of a remote MCP service in the ledger, completed or failed (the error message of a
+  service is shown to the model too); one not begun, refused or of unknown outcome is none;
+- an external event started it (`routine_events`; cutting the events down never removes the row
+  of a task that still runs or waits);
+- attachments or sources were handed to it (`attachments`, `context_ids`): content that is not
+  typed by the person and came without a call of a tool;
+- it belongs to the Infrastructure app: its first context names what the systems delivered, so
+  the guard holds from its first step. This one is tied to the app and not to a stored mark
+  of the context, because the context is built at run time; a general mark would need a column.
+
+From then on, for a `carries_out` tool, every address in an argument `url` or `query` must be:
+
+- seen: named in a request of the conversation (the same address, with or without `https://`, up to
+  one closing slash, set apart from the words around it, never a longer address or a part of a
+  word), or shown to the model by a tool with `from_outside`. What the model was shown is what it
+  got of the answer (all of it up to the result limit, else its beginning; in a Code turn all of
+  it) and a part of it that it read on with `lumen_conversation_read`. An address in the
+  part never shown is not seen. Excluded stays an address Lumen itself wrote into the arguments of
+  a call before (a tool that repeats or stores what it was given shows nothing new);
+- and, unless the person typed it, no cut or extension of an address that Lumen wrote into a call
+  of this person (any conversation, `assistant_tool_calls.arguments` without the fetched `url`)
+  and that was not itself seen here: a note cut by the result limit, or a system output that
+  repeats an address with `*` or `…` around it, carries what was written. The front page of a site
+  (`https://site/`) carries nothing and is never one. One query for the site of the address
+  decides this; if it fails, or finds more than 5000 addresses, the call is refused.
+
+A `query` has at most 200 characters.
 
 A refusal is the answer of that one call („Leitplanke Abfluss: …“, what was refused and what to
-do instead); the run goes on. A conversation that has read nothing foreign is unchanged.
+do instead); the run goes on. A conversation that has read nothing foreign is unchanged. In the
+ordinary conversation this means: after a mail, a page or an attachment, Lumen opens the links
+that stood there and what you named, and otherwise searches first; a link that stands only in a
+note or a file is not opened without a search or your word.
 
 Not covered, by decision or still open:
 
+- The guard limits the bandwidth; it does not close every channel. Out of many seen addresses,
+  Lumen chooses one, and nothing limits how many it fetches (about as many bits per fetch as the
+  logarithm of the number of seen addresses). A cap on fetches of addresses that neither the
+  request nor a search hit named is the open decision of the person.
 - The guard knows an address as `url` and a search as `query` (`lumen_web_read`,
   `lumen_web_search`, `lumen_weather_places`); a unit test fails when another `carries_out` tool
-  gains either. The other `carries_out` tools keep their own guard: `lumen_house_read` and
-  `lumen_infrastructure_run` only read, `lumen_vault_request` and `lumen_vault_http_request` wait
-  for the person's Yes on the exact request, `lumen_act` follows the level of its area.
-  `lumen_browser_call` has none: a browser session can still be sent to any address.
+  gains either. The other `carries_out` tools keep their own guard: `lumen_house_read` only reads,
+  `lumen_vault_request` and `lumen_vault_http_request` wait for the person's Yes on the exact
+  request, `lumen_act` follows the level of its area. `lumen_browser_call` has none: the address
+  sits nested in `arguments`, a Code turn puts preview addresses together from port and path, and
+  typing into a page carries text out without any address; it needs the decision when a person
+  watches.
+- „Read only“ of a system means that Lumen changes nothing there, not that nothing can leave
+  through the reading account. A line over an SSH Lesezugang is any reading line, and a line can
+  itself reach the net (`curl`, `dig`); the guard sees the output of such a line, not what the
+  system did. Only a block on the reading account itself, on the system, closes that: no way out
+  to the net for it.
+- `lumen_inbox_read` also reads the person's own tasks (`area=tasks`) and counts as from outside;
+  only the rule about cuts and extensions protects there.
 - Remote MCP connections: a changing call after foreign content is not refused, except on a
   connection entered as an Infrastructure system, which only reads in every run
-  ([infrastructure.md](infrastructure.md)).
+  ([infrastructure.md](infrastructure.md)). Remote MCP calls and the reads of paired devices
+  (`mcp_paired.rs`, `device_read`) do not run through `Tools::run` and are not under this guard.
 - A search of up to 200 characters still reaches the search provider. A link inside foreign
   content may be opened: it was seen, not put together.
-- Encrypted receipts (remote MCP answers, `lumen_conversation_read`) are not searched for
-  addresses. Attachments and context a run gets without a tool call do not count as read.
+- Encrypted receipts of remote MCP answers are not searched for addresses: a link in one does not
+  count as seen. A part read with `lumen_conversation_read` counts when the receipt it reads is the
+  answer of a tool from outside.
 - A Code turn's own shell and network are outside this guard.
 
 ## Vault discovery and service decisions
