@@ -255,6 +255,7 @@ pub(crate) fn resolve(
     let open = open_parts(messages);
     let mut closed: HashMap<Key, usize> = HashMap::new();
     let mut opened: HashMap<Key, usize> = HashMap::new();
+    let mut seen: Vec<(Key, &Value)> = vec![];
     for part in messages
         .iter()
         .filter(|message| message["info"]["role"] == "assistant")
@@ -265,6 +266,7 @@ pub(crate) fn resolve(
         let counts = if open.iter().any(|open| std::ptr::eq(*open, part)) {
             &mut opened
         } else {
+            seen.push((key.clone(), part));
             &mut closed
         };
         *counts.entry(key).or_default() += 1;
@@ -282,12 +284,20 @@ pub(crate) fn resolve(
             let classes: Vec<Class> = found.iter().map(|index| class(&receipts[*index])).collect();
             let uniform = classes.windows(2).all(|pair| pair[0] == pair[1]);
             let opened = opened.get(&key).copied().unwrap_or(1);
+            // No receipt of this call: one of an earlier call to the same tool may still be this
+            // one, if the engine wrote the arguments in another way than they were recorded.
+            let near: Vec<usize> = if found.is_empty() {
+                (0..receipts.len())
+                    .filter(|index| {
+                        matches(&key, input, &receipts[*index], secret, false)
+                            && writes(&receipts[*index])
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
             let harmful = if found.is_empty() {
-                // No receipt of this call: one of an earlier call to the same tool may still be this
-                // one, if the engine wrote the arguments in another way than they were recorded.
-                receipts
-                    .iter()
-                    .any(|row| matches(&key, input, row, secret, false) && writes(row))
+                !near.is_empty()
             } else {
                 writes(&receipts[found[0]])
             };
@@ -321,6 +331,19 @@ pub(crate) fn resolve(
                 Verdict::Done(_) | Verdict::Unclear if !found.is_empty() && harmful => {
                     found.clone()
                 }
+                // Unclear without a receipt of its own: the writes of the tool that no closed step
+                // accounts for are marked, so that a call that equals one of them is refused. Whether
+                // the engine's input and the arguments of a receipt ever differ is for a real run to show.
+                Verdict::Unclear if found.is_empty() => near
+                    .into_iter()
+                    .filter(|index| {
+                        let row = &receipts[*index];
+                        class(row) != Class::Refused
+                            && !seen.iter().any(|(closed, part)| {
+                                matches(closed, &part["state"]["input"], row, secret, true)
+                            })
+                    })
+                    .collect(),
                 _ => vec![],
             };
             Some(Resolved {
@@ -960,7 +983,91 @@ mod tests {
             "running",
             json!({"title":"A "}),
         )];
-        assert_eq!(verdicts(open, &[write], None), [Verdict::Unclear]);
+        assert_eq!(
+            verdicts(open.clone(), std::slice::from_ref(&write), None),
+            [Verdict::Unclear]
+        );
+        // And the write is marked: a call that equals it is refused, whatever the engine showed.
+        let resolved = resolve(
+            &[message("msg_1", json!(open))],
+            std::slice::from_ref(&write),
+            None,
+        );
+        assert_eq!(resolved[0].carried, [0]);
+        let row = json!({"id":"r1","name":"lumen_notes_create","arguments":{"title":"A"}});
+        assert!(repeats(
+            &[json!("r1")],
+            &row,
+            "lumen_notes_create",
+            &json!({"title":"A"})
+        ));
+        // A write that a closed step accounts for was seen by the model and is not marked; a refused
+        // one did nothing.
+        let seen = receipt(
+            "lumen_notes_create",
+            "completed",
+            json!({"title":"B"}),
+            json!({}),
+        );
+        let refused = receipt(
+            "lumen_notes_create",
+            "failed",
+            json!({"title":"C"}),
+            json!({"error":"no"}),
+        );
+        let parts = vec![
+            step(
+                "lumen_lumen_notes_create",
+                "completed",
+                json!({"title":"B"}),
+            ),
+            step("lumen_lumen_notes_create", "running", json!({"title":"A "})),
+        ];
+        let resolved = resolve(
+            &[message("msg_1", json!(parts))],
+            &[write, seen, refused],
+            None,
+        );
+        assert_eq!(resolved[0].verdict, Verdict::Unclear);
+        assert_eq!(resolved[0].carried, [0]);
+        // A remote write whose input the engine shows differently is marked as well, and so is every
+        // write of that connection and tool when there is no server key to match a step with.
+        let secret = b"synthetic-test-key-synthetic-test-key";
+        let connection = "0a1b2c3d-4e5f-6789-abcd-ef0123456789";
+        let sent = remote(
+            connection,
+            "write_state",
+            "completed",
+            &json!({"value":1}),
+            secret,
+        );
+        let open = vec![step(
+            "m_0a1b2c3d4e5f_write_state",
+            "running",
+            json!({"value":"1"}),
+        )];
+        let resolved = resolve(&[message("msg_1", json!(open))], &[sent], Some(secret));
+        assert_eq!(
+            (&resolved[0].verdict, &resolved[0].carried[..]),
+            (&Verdict::Unclear, &[0][..])
+        );
+        let sent = remote(
+            connection,
+            "write_state",
+            "completed",
+            &json!({"value":1}),
+            secret,
+        );
+        let open = vec![step(
+            "m_0a1b2c3d4e5f_write_state",
+            "running",
+            json!({"value":1}),
+        )];
+        let resolved = resolve(&[message("msg_1", json!(open))], &[sent], None);
+        assert_eq!(
+            (&resolved[0].verdict, &resolved[0].carried[..]),
+            (&Verdict::Unclear, &[0][..])
+        );
     }
 
     #[test]

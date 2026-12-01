@@ -1098,3 +1098,30 @@ def test_the_run_that_owns_a_receipt_still_closes_it_even_after_a_stop(monkeypat
     (receipt,) = receipts(identity)
     assert settle(identity)["state"] == "cancelled" and receipt["state"] in ("completed", "failed") and receipt["finished"]
 
+
+@modern
+def test_a_write_the_engines_input_may_have_hidden_is_marked_all_the_same(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F1, rest: the open step shows other arguments than the receipt of the write that went out (a number
+    that the engine shows as a string, say). The answer is "unclear", and the writes of that tool that no
+    closed step accounts for are marked: the same request again is refused, another one goes out."""
+    import tool_dispatch
+
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    seen = {}
+    write = dict(value=1)
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "first", write))
+    native_worker.execute(identity)
+    (receipt,) = receipts(identity)
+    running(identity, 2, 1)
+    tool = f"{seen['alias']}_write_state"
+    (plan,) = tool_dispatch._dispatch({"id": identity, "generation": 2}, "resume",
+                                      messages=session(step(tool, "running", value="1")))
+    assert plan["state"]["status"] == "error" and "Outcome unclear" in plan["state"]["error"]
+    assert trace(identity)["resume"]["carried"] == [str(receipt["id"])]
+    queued(identity)
+    keep(folder(tmp_path, user, identity))
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "second", write, dict(value=2)))
+    native_worker.execute(identity, generation=2)
+    assert seen["second"][0].status_code == 409 and seen["second"][1].status_code == 200
+    assert peer["writes"] == [write, dict(value=2)]
+
