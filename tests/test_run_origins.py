@@ -87,6 +87,8 @@ def test_every_way_a_task_begins_is_classified():
     assert counted(r"(?i)\bINTO\s+tasks\b(?!\s*\()") == {}, "an insert without a column list"
     person, clock = counted(r"Start::Person\b"), counted(r"Start::Clock\b")
     assert {name: (person.get(name, 0), clock.get(name, 0)) for name in set(person) | set(clock)} == STARTS
+    # A repeat of what she asked for and nobody watched stays unwatched: the two places that repeat, and `mark`.
+    assert counted(r"Start::Unwatched\b") == {"task_create.rs": 1, "task_rerun.rs": 1, "project_runs.rs": 1}
     # Every way a task begins says who begins it, or is a job of hers that keeps the default.
     assert set(INSERTS) - set(STARTS) == BY_DEFAULT
     # Nothing but the creation of a task writes `watched` and `asked` (`mark`, from the one `Start`), and no insert names them.
@@ -252,7 +254,8 @@ def test_a_repeat_is_the_same_kind_of_start_as_its_original(isolated_database, r
     sent = program.post("/bridge/tasks", json=dict(prompt="Vom Programm", idempotency_key=str(uuid4()))).json()
     assert task(sent["id"])["watched"] is False and task(sent["id"])["asked"] is True
     again = rerun(finished(sent["id"]))
-    assert again["asked"] is True
+    # Repeated by her in the browser it is still hers, and still a run nobody watched: the text is the program's.
+    assert again["asked"] is True and again["watched"] is False and again["initiator_id"] is None
 
 
 def test_a_button_of_the_infrastructure_app_is_a_run_nobody_watches_and_only_the_typed_question_is(peer, isolated_database, rust_server):

@@ -346,6 +346,9 @@ async fn submit(
 #[derive(Clone, Copy)]
 pub(crate) enum Start {
     Person,
+    /// A repeat, by the person, of something she asked for and nobody watched (a program began it in her name):
+    /// it is hers and stays listed, and it stays unwatched, whoever presses „Wiederholen“ and where.
+    Unwatched,
     Clock,
 }
 
@@ -410,7 +413,7 @@ pub(crate) async fn mark(
     .bind(watched)
     .bind(initiator)
     .bind(keyless)
-    .bind(matches!(start, Start::Person))
+    .bind(matches!(start, Start::Person | Start::Unwatched))
     .execute(tx.connection())
     .await?;
     Ok(())

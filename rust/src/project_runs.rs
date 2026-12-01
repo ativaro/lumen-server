@@ -601,14 +601,14 @@ impl Launch {
             .await?;
         }
         // A repeat is the same kind of start as its original.
-        let original_asked = match &retry {
+        let (original_asked, original_watched): (bool, bool) = match &retry {
             Some(retry) => {
-                sqlx::query_scalar("SELECT asked FROM tasks WHERE id=$1")
+                sqlx::query_as("SELECT asked,watched FROM tasks WHERE id=$1")
                     .bind(retry.task)
                     .fetch_one(tx.connection())
                     .await?
             }
-            None => true,
+            None => (true, true),
         };
         let task = queue(
             &mut tx,
@@ -618,10 +618,12 @@ impl Launch {
             &format!("project:{}", body.request_id),
             db.origin(),
             None,
-            if original_asked {
+            if !original_asked {
+                crate::task_create::Start::Clock
+            } else if original_watched {
                 crate::task_create::Start::Person
             } else {
-                crate::task_create::Start::Clock
+                crate::task_create::Start::Unwatched
             },
         )
         .await?;
