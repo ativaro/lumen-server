@@ -369,7 +369,9 @@ async fn engine(
             }),
             vision,
         };
-        let mut engine = Engine::spawn_runtime(run.actor, cfg, &runtime).map_err(shown)?;
+        let mut engine = Engine::start_runtime(run.actor, cfg, &runtime)
+            .await
+            .map_err(shown)?;
         let ready = async {
             guard.check().await?;
             engine.ready().await.map_err(shown)?;
@@ -963,8 +965,13 @@ impl<G: Guard> Observer for Session<'_, G> {
         saved.map_err(|failure| self.stop(failure))
     }
     async fn usage(&self, session: &str, usage: Option<Value>) -> Result<(), ApiError> {
-        if self.guard.pausing() {
-            // A session is counted once, as it stands when the run is over, not at a wait.
+        // A session is counted once, as it stands when the run is over, not at a wait. A run that
+        // ends in a failure of its own (a limit, say) while a request waits is over: it is counted.
+        let stopped_to_wait = self
+            .failure
+            .lock()
+            .is_ok_and(|failure| matches!(*failure, None | Some(Failure::Other)));
+        if self.guard.pausing() && stopped_to_wait {
             return Ok(());
         }
         crate::token_usage::record(self.db, self.run.actor, session, self.model, usage.as_ref())

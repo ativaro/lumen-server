@@ -198,19 +198,37 @@ pub(crate) async fn sweep(db: &crate::access::Database) -> Result<usize, ApiErro
     Ok(removed)
 }
 
+/// The folder of a run is in use: another engine works in it, or the one that ended a moment ago is
+/// still being reaped.
+const BUSY: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Der Arbeitsordner des Laufs wird noch von einem anderen Prozess benutzt.",
+);
+
 /// One engine at a time works in a folder: a worker that only hangs keeps its engine and this lock,
 /// and the run cannot continue next to it.
 fn hold(folder: &Path) -> Result<std::fs::File, ApiError> {
     let file = std::fs::File::open(folder).map_err(|_| FAILED)?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-        |_| {
-            ApiError(
-                StatusCode::CONFLICT,
-                "Der Arbeitsordner des Laufs wird noch von einem anderen Prozess benutzt.",
-            )
-        },
-    )?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+        .map_err(|_| BUSY)?;
     Ok(file)
+}
+
+/// What the worker writes into a run's folder starts from nothing each time: the folder is open to
+/// the sandboxed engine between two generations, and a link it laid in `config` would lead the
+/// worker's next write to any file the worker may write.
+fn fresh(folder: &Path) -> Result<(), ApiError> {
+    for name in ["config", "engine-plugins", "tmp"] {
+        let path = folder.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+        .map_err(|_| FAILED)?;
+    }
+    Ok(())
 }
 
 pub(crate) struct Native {
@@ -404,6 +422,25 @@ impl Engine {
         Self::spawn_inner(user, cfg, None)
     }
 
+    /// `spawn_runtime`, for a run that was waiting or restarted: the engine that held its folder
+    /// before may be reaped in the background still, and the answer of the person can come just
+    /// then. The folder is waited for a few seconds instead of ending the run.
+    pub(crate) async fn start_runtime(
+        user: uuid::Uuid,
+        cfg: &Value,
+        runtime: &Runtime,
+    ) -> Result<Self, ApiError> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Self::spawn_runtime(user, cfg, runtime) {
+                Err(error) if error.1 == BUSY.1 && Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
     pub(crate) fn spawn_runtime(
         user: uuid::Uuid,
         cfg: &Value,
@@ -451,6 +488,7 @@ impl Engine {
                 let path = base.join(format!("run-{task}"));
                 private_dir(&path)?;
                 let lock = hold(&path)?;
+                fresh(&path)?;
                 (path, None, Some(lock))
             }
             None => {
@@ -1003,24 +1041,70 @@ mod tests {
         let third = Engine::spawn_runtime(user, &configuration(), &run_runtime(task))
             .unwrap_or_else(|e| panic!("{}", e.1));
         drop(third);
-        let started = Instant::now();
-        let again = loop {
-            match Engine::spawn_runtime(user, &configuration(), &run_runtime(task)) {
-                Ok(engine) => break engine,
-                Err(_) => {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(7),
-                        "folder lock kept"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }
-        };
+        // The engine that was dropped is reaped in the background and keeps the folder until it is
+        // gone: a run whose answer comes just then waits for it instead of failing.
+        assert!(
+            Engine::spawn_runtime(user, &configuration(), &run_runtime(task)).is_err(),
+            "the folder is still held"
+        );
+        let again = Engine::start_runtime(user, &configuration(), &run_runtime(task))
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.1));
         again.close().await;
         assert!(profile.join("session").is_file());
         discard(user, task);
         assert!(!profile.exists());
         discard(user, task);
+    }
+
+    #[tokio::test]
+    async fn a_link_the_engine_laid_in_its_folder_leads_no_write_of_the_worker_elsewhere() {
+        let Some(root) = child(
+            "engine_process::tests::a_link_the_engine_laid_in_its_folder_leads_no_write_of_the_worker_elsewhere",
+            RECORDING,
+        ) else {
+            return;
+        };
+        let (user, task) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let first = Engine::spawn_runtime(user, &configuration(), &run_runtime(task))
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let (profile, _, _) = recorded(&root).await;
+        first.close().await;
+        // While no engine ran, the sandbox (which may write in the folder) replaced the folders the
+        // worker writes into with links to places the worker may write: another profile, say.
+        let victim = root.join("victim");
+        for name in ["config", "engine-plugins", "tmp"] {
+            let target = victim.join(name);
+            std::fs::create_dir_all(target.join("opencode")).unwrap();
+            std::fs::write(target.join("opencode/package.json"), "someone else's").unwrap();
+            std::fs::write(target.join("lumen-continuity.mjs"), "someone else's").unwrap();
+            let _ = std::fs::remove_dir_all(profile.join(name));
+            std::os::unix::fs::symlink(&target, profile.join(name)).unwrap();
+        }
+        let second = Engine::start_runtime(user, &configuration(), &run_runtime(task))
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        for name in ["config", "engine-plugins", "tmp"] {
+            assert!(!profile.join(name).is_symlink(), "{name} is still a link");
+            let target = victim.join(name);
+            assert_eq!(
+                std::fs::read_to_string(target.join("opencode/package.json")).unwrap(),
+                "someone else's"
+            );
+            assert_eq!(
+                std::fs::read_to_string(target.join("lumen-continuity.mjs")).unwrap(),
+                "someone else's"
+            );
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 2, "{name}");
+        }
+        // What the worker writes is in the folder itself.
+        assert!(profile.join("config/opencode/package.json").is_file());
+        assert!(
+            profile
+                .join("engine-plugins/lumen-continuity.mjs")
+                .is_file()
+        );
+        second.close().await;
     }
 
     #[tokio::test]
