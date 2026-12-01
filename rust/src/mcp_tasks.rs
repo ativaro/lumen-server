@@ -15,8 +15,56 @@ use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json;
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+};
 use uuid::Uuid;
+
+/// What the service of each connection declared about its tools in a listing the relay saw: tool
+/// name -> declared read-only (`mcp_client::read_only`). A run nobody watches calls only a tool
+/// declared read-only here; a tool never listed since this server started is not. The relay is
+/// one process and the engine lists the tools again at the start of every run.
+static DECLARED: LazyLock<Mutex<HashMap<(Uuid, i32), Declared>>> = LazyLock::new(Mutex::default);
+type Declared = HashMap<String, bool>;
+
+/// The listing of a connection's tools as the relay saw it; pages of one listing add up.
+fn declare(connection: Uuid, revision: i32, tools: &[Value]) {
+    let mut seen: HashMap<String, bool> = HashMap::new();
+    for tool in tools.iter().take(200) {
+        let Some(name) = tool["name"].as_str().filter(|name| {
+            (1..=128).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+        }) else {
+            continue;
+        };
+        let reads = crate::mcp_client::read_only(tool) && seen.get(name).is_none_or(|v| *v);
+        seen.insert(name.to_owned(), reads);
+    }
+    if let Ok(mut all) = DECLARED.lock() {
+        if all.len() >= 64 && !all.contains_key(&(connection, revision)) {
+            all.clear();
+        }
+        all.entry((connection, revision)).or_default().extend(seen);
+    }
+}
+
+/// Whether the service declared the tool read-only in a listing this server saw.
+fn declared_reads(connection: Uuid, revision: i32, tool: &str) -> bool {
+    DECLARED.lock().is_ok_and(|all| {
+        all.get(&(connection, revision))
+            .and_then(|tools| tools.get(tool))
+            .is_some_and(|reads| *reads)
+    })
+}
+
+/// The refusal of a changing call in a run nobody watches: nothing was sent.
+const UNWATCHED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Leitplanke Dienst: In einem Lauf, dem niemand zuschaut, ruft Lumen nur Werkzeuge auf, die der Dienst als lesend ausweist. Dieses weist er nicht als lesend aus, oder Lumen kennt es nicht aus seiner Werkzeugliste. Nichts wurde gesendet. Eine Änderung braucht das Ja der Person: Schlage sie ihr in deiner Meldung vor.",
+);
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +94,8 @@ pub(crate) struct Scope {
     pub code: Option<Uuid>,
     pub project: Option<Uuid>,
     pub routine: Option<Uuid>,
+    /// Whether the person watches the run (`acts::watched`).
+    pub watched: bool,
 }
 
 /// The one task authority for external services (remote MCP, Vault MCP, browser sessions):
@@ -209,6 +259,11 @@ pub(crate) async fn authority(
         code: entry,
         project,
         routine,
+        watched: crate::acts::watched(
+            routine.is_some(),
+            task["manual_run"] == true,
+            task["idempotency_key"].as_str().unwrap_or(""),
+        ),
     })
 }
 
@@ -219,17 +274,20 @@ struct Access {
     grant: Option<Arc<grants::Grant>>,
     /// The Infrastructure system this connection is entered as: read only, in any run.
     system: Option<Uuid>,
+    /// Whether the person watches the run.
+    watched: bool,
 }
 
 async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     let mut tx = db.mcp_actor(ticket.user_id).await?;
-    let (connection, config, grant, system) = check(db, ticket, &mut tx).await?;
+    let (connection, config, grant, system, watched) = check(db, ticket, &mut tx).await?;
     Ok(Access {
         transaction: tx,
         connection,
         config,
         grant,
         system,
+        watched,
     })
 }
 
@@ -237,7 +295,7 @@ async fn check(
     db: &Database,
     ticket: &Ticket,
     tx: &mut RequestTransaction,
-) -> Result<(Value, Value, Option<Arc<grants::Grant>>, Option<Uuid>), ApiError> {
+) -> Result<(Value, Value, Option<Arc<grants::Grant>>, Option<Uuid>, bool), ApiError> {
     let scope = authority(db, tx, ticket.task_id, ticket.generation, true).await?;
     let system = crate::infrastructure::system(tx, ticket.task_id, ticket.connection_id).await?;
     let (row, cfg) = grants::service(tx, ticket.connection_id, false).await?;
@@ -271,7 +329,7 @@ async fn check(
         )
         .await?;
     }
-    Ok((row, cfg, grant, system))
+    Ok((row, cfg, grant, system, scope.watched))
 }
 
 pub(crate) async fn receipt(
@@ -344,6 +402,7 @@ struct TaskAuthority {
     nonce: Option<Uuid>,
     origin: String,
     system: Option<Uuid>,
+    watched: bool,
     record: tokio::sync::Mutex<Option<Arc<Record>>>,
 }
 impl TaskAuthority {
@@ -377,15 +436,26 @@ impl Authority for TaskAuthority {
                 &request,
                 secret.as_bytes(),
             )?);
-            if let Some(system) = self.system {
-                let tool = request["params"]["name"].as_str().unwrap_or("");
-                if !crate::infrastructure::reads(&mut tx, system, tool).await? {
-                    // Nothing is sent. The refusal keeps a receipt: the owner sees what was tried.
-                    record.reserve(tx).await?;
-                    let tx = self.db.mcp_actor(self.ticket.user_id).await?;
-                    record.finish(tx, Outcome::refused()).await?;
-                    return Err(crate::infrastructure::REFUSED);
+            // A system of the Infrastructure app only reads, whoever asks. A run nobody watches
+            // calls only what its service declared read-only, in every connection.
+            let tool = request["params"]["name"].as_str().unwrap_or("");
+            let refusal = match self.system {
+                Some(system) if !crate::infrastructure::reads(&mut tx, system, tool).await? => {
+                    Some(crate::infrastructure::REFUSED)
                 }
+                None if !self.watched
+                    && !declared_reads(self.ticket.connection_id, self.ticket.revision, tool) =>
+                {
+                    Some(UNWATCHED)
+                }
+                _ => None,
+            };
+            if let Some(refusal) = refusal {
+                // Nothing is sent. The refusal keeps a receipt: the owner sees what was tried.
+                record.reserve(tx).await?;
+                let tx = self.db.mcp_actor(self.ticket.user_id).await?;
+                record.finish(tx, Outcome::refused()).await?;
+                return Err(refusal);
             }
             let mut slot = self.record.lock().await;
             if slot.is_some() {
@@ -397,13 +467,16 @@ impl Authority for TaskAuthority {
     }
     fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
-            if let (Some(system), Some(tools)) =
-                (self.system, response["result"]["tools"].as_array())
-            {
-                // The service's own tool listing is what later decides a call to this system.
-                let mut tx = self.current().await?;
-                crate::infrastructure::declared(&mut tx, system, tools).await?;
-                tx.commit().await?;
+            if let Some(tools) = response["result"]["tools"].as_array() {
+                // The service's own tool listing is what later decides a call to it.
+                match self.system {
+                    Some(system) => {
+                        let mut tx = self.current().await?;
+                        crate::infrastructure::declared(&mut tx, system, tools).await?;
+                        tx.commit().await?;
+                    }
+                    None => declare(self.ticket.connection_id, self.ticket.revision, tools),
+                }
             }
             let mut slot = self.record.lock().await;
             let Some(record) = slot.as_ref() else {
@@ -489,6 +562,7 @@ async fn proxy(
             .ok_or_else(denied)?
             .to_owned(),
         system: access.system,
+        watched: access.watched,
         record: tokio::sync::Mutex::new(None),
     });
     let cfg = &access.config;

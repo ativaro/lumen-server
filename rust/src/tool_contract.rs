@@ -59,15 +59,22 @@ pub(crate) fn project_web(metadata: &Value) -> &'static str {
     }
 }
 
-pub(crate) fn project(name: &str, web: &str) -> bool {
-    CONTRACTS["project_tools"]
-        .as_array()
-        .is_some_and(|v| v.iter().any(|s| s == name))
-        || web == "research"
-            && CONTRACTS["project_research_tools"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|s| s == name))
-        || web == "links" && name == "lumen_web_read"
+/// Whether a project conversation with this reach on the public web (`project_web`) is offered the
+/// tool: a search only in a research task, reading also for its own web links. Any other tool is
+/// no question of the web. The person saved the project's context; it is a right, not a kind of run.
+pub(crate) fn project_allows_web(name: &str, web: &str) -> bool {
+    match name {
+        "lumen_web_search" => web == "research",
+        "lumen_web_read" => matches!(web, "research" | "links"),
+        _ => true,
+    }
+}
+
+/// Whether the tool answers only from what its own conversation grants and carries nothing of the
+/// person's own: the only kind of tool a conversation that others read (a project conversation)
+/// is offered or answered by. What it may reach on the public web is decided by the tool itself.
+pub(crate) fn shared(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["shared"] == true)
 }
 
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
@@ -158,9 +165,34 @@ mod policy_tests {
             (links, true, false),
             (research, true, true),
         ] {
-            assert_eq!(super::project("lumen_web_read", web), read);
-            assert_eq!(super::project("lumen_web_search", web), search);
-            assert!(super::project("lumen_project_read", web));
+            assert_eq!(super::project_allows_web("lumen_web_read", web), read);
+            assert_eq!(super::project_allows_web("lumen_web_search", web), search);
+            assert!(super::project_allows_web("lumen_project_read", web));
+        }
+    }
+
+    #[test]
+    fn only_tools_that_carry_nothing_private_are_shared() {
+        for name in [
+            "lumen_conversation_read",
+            "lumen_project_read",
+            "lumen_project_source_read",
+            "lumen_wait",
+            "lumen_web_read",
+            "lumen_web_search",
+        ] {
+            assert!(super::shared(name), "{name}");
+        }
+        for name in [
+            "lumen_notes_search",
+            "lumen_inbox_search",
+            "lumen_routines_list",
+            "lumen_memory_list",
+            "lumen_tasks_list",
+            "lumen_weather_places",
+            "lumen_nothing",
+        ] {
+            assert!(!super::shared(name), "{name}");
         }
     }
 }

@@ -280,6 +280,26 @@ pub(crate) async fn permit_read(call: &mut crate::access::ToolCall) -> Result<()
     }
 }
 
+/// Outside a research task a project conversation searches the web for nothing: a query could
+/// carry project content to the search provider.
+pub(crate) async fn permit_search(call: &mut crate::access::ToolCall) -> Result<(), ApiError> {
+    let Some(task) = call.task_id() else {
+        return Ok(());
+    };
+    let context: Option<sqlx::types::Json<Value>> =
+        sqlx::query_scalar("SELECT metadata FROM project_chat_contexts WHERE task_id=$1")
+            .bind(task)
+            .fetch_optional(call.request.connection())
+            .await?;
+    match context {
+        Some(metadata) if metadata.0["purpose"] != "research" => Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieses Projekt sucht nur in einem Rechercheauftrag im Web. Lies stattdessen einen der Weblinks aus project.web_links.",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) async fn anchored(
     tx: &mut RequestTransaction,
     project: Uuid,

@@ -255,10 +255,10 @@ struct Read {
 /// `lumen_house_read`: without a tool, what the house offers (each tool with whether it only
 /// reads); with a reading tool, its answer. Changes are steps (`lumen_act`), never this.
 pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
-    if !crate::acts::acting() {
+    if call.watched() {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "Das Haus liest Lumen zurzeit in keinem Lauf.",
+            "Das Haus liest Lumen nur in einem Lauf, dem niemand zuschaut.",
         ));
     }
     let input: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;

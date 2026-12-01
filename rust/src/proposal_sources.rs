@@ -345,7 +345,7 @@ async fn code_revision(
 
 struct ReadScope {
     policy: String,
-    project: Option<(Uuid, &'static str)>,
+    project: Option<Uuid>,
 }
 
 async fn reads(
@@ -368,10 +368,7 @@ async fn reads(
         }
         let name = row["name"].as_str().ok_or_else(invalid)?;
         let spec = crate::tool_contract::get(name)?;
-        if scope
-            .project
-            .is_some_and(|(_, web)| !crate::tool_contract::project(name, web))
-        {
+        if scope.project.is_some() && !crate::tool_contract::shared(name) {
             return Err(denied());
         }
         let policy = scope.policy.as_str();
@@ -504,12 +501,11 @@ async fn context(
     } else {
         String::new()
     };
-    let project: Option<(Uuid, Json<Value>)> =
-        sqlx::query_as("SELECT project_id,metadata FROM project_chat_contexts WHERE task_id=$1")
+    let project: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
             .bind(id(&current["id"])?)
             .fetch_optional(tx.connection())
             .await?;
-    let project = project.map(|(id, context)| (id, crate::tool_contract::project_web(&context.0)));
     let scope = ReadScope { policy, project };
     let mut pending = vec![task.clone()];
     let mut receipts = BTreeSet::new();
@@ -525,7 +521,7 @@ async fn context(
             ));
         }
         let selection = crate::conversation_context::load(tx, &task).await?;
-        if let Some((project, _)) = scope.project {
+        if let Some(project) = scope.project {
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_chat_contexts WHERE task_id=ANY($1) AND project_id=$2")
                 .bind(selection.rows.iter().map(|r|id(&r["id"])).collect::<Result<Vec<_>,_>>()?).bind(project).fetch_one(tx.connection()).await?;
             if count != selection.rows.len() as i64 {

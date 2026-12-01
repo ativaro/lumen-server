@@ -25,37 +25,6 @@ use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-/// The Lumen tools of an infrastructure run; nothing else of Lumen is reachable from it. The
-/// Notes tools work only inside the collections of the systems (`guides::note_scope`).
-pub(crate) const TOOLS: [&str; 16] = [
-    "lumen_infrastructure_read",
-    "lumen_infrastructure_measure",
-    "lumen_infrastructure_desired",
-    "lumen_infrastructure_incident",
-    "lumen_infrastructure_record",
-    "lumen_infrastructure_plan",
-    "lumen_infrastructure_run",
-    "lumen_infrastructure_propose",
-    "lumen_infrastructure_inventory",
-    "lumen_notes_read",
-    "lumen_notes_create",
-    "lumen_notes_propose_edit",
-    "lumen_web_search",
-    "lumen_web_read",
-    "lumen_wait",
-    "lumen_conversation_read",
-];
-/// The tools that record into the app or reach a system exist only inside an infrastructure run.
-pub(crate) const RECORDING: [&str; 8] = [
-    "lumen_infrastructure_inventory",
-    "lumen_infrastructure_measure",
-    "lumen_infrastructure_desired",
-    "lumen_infrastructure_incident",
-    "lumen_infrastructure_record",
-    "lumen_infrastructure_plan",
-    "lumen_infrastructure_run",
-    "lumen_infrastructure_propose",
-];
 pub(crate) const REFUSED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Infrastruktur: Dieses Werkzeug weist der Dienst nicht als lesend aus. Lumen ändert an den Systemen nichts.",
@@ -3147,17 +3116,24 @@ mod tests {
     }
 
     #[test]
-    fn an_infrastructure_run_has_no_lumen_tool_that_changes_anything_else() {
-        let contracts = crate::tool_contract::all();
-        for name in TOOLS {
-            let spec = &contracts[name];
-            assert!(spec.is_object(), "{name} is a packaged tool");
-            // What such a run writes: its records and plans, and drafts and proposals in Notes,
-            // which `guides::note_scope` keeps inside the collections of the systems.
-            // A proposal is a record too: it changes nothing until the owner says yes in the app.
-            let writes = name != "lumen_infrastructure_run" && RECORDING.contains(&name)
-                || matches!(name, "lumen_notes_create" | "lumen_notes_propose_edit");
+    fn what_exists_only_inside_the_app_records_or_proposes_and_changes_nothing_else() {
+        let mut found = 0;
+        for (name, spec) in crate::tool_contract::all() {
+            if spec["needs"] != "infrastructure" {
+                continue;
+            }
+            found += 1;
+            // Its records and plans, and what only reads a system. A proposal is a record too: it
+            // changes nothing until the owner says yes in the app.
+            let writes = name != "lumen_infrastructure_run";
             assert_eq!(spec["writes"] == true, writes, "{name}");
+            if writes {
+                assert!(
+                    matches!(spec["effect"].as_str(), Some("records" | "proposes")),
+                    "{name}"
+                );
+            }
         }
+        assert_eq!(found, 8);
     }
 }

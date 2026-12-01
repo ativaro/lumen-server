@@ -221,6 +221,9 @@ pub(crate) async fn execute_with(
         if call.name == "lumen_web_read" {
             crate::project_links::permit_read(&mut call).await?;
         }
+        if call.name == "lumen_web_search" {
+            crate::project_links::permit_search(&mut call).await?;
+        }
         // Public requests carry no user data and hold no task or source lock while they wait.
         let (name, arguments) = (call.name.clone(), call.arguments.clone());
         call.finish().await?;

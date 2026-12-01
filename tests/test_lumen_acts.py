@@ -1,7 +1,7 @@
 """Lumen handelt (`rust/src/acts.rs`): levels per area, stored per person and set only by the
 person; a stored step waits as a decision and leaves its receipt; a yes takes exactly the stored
-step; „Zurücknehmen“ restores the old state while nothing changed it since. No run takes steps at
-present."""
+step; „Zurücknehmen“ restores the old state while nothing changed it since. What a run nobody
+watches may do with them: test_tool_rights.py."""
 import json
 import threading
 from datetime import datetime, timedelta, timezone
@@ -39,7 +39,7 @@ def test_levels_start_at_confirm_and_only_the_person_sets_them():
     levels = client.get("/api/acts/levels").json()
     assert {row["area"]: row["level"] for row in levels["levels"]} == dict.fromkeys(AREAS, "confirm")
     assert {row["area"]: row["highest"] for row in levels["levels"]}["calendar"] == "confirm"
-    assert levels["revision"] == 0 and "switch" not in levels and levels["house_service"] is None
+    assert levels["revision"] == 0 and levels["autonomous"] is False and levels["house_service"] is None
     saved = client.put("/api/acts/levels", json=dict(revision=0, levels=dict(notes="unasked", mail="read")))
     assert saved.status_code == 200, saved.text
     assert {row["area"]: row["level"] for row in saved.json()["levels"]} == dict.fromkeys(AREAS, "confirm") | dict(notes="unasked", mail="read")
@@ -54,6 +54,13 @@ def test_levels_start_at_confirm_and_only_the_person_sets_them():
     assert {row["level"] for row in other.get("/api/acts/levels").json()["levels"]} == {"confirm"}
     with connection() as db:
         assert db.execute("SELECT notes,mail,revision FROM action_levels WHERE user_id=%s", (user["id"],)).fetchone() == dict(notes="unasked", mail="read", revision=1)
+    # The one switch of acting on its own is the person's too; leaving it out keeps it.
+    on = client.put("/api/acts/levels", json=dict(revision=1, autonomous=True))
+    assert on.status_code == 200 and on.json()["autonomous"] is True and on.json()["revision"] == 2, on.text
+    assert client.put("/api/acts/levels", json=dict(revision=2, autonomous="yes")).status_code == 422
+    kept = client.put("/api/acts/levels", json=dict(revision=2, levels=dict(notes="read")))
+    assert kept.json()["autonomous"] is True and kept.json()["revision"] == 3
+    assert client.put("/api/acts/levels", json=dict(revision=3, autonomous=False)).json()["autonomous"] is False
 
 
 def test_a_yes_takes_exactly_the_stored_step_and_zuruecknehmen_restores_the_old_state():
@@ -289,50 +296,6 @@ def test_a_removed_house_is_no_house_while_its_choice_stays(monkeypatch, house):
 def levels(client, **values):
     current = client.get("/api/acts/levels").json()
     client.put("/api/acts/levels", json=dict(revision=current["revision"], levels=values)).raise_for_status()
-
-
-def test_no_run_takes_a_step_and_no_run_reads_the_house_for_one(isolated_database, rust_server):
-    client, user = account()
-    levels(client, notes="unasked")
-    plain = native_worker.running_task(user)
-    for name, arguments in (("lumen_act", dict(title="Notiz angelegt", step=dict(kind="note", title="Chat", body="x"))),
-                            ("lumen_house_read", dict(tool="GetLiveContext"))):
-        try:
-            native_worker.tool(plain, name, arguments)
-            raise AssertionError("A run takes no step")
-        except Exception as error:
-            assert "in keinem Lauf" in str(getattr(error, "detail", error)), (name, error)
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM acts WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
-    # What the person set stays as set.
-    assert client.get("/api/acts/levels").json()["levels"] != []
-
-
-def test_a_run_is_offered_no_step_and_its_listener_refuses_one_whatever_the_levels_say(monkeypatch, isolated_database, rust_server):
-    """The listener of a run with tools: neither `lumen_act` nor `lumen_house_read` is in its catalogue, and a call of either is
-    refused, even with every area on „ohne Rückfrage“. While `acts::acting()` is false no run acts of itself. Whoever lets it
-    answer true must bring the cap for „ohne Rückfrage“ back first, and replaces this test."""
-    from test_native_tools import rpc
-    from test_taskexec import submit
-    from test_taskexec_tools import STOPPED, call, run
-    client, user = account()
-    levels(client, notes="unasked", tasks="unasked", files="unasked", household="unasked")
-    seen = {}
-
-    def respond(task, context, check, progress):
-        native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
-        seen["act"] = call(native, "lumen_act", dict(title="Notiz angelegt", step=dict(kind="note", title="Chat", body="x")), 2)
-        seen["house"] = call(native, "lumen_house_read", dict(tool="GetLiveContext"), 3)
-        return "Done"
-
-    monkeypatch.setattr(native_worker, "respond", respond)
-    run(submit(client, tools=True))
-    assert seen["names"] and not {"lumen_act", "lumen_house_read"} & seen["names"]
-    for name in ("act", "house"):
-        assert seen[name]["isError"] and seen[name]["content"][0]["text"] == STOPPED, (name, seen[name])
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM acts WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
 
 
 # One quiet time instead of four (migration 229): taken over once, then the old fields are gone.

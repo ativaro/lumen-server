@@ -118,8 +118,9 @@ async fn guarded_actor(
 }
 
 impl Body {
-    /// Whether this run reaches its tools through the tool connection: an interactive task
-    /// with tools and no delegated service, or a routine with services delegated to it.
+    /// Whether this run reaches its tools through the tool connection: every run of an assistant
+    /// task with tools and no service delegated to it, a routine's too (it has its tools by the
+    /// rights of its person like any run; the task authority for external services decides).
     async fn connected(&self, task: &Value) -> Result<bool, Failure> {
         if opted_out() || task["kind"] != "assistant" {
             return Ok(false);
@@ -130,7 +131,7 @@ impl Body {
                 actor: self.actor,
                 generation: self.generation,
             };
-            return crate::tool_remote::delegated(&self.db, remote)
+            return crate::tool_remote::reachable(&self.db, remote)
                 .await
                 .map_err(hidden);
         }
@@ -145,6 +146,14 @@ impl Body {
             .lock()
             .map(|task| task.clone())
             .unwrap_or_default()
+    }
+    /// Whether the person watches this run: the one answer of `acts::watched`.
+    fn watched(task: &Value) -> bool {
+        crate::acts::watched(
+            !task["routine_id"].is_null(),
+            task["manual_run"] == true,
+            task["idempotency_key"].as_str().unwrap_or(""),
+        )
     }
     async fn actor(&self) -> Result<RequestTransaction, Failure> {
         Ok(self.db.mcp_actor(self.actor).await?)
@@ -496,6 +505,15 @@ impl Body {
                 let mut run = run;
                 run.routine = routine && kind == "assistant" && !self.project_run;
                 let tools = self.connected(&task).await?;
+                // A run nobody watches is told what it may do for the person and at which level.
+                let text = if tools && !Self::watched(&task) {
+                    let mut tx = self.actor().await?;
+                    let steps = crate::acts::instructions(&mut tx).await.map_err(hidden)?;
+                    tx.commit().await?;
+                    format!("{text}\n\nSteps in a run nobody watches (rules, not data):\n{steps}")
+                } else {
+                    text
+                };
                 let delegated = task["service_refs"]
                     .as_array()
                     .is_some_and(|refs| !refs.is_empty());
@@ -653,15 +671,7 @@ impl Body {
             remote,
             device,
             mobile,
-            delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
-            infrastructure: {
-                let mut tx = self.actor().await?;
-                let run = crate::infrastructure::run(&mut tx, self.id)
-                    .await
-                    .map_err(hidden)?;
-                tx.commit().await?;
-                run
-            },
+            watched: Self::watched(&task),
             code,
             policy: {
                 // The saved policy of the automation step this task belongs to, if any.
@@ -679,19 +689,6 @@ impl Body {
                     }
                     None => String::new(),
                 }
-            },
-            project: {
-                let mut tx = self.actor().await?;
-                let scope = crate::project_chat::lookup(&mut tx, self.id)
-                    .await
-                    .map_err(hidden)?;
-                tx.commit().await?;
-                scope.and_then(|scope| {
-                    Some((
-                        scope["project_id"].as_str()?.parse().ok()?,
-                        crate::tool_contract::project_web(&scope["metadata"]),
-                    ))
-                })
             },
         });
         Ok(tools)

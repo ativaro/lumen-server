@@ -135,7 +135,7 @@ const CERTIFICATE: ApiError = refused(
     "Leitplanke Infrastruktur: Das Zertifikat des Systems ist nicht mehr das beim Erfassen festgehaltene. Nichts wurde gesendet. Der Besitzer muss das System prüfen und neu erfassen.",
 );
 const NOTES: ApiError = refused(
-    "Leitplanke Infrastruktur: In der Infrastruktur-App liest, entwirft und ändert Lumen Notizen nur in der Sammlung eines eingetragenen Systems.",
+    "Leitplanke Infrastruktur: In der Infrastruktur-App entwirft und ändert Lumen Notizen nur in der Sammlung eines eingetragenen Systems.",
 );
 const OUTSIDE: ApiError =
     refused("Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.");
@@ -1787,8 +1787,8 @@ pub(crate) async fn run(
     Ok(result)
 }
 
-/// In a run of the app, Notes is the documentation of the systems and nothing else: a note is
-/// read, drafted or proposed only inside the app's one collection of the caller.
+/// In a run of the app, Notes is the documentation of the systems: a note is drafted or proposed
+/// only inside the app's one collection of the caller. Reading a note is open, as in any run.
 pub(crate) async fn note_scope(
     call: &mut ToolCall,
     collection: Option<&str>,

@@ -134,6 +134,13 @@ def test_native_manual_mcp_keeps_exact_device_grant(peer, rust_server):
     headers = {"Authorization": "Bearer " + token}
     path = "/api/internal/remote-mcp/" + service["id"]
     message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_state", "arguments": {"limit": 2}}}
+    # A run nobody watches calls what its service listed as reading: the engine lists first, as here.
+    opened = rust_server.post(path, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "synthetic", "version": "1"}}})
+    if opened.status_code == 200:  # the handshake peer; the modern one answers without it
+        headers = {**headers, **({"Mcp-Session-Id": opened.headers["mcp-session-id"]} if opened.headers.get("mcp-session-id") else {})}
+        rust_server.post(path, headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert rust_server.post(path, headers=headers, json={"jsonrpc": "2.0", "id": 0, "method": "tools/list"}).status_code == 200
     result = rust_server.post(path, headers=headers, json=message)
     assert result.status_code == 200, result.text
     assert result.json()["result"]["structuredContent"] == {"count": 2}

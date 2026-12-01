@@ -50,8 +50,8 @@ pub(crate) const RESULT_LIMIT: usize = 16_000;
 const KEPT_LIMIT: usize = 1 << 20;
 /// What the model reads when it calls a tool while a request of the run waits for the person.
 const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request. It continues in this session when the answer arrives; until then no tool call is accepted.";
-/// Tools of a Code turn or a project conversation; an ordinary task never sees them.
-const CONTEXT_TOOLS: [&str; 9] = [
+/// Tools of a Code turn; any other task never sees them.
+const CODE_TOOLS: [&str; 7] = [
     "lumen_code_material_read",
     "lumen_code_ports",
     "lumen_code_process_start",
@@ -59,8 +59,6 @@ const CONTEXT_TOOLS: [&str; 9] = [
     "lumen_code_process_stop",
     "lumen_code_result",
     "lumen_code_git",
-    "lumen_project_source_read",
-    "lumen_project_source_describe",
 ];
 
 /// The body's live guard: lease, grants and every source the run relies on.
@@ -91,17 +89,15 @@ pub(crate) struct Tools {
     /// The device the task was started on; a phone needs each tool's own areas.
     pub device: Option<Uuid>,
     pub mobile: bool,
-    /// The project of a project conversation and its reach on the public web
-    /// (`tool_contract::project_web`).
-    pub project: Option<(Uuid, &'static str)>,
-    /// The tool policy of the automation step this task belongs to; empty for any other task.
+    /// The tool policy of the automation step this task belongs to, saved by the person; empty for
+    /// any other task.
     pub policy: String,
-    /// A routine without its own tools gets only the delegated services and the bounded wait.
-    pub delegated_only: bool,
+    /// Whether the person watches this run (`acts::watched`). One of the three properties of a
+    /// run: the rights of the person (`permitted`), this, and whether it has read foreign content
+    /// (`outflow`). What a run is offered and may do follows these, not the kind of the run.
+    pub watched: bool,
     /// The Code turn this run belongs to: only the project's own capabilities exist.
     pub code: Option<Code>,
-    /// A run of the Infrastructure app: it reads, records what it found and changes nothing else.
-    pub infrastructure: bool,
 }
 
 /// A Code turn: its project, whether it builds or only plans, and the MCP commands of the
@@ -446,7 +442,7 @@ impl Tools {
                 if !code.build {
                     return refused("Zum Bedienen externer Browser bitte Bauen wählen.");
                 }
-            } else if name != "lumen_wait" && !CONTEXT_TOOLS[..7].contains(&name) {
+            } else if name != "lumen_wait" && !CODE_TOOLS.contains(&name) {
                 return refused("Dieses Werkzeug gehört nicht zum aktuellen Code-Projekt.");
             } else if !code.build
                 && !matches!(
@@ -459,36 +455,27 @@ impl Tools {
                 );
             }
         }
-        if self.infrastructure && !crate::infrastructure::TOOLS.contains(&name) {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "In der Infrastruktur-App liest Lumen die Systeme, hält fest, was es gefunden hat, und entwirft Notizen in ihren Sammlungen.",
-            ));
+        // A tool that works on something only some conversations have exists where that is.
+        let project: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
+                .bind(self.task)
+                .fetch_optional(tx.connection())
+                .await?;
+        match spec["needs"].as_str() {
+            Some("infrastructure") if !crate::infrastructure::run(tx, self.task).await? => {
+                return Err(crate::infrastructure::OUTSIDE);
+            }
+            Some("project") if project.is_none() => {
+                return Err(crate::access::Error::Scope.into());
+            }
+            _ => {}
         }
-        if !self.infrastructure && crate::infrastructure::RECORDING.contains(&name) {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
-            ));
+        if CODE_TOOLS.contains(&name) && self.code.is_none() {
+            return Err(crate::access::Error::Scope.into());
         }
-        let acting = crate::acts::acting();
-        if crate::acts::TOOLS.contains(&name) && !acting {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Schritte nimmt Lumen zurzeit in keinem Lauf vor.",
-            ));
-        }
-        if acting && !crate::acts::offered(tx, name).await? {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.",
-            ));
-        }
-        if self.delegated_only && name != "lumen_wait" {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Diese Routine erhält nur ausdrücklich delegierte Dienstwerkzeuge.",
-            ));
+        // What the person saved for this step (automation policy) replaces the level of an area.
+        if self.policy.is_empty() {
+            crate::acts::offered(tx, name, self.watched).await?;
         }
         if !tool_contract::permits_policy(&self.policy, name)? {
             return Err(ApiError(
@@ -496,26 +483,38 @@ impl Tools {
                 "Dieser Ablauf darf nur freigegebene Lumen-Inhalte lesen.",
             ));
         }
-        match self.project {
-            Some((project, web)) => {
-                if !tool_contract::project(name, web) {
+        if let Some(project) = project {
+            // The rights of a project conversation: the person is still a member and the turn is
+            // still bound to it. What others read of it carries nothing of the person's own.
+            sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+                .bind(self.task)
+                .bind(self.db.origin())
+                .execute(tx.connection())
+                .await
+                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+            crate::project_collections::current(tx, project).await?;
+            if !tool_contract::shared(name) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Dieses Gespräch gehört zu einem Projekt und kann von anderen gelesen werden. Was Persönliches der Person liest oder ändert, gibt es hier nicht.",
+                ));
+            }
+            // The web reaches as far as the project's saved context says.
+            if name.starts_with("lumen_web_") {
+                let metadata: SqlJson<Value> = sqlx::query_scalar(
+                    "SELECT metadata FROM project_chat_contexts WHERE task_id=$1",
+                )
+                .bind(self.task)
+                .fetch_one(tx.connection())
+                .await?;
+                if !tool_contract::project_allows_web(name, tool_contract::project_web(&metadata.0))
+                {
                     return Err(ApiError(
                         StatusCode::FORBIDDEN,
-                        "Dieses Werkzeug liegt außerhalb des Projektkontexts.",
+                        "Dieses Projekt erlaubt hier keinen Webzugriff: gesucht wird nur in einem Rechercheauftrag, gelesen nur in einem Rechercheauftrag und von den Weblinks des Projekts.",
                     ));
                 }
-                sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
-                    .bind(self.task)
-                    .bind(self.db.origin())
-                    .execute(tx.connection())
-                    .await
-                    .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-                crate::project_collections::current(tx, project).await?;
             }
-            None if CONTEXT_TOOLS.contains(&name) && self.code.is_none() => {
-                return Err(crate::access::Error::Scope.into());
-            }
-            None => {}
         }
         let role: Option<String> =
             sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
@@ -952,13 +951,12 @@ impl Tools {
             }
         }
         tx.commit().await?;
-        if self.project.is_some()
-            && matches!(
-                name,
-                "lumen_project_read"
-                    | "lumen_project_source_read"
-                    | "lumen_project_source_describe"
-            )
+        if matches!(
+            name,
+            "lumen_project_read" | "lumen_project_source_read" | "lumen_project_source_describe"
+        ) && crate::project_chat::lookup(&mut self.actor().await?, self.task)
+            .await?
+            .is_some()
         {
             // The source snapshots this answer read, by kind, id and revision.
             let single = result.get("source").map(std::slice::from_ref);

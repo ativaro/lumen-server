@@ -19,6 +19,8 @@ pub(crate) struct ToolCall {
     pub destination: String,
     task: Option<Uuid>,
     generation: Option<i32>,
+    /// Whether the person watches this run (`acts::watched`); a call outside any task is hers.
+    watched: bool,
 }
 
 impl Database {
@@ -246,6 +248,7 @@ impl Database {
             destination,
             task: None,
             generation: None,
+            watched: true,
         })
     }
 
@@ -294,7 +297,7 @@ impl Database {
         // Only a key lock on the task: generation and state are key columns (tasks_run_key), so a
         // stop, a completion, a takeover or an interruption waits for this call, while the run's
         // own writes of lease, progress and trace change no key column and do not wait.
-        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.tools_enabled,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
+        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.idempotency_key,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
         let mut session = Session {
@@ -307,6 +310,11 @@ impl Database {
             capabilities: vec![],
         };
         task_authority(&mut tx, &row, &mut session, &tool).await?;
+        let watched = crate::acts::watched(
+            row.try_get::<Option<Uuid>, _>("routine_id")?.is_some(),
+            row.try_get("manual_run")?,
+            &row.try_get::<String, _>("idempotency_key")?,
+        );
         let destination: String = row.try_get("destination")?;
         let live: bool =
             sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
@@ -336,6 +344,7 @@ impl Database {
             destination,
             task: Some(task),
             generation: Some(generation),
+            watched,
         })
     }
 }
@@ -354,17 +363,13 @@ impl ToolCall {
                     .bind(id)
                     .fetch_one(self.request.connection())
                     .await?;
-            let project: Option<Json<Value>> =
-                sqlx::query_scalar("SELECT metadata FROM project_chat_contexts WHERE task_id=$1")
+            let project: Option<Uuid> =
+                sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
                     .bind(id)
                     .fetch_optional(self.request.connection())
                     .await?;
-            if project.is_some_and(|context| {
-                !crate::tool_contract::project(
-                    &self.name,
-                    crate::tool_contract::project_web(&context.0),
-                )
-            }) {
+            // A conversation others read is answered only by tools that carry nothing private.
+            if project.is_some() && !crate::tool_contract::shared(&self.name) {
                 return Err(Error::Scope.into());
             }
             crate::code_workflow::local_tool(db, &mut self.request, &task.0, &self.name).await?;
@@ -373,6 +378,10 @@ impl ToolCall {
     }
     pub(crate) fn task_id(&self) -> Option<Uuid> {
         self.task
+    }
+    /// Whether the person watches this run: the one answer of `acts::watched`.
+    pub(crate) fn watched(&self) -> bool {
+        self.watched
     }
     /// The exact task run a proposal made through this call belongs to.
     pub(crate) fn run(&self) -> Option<(Uuid, i32)> {
@@ -608,7 +617,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
 }
 
 /// What a task run must still hold to use `tool`: an open routine, its device grants and a
-/// writable (for private tools: unshared) destination. `row` carries the task columns.
+/// writable (for private tools: unshared) destination. The same for every run. `row` carries the task columns.
 async fn task_authority(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &sqlx::postgres::PgRow,
@@ -617,10 +626,6 @@ async fn task_authority(
 ) -> Result<(), ApiError> {
     let (capability, private, mobile_areas) = specification(tool)?;
     if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
-        // A routine without its own tools uses none of Lumen's.
-        if !row.try_get::<bool, _>("tools_enabled")? {
-            return Err(Error::Scope.into());
-        }
         let open: Option<bool> = sqlx::query_scalar(
             "SELECT true FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
         )
@@ -659,7 +664,7 @@ pub(crate) async fn vault_task(
     task: Uuid,
     generation: i32,
 ) -> Result<(), ApiError> {
-    let row = sqlx::query("SELECT data_owner::text AS destination,tool_device_id,routine_id,manual_run,routine_revision,tools_enabled FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state IN ('running','waiting_approval','completed') FOR SHARE")
+    let row = sqlx::query("SELECT data_owner::text AS destination,tool_device_id,routine_id,manual_run,routine_revision FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state IN ('running','waiting_approval','completed') FOR SHARE")
         .bind(task)
         .bind(generation)
         .fetch_optional(&mut *tx.transaction)

@@ -23,7 +23,6 @@ pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
     read_note(call, args.id).await
 }
 async fn read_note(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
-    crate::infrastructure_guides::note_scope(call, None, Some(id)).await?;
     let result:Option<(SqlJson<Value>,bool)>=sqlx::query_as(r#"
         SELECT jsonb_build_object('id',id,'title',title,'body',left(body,16000),'revision',revision),
           NOT EXISTS(SELECT 1 FROM lumen_data_members($2::text::lumen_data_owner) recipient

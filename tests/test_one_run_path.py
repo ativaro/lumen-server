@@ -5,6 +5,7 @@ Jede Liste darf nur kürzer werden: Entfernt eine Stufe einen Sonderweg, verschw
 Wer eine Liste verlängern oder die Prüfung lockern müsste, hält an und fragt den Nutzer
 („ein allgemeiner Agent, keine Sonderwege“).
 """
+import json
 from pathlib import Path
 import re
 
@@ -87,14 +88,23 @@ def test_infrastructure_knows_no_rounds():
 
 
 def test_tool_rules_by_kind_of_run():
-    """Was ein Werkzeugaufruf nach der Art des Laufs entscheidet statt nach den Rechten der Person."""
+    """Was ein Werkzeugaufruf nach der Art des Laufs entscheidet statt nach den Rechten der Person.
+
+    Stufe 2, Werkzeugkatalog: Ein Lauf hat drei Eigenschaften (Rechte der Person in `permitted`, `watched`,
+    ob jemand zuschaut, und ob er Fremdes gelesen hat, `outflow.rs`). Übrig bleiben zwei gespeicherte
+    Freigaben und die Code-Turn-Grenze: `policy` ist, was die Person für einen Automationsschritt gespeichert hat;
+    `code` trennt Shell und private Daten, bis der Arbeitsrechner ein Werkzeug jedes Laufs wird (Stufe 6).
+    """
     permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
-    general = {"task", "db", "owner", "generation", "device", "mobile"}  # wer ruft, nicht welche Art Lauf
-    assert set(re.findall(r"self\.(\w+)", permitted)) - general == {
-        "code", "infrastructure", "delegated_only", "policy", "project"}, HINT
-    # Listen und Vorlagen je Art des Laufs; `task_read::DENIED` ist nur ein Fehlertext.
-    assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED"} == {
-        "infrastructure::TOOLS", "infrastructure::RECORDING", "acts::TOOLS"}, HINT
+    general = {"task", "db", "owner", "generation", "device", "mobile", "watched"}  # wer ruft, ob jemand zuschaut
+    assert set(re.findall(r"self\.(\w+)", permitted)) - general == {"code", "policy"}, HINT
+    # Keine Liste von Werkzeugen je Art des Laufs; `DENIED` und `OUTSIDE` sind nur Fehlertexte.
+    assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED", "infrastructure::OUTSIDE"} == set(), HINT
+    fields = set(re.findall(r"^    pub (\w+):", block(production("tool_dispatch.rs"), "pub(crate) struct Tools {", "\n}\n"), re.M))
+    assert fields - {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "remote", "device", "mobile"} == {"policy", "watched", "code"}, HINT
+    # Der Vertrag kennt keine Werkzeuglisten je Lauf-Art; Eigenschaften stehen am Werkzeug selbst.
+    assert set(json.loads((ROOT / "server/tool_contract.json").read_text())) == {"version", "tools"}, HINT
+    assert "TOOLS" not in production("infrastructure.rs") and "RECORDING" not in production("infrastructure.rs"), HINT
 
 
 def test_one_limit_for_what_a_tool_answers_and_no_list_of_tools_for_it():

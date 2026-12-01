@@ -218,10 +218,11 @@ def test_web_links_reach_the_conversation_and_bound_its_public_reader(isolated_d
     # Only the listed address passes the guard (the host does not exist, so the reader answers 502).
     assert read(task,'https://example.org/?leak=37')==403
     assert read(task,page['url'])==502
-    # A conversation without web links has no public reader at all, and none of them may search.
-    assert read(raw(bare.json()['task']['id']),page['url'])==503
+    # A conversation without web links has no public reader at all, and none of them may search (the engine's
+    # call of such a tool ends the run: test_taskexec_tools).
+    assert read(raw(bare.json()['task']['id']),page['url'])==403
     with pytest.raises(HTTPException) as search:invoke_project_tool(task,'lumen_web_search',dict(query='Zinsen'),uuid4())
-    assert search.value.status_code==503
+    assert search.value.status_code==403
     assert client.request('DELETE',root+'/links',json=dict(revision=revision(),kind='url',resource_id=page['id'])).status_code==200
     assert read(task,page['url'])==403
     # Undo: the same link is linked again and the conversation may read it again.

@@ -368,7 +368,7 @@ fn names(request: &str, address: &str) -> bool {
 /// Infrastructure app (its first context names what the systems delivered), attachments or sources
 /// handed to a task of it, a run an external event started, a completed call of a tool that reads
 /// such content, or an answer of a remote service (also its error).
-async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     if crate::infrastructure::run(tx, task).await? {
         return Ok(true);
     }

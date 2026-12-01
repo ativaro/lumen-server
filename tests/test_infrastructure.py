@@ -240,11 +240,13 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert "Infrastructure run" in seen["context"] and "readOnlyHint" in seen["context"] and system["id"] in seen["context"]
     assert seen["alias"] == "m_" + service["id"].replace("-", "")[:12] and seen["alias"] in seen["context"]
     assert unrelated["id"].replace("-", "")[:12] not in seen["context"]
-    # Nothing else of Lumen is reachable from this run (a tool outside the catalogue ends a run's tool connection).
-    assert seen["names"] == {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan",
-                             "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_infrastructure_inventory", "lumen_infrastructure_measure", "lumen_infrastructure_incident", "lumen_infrastructure_desired", "lumen_notes_read", "lumen_notes_create",
-                             "lumen_notes_propose_edit",
-                             "lumen_web_search", "lumen_web_read", "lumen_wait", "lumen_conversation_read"}
+    # The run has its own tools and the ones every run has by the rights of its person (tests/test_tool_rights.py);
+    # a conversation the person follows takes no steps.
+    assert {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan",
+            "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_infrastructure_inventory", "lumen_infrastructure_measure", "lumen_infrastructure_incident", "lumen_infrastructure_desired", "lumen_notes_read", "lumen_notes_create",
+            "lumen_notes_propose_edit", "lumen_notes_search", "lumen_inbox_search",
+            "lumen_web_search", "lumen_web_read", "lumen_wait", "lumen_conversation_read"} <= seen["names"]
+    assert not {"lumen_act", "lumen_house_read"} & seen["names"]
 
     # The guard: only what the service declared read-only reaches it.
     assert seen["unlisted"].status_code == 403
@@ -330,7 +332,8 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     monkeypatch.setattr(native_worker, "respond", later)
     step, task = run(follow.json()["id"])
     assert task["state"] == "completed", task["error"]
-    assert seen["later"].status_code == 403 and "lumen_files_search" not in seen["later_names"]
+    # A later turn of the conversation is still a turn of the app: its own tools, and a system only reads.
+    assert seen["later"].status_code == 403 and {"lumen_infrastructure_record", "lumen_infrastructure_plan"} <= seen["later_names"]
     assert peer["methods"].count("tools/call") == 1
     owner.delete("/api/infrastructure/plans/" + seen["plan"]["id"]).raise_for_status()
     assert owner.get("/api/infrastructure").json()["plans"] == []
@@ -658,7 +661,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
         owner.post(f"/api/infrastructure/systems/{system['id']}/lock", json={"locked": False}).raise_for_status()
         # Notes of such a run are the systems' documentation and nothing else.
         seen["read_note"] = value(call(native, "lumen_notes_read", {"id": note["id"]}, next(number)))
-        seen["read_elsewhere"] = refusal(call(native, "lumen_notes_read", {"id": elsewhere["id"]}, next(number)))
+        seen["read_elsewhere"] = value(call(native, "lumen_notes_read", {"id": elsewhere["id"]}, next(number)))
         seen["create_elsewhere"] = refusal(call(native, "lumen_notes_create", dict(title="X", body="Y", collection="Privat"), next(number)))
         seen["drafted"] = value(call(native, "lumen_notes_create", dict(
             title="Update einspielen", body=sectioned("Zweck: Update.\n\n- liest: `uname -r`\n- ändert: `reboot`\n", system["name"]),
@@ -694,7 +697,8 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
     assert seen["again"]["exit_code"] == 0 and "uid=" in seen["again"]["output"]
     assert "gesperrt" in seen["locked"]
     assert seen["read_note"]["title"] == "Zustand prüfen"
-    assert "Sammlung eines eingetragenen Systems" in seen["read_elsewhere"] and "Sammlung eines eingetragenen Systems" in seen["create_elsewhere"]
+    # Reading is open as in any run; drafting goes only into the systems' collection.
+    assert seen["read_elsewhere"]["body"] == "Nicht für diesen Auftrag." and "Sammlung eines eingetragenen Systems" in seen["create_elsewhere"]
     assert seen["drafted"]["created"] is True and "keiner freigegebenen Aufgabe" in seen["own_draft"]
     assert "Host-Schlüssel" in seen["host_key"]
     for text_ in (seen["unlisted"], seen["changing"], seen["stale"], seen["locked"], seen["host_key"], seen["values"][0]):
@@ -722,13 +726,16 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
         native = task["_native"]
         seen["foreign"] = refusal(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -a"), 20))
         seen["foreign_note"] = refusal(call(native, "lumen_notes_read", {"id": note["id"]}, 21))
+        seen["foreign_note_create"] = refusal(call(native, "lumen_notes_create", dict(title="X", body="Y", collection="Privat"), 22))
         check()
         return "Nichts."
 
     monkeypatch.setattr(native_worker, "respond", foreign)
     step, task = run(start(stranger, "ask", prompt="Lies das fremde System.").json()["id"])
     assert task["state"] == "completed", task["error"]
-    assert "System nicht gefunden." in seen["foreign"] and "Sammlung eines eingetragenen Systems" in seen["foreign_note"]
+    # Someone else's note is nobody's to read here; and a stranger has no collection of the app to draft in.
+    assert "System nicht gefunden." in seen["foreign"] and "Zustand prüfen" not in seen["foreign_note"]
+    assert "Sammlung eines eingetragenen Systems" in seen["foreign_note_create"]
 
 
 def test_a_guide_is_approved_as_shown_and_only_by_its_owner_in_the_app(target):

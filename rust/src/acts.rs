@@ -4,7 +4,10 @@
 //! „Zurücknehmen“ restores the old state while nothing changed it since. Sending, buying and
 //! deleting are no kind of step, so no level can allow them. Content from outside (mail, web
 //! pages, events) reaches these runs only as data; no tool changes a level, only the person does.
-//! No run takes steps at present (`acting`): the guardrail waits for the one run path.
+//! „Ohne Rückfrage“ holds only while the person has switched on that Lumen may act on its own
+//! (`effective`); without that switch every area is at most „mit Ja ändern“. A run that has read
+//! content that is not the person's takes no step without her yes either (`execute`, the outflow
+//! guard's finding).
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
@@ -20,23 +23,25 @@ use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-/// Whether a run may take steps. No run does: the special runs that did are removed. The one run
-/// path answers this for every run without a spectator; levels, receipts and the way back stay as
-/// they are for it.
-pub(crate) fn acting() -> bool {
-    false
+/// What the clock starts without a routine: a schedule or the window of a standing approval of the
+/// Infrastructure app, and a step of an automation of the Code app.
+const AUTOMATIC: [&str; 2] = ["infrastructure-schedule:", "block:"];
+
+/// Whether the person watches a run: it is a turn of a conversation she started and sees running.
+/// A run of a routine (by its clock, an event or „Jetzt ausführen“, which is to act as the clock
+/// does) and what the clock starts for the Infrastructure app or an automation has no spectator.
+/// The one place that decides it; `routine`, `manual` and `key` are the task's `routine_id`,
+/// `manual_run` and idempotency key.
+pub(crate) fn watched(routine: bool, manual: bool, key: &str) -> bool {
+    !routine && !manual && !AUTOMATIC.iter().any(|prefix| key.starts_with(prefix))
 }
-/// The tools that exist only in such a run.
+/// The tools that exist only in a run nobody watches.
 pub(crate) const TOOLS: [&str; 2] = ["lumen_act", "lumen_house_read"];
 /// The areas with a level, in the order the page shows them.
 pub(crate) const AREAS: [&str; 6] = ["household", "mail", "calendar", "tasks", "notes", "files"];
 /// Lumen's own notes go to this collection, never into one of the person's.
 pub(crate) const COLLECTION: &str = "Von Lumen";
-/// The one place of the rules for the model, part of every acting run's instructions.
-#[expect(
-    dead_code,
-    reason = "no run acts until the one run path offers lumen_act"
-)]
+/// The one place of the rules for the model, part of the instructions of every run nobody watches.
 const SKILL: &str = include_str!("../../server/skills/lumen-acts/SKILL.md");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,9 +89,20 @@ fn highest(area: &str) -> Level {
     }
 }
 
-/// The stored levels of the caller; an account without its own row reads „mit Ja ändern“.
+/// What may run now: the stored level, at most „mit Ja ändern“ while the person has not switched
+/// on that Lumen may act on its own. Only the person sets that switch (`autonomous`).
+pub(crate) fn effective(stored: Level, switch: bool) -> Level {
+    if switch {
+        stored
+    } else {
+        stored.min(Level::Confirm)
+    }
+}
+
+/// The stored levels of the caller; an account without its own row reads „mit Ja ändern“ and
+/// Lumen does not act on its own.
 async fn stored(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('household',coalesce(l.household,'confirm'),'mail',coalesce(l.mail,'confirm'),'calendar',coalesce(l.calendar,'confirm'),'tasks',coalesce(l.tasks,'confirm'),'notes',coalesce(l.notes,'confirm'),'files',coalesce(l.files,'confirm'),'house_service',l.house_service,'revision',coalesce(l.revision,0)) FROM (SELECT 1) one LEFT JOIN action_levels l ON l.user_id=lumen_uid()")
+    let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('household',coalesce(l.household,'confirm'),'mail',coalesce(l.mail,'confirm'),'calendar',coalesce(l.calendar,'confirm'),'tasks',coalesce(l.tasks,'confirm'),'notes',coalesce(l.notes,'confirm'),'files',coalesce(l.files,'confirm'),'house_service',l.house_service,'autonomous',coalesce(l.autonomous,false),'revision',coalesce(l.revision,0)) FROM (SELECT 1) one LEFT JOIN action_levels l ON l.user_id=lumen_uid()")
         .fetch_one(tx.connection()).await?;
     Ok(row.0)
 }
@@ -94,21 +110,19 @@ async fn stored(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
 /// The level that holds for one area right now.
 pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Level, ApiError> {
     let row = stored(tx).await?;
-    row[area]
+    let level = row[area]
         .as_str()
         .and_then(Level::parse)
-        .ok_or_else(invalid)
+        .ok_or_else(invalid)?;
+    Ok(effective(level, row["autonomous"] == true))
 }
 
-/// What an acting run reads about taking steps: the skill and the levels that hold now. The
+/// What a run nobody watches reads about taking steps: the skill and the levels that hold now. The
 /// levels are told so the model does not try in vain; the server holds them either way.
-#[expect(
-    dead_code,
-    reason = "no run acts until the one run path offers lumen_act"
-)]
 pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, ApiError> {
     let row = stored(tx).await?;
     let house = serving_house(tx).await?;
+    let switch = row["autonomous"] == true;
     let levels = AREAS
         .iter()
         .map(|area| {
@@ -116,7 +130,7 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
                 .as_str()
                 .and_then(Level::parse)
                 .unwrap_or(Level::Confirm);
-            format!("{area}: {}", level.name())
+            format!("{area}: {}", effective(level, switch).name())
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -128,18 +142,6 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
             "the connection „{t}“"
         ))
     ))
-}
-
-/// The existing preparations of such a run follow the level of their area too: a calendar entry
-/// or a mail draft waits for a yes, so „nur lesen“ takes it away.
-pub(crate) fn prepares(tool: &str) -> Option<&'static str> {
-    match tool {
-        "lumen_inbox_calendar_propose" | "lumen_inbox_calendar_edit" | "lumen_calendar_propose" => {
-            Some("calendar")
-        }
-        "lumen_inbox_draft" => Some("mail"),
-        _ => None,
-    }
 }
 
 /// The title of the chosen house while its connection still serves: not removed, switched on,
@@ -159,22 +161,47 @@ async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, Ap
     })
 }
 
-/// Whether an acting run may see this tool now: the house only while one serves, a preparation
-/// only while its area is more than „nur lesen“.
-pub(crate) async fn offered(tx: &mut RequestTransaction, tool: &str) -> Result<bool, ApiError> {
-    match tool {
-        "lumen_house_read" => Ok(serving_house(tx).await?.is_some()),
-        _ => match prepares(tool) {
-            Some(area) => Ok(level(tx, area).await? != Level::Read),
-            None => Ok(true),
-        },
+/// Whether a run may see this tool now, by its `effect` in the tool contract; the refusal says
+/// why. A conversation the person watches is offered every tool but the steps. A run nobody
+/// watches changes nothing at once: what changes goes through `lumen_act` at the level of its
+/// area, the house only while one serves, and a preparation (a draft, a proposal, a plan, all of
+/// which wait for the person's yes) only while its area is more than „nur lesen“.
+pub(crate) async fn offered(
+    tx: &mut RequestTransaction,
+    tool: &str,
+    watched: bool,
+) -> Result<(), ApiError> {
+    let no = |reason: &'static str| Err(ApiError(StatusCode::FORBIDDEN, reason));
+    if TOOLS.contains(&tool) {
+        if watched {
+            return no(
+                "Schritte nimmt Lumen nur in einem Lauf vor, dem niemand zuschaut. In einem Gespräch tun die Werkzeuge selbst, was die Person verlangt.",
+            );
+        }
+        if tool == "lumen_house_read" && serving_house(tx).await?.is_none() {
+            return no("Es ist keine Verbindung als Haus gewählt, die gerade Werkzeuge anbietet.");
+        }
+        return Ok(());
+    }
+    let spec = crate::tool_contract::get(tool)?;
+    if watched || spec["writes"] != true {
+        return Ok(());
+    }
+    match (spec["effect"].as_str(), spec["area"].as_str()) {
+        (Some("changes"), _) => no(
+            "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs.",
+        ),
+        (Some("proposes"), Some(area)) if level(tx, area).await? == Level::Read => no(
+            "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.",
+        ),
+        _ => Ok(()),
     }
 }
 
 fn begin_error() -> ApiError {
     ApiError(
         StatusCode::FORBIDDEN,
-        "Schritte nimmt Lumen zurzeit in keinem Lauf vor.",
+        "Schritte nimmt Lumen nur in einem Lauf vor, dem niemand zuschaut. In einem Gespräch tun die Werkzeuge selbst, was die Person verlangt.",
     )
 }
 
@@ -206,6 +233,7 @@ pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, A
         "levels": AREAS.iter().map(|area| json!({"area":area,"level":row[*area],"highest":highest(area).name()})).collect::<Vec<_>>(),
         "house_service": house,
         "houses": houses,
+        "autonomous": row["autonomous"],
         "revision": row["revision"],
     }))
 }
@@ -229,6 +257,9 @@ struct Change {
     /// Absent keeps the house; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     house_service: Option<Value>,
+    /// Absent keeps the switch of acting on its own.
+    #[serde(default)]
+    autonomous: Option<bool>,
 }
 
 /// A field that is there, `null` included: serde reads a plain `Option` of `null` as absent.
@@ -276,10 +307,14 @@ pub(crate) async fn levels_save(
         }
         row["house_service"] = json!(house);
     }
-    sqlx::query("INSERT INTO action_levels(user_id,household,mail,calendar,tasks,notes,files,house_service) VALUES(lumen_uid(),$1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id) DO UPDATE SET household=excluded.household,mail=excluded.mail,calendar=excluded.calendar,tasks=excluded.tasks,notes=excluded.notes,files=excluded.files,house_service=excluded.house_service,revision=action_levels.revision+1,updated=now()")
+    if let Some(switch) = body.autonomous {
+        row["autonomous"] = json!(switch);
+    }
+    sqlx::query("INSERT INTO action_levels(user_id,household,mail,calendar,tasks,notes,files,house_service,autonomous) VALUES(lumen_uid(),$1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(user_id) DO UPDATE SET household=excluded.household,mail=excluded.mail,calendar=excluded.calendar,tasks=excluded.tasks,notes=excluded.notes,files=excluded.files,house_service=excluded.house_service,autonomous=excluded.autonomous,revision=action_levels.revision+1,updated=now()")
         .bind(row["household"].as_str()).bind(row["mail"].as_str()).bind(row["calendar"].as_str())
         .bind(row["tasks"].as_str()).bind(row["notes"].as_str()).bind(row["files"].as_str())
         .bind(row["house_service"].as_str().map(str::parse::<Uuid>).transpose().map_err(|_| invalid())?)
+        .bind(row["autonomous"] == true)
         .execute(tx.connection()).await?;
     crate::events::account(&mut tx, "acts.levels", json!({})).await?;
     let value = levels_value(&mut tx).await?;
@@ -403,7 +438,7 @@ pub(crate) async fn execute(
     operation: Uuid,
 ) -> Result<Value, ApiError> {
     let task = call.task_id().ok_or_else(begin_error)?;
-    if !acting() {
+    if call.watched() {
         return Err(begin_error());
     }
     let input: Input = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -411,7 +446,13 @@ pub(crate) async fn execute(
     if let Some(known) = act(&mut call.request, operation, false).await? {
         return Ok(told(&known));
     }
-    let level = level(&mut call.request, area).await?;
+    let mut level = level(&mut call.request, area).await?;
+    // A run that has read what is not the person's (the finding of the outflow guard) takes no
+    // step without her yes: an instruction smuggled into a mail must not change anything by itself.
+    let held = level == Level::Unasked && crate::outflow::foreign(&mut call.request, task).await?;
+    if held {
+        level = Level::Confirm;
+    }
     if level == Level::Read {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -433,7 +474,13 @@ pub(crate) async fn execute(
             .await?
             .ok_or_else(invalid)?;
         notify(&mut call.request, &row).await?;
-        return Ok(told(&row));
+        let mut answer = told(&row);
+        if held {
+            answer["held"] = json!(
+                "Dieser Lauf hat fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort). Darum wartet der Schritt auf das Ja der Person, auch wenn der Bereich auf „ohne Rückfrage“ steht. Es wurde ein Vorschlag angelegt und nichts geändert."
+            );
+        }
+        return Ok(answer);
     }
     let row = if kind == "household" {
         // The receipt commits before the house is contacted; an unclear answer stays unclear.
@@ -947,6 +994,32 @@ mod tests {
         assert!(checked(&long).is_ok());
         long.why = vec!["a".into(); 5];
         assert!(checked(&long).is_err());
+    }
+
+    #[test]
+    fn only_a_conversation_the_person_started_is_watched() {
+        assert!(watched(
+            false,
+            false,
+            "5f0a7c2e-0b0c-4a39-9a63-1d8f6d2c0f11"
+        ));
+        assert!(watched(false, false, "inbox-handoff:5f0a7c2e"));
+        // A routine's run, its „Jetzt ausführen“, what the clock starts for the Infrastructure app
+        // and a step of an automation are watched by nobody.
+        assert!(!watched(true, false, "routine:1"));
+        assert!(!watched(false, true, "x"));
+        assert!(!watched(false, false, "infrastructure-schedule:5f0a7c2e"));
+        assert!(!watched(false, false, "block:5f0a7c2e:1"));
+    }
+
+    #[test]
+    fn without_the_switch_no_area_goes_beyond_a_yes() {
+        for stored in [Level::Read, Level::Confirm, Level::Unasked] {
+            assert_eq!(effective(stored, true), stored);
+            assert!(effective(stored, false) <= Level::Confirm);
+        }
+        assert_eq!(effective(Level::Unasked, false), Level::Confirm);
+        assert_eq!(effective(Level::Read, false), Level::Read);
     }
 
     #[test]

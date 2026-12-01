@@ -746,7 +746,7 @@ def test_project_conversation_keeps_its_boundary_and_records_what_it_read(monkey
 
     client, user, project, source = setup()
     job = start(client, project).json()["task"]
-    allowed = set(json.loads(Path("server/tool_contract.json").read_text())["project_tools"])
+    allowed = {name for name, spec in json.loads(Path("server/tool_contract.json").read_text())["tools"].items() if spec.get("shared")}
     seen = {"contexts": []}
 
     def respond(task, context, check, progress):
