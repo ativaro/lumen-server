@@ -104,7 +104,9 @@ def test_tool_rules_by_kind_of_run():
     # `limit` ist die Meldung der einen Grenzregel, die den Lauf beendet hat (`taskexec_engine::LIMITS`; im Code-Zug werden Ergebnisse ganz
     # gezeigt). Das Feld stand schon in `Tools`, bevor diese Prüfung geschrieben wurde, und gehört zu keiner Art von Lauf: kein neuer
     # Sonderweg. Wie `code` eine geführte Ausnahme (dem Nutzer gemeldet).
-    caller = {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "limit", "remote", "device", "mobile"}
+    # `waiting` merkt sich, dass eine Anfrage dieses Laufs auf die Antwort der Person wartet (Leitplanke „ein Ja je Plan“, für jeden
+    # Lauf gleich; kam mit „Fortsetzen und Warten“). Kein Sonderweg; als allgemeines Feld eingetragen mit dem Ja des Nutzers vom 01.12.2026.
+    caller = {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "limit", "waiting", "remote", "device", "mobile"}
     assert fields - caller == {"policy", "watched", "member", "code"}, HINT
     # Der Vertrag kennt keine Werkzeuglisten je Lauf-Art; Eigenschaften stehen am Werkzeug selbst.
     assert set(json.loads((ROOT / "server/tool_contract.json").read_text())) == {"version", "tools"}, HINT
