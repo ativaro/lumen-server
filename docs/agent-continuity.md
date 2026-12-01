@@ -93,7 +93,13 @@ hold for every run with tools; no kind of run has a path of its own.
   generation of the run (`Body::asking`), where the person can still decide it. A task comes
   back from the wait only when no request of it is open (`service_decision::resume`,
   `access.rs::settle_service_call`): with two open requests the first answer does not wake the
-  run, and the second request is not left behind in a generation it cannot be decided in.
+  run, and the second request is not left behind in a generation it cannot be decided in. The
+  look for another open request is made with the task row held (`FOR UPDATE`, only while the
+  task waits): two answers at the same moment would each see the other's request still open and
+  never wake the run; the second looks again after the first is committed. No lock cycle can
+  form: a settlement takes the task and then its own request, a refusal its own request and then
+  the task, and each holds a request no other answer needs; a task that runs is not locked at
+  all, so an open tool call (`FOR KEY SHARE`) is never waited for.
   The exchange ends at the next step boundary: when no tool step of the session is open, so that the engine holds
   every answer it was owed and its session holds the run's work. The run then takes the
   existing waiting path: state `waiting_approval`, no lease, the notice "Eine Dienstanfrage
@@ -214,11 +220,16 @@ every such step is closed with what the receipts say (`taskexec_resume::settle`)
 - Before the model reads any of this, every receipt that could be a call that could do harm
   twice (a connection to another service, a tool that writes) is written to
   `engine_trace.resume.carried`, whether it is known to have been carried out or the answer is a
-  doubt. A receipt that is still `started` stays marked if it is finished later; the relay
-  records a result only while its task still runs in its own generation under a valid lease
-  (`mcp_tasks.rs`: `authority` and `FOR SHARE` in the transaction that finishes the receipt), so
-  an old worker that only hangs cannot turn it into a finished one after the next generation
-  has read it.
+  doubt. When the open step has no receipt of its own but a write of the same tool is on record
+  (the engine's input and the recorded arguments may differ in a way nothing foresaw), the answer
+  is unclear and the writes of that tool that no closed step shows in their exact form are marked
+  as well (a refused one did nothing and is not). A receipt that is still `started` stays marked
+  if it is finished later. An old worker that only hangs cannot turn it into a finished one after
+  the next generation has read it: a remote receipt is closed only in the transaction that has
+  proven generation, state and lease (`mcp_tasks.rs`: `authority` and `FOR SHARE`), and an
+  internal one by `Tools::execute` only while it is still `started` and the task still has the
+  generation of the writing run and a lease that has not run out (the task row held `FOR KEY
+  SHARE` until the commit); otherwise the receipt stays as it is and counts as unclear.
   A remote connection refuses the same request again ("MCP-Aufruf bereits belegt oder Ausgang
   unklar. Ergebnis zuerst prüfen; nicht wiederholen.", `mcp_receipts::Record::reserve`) and so does
   an external write of Lumen's own tools (`tool_dispatch::Tools::call`). The marks do not
