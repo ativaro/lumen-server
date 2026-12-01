@@ -695,8 +695,10 @@ eigenen Zugang, gelesen und geändert wird es über dieses System, mit dessen Au
   true` beim letzten Stapel einer vollständigen Liste entfernt die Teile des Systems, die dieser
   Auftrag nicht genannt hat. Höchstens 5.000 Teile je Konto; die Seite bekommt alle auf einmal und
   sucht selbst (kein Blättern auf dem Server).
-- Die Antwort von `lumen_infrastructure_read` wird erst ab 160 000 Zeichen gekürzt (`tool_dispatch.rs`): Die
-  Systeme mit ihren Aufgaben stehen an ihrem Ende und dürfen bei vielen Befunden nicht fehlen.
+- Wie jede Werkzeugantwort zeigt `lumen_infrastructure_read` höchstens 16 000 Zeichen; was darüber liegt, steht
+  ganz im Beleg und wird mit `lumen_conversation_read` in Teilen gelesen (`tool_dispatch.rs`, Stufe
+  `belege-20261201`). Die Systeme mit ihren Aufgaben stehen am Ende der Antwort: bei vielen Befunden erreicht
+  ein Lauf sie erst im letzten Teil.
 - `lumen_infrastructure_read` nennt den Bestand als Zahlen je System, Bereich und Art
   (`inventory`), nicht jedes Teil. Befunde, Fakten und Pläne gibt es in denselben neun Bereichen.
 - Entfernen eines Systems entfernt seine Teile.
@@ -1418,7 +1420,7 @@ System hat, sieht den Bereich nicht. Der Bereich enthält seit dem gefragten Zei
 - **Was ansteht** in 60 Tagen: Messwerte mit Datum (Tage bis zum Ende, Stunden seit der letzten
   Sicherung, mit Schwelle), Fristen der Bausteine und neue Entwürfe von Lumen.
 
-Jede Liste trägt ihre Gesamtzahl. Damit die Antwort unter der Grenze eines Werkzeugs von 16 000
+Jede Liste trägt ihre Gesamtzahl. Damit die Antwort unter der Grenze jeder Werkzeugantwort von 16 000
 Zeichen bleibt, zeigt sie bei langen Einträgen weniger davon (20, 10, 5, 2 oder 1 je Liste).
 Restgrenze: Eine zweite Überschreitung desselben Messwerts in einer Nacht ersetzt die erste; die
 erste steht dann nur in den Mitteilungen.

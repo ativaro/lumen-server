@@ -245,7 +245,8 @@ def test_full_bounded_text_result_is_not_silently_cut_to_the_metadata_budget():
     file = stored(user, name="Long.txt", data=text.encode())
     task = running(client, user)
     persist_document_task(task)
-    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
+    # The tool's own answer; what the model reads of one over the limit is in test_tool_results.
+    result = tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert result["text"] == text and not result.get("truncated")
 
 

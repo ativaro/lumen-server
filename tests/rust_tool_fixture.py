@@ -107,7 +107,7 @@ def persist_document_task(task):
 
 def document_invoke(task, name, arguments, call_id=None):
     persist_document_task(task)
-    return tool_dispatch.execute(task,name,arguments,call_id)
+    return tool_dispatch.invoke(task,name,arguments,call_id)
 
 
 @pytest.fixture

@@ -198,7 +198,7 @@ def peer(request, monkeypatch, tmp_path):
                     self.send_header('Content-Length', '0')
                     self.end_headers()
                     return
-                result = {'content': [{'type': 'text', 'text': 'Read synthetic state'}], 'structuredContent': {'count': 2}}
+                result = {'content': [{'type': 'text', 'text': state.get('big', 'Read synthetic state')}], 'structuredContent': {'count': 2}}
             else:
                 raise AssertionError(method)
             payload = json.dumps({'jsonrpc': '2.0', 'id': value['id'], **({'error': error} if error else {'result': result})}).encode()

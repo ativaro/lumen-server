@@ -60,6 +60,19 @@ def value(result):
     return json.loads(result["content"][0]["text"])
 
 
+def whole(native, answer, identity):
+    """An answer over the limit as the model completes it: the rest from `lumen_conversation_read`, in parts."""
+    if not {"truncated", "size", "call", "offset", "text", "hint"} <= set(answer):
+        return answer
+    text, offset = answer["text"], answer["offset"]
+    for step in range(100):
+        if offset is None:
+            return json.loads(text.removesuffix("}"))
+        part = value(call(native, "lumen_conversation_read", dict(view="call", id=answer["call"], offset=offset), f"{identity}-{step}"))
+        text, offset = text + part["text"], part["next_offset"]
+    raise AssertionError("an answer never ends")
+
+
 def run(identity):
     step = native_worker.step(f"execute:{identity}:1")
     with connection() as db:
@@ -1882,7 +1895,7 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
         seen["proposed"] = refusal(call(native, "lumen_infrastructure_propose", dict(system_id=system["id"], command=touch, values={"name": "marker-14"}, reason="x"), 20))
         seen["read"] = value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -s"), 21))
         seen["changing"] = refusal(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="sleep 2"), 22))
-        seen["state"] = value(call(native, "lumen_infrastructure_read", {}, 23))
+        seen["state"] = whole(native, value(call(native, "lumen_infrastructure_read", {}, 23)), 23)
         check()
         return "Gelesen."
 

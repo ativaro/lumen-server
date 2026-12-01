@@ -95,3 +95,13 @@ def test_tool_rules_by_kind_of_run():
     # Listen und Vorlagen je Art des Laufs; `task_read::DENIED` ist nur ein Fehlertext.
     assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED"} == {
         "infrastructure::TOOLS", "infrastructure::RECORDING", "acts::TOOLS"}, HINT
+
+
+def test_one_limit_for_what_a_tool_answers_and_no_list_of_tools_for_it():
+    """Stufe 2: Ein Ergebnis wird nicht je Werkzeug gekappt; der Beleg hält es ganz, das Modell liest in Teilen weiter."""
+    dispatch = production("tool_dispatch.rs")
+    # Die Grenze der Antwort und die des Belegs: je eine, für jedes Werkzeug und jeden Lauf gleich.
+    assert re.findall(r"const (\w+LIMIT): usize", dispatch) == ["RESULT_LIMIT", "KEPT_LIMIT"], HINT
+    assert re.findall(r"\b160?_?000\b", dispatch) == ["16_000"], HINT  # nur der Wert der einen Grenze, keine zweite Zahl
+    for rule in ("fn answer(", "fn kept("):
+        assert not re.search(r"\bname\b|starts_with|matches!", block(dispatch, rule, "\n}\n")), HINT

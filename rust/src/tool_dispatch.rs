@@ -7,6 +7,7 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
+    conversation_read::{bare, part, receipt},
     file_upload::{Owner, python_json},
     taskexec_engine::Failure,
     tool_contract,
@@ -36,6 +37,16 @@ const ENDED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die Werkzeugverbindung ist beendet.",
 );
+/// The one limit of what a tool answers: a result of up to this many characters reaches the model
+/// whole, a larger one as its beginning, its size and where to read on (`answer`). The same for
+/// every tool and every run. It is what most tools always had; the reading tool
+/// `lumen_conversation_read` hands out parts of three quarters of it, so that its own answers stay
+/// within it.
+pub(crate) const RESULT_LIMIT: usize = 16_000;
+/// How much of one result its receipt keeps, in characters of its JSON text: 1 MiB, the same for
+/// every tool. Far more than any tool answers, and a receipt that `lumen_conversation_read` can
+/// still read to its end (it addresses up to 4 MiB of the text it writes, escapes included).
+const KEPT_LIMIT: usize = 1 << 20;
 /// Tools of a Code turn or a project conversation; an ordinary task never sees them.
 const CONTEXT_TOOLS: [&str; 9] = [
     "lumen_code_material_read",
@@ -591,8 +602,29 @@ impl Tools {
         Ok(json!({ "tools": tools }))
     }
 
-    /// Earlier calls of this task with their readable results. An interrupted or uncertain
-    /// call ends the connection: its outcome has to be checked, not repeated.
+    /// What the model reads of a stored result (`answer`). A Code turn has no
+    /// `lumen_conversation_read` to read on with and gets its results whole.
+    fn shown(&self, call: Uuid, arguments: &Value, result: Value) -> Value {
+        if self.code.is_some() {
+            result
+        } else {
+            answer(call, arguments, &result)
+        }
+    }
+
+    /// The stored result of one call as its tool answered it: a sealed conversation read opened.
+    fn opened(name: &str, mut result: Value) -> Result<Value, ApiError> {
+        if name == "lumen_conversation_read"
+            && let Some(cipher) = result["_conversation_cipher"].as_str()
+        {
+            result = crate::file_storage::config(Some(cipher))?;
+        }
+        Ok(result)
+    }
+
+    /// Earlier calls of this task with their readable results, as the model read them. An
+    /// interrupted or uncertain call ends the connection: its outcome has to be checked, not
+    /// repeated.
     pub(crate) async fn history(&self) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
@@ -610,19 +642,68 @@ impl Tools {
                 calls.push(row);
                 continue;
             }
-            if row["name"] == "lumen_conversation_read"
-                && let Some(cipher) = row["result"]["_conversation_cipher"].as_str()
-            {
-                row["result"] = crate::file_storage::config(Some(cipher))?;
-            }
+            let name = row["name"].as_str().unwrap_or_default().to_owned();
+            row["result"] = Self::opened(&name, row["result"].take())?;
             if row["state"] == "started"
                 || row["name"] != "lumen_conversation_read" && row["result"]["uncertain"] == true
             {
                 return Err(ENDED);
             }
+            let (id, result) = (uuid(&row["id"])?, row["result"].take());
+            row["result"] = self.shown(id, &row["arguments"], result);
             calls.push(row);
         }
         Ok(calls)
+    }
+
+    /// What the checks of a new call need of the task's earlier calls: no results, and the
+    /// arguments only of a call by the same name or of this very request. The same checks as
+    /// `history`: an interrupted or uncertain call ends the connection, and a remote call's
+    /// evidence needs its connection's current grant (asked once for each connection).
+    async fn earlier(&self, name: &str, call: Uuid) -> Result<Vec<Value>, ApiError> {
+        let mut tx = self.actor().await?;
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('id',id,'name',name,'state',state,'uncertain',result->'uncertain','remote',source_revisions->'_remote_mcp','actor_id',actor_id,'arguments',CASE WHEN name=$2 OR id=$3 THEN arguments END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id",
+        )
+        .bind(self.task)
+        .bind(name)
+        .bind(call)
+        .fetch_all(tx.connection())
+        .await?;
+        tx.commit().await?;
+        let mut connections: Vec<Value> = Vec::new();
+        let mut calls = Vec::with_capacity(rows.len());
+        for SqlJson(row) in rows {
+            if !row["remote"].is_null() {
+                let reference =
+                    crate::tool_remote::reference(self.remote(), &row["remote"], &row["actor_id"])?;
+                if !connections.contains(&reference) {
+                    connections.push(reference);
+                }
+            } else if row["state"] == "started"
+                || row["name"] != "lumen_conversation_read" && row["uncertain"] == true
+            {
+                return Err(ENDED);
+            }
+            calls.push(row);
+        }
+        for reference in &connections {
+            crate::tool_remote::permits(&self.db, self.remote(), reference).await?;
+        }
+        Ok(calls)
+    }
+
+    /// The answer a call gave, for a retried request.
+    async fn recorded(&self, name: &str, call: Uuid, arguments: &Value) -> Result<Value, ApiError> {
+        let mut tx = self.actor().await?;
+        let result: Option<SqlJson<Value>> =
+            sqlx::query_scalar("SELECT result FROM assistant_tool_calls WHERE id=$1")
+                .bind(call)
+                .fetch_optional(tx.connection())
+                .await?;
+        tx.commit().await?;
+        let result = Self::opened(name, result.ok_or(ENDED)?.0)?;
+        Ok(self.shown(call, arguments, result))
     }
 
     /// Run the tool itself under its committed receipt.
@@ -927,33 +1008,6 @@ impl Tools {
                 Err(error) => outcome = Err(error.into()),
             }
         }
-        if let Ok(result) = &mut outcome {
-            // Document text and collection sources keep their own bounded read budgets.
-            let limit = if name.starts_with("lumen_browser_") {
-                4 * 1024 * 1024
-            } else if matches!(
-                name,
-                "lumen_files_read"
-                    | "lumen_projects_list"
-                    | "lumen_conversation_read"
-                    // Its systems and their guides are what an infrastructure run works from.
-                    | "lumen_infrastructure_read"
-            ) || name.starts_with("lumen_project_")
-                || name.starts_with("lumen_code_")
-            {
-                160000
-            } else {
-                16000
-            };
-            let raw = python_json(result);
-            // Debug builds: the test seam's `invoke` reads the tool body's whole answer.
-            let whole =
-                cfg!(debug_assertions) && std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").is_some();
-            if raw.chars().count() > limit && self.code.is_none() && !whole {
-                *result = json!({"truncated":true,"text":raw.chars().take(limit).collect::<String>(),
-                    "hint":"Use a narrower query or pagination for more detail."});
-            }
-        }
         let (result, error) = match outcome {
             Ok(result) => (result, None),
             Err(Fault::Told(error, code)) => {
@@ -977,20 +1031,25 @@ impl Tools {
                 (json!({"error":text,"uncertain":writes}), Some(text))
             }
         };
-        let kept = if name == "lumen_conversation_read" {
+        // Debug builds: the test seam's `invoke` reads the tool body's whole answer.
+        let whole = cfg!(debug_assertions)
+            .then(|| std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").map(|_| result.clone()))
+            .flatten();
+        let result = kept(result);
+        let sealed = if name == "lumen_conversation_read" {
             json!({"_conversation_cipher":crate::file_storage::encrypt_config(python_json(&result).as_bytes())?})
         } else {
             result.clone()
         };
         let mut tx = self.actor().await?;
         sqlx::query("UPDATE assistant_tool_calls SET result=$1,sources=$2,source_revisions=$3,state=$4,error=$5,finished=now() WHERE id=$6")
-            .bind(SqlJson(&kept)).bind(SqlJson(&refs)).bind(SqlJson(&revisions))
+            .bind(SqlJson(&sealed)).bind(SqlJson(&refs)).bind(SqlJson(&revisions))
             .bind(if error.is_some() { "failed" } else { "completed" }).bind(error).bind(call)
             .execute(tx.connection()).await?;
         self.changed(&mut tx).await?;
         tx.commit().await?;
         self.validate().await?;
-        Ok(result)
+        Ok(whole.unwrap_or_else(|| self.shown(call, arguments, result)))
     }
 
     async fn changed(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
@@ -1009,18 +1068,24 @@ impl Tools {
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.
         let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
-        let history = self.history().await?;
-        for row in &history {
+        for row in &self.earlier(name, call).await? {
             if row["id"] == call.to_string() {
-                // A retried request returns its recorded result; it may not change its meaning.
+                // A retried request returns its recorded answer; it may not change its meaning.
                 return if row["name"] == name && &row["arguments"] == arguments {
-                    Ok(row["result"].clone())
+                    self.recorded(name, call, arguments).await
                 } else {
                     Err(ENDED)
                 };
             }
-            if internal && row["name"] == name && &row["arguments"] == arguments {
-                return Err(ENDED);
+            // Only a write that completed is written: a refused attempt never ran.
+            if internal
+                && row["name"] == name
+                && &row["arguments"] == arguments
+                && row["state"] == "completed"
+            {
+                return Ok(
+                    json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", row["id"].as_str().unwrap_or("")),"error_code":"already_written","call":row["id"]}),
+                );
             }
         }
         let result = self.execute(name, arguments, call).await?;
@@ -1084,6 +1149,53 @@ fn uuid(value: &Value) -> Result<Uuid, ApiError> {
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(invalid)
+}
+
+/// Images are no text: they stay with an answer or a receipt whatever its text is cut to.
+fn carry_images(to: &mut Value, from: &Value) {
+    if let Some(image) = from.get("_image") {
+        to["_image"] = image.clone();
+    }
+    let pictures: Vec<Value> = from["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "image")
+        .cloned()
+        .collect();
+    if !pictures.is_empty() {
+        to["content"] = json!(pictures);
+    }
+}
+
+/// A result as its receipt keeps it: all of it, up to `KEPT_LIMIT` characters of its text. Beyond
+/// that its beginning, with the size and what the cut left out, so that nobody takes it for the whole.
+fn kept(result: Value) -> Value {
+    let text = bare(&result).to_string();
+    let size = text.chars().count();
+    if size <= KEPT_LIMIT {
+        return result;
+    }
+    let mut cut = json!({"truncated":true,"kept":KEPT_LIMIT,"size":size,
+        "text":text.chars().take(KEPT_LIMIT).collect::<String>()});
+    carry_images(&mut cut, &result);
+    cut
+}
+
+/// What reaches the model of a kept result: all of it up to `RESULT_LIMIT` characters of its text,
+/// else its beginning, its size and where to read on. Alike for every tool and every run.
+fn answer(call: Uuid, arguments: &Value, result: &Value) -> Value {
+    let (text, start) = receipt(arguments, result);
+    let size = text.chars().count() - start - 1;
+    if size <= RESULT_LIMIT {
+        return result.clone();
+    }
+    let (head, next) = part(&text, start);
+    // `offset`, not `next_offset`: a tool's own `next_offset` pages that tool and stays inside the text.
+    let mut shown = json!({"truncated":true,"size":size,"call":call,"offset":next,"text":head,
+        "hint":format!("Only the beginning is shown; the whole result is kept. Read on with lumen_conversation_read (view=call, id={call}, offset=this offset); each part names the next offset until it is null. This offset reads the receipt; it is not a page of the tool.")});
+    carry_images(&mut shown, result);
+    shown
 }
 
 /// MCP content of a result: its JSON text, and page or browser images as image parts.
@@ -1156,6 +1268,101 @@ mod tests {
             .map(|p| p["type"].as_str().unwrap())
             .collect();
         assert_eq!(kinds, ["text", "image", "text"]);
+    }
+
+    fn big() -> (Uuid, Value, Value) {
+        let body: String = (0..9000)
+            .map(|i| format!("Zeile {i}: \"Wert\" ä😀\n\t"))
+            .collect();
+        (
+            Uuid::from_u128(7),
+            json!({"id":"n","note":"\"q\""}),
+            json!({"id":"n","body":body,"revision":3}),
+        )
+    }
+
+    #[test]
+    fn a_result_up_to_the_limit_passes_whole_and_a_larger_one_names_where_to_read_on() {
+        let (call, arguments, result) = big();
+        let small = json!({"id":"n","body":"x".repeat(RESULT_LIMIT - 30)});
+        assert!(bare(&small).to_string().chars().count() <= RESULT_LIMIT);
+        assert_eq!(answer(call, &arguments, &small), small);
+        let shown = answer(call, &arguments, &result);
+        let text = shown["text"].as_str().unwrap();
+        assert!(shown["truncated"] == true && shown["call"] == call.to_string());
+        assert!(shown["size"].as_u64().unwrap() > 200_000 && !text.is_empty());
+        assert!(shown["hint"].as_str().unwrap().contains(&call.to_string()));
+        // The answer itself stays within the limit; so does one part of a read on.
+        assert!(python_json(&shown).chars().count() <= RESULT_LIMIT);
+        assert!(shown["offset"].as_u64().unwrap() > 0 && shown.get("next_offset").is_none());
+    }
+
+    #[test]
+    fn the_head_and_the_parts_after_it_are_the_whole_result_to_the_last_character() {
+        let (call, arguments, result) = big();
+        let shown = answer(call, &arguments, &result);
+        let (whole, start) = receipt(&arguments, &result);
+        let mut text = shown["text"].as_str().unwrap().to_owned();
+        let mut next = shown["offset"].as_u64().map(|at| at as usize);
+        let mut parts = 0;
+        while let Some(offset) = next {
+            let (more, after) = part(&whole, offset);
+            let reader = json!({"id":Uuid::nil(),"state":"completed","uncertain":false,"text":more,"next_offset":after,"evidence":{"turns":[{"id":Uuid::nil(),"revision":1,"generation":1}]}});
+            assert!(python_json(&reader).chars().count() <= RESULT_LIMIT);
+            text += &more;
+            (next, parts) = (after, parts + 1);
+        }
+        assert!(parts > 10);
+        assert_eq!(text, whole.chars().skip(start).collect::<String>());
+        // What is left over is the result and the closing brace of the receipt text.
+        assert_eq!(
+            serde_json::from_str::<Value>(text.strip_suffix('}').unwrap()).unwrap(),
+            result
+        );
+    }
+
+    #[test]
+    fn a_part_counts_what_its_escapes_add() {
+        let quotes = "\"".repeat(30_000);
+        let (first, next) = part(&quotes, 0);
+        // Three quarters of the limit, and a quote takes two characters of a JSON string.
+        let half = RESULT_LIMIT / 4 * 3 / 2;
+        assert_eq!(first.chars().count(), half);
+        assert_eq!(next, Some(half));
+        let (last, end) = part("abc", 1);
+        assert_eq!((last.as_str(), end), ("bc", None));
+        assert_eq!(part("abc", 9), (String::new(), None));
+    }
+
+    #[test]
+    fn pictures_are_no_text_and_stay_with_the_answer_whatever_its_text_is_cut_to() {
+        let call = Uuid::from_u128(1);
+        let picture = json!({"mime_type":"image/jpeg","data":"A".repeat(130_000)});
+        let page = json!({"text":"Visual source view","_image":picture});
+        assert_eq!(answer(call, &json!({}), &page), page);
+        let long = json!({"text":"x".repeat(40_000),"_image":picture,"content":[{"type":"image","mimeType":"image/png","data":"B".repeat(50_000)},{"type":"text","text":"t"}]});
+        let shown = answer(call, &json!({}), &long);
+        assert_eq!(shown["truncated"], true);
+        assert_eq!(shown["_image"], picture);
+        assert_eq!(shown["content"], json!([long["content"][0]]));
+        assert!(!shown["text"].as_str().unwrap().contains("AAAA"));
+        // The receipt keeps the data, the text that is read does not show it.
+        assert!(kept(long.clone()) == long);
+    }
+
+    #[test]
+    fn a_receipt_keeps_a_result_up_to_one_cap_and_says_what_a_larger_one_lost() {
+        let (call, arguments, result) = big();
+        assert_eq!(kept(result.clone()), result);
+        let huge = json!({"body":"ä".repeat(KEPT_LIMIT)});
+        let cut = kept(huge.clone());
+        assert!(cut["truncated"] == true && cut["kept"] == KEPT_LIMIT);
+        assert!(cut["size"].as_u64().unwrap() > KEPT_LIMIT as u64);
+        assert_eq!(cut["text"].as_str().unwrap().chars().count(), KEPT_LIMIT);
+        // What is kept is still read to its end: the text it writes stays far below the reader's 4 MiB.
+        assert!(receipt(&arguments, &cut).0.chars().count() < 4 * 1024 * 1024);
+        let shown = answer(call, &arguments, &cut);
+        assert!(shown["size"].as_u64().unwrap() > KEPT_LIMIT as u64);
     }
 
     #[test]

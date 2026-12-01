@@ -159,10 +159,40 @@ transaction; the old Python send implementation has been removed.
   are rechecked before prior tool output is reused. Attached file references keep
   their revision checks; explicit snapshots retain their original semantics.
 - Each tool call receives a durable receipt before execution. Interrupted receipts
-  are not automatically replayed. Duplicate mutating requests are rejected. Existing
+  are not automatically replayed and end the tool connection: a receipt that was begun and
+  never finished, or whose outcome is `uncertain`, is checked, not repeated. A mutating
+  request that repeats a *completed* one (same tool, same arguments) is refused with the
+  earlier receipt's id and does not run (`error_code` `already_written`); the run goes on. An
+  attempt that was refused and never ran does not count as written. Existing
   app revisions, approvals, quotas and device grants remain in force.
 - At most 12 app operations and 6 selected-service operations per task. Output is
-  bounded. Failures return a safe error instead of exception reprs or credentials.
+  bounded (next section). Failures return a safe error instead of exception reprs or credentials.
+
+## Tool results and receipts
+
+One rule for every tool and every run (`tool_dispatch.rs` `answer` and `kept`, stage
+`belege-20261201`); there is no list of tools that may return more.
+
+- The receipt (`assistant_tool_calls.result`) keeps the **whole result**, up to `KEPT_LIMIT`
+  (1 MiB of its JSON text, far above anything a tool answers, and what `lumen_conversation_read`
+  can still read to the end). A larger result is kept as its beginning with `truncated`, `kept`
+  and `size`, so nobody reads it as the whole. Pictures (`_image`, image parts of `content`) are
+  no text: they stay with the result and do not count. Older receipts that were cut stay as they are.
+- The model gets a result whole up to `RESULT_LIMIT` (16 000 characters of its JSON text). A
+  larger one arrives as `{truncated, size, call, offset, text, hint}`: the beginning (three quarters
+  of the limit, counted as written into a JSON string), the size, the receipt's id and the
+  `offset` to read on with `lumen_conversation_read` (`view=call`, `id=call`, `offset`). Each part
+  of that tool has the same size and names its `next_offset` until it is null. The beginning and
+  the parts together are the receipt's text to the last character. `offset` is not a tool's own
+  `next_offset`, which still pages that tool inside the text.
+- Sealed receipts read the same way, and nothing is kept in the clear that was sealed: results of
+  `lumen_conversation_read` stay `_conversation_cipher`; a remote service's answer keeps its own
+  seal and bound (`content_cipher`, 64 KiB, `mcp_receipts.rs`) and needs the current grant to be read.
+- A Code turn is offered no `lumen_conversation_read` and keeps getting results whole.
+- The checks of a new call (`earlier`) read the task's receipts without their results: state, name,
+  whether the outcome is `uncertain`, and the arguments only of a call by the same name or of the
+  same request. A retried request reads back its own result alone. A remote receipt's grant is
+  checked once for each connection, not for each receipt.
 - `GET /api/tasks/<id>/tools` exposes the step name/state/error to authorized
   conversation readers. The conversation shows a compact expandable history, without raw inputs.
 - Existing queued tasks and scheduled routines retain their previous tool scope;

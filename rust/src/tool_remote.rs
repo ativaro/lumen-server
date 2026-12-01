@@ -348,16 +348,15 @@ pub(crate) async fn status(db: &Database, run: Run) -> Result<Value, ApiError> {
     Ok(json!(values))
 }
 
-/// The readable part of a remote call's receipt, once the current run still holds the grant
-/// the call was made under.
-pub(crate) async fn receipt(db: &Database, run: Run, row: &Value) -> Result<Value, ApiError> {
-    const DENIED: ApiError = ApiError(
-        StatusCode::FORBIDDEN,
-        "Dieser MCP-Ausführungsbeleg ist nicht freigegeben.",
-    );
-    let meta = row["source_revisions"]["_remote_mcp"]
-        .as_object()
-        .ok_or(DENIED)?;
+const DENIED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Dieser MCP-Ausführungsbeleg ist nicht freigegeben.",
+);
+
+/// The connection a remote call's receipt names (`{id, revision, origin}`), once the receipt is
+/// well formed and belongs to this run's person. `meta` is its `_remote_mcp` entry.
+pub(crate) fn reference(run: Run, meta: &Value, actor: &Value) -> Result<Value, ApiError> {
+    let meta = meta.as_object().ok_or(DENIED)?;
     let keys = [
         "id",
         "revision",
@@ -370,12 +369,17 @@ pub(crate) async fn receipt(db: &Database, run: Run, row: &Value) -> Result<Valu
         || keys.iter().any(|key| !meta.contains_key(*key))
         || !meta["generation"].is_i64()
         || !meta["revision"].is_i64()
-        || row["actor_id"] != run.actor.to_string()
+        || actor != &json!(run.actor.to_string())
     {
         return Err(DENIED);
     }
-    let reference = json!({"id":meta["id"],"revision":meta["revision"],"origin":meta["origin"]});
-    let id: Uuid = meta["id"]
+    Ok(json!({"id":meta["id"],"revision":meta["revision"],"origin":meta["origin"]}))
+}
+
+/// Whether the current run still holds the grant a remote call was made under: the connection
+/// is unchanged, still allowed for this context and still accepted by the relay.
+pub(crate) async fn permits(db: &Database, run: Run, reference: &Value) -> Result<(), ApiError> {
+    let id: Uuid = reference["id"]
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or(DENIED)?;
@@ -385,8 +389,8 @@ pub(crate) async fn receipt(db: &Database, run: Run, row: &Value) -> Result<Valu
     let saved = rows(&mut tx, Some(id)).await?.pop();
     let saved = saved
         .filter(|saved| {
-            saved["revision"] == meta["revision"]
-                && saved["origin"] == meta["origin"]
+            saved["revision"] == reference["revision"]
+                && saved["origin"] == reference["origin"]
                 && saved["data_owner"] == owner
         })
         .ok_or(ApiError(
@@ -402,7 +406,18 @@ pub(crate) async fn receipt(db: &Database, run: Run, row: &Value) -> Result<Valu
     }
     checked(&saved, &cfg).await?;
     tx.commit().await?;
-    require(run, &reference, kind(&cfg)).await?;
+    require(run, reference, kind(&cfg)).await
+}
+
+/// The readable part of a remote call's receipt, once the current run still holds the grant
+/// the call was made under.
+pub(crate) async fn receipt(db: &Database, run: Run, row: &Value) -> Result<Value, ApiError> {
+    let reference = reference(
+        run,
+        &row["source_revisions"]["_remote_mcp"],
+        &row["actor_id"],
+    )?;
+    permits(db, run, &reference).await?;
     let stored = &row["result"];
     let mut value = Map::new();
     for key in [

@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 
 import native_worker
@@ -24,6 +25,11 @@ from test_rust_calendar_remote import calendar_account as calendar_account  # no
 from test_rust_memory_support import bundle
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_taskexec import note, submit
+
+
+ARGUMENTS = {"title": "Synthetic note", "body": "Written once"}
+LIMIT = 16000  # `RESULT_LIMIT` in rust/src/tool_dispatch.rs
+STOPPED = "Lumen stopped this tool connection. Check the task before retrying."
 
 
 def call(native, name, arguments, identity):
@@ -380,7 +386,48 @@ def test_a_tool_waiting_for_a_calendar_server_holds_no_lock_on_its_task(monkeypa
     assert [(row["name"], row["state"]) for row in receipts(identity)] == [(name, "completed")]
 
 
-def test_a_repeated_write_stops_the_connection_and_fails_the_run(monkeypatch, isolated_database, rust_server):
+def test_a_large_result_reaches_the_model_as_its_beginning_and_it_reads_on_to_the_last_byte(monkeypatch, isolated_database, rust_server):
+    client, user = account()
+    # What the note tool answers is at most 16 000 characters of text; every quote and line break doubles in its JSON.
+    body = '"\n' * 8000
+    source = note(client, "Gross", body, ai_allowed=True)
+    seen = {"parts": []}
+
+    def respond(task, context, check, progress):
+        native, identity = task["_native"], task["id"]
+        # A receipt whose result cannot be opened is no business of a later call: its result is not loaded.
+        with connection() as db:
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,finished)
+                SELECT %s,id,data_owner,actor_id,'lumen_conversation_read','{}','completed',%s,now() FROM tasks WHERE id=%s""",
+                       (uuid4(), Jsonb({"_conversation_cipher": "not a sealed text"}), identity))
+        seen["first"] = value(call(native, "lumen_notes_read", {"id": source["id"]}, 2))
+        # A retried request returns the same answer, not the whole result.
+        seen["retried"] = value(call(native, "lumen_notes_read", {"id": source["id"]}, 2))
+        offset = seen["first"]["offset"]
+        while offset is not None:
+            part = value(call(native, "lumen_conversation_read", {"view": "call", "id": seen["first"]["call"], "offset": offset}, 3 + len(seen["parts"])))
+            seen["parts"].append(part)
+            offset = part["next_offset"]
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    first = seen["first"]
+    assert seen["retried"] == first and first["truncated"] is True and first["size"] > 2 * LIMIT
+    assert len(json.dumps(first, ensure_ascii=False)) <= LIMIT and first["hint"].count(first["call"]) == 1
+    # Every part of the reading tool is itself within the limit; the beginning and the parts are the receipt's text.
+    assert len(seen["parts"]) >= 4
+    assert all(len(json.dumps(part, ensure_ascii=False)) <= LIMIT and "truncated" not in part for part in seen["parts"])
+    text = first["text"] + "".join(part["text"] for part in seen["parts"])
+    assert json.loads(text.removesuffix("}"))["body"] == body
+    row = next(row for row in receipts(identity) if row["name"] == "lumen_notes_read")
+    assert row["result"]["body"] == body and str(row["id"]) == first["call"]
+
+
+def test_a_repeated_write_is_refused_and_the_run_goes_on(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}
 
@@ -389,18 +436,53 @@ def test_a_repeated_write_stops_the_connection_and_fails_the_run(monkeypatch, is
         arguments = {"title": "Synthetic note", "body": "Written once"}
         seen["first"] = value(call(native, "lumen_notes_create", arguments, 2))
         seen["again"] = call(native, "lumen_notes_create", arguments, 3)
+        # The refusal is an answer of that one request: the retried request is refused alike, and the run goes on.
+        seen["retried"] = call(native, "lumen_notes_create", arguments, 3)
         seen["after"] = call(native, "lumen_notes_search", {}, 4)
+        check()
+        return "Published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    refused = json.loads(seen["again"]["content"][0]["text"])
+    written = receipts(identity)[0]["id"]
+    assert seen["again"]["isError"] and refused["error_code"] == "already_written" and refused["call"] == str(written)
+    assert str(written) in refused["error"] and seen["retried"] == seen["again"]
+    assert not seen["after"].get("isError")
+    assert task["state"] == "completed" and task["result"] == "Published", task["error"]
+    # The refusal ran nothing and wrote no receipt: one call, one note.
+    assert [row["name"] for row in receipts(identity)] == ["lumen_notes_create", "lumen_notes_search"]
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Synthetic note'").fetchone()["n"] == 1
+
+
+def test_only_a_completed_write_counts_as_written_and_an_unclear_one_still_ends_the_connection(monkeypatch, isolated_database, rust_server):
+    client, user = account()
+    seen = {}
+
+    def receipt(identity, state, result, error=None):
+        with connection() as db:
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,error,finished)
+                SELECT %s,id,data_owner,actor_id,'lumen_notes_create',%s,%s,%s,%s,now() FROM tasks WHERE id=%s""",
+                       (uuid4(), Jsonb(ARGUMENTS), state, Jsonb(result), error, identity))
+
+    def respond(task, context, check, progress):
+        native, identity = task["_native"], task["id"]
+        # An earlier attempt the server refused never ran: the same write is still to be done.
+        receipt(identity, "failed", {"error": "Dieser Bereich ist nicht freigegeben."}, "Dieser Bereich ist nicht freigegeben.")
+        seen["written"] = value(call(native, "lumen_notes_create", ARGUMENTS, 2))
+        # One whose outcome is unclear is checked, never repeated: it ends the connection.
+        receipt(identity, "failed", {"error": "Werkzeug fehlgeschlagen.", "uncertain": True}, "Werkzeug fehlgeschlagen.")
+        seen["unclear"] = call(native, "lumen_notes_search", {}, 3)
         check()
         return "Never published"
 
     monkeypatch.setattr(native_worker, "respond", respond)
     identity = submit(client, tools=True)
     step, task = run(identity)
-    stopped = "Lumen stopped this tool connection. Check the task before retrying."
-    assert seen["first"]["id"] and seen["again"]["isError"] and seen["again"]["content"][0]["text"] == stopped
-    assert seen["after"]["isError"]
-    assert task["state"] == "failed" and not task["result"]
-    assert [row["name"] for row in receipts(identity)] == ["lumen_notes_create"]
+    assert seen["written"]["id"]
+    assert seen["unclear"]["isError"] and seen["unclear"]["content"][0]["text"] == STOPPED and task["state"] == "failed"
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Synthetic note'").fetchone()["n"] == 1
 
@@ -479,6 +561,58 @@ def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monk
     assert "read_state" in seen["listed"].text and "synthetic-mcp-secret" not in seen["listed"].text
     assert [row["id"] for row in seen["status"]] == [service["id"]] and seen["status"][0]["credential_source"] == "stored"
     assert step == {"ran": "native"} and task["state"] == "failed"
+
+
+def test_a_remote_services_receipt_is_read_in_parts_by_the_run_and_stays_sealed(monkeypatch, peer, isolated_database, rust_server):
+    import httpx
+    from service_keys import cipher
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    client, user = account()
+    saved = client.post("/api/services/mcp", json=dict(
+        id=str(uuid4()), revision=0, title="Synthetic MCP", url=peer["origin"] + "/mcp",
+        headers={"Authorization": "Bearer synthetic-mcp-secret"}, allow_tools=True))
+    assert saved.status_code == 200, saved.text
+    big = 'Zeile "Wert" ä\n' * 2000
+    peer["big"] = big
+    seen = {"parts": []}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        (alias, entry), = native["remote_mcp"].items()
+        headers = {**entry["headers"], "Accept": "application/json, text/event-stream"}
+        opened = httpx.post(entry["url"], headers=headers, timeout=10, json=dict(
+            jsonrpc="2.0", id=1, method="initialize",
+            params=dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="synthetic", version="1"))))
+        if opened.status_code == 200:
+            if opened.headers.get("mcp-session-id"):
+                headers["Mcp-Session-Id"] = opened.headers["mcp-session-id"]
+            httpx.post(entry["url"], headers=headers, timeout=10, json=dict(jsonrpc="2.0", method="notifications/initialized"))
+        seen["called"] = httpx.post(entry["url"], headers=headers, timeout=10, json=dict(
+            jsonrpc="2.0", id=3, method="tools/call", params=dict(name="read_state", arguments={"limit": 2})))
+        listed = value(call(native, "lumen_conversation_read", {"view": "calls"}, 2))
+        (seen["receipt"],) = [row["id"] for row in listed["items"] if row["name"].startswith("remote_mcp.")]
+        offset = 0
+        while offset is not None:
+            part = value(call(native, "lumen_conversation_read", {"view": "call", "id": seen["receipt"], "offset": offset}, 3 + len(seen["parts"])))
+            seen["parts"].append(part)
+            offset = part["next_offset"]
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    assert seen["called"].status_code == 200, seen["called"].text
+    assert len(seen["parts"]) >= 2 and all(len(json.dumps(part, ensure_ascii=False)) <= LIMIT for part in seen["parts"])
+    result = json.loads("".join(part["text"] for part in seen["parts"]))["result"]
+    assert result["untrusted_source"] is True and result["content"]["content"][0]["text"] == big
+    # Nothing of it is kept in the clear: the service's answer by its own seal, the readings by theirs.
+    rows = {str(row["id"]): row for row in receipts(identity)}
+    remote = rows[seen["receipt"]]
+    assert "content_cipher" in remote["result"] and json.loads(cipher().decrypt(remote["result"]["content_cipher"].encode()))["content"][0]["text"] == big
+    assert all("Zeile" not in json.dumps(row["result"]) and "synthetic-mcp-secret" not in json.dumps(row["result"]) for row in rows.values())
 
 
 def test_a_phones_task_sees_only_its_granted_tools_and_ends_when_grants_change(monkeypatch, isolated_database, rust_server):

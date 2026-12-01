@@ -58,6 +58,67 @@ pub(crate) fn excerpt(value: &Value, limit: usize) -> String {
             .collect::<String>()
     )
 }
+/// The size of one part of a text, in characters of the JSON string it is written into, so that
+/// an answer made of one part stays within the result limit (`tool_dispatch::RESULT_LIMIT`)
+/// with room for the fields around it.
+const PART: usize = crate::tool_dispatch::RESULT_LIMIT / 4 * 3;
+
+/// Image data is no text: a result's pictures reach the model as images, never as text parts.
+/// The result without their data, as a receipt's text shows it.
+pub(crate) fn bare(result: &Value) -> Value {
+    let mut bare = result.clone();
+    let hide = |image: &mut Value| {
+        if let Some(fields) = image.as_object_mut()
+            && fields.remove("data").is_some()
+        {
+            fields.insert("data_omitted".into(), json!(true));
+        }
+    };
+    if let Some(image) = bare.get_mut("_image") {
+        hide(image);
+    }
+    for item in bare
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "image")
+    {
+        hide(item);
+    }
+    bare
+}
+
+/// A receipt as `lumen_conversation_read` reads it (`view=call`): its arguments and its result
+/// as one JSON text, and the character where the result begins in it.
+pub(crate) fn receipt(arguments: &Value, result: &Value) -> (String, usize) {
+    let start = format!("{{\"arguments\":{arguments},\"result\":");
+    let text = format!("{start}{}}}", bare(result));
+    (text, start.chars().count())
+}
+
+/// The part of a text that begins at character `offset`: as many characters as fit `PART` once
+/// written into a JSON string. The offset of the next part, if the text goes on.
+pub(crate) fn part(text: &str, offset: usize) -> (String, Option<usize>) {
+    let (mut part, mut room) = (String::new(), PART);
+    let mut rest = text.chars().skip(offset).peekable();
+    while let Some(&c) = rest.peek() {
+        let width = match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if c < ' ' => 6,
+            _ => 1,
+        };
+        if width > room {
+            break;
+        }
+        room -= width;
+        part.push(c);
+        rest.next();
+    }
+    let next = rest.peek().is_some().then(|| offset + part.chars().count());
+    (part, next)
+}
+
 fn uncertain(row: &Value) -> bool {
     row["state"] == "started" || row["result"]["uncertain"] == true
 }
@@ -252,8 +313,7 @@ pub(crate) async fn execute(
         {
             result = crate::file_storage::config(Some(cipher))?;
         }
-        serde_json::to_string(&json!({"arguments":row["arguments"],"result":result}))
-            .map_err(|_| invalid())?
+        receipt(&row["arguments"], &result).0
     } else {
         format!(
             "User:\n{}\n\nEarlier assistant answer (not execution proof):\n{}",
@@ -261,8 +321,8 @@ pub(crate) async fn execute(
             row["result"].as_str().unwrap_or_default()
         )
     };
-    let length = text.chars().count();
+    let (text, next_offset) = part(&text, args.offset);
     Ok(
-        json!({"id":row["id"],"state":row["state"],"uncertain":calls && uncertain(row),"text":text.chars().skip(args.offset).take(12000).collect::<String>(),"next_offset":if length>args.offset+12000 {Some(args.offset+12000)} else {None},"evidence":{"turns":evidence}}),
+        json!({"id":row["id"],"state":row["state"],"uncertain":calls && uncertain(row),"text":text,"next_offset":next_offset,"evidence":{"turns":evidence}}),
     )
 }
