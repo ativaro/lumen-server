@@ -170,8 +170,9 @@ declares in the contract what it needs and what it may do:
   (`Tools::asking`, one answer for every run) and goes on in the same engine session, told what she decided
   and what the service answered (`taskexec_resume::notice`); a no sends nothing, and the same change is
   never proposed twice. Where nobody watches, a run only reads: the change is not offered (`effect:
-  changes`), the catalogue lists only reading operations, and after private plus foreign content no call
-  goes at all (`acts::exposed`). Only a task that has services has these tools, and a task with services
+  changes`), the catalogue lists only reading operations, and after one reading of a service (also its
+  listing) no call goes at all (`acts::exposed`): what a service answers counts as private and foreign
+  content, `reads_private` and `reads_foreign` of `lumen_service_read`. Only a task that has services has these tools, and a task with services
   is offered no remote connection. An interrupted or unclear call is never repeated (it is `external`,
   so `tool_contract::read_only` does not count it as repeatable).
 - Remote services: in a run nobody watches a call runs only if the service declared the tool

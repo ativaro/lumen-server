@@ -376,11 +376,10 @@ def test_every_tool_says_whether_it_shows_anything_of_the_person():
                       # (a check that reads only systems keeps its free lines); and what a note creation answers is the note Lumen wrote itself.
                       "lumen_infrastructure_read", "lumen_infrastructure_run", "lumen_infrastructure_record", "lumen_infrastructure_measure",
                       "lumen_infrastructure_desired", "lumen_infrastructure_incident", "lumen_infrastructure_plan", "lumen_infrastructure_propose",
-                      "lumen_infrastructure_inventory", "lumen_notes_create",
-                      # What a service of the task answers is the subject of its run, foreign (`reads_foreign`) but not the person's own store.
-                      "lumen_service_read"}
+                      "lumen_infrastructure_inventory", "lumen_notes_create"}
+    # What a service the person handed to the task answers can be hers (her calendar, her house): in doubt it counts as private.
     for name in ("lumen_notes_read", "lumen_notes_search", "lumen_files_read", "lumen_files_search", "lumen_memory_list", "lumen_household_list",
-                 "lumen_tasks_list", "lumen_about", "lumen_conversation_read", "lumen_inbox_read"):
+                 "lumen_tasks_list", "lumen_about", "lumen_conversation_read", "lumen_inbox_read", "lumen_service_read", "lumen_service_propose"):
         assert tool_dispatch.TOOLS[name]["reads_private"] is True, name
 
 
