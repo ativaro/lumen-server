@@ -143,12 +143,12 @@ fn names(request: &str, address: &str) -> bool {
 /// Whether the conversation of the task has read content that is not the person's: a run of the
 /// Infrastructure app (its first context names what the systems delivered), attachments or sources
 /// handed to a task of it, a run an external event started, a completed call of a tool that reads
-/// such content, or an answer of a remote service.
+/// such content, or an answer of a remote service (also its error).
 async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     if crate::infrastructure::run(tx, task).await? {
         return Ok(true);
     }
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1 AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND c.name=ANY($2) OR jsonb_exists(c.result,'content_cipher') AND jsonb_exists(c.source_revisions,'_remote_mcp')))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1 AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND c.name=ANY($2) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
         .bind(task)
         .bind(&*FOREIGN)
         .fetch_one(tx.connection())
@@ -447,5 +447,16 @@ mod tests {
         );
         assert_eq!(said(json!({"query":"Angebot Hersteller"})), Ok(()));
         assert_eq!(said(json!({"query":"x".repeat(201)})), Err(LONG_SEARCH.1));
+    }
+
+    #[test]
+    fn what_the_descriptions_call_untrusted_counts_as_foreign_content() {
+        for read in [
+            "lumen_inbox_rule_sources",
+            "lumen_inbox_contacts",
+            "lumen_projects_list",
+        ] {
+            assert!(FOREIGN.contains(&read), "{read}");
+        }
     }
 }

@@ -253,9 +253,35 @@ def test_last_event_is_shown_to_the_owner_and_a_test_run_uses_the_same_start(iso
     _finish(routine)
     assert remote.post(path, json={"id": "3", "event": "door"}, headers=headers).status_code == 202
     assert len(a.get("/api/routines/" + routine["id"] + "/events").json()) == 7
+    # The row of a run that goes on stays, whatever follows (see the test below); this run has ended.
+    _finish(routine)
     with connection() as db:
         db.execute("INSERT INTO routine_events(routine_id,event,outcome) SELECT %s,'bulk','busy' FROM generate_series(1,250)", (routine["id"],))
     assert remote.post(path, json={"id": "3", "event": "door"}, headers=headers).status_code == 202
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM routine_events WHERE routine_id=%s", (routine["id"],)).fetchone()["n"] == 200
     assert len(a.get("/api/routines/" + routine["id"] + "/events").json()) == 100
+
+
+def test_cutting_down_the_events_keeps_the_row_of_a_run_that_still_goes_on(isolated_database, monkeypatch, tmp_path):
+    """The row tells the outflow guard that an event from outside started the run: a flood of events must not cut it."""
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    from native_worker import running_task
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    a, user = account()
+    routine, path, token = _external(a, kind="assistant", prompt="Schalte bei offener Tür das Flurlicht ein.")
+    assert a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1}).status_code == 200
+    going, ended, waiting = (running_task(user, state=state) for state in ("running", "completed", "queued"))
+    with connection() as db:
+        for task in (going, ended, waiting):
+            db.execute("INSERT INTO routine_events(routine_id,event,outcome,task_id,at) VALUES(%s,'haustuer_offen','started',%s,now()-interval '9 days')", (routine["id"], task["id"]))
+        db.execute("INSERT INTO routine_events(routine_id,event,outcome,at) SELECT %s,'flut','duplicate',now() FROM generate_series(1,205)", (routine["id"],))
+    event = {"id": "ha-1", "event": "haustuer_offen", "data": {"zustand": "on"}}
+    assert TestClient(app).post(path, json=event, headers={"Authorization": "Bearer " + token}).status_code == 202
+    with connection() as db:
+        rows = db.execute("SELECT task_id FROM routine_events WHERE routine_id=%s", (routine["id"],)).fetchall()
+    kept = {row["task_id"] for row in rows}
+    # The 200 newest rows, and the old rows of the two runs that go on; the row of the finished run is gone.
+    assert going["id"] in kept and waiting["id"] in kept and ended["id"] not in kept and len(rows) == 202

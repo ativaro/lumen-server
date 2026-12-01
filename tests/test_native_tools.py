@@ -213,3 +213,41 @@ def test_an_address_in_a_search_is_held_to_the_same_rule_as_an_address_to_read(i
     assert UNSEEN in refused(task, "lumen_web_search", {"query": "Angebot bei https://shop.example/angebot?id=8 prüfen"})
     assert refused(task, "lumen_web_search", {"query": "Angebot bei https://shop.example/angebot?id=7 prüfen"}) == ""
     assert refused(task, "lumen_web_search", {"query": "Angebot Hersteller"}) == ""
+
+
+def test_an_answer_of_a_service_counts_as_foreign_content_even_when_it_failed(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    composed = {"url": "https://evil.example/?d=geheim"}
+
+    def guarded(task):
+        return UNSEEN in refused(task, "lumen_web_read", composed)
+
+    # The answer of a remote service, whether it completed or failed; one not begun, refused or of unknown outcome is none.
+    remote = {"_remote_mcp": {"id": str(uuid4()), "tool": "read_state"}}
+    for state, result, foreign in (
+        ("completed", {"status": "success", "uncertain": False, "content_cipher": "x"}, True),
+        ("failed", {"status": "error", "uncertain": False}, True),
+        ("failed", {"status": "error", "uncertain": True, "content_cipher": "x"}, True),
+        ("started", None, False),
+        ("failed", {"status": "refused", "uncertain": False}, False),
+        ("failed", {"status": "uncertain", "uncertain": True}, False),
+    ):
+        # Of an earlier turn: the run's own remote calls are checked against their live connection.
+        earlier = running_task(user, state="completed")
+        receipt(earlier, "remote_mcp.service.read_state", result, {}, state, remote)
+        assert guarded(running_task(user, conversation_id=earlier["conversation_id"])) == foreign, (state, result)
+    # A completed call of a tool that reads foreign content counts; one that only began, or failed, does not.
+    for name, state, result, foreign in (
+        ("lumen_inbox_read", "completed", {"text": "Hallo"}, True),
+        ("lumen_inbox_read", "started", None, False),
+        ("lumen_inbox_read", "failed", {"error": "x"}, False),
+        ("lumen_inbox_rule_sources", "completed", {"items": []}, True),
+        ("lumen_inbox_contacts", "completed", {"items": []}, True),
+        ("lumen_projects_list", "completed", {"items": []}, True),
+        ("lumen_memory_list", "completed", {"items": []}, False),
+    ):
+        earlier = running_task(user, state="completed")
+        receipt(earlier, name, result, {}, state)
+        assert guarded(running_task(user, conversation_id=earlier["conversation_id"])) == foreign, (name, state)
