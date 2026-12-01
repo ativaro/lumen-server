@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { createElement, useEffect, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root, RootContent } from "mdast";
@@ -58,7 +58,14 @@ const components: Components = {
   </section>,
   blockquote: ({ children }) => <blockquote className="answer-card answer-quote">{children}</blockquote>,
 };
-export function Answer({ text }: { text: string }) {
+// Where the page has headings of its own, the headings of an answer start below them: `# x` is level `headings`.
+const below = new Map<number, Components>();
+function headingsFrom(first: number): Components {
+  if (!below.has(first)) below.set(first, { ...components, ...Object.fromEntries([1, 2, 3, 4, 5, 6].map(level => [`h${level}`,
+    ({ children }: ComponentProps<"h1">) => createElement(`h${Math.min(6, level + first - 1)}`, null, children)])) });
+  return below.get(first)!;
+}
+export function Answer({ text, headings = 1 }: { text: string; headings?: number }) {
   return <div className="answer answer-cards"><ReactMarkdown remarkPlugins={[remarkGfm, tableLabels]}
-    disallowedElements={["img"]} skipHtml components={components}>{text}</ReactMarkdown></div>;
+    disallowedElements={["img"]} skipHtml components={headings > 1 ? headingsFrom(headings) : components}>{text}</ReactMarkdown></div>;
 }

@@ -12,7 +12,7 @@ async page => {
   const stamp=()=>new Date().toISOString();
   // The runs of a routine with the answer of each: a long one is cut and says so.
   const runs=[
-    {id:'90000000-0000-4000-8000-000000000001',state:'completed',error:null,created:stamp(),artifact_id:null,result:'**Nichts Neues.** Alle Pakete sind angekommen.',result_cut:false},
+    {id:'90000000-0000-4000-8000-000000000001',state:'completed',error:null,created:stamp(),artifact_id:null,result:'# Pakete\n**Nichts Neues.** Alle Pakete sind angekommen.',result_cut:false},
     {id:'90000000-0000-4000-8000-000000000002',state:'completed',error:null,created:stamp(),artifact_id:'91000000-0000-4000-8000-000000000001',result:'Lange Antwort. '.repeat(70),result_cut:true},
     {id:'90000000-0000-4000-8000-000000000003',state:'failed',error:'Das Modell hat keine Antwort geliefert.',created:stamp(),artifact_id:null,result:'',result_cut:false},
   ];
@@ -91,6 +91,7 @@ async page => {
   assert(await list.locator('strong',{hasText:'Nichts Neues.'}).count()===1,'The answer is shown as the text it is, not as markup');
   assert((await list.getByRole('article').count())===3,'Three runs');
   assert((await list.innerText()).includes('Lange Antwort. Lange Antwort.')&&(await list.innerText()).includes('…'),'A cut answer ends with an ellipsis');
+  assert(await list.locator('.routine-events h1,.routine-events h2').count()===0&&await list.getByRole('heading',{name:'Pakete',level:3}).count()===1,'A heading of an answer sits below the heading of the list');
   assert(await list.getByRole('link',{name:'Ergebnis'}).count()===1,'Only the run with a file links to its result');
   assert((await list.innerText()).includes('Das Modell hat keine Antwort geliefert.'),'A failed run says why');
   assert(!requested.some(line=>line.endsWith('/findings')),'No list of findings is asked for: '+requested.filter(line=>line.includes('findings')));

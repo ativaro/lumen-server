@@ -110,7 +110,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
                   <span><strong>{tr(states[run.state] || run.state)}</strong>{run.error && <small>{run.error}</small>}</span>
                   {run.artifact_id && <a href={"/api/files/" + run.artifact_id + "/content"}>{tr("Ergebnis")}</a>}
                 </div>
-                {run.result && <section className="routine-answer"><Answer text={run.result_cut ? run.result + " …" : run.result} /></section>}
+                {run.result && <section className="routine-answer"><Answer headings={3} text={run.result_cut ? run.result + " …" : run.result} /></section>}
                 </article>
               ))}
               {runs.length === 0 && <p role="status" className="muted">{tr("Noch keine Ausführung.")}</p>}
