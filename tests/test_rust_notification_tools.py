@@ -35,6 +35,30 @@ def test_native_publication_updates_one_task_card_and_retains_read_state_on_retr
         assert db.execute("SELECT count(*) AS n FROM notifications").fetchone()["n"] == 1
 
 
+def test_a_run_nobody_watches_speaks_proactively_and_keeps_the_quiet_time():
+    """`tasks.watched` decides, never the kind of run: she watches, the notice is hers at once; nobody does, it
+    speaks on its own, so her choice for proactive notices holds and the quiet time is kept."""
+    from datetime import datetime, timezone
+    from accounts import no_quiet, quiet_time
+
+    owner, user = account()
+    args = {"kind": "result", "title": "Requested summary", "body": "Native publication"}
+
+    def notice(watched):
+        task = running(owner, user)
+        with connection(user["id"]) as db:
+            db.execute("UPDATE tasks SET watched=%s WHERE id=%s", (watched, task["id"]))
+        sent = invoke(task, args)
+        with connection(user["id"]) as db:
+            return db.execute("SELECT proactive,visible_after>now() AS later FROM notifications WHERE id=%s", (sent["id"],)).fetchone()
+
+    no_quiet(owner)
+    assert notice(True) == dict(proactive=False, later=False) and notice(False) == dict(proactive=True, later=False)
+    hour = datetime.now(timezone.utc).hour
+    quiet_time(user, hour, (hour + 2) % 24, "UTC")
+    assert notice(True) == dict(proactive=False, later=False) and notice(False) == dict(proactive=True, later=True)
+
+
 def test_native_mcp_send_is_owned_idempotent_and_needs_no_task_permission():
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Notification receiver", "capabilities": ["notifications"]}).json()

@@ -49,6 +49,17 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         )
     };
     let prefs = notification_delivery::settings(&mut call.request).await?;
+    // A run nobody watches speaks on its own: its notice is proactive, so the person's choice for
+    // those holds, and it waits for her quiet time. One she watches answers her at once.
+    let now = jiff::Timestamp::now();
+    let alone = task.is_some() && !call.watched();
+    let visible = if alone {
+        notification_delivery::after_quiet(&mut call.request, now)
+            .await?
+            .unwrap_or(now)
+    } else {
+        now
+    };
     let id = notification_delivery::publish(
         &mut call.request,
         Notice {
@@ -59,8 +70,8 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
             key: &key,
             origin: linked.map_or_else(|| json!({}), |id| json!({"kind":"task","id":id})),
             attention: matches!(args.kind.as_str(), "question" | "problem"),
-            proactive: false,
-            visible: jiff::Timestamp::now(),
+            proactive: alone,
+            visible,
         },
         &prefs,
     )
