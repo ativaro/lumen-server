@@ -164,7 +164,9 @@ declares in the contract what it needs and what it may do:
   Once such a run has read private content (a completed receipt of a `private` tool, a source handed
   along) and foreign content, no call goes at all (`acts::exposed`), nor does a free line over a
   Lesezugang, a standing reading from `lumen_infrastructure_measure` or a request for access
-  (`credentials`).
+  (`credentials`). „Private“ content is what any tool with `reads_private` showed, a contract field set
+  for EVERY tool (true when in doubt; false only for the web, weather, waiting, server counters, the time
+  preview and `lumen_act`); a test fails for a tool without it.
 
 Two guardrails remain run-specific by decision: a Code turn has only its project's capabilities
 (shell and private data stay apart until the work computer is a tool of every run), and an

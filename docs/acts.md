@@ -7,13 +7,34 @@ Stand 01.12.2026 (Stufe „Werkzeugkatalog“): Das gilt für jeden Lauf ohne Zu
 eine Art von Lauf. Ob jemand zuschaut, steht einmal am Auftrag (`tasks.watched`, Voreinstellung
 „schaut nicht zu“, Migration 261) und wird beim Anlegen geschrieben (`task_create::mark`), nirgends sonst
 und nie an einem Schlüssel-Präfix: Zugeschaut wird nur bei dem, was die Person selbst in einer
-angemeldeten Sitzung auslöst und laufen sieht (Nachricht im Gespräch über Web, Desktop-Anwendung oder
-Handy, Wiederholen, Frage im Projektgespräch oder im Infrastruktur-Gespräch, Nachfrage in der Inbox,
-Code-Zug). Alles andere läuft ohne Zuschauer: Routinen (Zeitplan, Ereignis, Webhook, „Jetzt ausführen“),
-Zeitplan und Fenster einer Dauerfreigabe, Schwellenverletzung, Ereignis eines Systems und Bericht eines
-Störfalls in der Infrastruktur-App, Schritte einer Automation, der Zeitplan eines Projekts und ein
+angemeldeten Sitzung auslöst und laufen sieht (Nachricht im Gespräch über Web oder Handy-App, Frage im
+Projektgespräch, die selbst getippte Frage in der Infrastruktur-App, Nachfrage in der Inbox, Code-Zug, eine
+Mitteilung beantworten). Alles andere läuft ohne Zuschauer: Routinen (Zeitplan, Ereignis, Webhook, „Jetzt
+ausführen“), jeder Knopf der Infrastruktur-App (Prüfen, Bestand aufnehmen, Patchen, Entwurf, Kennenlernen:
+ihr Text steht fest im Server), Zeitplan und Fenster einer Dauerfreigabe, Schwellenverletzung, Ereignis
+eines Systems und Bericht eines Störfalls, Schritte einer Automation, der Zeitplan eines Projekts und ein
 gekoppeltes Gerät ohne Person. Eine Tabelle aller Wege steht in `tests/test_run_origins.py`; ein neuer Weg
 bricht sie, bis er eingeordnet ist. Bestehende Aufträge lesen als „schaut nicht zu“.
+
+Wiederholen erbt die Einordnung des Originals: Was niemand zuschaute, wird auch wiederholt ohne Zuschauer
+(`task_rerun`, auch beim Projektlauf). Ein Folgezug der Person in einem Gespräch, das schon Fremdes
+getragen hat (etwa eine gelesene Mail), ist dagegen ein zugeschauter Lauf wie jeder Chat: Sie hat neu
+getippt und sieht ihn laufen; das Fremde im Verlauf ist ihr bekannt. Übernimmt der Besitzer per Folgezug
+oder Wiederholen den Text eines Mitglieds, ist das seine eigene Handlung mit seinem Katalog.
+
+**Desktop-Anwendung (Stand 01.12.2026, offene Entscheidung):** Der Server kann heute nicht unterscheiden, ob
+die Person im Chat der Desktop-Anwendung tippt oder ein gekoppelter MCP-Client ohne Person (ein Modell auf
+dem Rechner) einen Auftrag sendet. Beide benutzen denselben Gerätezugang, und `/bridge/tasks` hat als Sitzung
+nur `Device::Paired` (`access.rs`, `begin_paired`); der MCP-Weg (`paired_tasks.rs`, Submit) baut dieselbe
+Anfrage und ruft `task_create::create`. Ein Modell mit Shell könnte den Zugang auch selbst nehmen. Darum gilt
+ein Auftrag über den Gerätezugang als „schaut nicht zu“: Gespräche der Desktop-Anwendung bekommen ohne
+Zuschauer-Rolle `lumen_act` und Vorschläge statt der direkt ändernden Werkzeuge. Zugeschaut wird nur bei den
+eigenen Sitzungen mit Anmeldung der Person: Browser, Handy-App und die App-Sitzung einer Desktop-Anwendung
+(`Device::Desktop`, heute nur der App „projects“ für Aufträge). Nötig wäre eines davon: (a) die
+Desktop-Anwendung sendet ihre Gesprächszüge mit ihrer App-Sitzung statt mit dem Gerätezugang, (b) beim Koppeln
+entstehen zwei Zugänge, einer für den Chat der Person und einer für MCP-Clients, oder (c) jeder Zug trägt
+einen Nachweis der Anwesenheit (etwa ein kurzlebiges Ticket aus der angemeldeten Oberfläche). Das ist eine
+Entscheidung des Nutzers, weil sie die tägliche Benutzung der Desktop-Anwendung trifft.
 
 `tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
 Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:
@@ -21,6 +42,8 @@ Werkzeuge des geteilten Bestands (`needs: infrastructure`, `members`) und `share
 Besitzers und keine direkten Änderungen (`Tools.member`, `permitted`). Das ist der einzige Weg, auf dem eine
 Person im Namen eines anderen einen Lauf auslöst (`infrastructure_shares::enter`); Projektgespräche und
 -läufe gehören dem Mitglied selbst und stehen unter der Regel „andere lesen mit“ (`project_chat::shared`).
+Ein Mitglied setzt nur eigene Gespräche fort, nicht die des Besitzers, und ihr Lauf liest keine Projekte des
+Besitzers. Ist ein Mitglied gesetzt, wird es immer als Auslöser geschrieben, auch bei einem Knopf (`classify`).
 
 ## Der Schalter „Von sich aus handeln“
 
@@ -44,7 +67,7 @@ gibt es danach in diesem Lauf nicht.
 Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperre in Läufen ohne Zuschauer:
 
 - **Fremdes und Privates gelesen:** Hat der Lauf Privates der Person gelesen (ein abgeschlossener Beleg eines
-  Werkzeugs mit `private`, eine mitgegebene Quelle) **und** Fremdes (`acts::exposed`), ruft er keinen
+  Werkzeugs mit `reads_private`, eine mitgegebene Quelle) **und** Fremdes (`acts::exposed`), ruft er keinen
   Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug; am Lesezugang
   nimmt `lumen_infrastructure_run` nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen;
   `lumen_infrastructure_measure` richtet keinen Messwert mehr ein (Schwellen bleiben Vorschläge); die drei

@@ -1140,7 +1140,9 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    „Infrastruktur“ des Besitzers vor (`infrastructure_guides::note_scope`); lesen darf er jede
    Notiz, die die Person lesen darf. Die Systeme bleiben nur lesend (1 bis 3), und hat der Lauf
    Fremdes gelesen, ruft er nur noch Adressen ab, die er gesehen hat (Abfluss-Leitplanke). An
-   Verbindungen bekommt er seine Systeme und keine anderen. Ohne Zuschauer und nach gelesenem Privatem
+   Verbindungen bekommt er seine Systeme und keine anderen. Nur die selbst getippte Frage ist ein Lauf mit
+   Zuschauer; jeder Knopf der App ist es nicht, und auch ihm bleiben die Notizen in der Sammlung der Systeme
+   (`records_in` im Vertrag, `note_scope`). Ohne Zuschauer und nach gelesenem Privatem
    und Fremdem sendet er nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen (keine freie Zeile am
    Lesezugang), und richtet keinen Messwert ein ([Lumen handelt](acts.md)). Stellt ein Mitglied die Frage,
    bekommt der Lauf nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.
