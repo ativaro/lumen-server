@@ -225,7 +225,9 @@ def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database
             assert nullable==('YES' if table=='events' else 'NO')
             attrs=db.execute("SELECT attname,attgenerated FROM pg_attribute WHERE attrelid=%s::regclass AND attname IN ('owner_user_id','owner_project_id')",(table,)).fetchall()
             assert set(attrs)=={('owner_user_id','s'),('owner_project_id','s')}
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==217
+        # 217 before migrations 256 and 258 dropped five tables with seven policies (initiative_work 3, initiative_proposals,
+        # day_watch_looks, infrastructure_rounds, infrastructure_advisory_rounds one each).
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==210
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])
