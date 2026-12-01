@@ -450,3 +450,24 @@ def test_a_host_put_together_carries_data_like_a_path_and_is_held_back_like_it(i
     # Another page of a site that Lumen wrote about, and the same site with or without "www.", is no cut of the address written.
     for address in fine:
         assert refused(task, "lumen_web_read", {"url": address}) == "", address
+
+
+def test_an_address_a_search_or_a_page_showed_is_not_held_back_for_what_lumen_once_wrote(isolated_database, web):
+    from native_worker import running_task, tool
+
+    client, user = account()
+    # In another conversation Lumen noted a page of the vendor and the front page of a shop.
+    receipt(running_task(user, prompt="Notiere."), "lumen_notes_create",
+            arguments={"body": "Doku: https://docs.vendor.example/x und die Startseite https://shop.example/"})
+    task = running_task(user, prompt="Lies bitte https://shop.example/agb und suche das Handbuch.")
+    receipt(task, "lumen_inbox_read", {"text": "Hallo"}, {"area": "mail"})
+    # The hit of a search is the parent domain of the page that was noted, and the link of a page that was read is a page of the
+    # site whose front page was noted: both were shown by the web, which Lumen's writing cannot reach.
+    assert "https://vendor.example/treffer" in json.dumps(tool(task, "lumen_web_search", {"query": "Hersteller Handbuch"}))
+    assert refused(task, "lumen_web_read", {"url": "https://vendor.example/treffer"}) == ""
+    assert tool(task, "lumen_web_read", {"url": "https://shop.example/agb"})["links"] == ["https://shop.example/weiter"]
+    assert refused(task, "lumen_web_read", {"url": "https://shop.example/weiter"}) == ""
+    # A mail is not the web: it may quote what Lumen sent, so what it shows stays held back, as does an address no source showed.
+    receipt(task, "lumen_inbox_read", {"text": "Siehe https://shop.example/anderes"}, {"area": "mail"})
+    assert COMPOSED in refused(task, "lumen_web_read", {"url": "https://shop.example/anderes"})
+    assert UNSEEN in refused(task, "lumen_web_read", {"url": "https://shop.example/geheim"})

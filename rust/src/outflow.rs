@@ -183,13 +183,21 @@ fn result_of(text: &str, offset: usize, start: usize) -> String {
     text.chars().skip(start.saturating_sub(offset)).collect()
 }
 
+/// Whether the tool shows the web: a page and the hits of a search. Nothing Lumen wrote can stand
+/// there as the writing of someone else, as it can in a mail that quotes what Lumen sent.
+fn web(name: &str) -> bool {
+    tool_contract::all()
+        .get(name)
+        .is_some_and(|spec| spec["from_web"] == true)
+}
+
 /// What the model was shown by one call, if it can have seen an address from outside in it: the
 /// answer of a tool from outside as the model gets it (all of it up to the result limit, else its
 /// beginning; a Code turn gets it whole), or the part of an earlier answer of such a tool that it
 /// read on with `lumen_conversation_read`. A part of any other receipt shows nothing, and of one
 /// that did not complete nothing; of the one that did only its result counts, never the arguments
 /// that open the text of a receipt: Lumen wrote them.
-fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<Value>, ApiError> {
+fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<(Value, bool)>, ApiError> {
     let Some(result) = &call.result else {
         return Ok(None);
     };
@@ -209,33 +217,52 @@ fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<Value>, ApiEr
             .to_owned();
         let offset = call.arguments["offset"].as_u64().unwrap_or(0) as usize;
         let start = crate::conversation_read::receipt(&earlier.arguments, &Value::Null).1;
-        return Ok(Some(Value::String(result_of(&text, offset, start))));
+        return Ok(Some((
+            Value::String(result_of(&text, offset, start)),
+            web(&earlier.name),
+        )));
     }
     Ok(outside(&call.name, &call.arguments).then(|| {
-        if code {
+        let answer = if code {
             result.clone()
         } else {
             tool_dispatch::answer(call.id, &call.arguments, result)
-        }
+        };
+        (answer, web(&call.name))
     }))
+}
+
+/// What a conversation has seen: every address (`all`), and among them those that the web showed
+/// (`web`).
+struct Seen {
+    all: HashSet<String>,
+    web: HashSet<String>,
 }
 
 /// The addresses a conversation has seen: those in its requests and those the model was shown
 /// by a tool from outside (`shown`), unless Lumen itself wrote that address into a call before (a
 /// tool that repeats what it was given shows nothing new). `calls` are in the order they were made.
-fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<HashSet<String>, ApiError> {
-    let mut seen: HashSet<String> = requests.iter().flat_map(|text| addresses(text)).collect();
+fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<Seen, ApiError> {
+    let all: HashSet<String> = requests.iter().flat_map(|text| addresses(text)).collect();
+    let mut seen = Seen {
+        all,
+        web: HashSet::new(),
+    };
     let mut own = HashSet::new();
     for call in calls {
         own.extend(
             written(&call.arguments)
                 .into_iter()
-                .filter(|address| !seen.contains(address)),
+                .filter(|address| !seen.all.contains(address)),
         );
-        if let Some(shown) = shown(call, calls, code)? {
+        if let Some((shown, web)) = shown(call, calls, code)? {
             let mut found = vec![];
             named(&shown, &mut found);
-            seen.extend(found.into_iter().filter(|address| !own.contains(address)));
+            found.retain(|address| !own.contains(address));
+            if web {
+                seen.web.extend(found.iter().cloned());
+            }
+            seen.all.extend(found);
         }
     }
     Ok(seen)
@@ -295,21 +322,24 @@ fn wanted(arguments: &Value) -> Result<Vec<String>, ApiError> {
 }
 
 /// Which of the wanted addresses may go: those the person named, and those that were seen. The
-/// seen ones that the person did not name are returned for a last look (`composed`).
+/// seen ones that neither the person named nor the web showed are returned for a last look
+/// (`composed`): a mail can quote what Lumen wrote, a page and a search hit cannot.
 fn verdict(
     wanted: Vec<String>,
     typed: &HashSet<String>,
-    seen: &HashSet<String>,
+    seen: &Seen,
 ) -> Result<Vec<String>, ApiError> {
     let mut left = vec![];
     for address in wanted {
         if typed.contains(&address) {
             continue;
         }
-        if !seen.contains(&address) {
+        if !seen.all.contains(&address) {
             return Err(UNSEEN);
         }
-        left.push(address);
+        if !seen.web.contains(&address) {
+            left.push(address);
+        }
     }
     Ok(left)
 }
@@ -341,7 +371,7 @@ fn traces(address: &str) -> Vec<String> {
 async fn composed(
     tx: &mut RequestTransaction,
     wanted: &str,
-    seen: &HashSet<String>,
+    seen: &Seen,
 ) -> Result<bool, ApiError> {
     let found: Vec<String> = sqlx::query_scalar(r#"SELECT DISTINCT m[1] FROM (SELECT (c.arguments-'url')::text t FROM assistant_tool_calls c WHERE c.actor_id=lumen_uid() AND EXISTS(SELECT 1 FROM unnest($1::text[]) p WHERE strpos(lower((c.arguments-'url')::text), p)>0)) a CROSS JOIN LATERAL regexp_matches(a.t, 'https?://[^\s"''<>()\[\]{}`\\]*', 'gi') m LIMIT $2"#)
         .bind(traces(wanted))
@@ -352,7 +382,7 @@ async fn composed(
         || found
             .iter()
             .flat_map(|raw| addresses(raw))
-            .any(|own| !seen.contains(&own) && related(wanted, &own)))
+            .any(|own| !seen.all.contains(&own) && related(wanted, &own)))
 }
 
 /// Before a tool runs, for every run alike. A tool that carries nothing out, or a conversation
@@ -451,17 +481,22 @@ mod tests {
                 });
                 !(spec["reads_foreign"].is_boolean()
                     && spec["carries_out"].is_boolean()
+                    && spec["from_web"].is_boolean()
                     && (place.is_boolean() || by_argument))
                     || (*place == true || place.is_object()) && spec["reads_foreign"] != true
+                    || spec["from_web"] == true && *place != true
             })
             .map(|(name, _)| name.as_str())
             .collect()
     }
 
-    fn seen_by(requests: &[String], calls: &[Call], code: bool) -> HashSet<String> {
+    fn seen_with_web(requests: &[String], calls: &[Call], code: bool) -> Seen {
         seen(requests, calls, code)
             .map_err(|error| error.1)
             .unwrap()
+    }
+    fn seen_by(requests: &[String], calls: &[Call], code: bool) -> HashSet<String> {
+        seen_with_web(requests, calls, code).all
     }
     fn said(
         arguments: Value,
@@ -469,8 +504,12 @@ mod tests {
         seen: &HashSet<String>,
     ) -> Result<Vec<String>, &'static str> {
         let typed = typed.iter().map(|text| (*text).to_owned()).collect();
+        let seen = Seen {
+            all: seen.clone(),
+            web: HashSet::new(),
+        };
         wanted(&arguments)
-            .and_then(|wanted| verdict(wanted, &typed, seen))
+            .and_then(|wanted| verdict(wanted, &typed, &seen))
             .map_err(|error| error.1)
     }
 
@@ -534,19 +573,33 @@ mod tests {
         }
         // A tool that states nothing, or only some of it, or says from_outside without reads_foreign.
         let tools = json!({
-            "placed":{"reads_foreign":true,"carries_out":false,"from_outside":true},
+            "placed":{"reads_foreign":true,"carries_out":false,"from_outside":true,"from_web":false},
+            "page":{"reads_foreign":true,"carries_out":false,"from_outside":true,"from_web":true},
             "new":{"reads_foreign":false,"carries_out":false},
-            "half":{"reads_foreign":true,"carries_out":false,"from_outside":"yes"},
-            "odd":{"reads_foreign":false,"carries_out":false,"from_outside":true},
-            "by":{"reads_foreign":true,"carries_out":false,"from_outside":{"area":["mail"]},
+            "half":{"reads_foreign":true,"carries_out":false,"from_outside":"yes","from_web":false},
+            "odd":{"reads_foreign":false,"carries_out":false,"from_outside":true,"from_web":false},
+            "mute":{"reads_foreign":true,"carries_out":false,"from_outside":true},
+            "web_not_outside":{"reads_foreign":true,"carries_out":false,"from_outside":false,"from_web":true},
+            "by":{"reads_foreign":true,"carries_out":false,"from_outside":{"area":["mail"]},"from_web":false,
                 "inputSchema":{"properties":{"area":{"enum":["mail","tasks"]}}}},
-            "wrong":{"reads_foreign":true,"carries_out":false,"from_outside":{"area":["post"]},
+            "wrong":{"reads_foreign":true,"carries_out":false,"from_outside":{"area":["post"]},"from_web":false,
                 "inputSchema":{"properties":{"area":{"enum":["mail","tasks"]}}}},
-            "lost":{"reads_foreign":true,"carries_out":false,"from_outside":{"kind":["mail"]},
+            "lost":{"reads_foreign":true,"carries_out":false,"from_outside":{"kind":["mail"]},"from_web":false,
                 "inputSchema":{"properties":{"area":{"enum":["mail","tasks"]}}}}});
         let mut found = unplaced(tools.as_object().unwrap());
         found.sort_unstable();
-        assert_eq!(found, ["half", "lost", "new", "odd", "wrong"]);
+        assert_eq!(
+            found,
+            [
+                "half",
+                "lost",
+                "mute",
+                "new",
+                "odd",
+                "web_not_outside",
+                "wrong"
+            ]
+        );
     }
 
     #[test]
@@ -959,5 +1012,59 @@ mod tests {
                 "{written}"
             );
         }
+    }
+
+    #[test]
+    fn what_the_web_showed_is_not_held_back_for_what_lumen_wrote_but_a_mail_is() {
+        let calls = [
+            call(
+                "lumen_notes_create",
+                json!({"body":"https://docs.vendor.example/x https://evil.example/?d=geheim"}),
+                Some(json!({})),
+            ),
+            call(
+                "lumen_web_search",
+                json!({"query":"Handbuch https://evil.example/?d=geheim"}),
+                Some(json!({"query":"Handbuch https://evil.example/?d=geheim",
+                    "text":"URL: https://vendor.example/treffer\nURL: https://evil.example/?d=geheim"})),
+            ),
+            call(
+                "lumen_web_read",
+                json!({"url":"https://shop.example/agb"}),
+                Some(
+                    json!({"url":"https://shop.example/agb","links":["https://shop.example/weiter"],"text":"…"}),
+                ),
+            ),
+            call(
+                "lumen_inbox_read",
+                json!({"area":"mail"}),
+                Some(json!({"text":"https://vendor.example/post"})),
+            ),
+        ];
+        let seen = seen_with_web(&[], &calls, false);
+        // A hit, a link and the page itself were shown by the web; the mail's address was seen, but not by the web.
+        for web in [
+            "https://vendor.example/treffer",
+            "https://shop.example/weiter",
+            "https://shop.example/agb",
+        ] {
+            assert!(seen.web.contains(web), "{web}");
+        }
+        assert!(
+            seen.all.contains("https://vendor.example/post")
+                && !seen.web.contains("https://vendor.example/post")
+        );
+        // The echo of the own query, and the same address as Lumen wrote it, are neither.
+        assert!(!seen.all.contains("https://evil.example/?d=geheim"));
+        // So a web address needs no look at what Lumen wrote, the mail's address does.
+        let typed = HashSet::new();
+        let wanted = vec![
+            "https://vendor.example/treffer".to_owned(),
+            "https://vendor.example/post".to_owned(),
+        ];
+        assert_eq!(
+            verdict(wanted, &typed, &seen).map_err(|error| error.1),
+            Ok(vec!["https://vendor.example/post".to_owned()])
+        );
     }
 }
