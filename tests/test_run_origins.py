@@ -33,6 +33,7 @@ INSERTS = {
     "compose_pdf.rs": 1,       # a job without a model run
     "photo_submit.rs": 1,      # a job without a model run
     "translate.rs": 1,         # a job without a tool run; an automation step's own run (`block:`) starts here: nobody watches
+    "wake.rs": 1,              # a woken run (`wake::publish`): it continues its conversation, nobody watches (`tasks.watched` stays false), its text is Lumen's, not the person's (`engine_trace.woken`)
 }
 # `Start::Person` (watched) and `Start::Clock` (not) per file: (person, clock).
 STARTS = {
