@@ -28,6 +28,15 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
     ))
 }
 
+/// A tool whose call changes nothing and reaches no other service: it neither writes nor is
+/// external. Calling it again is harmless, so an interrupted call of it ends nothing
+/// (`tool_dispatch`, `taskexec_resume`). `external` is part of it: `lumen_infrastructure_run` and
+/// `lumen_house_read` write nothing in Lumen, but they act on a system outside, and stay locked.
+/// A name the contract does not know is not read-only.
+pub(crate) fn read_only(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["writes"] != true && spec["external"] != true)
+}
+
 // assistant-tools: the complete builtin catalogue for native listings.
 pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
     CONTRACTS["tools"]
@@ -81,6 +90,36 @@ pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError>
 
 #[cfg(test)]
 mod policy_tests {
+    #[test]
+    fn a_tool_is_read_only_when_it_neither_writes_nor_reaches_outside() {
+        for name in [
+            "lumen_wait",
+            "lumen_notes_search",
+            "lumen_conversation_read",
+            "lumen_web_search",
+        ] {
+            assert!(super::read_only(name), "{name}");
+        }
+        // Writes, or acts on another system, or is not a tool of the contract: locked.
+        for name in [
+            "lumen_notes_create",
+            "lumen_notification_send",
+            "lumen_browser_call",
+            "lumen_infrastructure_run",
+            "lumen_house_read",
+            "lumen_nothing",
+        ] {
+            assert!(!super::read_only(name), "{name}");
+        }
+        // A tool that does not say whether it writes or is external would count as read-only.
+        for (name, spec) in super::all() {
+            assert!(
+                spec["writes"].is_boolean() && spec["external"].is_boolean(),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn task_policy_allows_only_its_saved_actions() {
         for mode in ["read", "inbox_tasks"] {

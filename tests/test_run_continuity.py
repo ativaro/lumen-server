@@ -26,7 +26,7 @@ from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (rust_
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_rust_service_calls import service
 from test_taskexec import submit
-from test_taskexec_tools import call, receipts, value
+from test_taskexec_tools import NOTICE, STOPPED, call, receipts, slow_notices, value
 
 
 # One peer and one server key: the server keeps the key it started with.
@@ -472,15 +472,16 @@ def test_open_tool_steps_are_closed_with_what_the_receipts_say(monkeypatch, tmp_
     by = {(part["tool"], json.dumps(part["state"]["input"], sort_keys=True)): part["state"] for part in closed}
     done = by[("lumen_lumen_notes_create", '{"title": "A"}')]
     assert done["status"] == "completed" and "WAS carried out" in done["output"] and "note-1" in done["output"]
-    unclear = by[("lumen_lumen_notes_search", '{"query": "b"}')]
-    assert unclear["status"] == "error" and "Outcome unclear" in unclear["error"] and "Do not repeat" in unclear["error"]
+    # A reading call that was under way changed nothing: it is told as interrupted, and may be made again.
+    interrupted = by[("lumen_lumen_notes_search", '{"query": "b"}')]
+    assert interrupted["status"] == "error" and "Interrupted" in interrupted["error"] and "Call it again" in interrupted["error"]
     refused = by[("lumen_lumen_notes_read", '{"id": "x"}')]
     assert refused["status"] == "error" and "Not carried out: Quelle nicht gefunden." in refused["error"]
     never = by[("lumen_lumen_tasks_list", "{}")]
     assert never["status"] == "error" and "before this call began" in never["error"]
     # Identical calls with different receipts are never reported as carried out.
     twin = by[("lumen_lumen_notes_search", '{"query": "twin"}')]
-    assert twin["status"] == "error" and "Outcome unclear" in twin["error"]
+    assert twin["status"] == "error" and "Interrupted" in twin["error"] and "WAS carried out" not in twin["error"]
     # What is not a receipt's call stays as the engine shows it; a step that an abort ended is closed
     # as well, and one the model already got a result for is not touched.
     assert ("skill", '{"name": "lumen-notes"}') not in by and ("lumen_lumen_notes_read", '{"id": "done"}') not in by
@@ -869,6 +870,8 @@ def test_a_killed_worker_is_continued_by_the_next_and_the_service_writes_once(is
         seen["prompt"] = task["prompt"]
         (part,) = tool_dispatch._dispatch(task, "resume", messages=session(step(tool, "running", **write)))
         seen["told"] = part["state"].get("output") or part["state"].get("error")
+        # What belongs to a remote service is never closed as "interrupted" by the continuation.
+        seen["receipt"] = receipts(identity)[0]["result"]
         seen["repeated"] = remote(entry, "write_state", write, 2)
         return "Synthetic answer"
 
@@ -901,9 +904,90 @@ def test_a_killed_worker_is_continued_by_the_next_and_the_service_writes_once(is
     assert "server restarted" in seen["prompt"]
     assert "before this call began" not in seen["told"]
     assert ("WAS carried out" in seen["told"]) or ("Outcome unclear" in seen["told"])
+    assert "interrupted" not in (seen["receipt"] or {})
     assert seen["repeated"].status_code == 409
     assert peer["writes"] == [write]
     assert not folder(data, user, identity).exists()
+
+
+def killed_during(request, monkeypatch, tmp_path, name, arguments, stuck):
+    """The real worker process is killed with SIGKILL while its run is inside one tool call (`stuck` says when
+    that call is under way), the next worker continues the run: its model closes the open step as the
+    continuation does, then asks a reading tool for something. Returns the task and what the model saw."""
+    import tool_dispatch
+    from threading import Event
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    owner, user = account()
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path / "data", user, identity))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic',engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 0}}), identity))
+    seen = {"generations": []}
+
+    def script(task, context, check, progress):
+        seen["generations"].append(task["generation"])
+        if task["generation"] == 1:
+            threading.Thread(target=lambda: call(task["_native"], name, arguments, 2), daemon=True).start()
+            Event().wait()  # The model never goes on; the worker is killed during the call.
+        (part,) = tool_dispatch._dispatch(task, "resume", messages=session(step("lumen_" + name, "running", **arguments)))
+        seen["told"] = part["state"].get("output") or part["state"].get("error")
+        seen["after"] = call(task["_native"], "lumen_notes_search", {"query": "x"}, 2)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    engine = request.getfixturevalue("scripted_engine")
+
+    def start():
+        return native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    worker = start()
+    try:
+        wait_for(lambda: receipts(identity) and stuck(identity))
+        worker.kill()
+        worker.wait(timeout=5)
+        with connection() as db:
+            db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event='PgSleep'")
+            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (identity,))
+        worker = start()
+        wait_for(lambda: settle(identity)["state"] in ("completed", "failed", "interrupted"))
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=5)
+    assert seen["generations"] == [1, 2]
+    return settle(identity), seen
+
+
+def test_a_killed_worker_during_a_read_call_is_continued_and_the_run_ends_normally(isolated_database, tmp_path, monkeypatch, request):
+    """The staging finding: a reading call that was under way changes nothing, so it may be made again. The
+    run goes on, its model can use tools, and it ends as a run ends."""
+    task, seen = killed_during(request, monkeypatch, tmp_path, "lumen_wait", {"seconds": 30}, lambda identity: receipts(identity)[0]["state"] == "started")
+    assert task["state"] == "completed" and task["result"] == "Synthetic answer", task["error"]
+    assert task["engine_trace"]["resume"]["count"] == 1
+    # The model reads what is true: interrupted, nothing changed, may be repeated.
+    assert "Interrupted" in seen["told"] and "changed nothing" in seen["told"] and "again" in seen["told"] and "Do not repeat" not in seen["told"]
+    assert value(seen["after"]) is not None
+    waited, searched = receipts(task["id"])
+    assert (waited["name"], waited["state"], waited["result"]["interrupted"]) == ("lumen_wait", "failed", True)
+    assert "Unterbrochen" in waited["error"] and waited["finished"] is not None
+    assert (searched["name"], searched["state"]) == ("lumen_notes_search", "completed")
+
+
+def test_a_killed_worker_during_a_write_call_still_ends_the_tool_connection(isolated_database, tmp_path, monkeypatch, request):
+    """What may have written outward stays what it was: its outcome is unclear, it is not repeated, and no
+    tool call goes on after it."""
+    slow_notices(60)
+
+    def inside(identity):
+        with connection() as db:
+            return db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='PgSleep'").fetchone()
+
+    task, seen = killed_during(request, monkeypatch, tmp_path, "lumen_notification_send", NOTICE, inside)
+    assert "Outcome unclear" in seen["told"] and "Do not repeat" in seen["told"] and "Interrupted" not in seen["told"]
+    assert seen["after"]["isError"] and STOPPED in seen["after"]["content"][0]["text"]
+    (sent,) = receipts(task["id"])
+    assert (sent["name"], sent["state"], sent["finished"]) == ("lumen_notification_send", "started", None)
 
 
 @pytest.fixture

@@ -223,7 +223,26 @@ every such step is closed with what the receipts say (`taskexec_resume::settle`)
   they never differ otherwise.
 - Begun, outcome not secured: stored as an error that says so; the existing rules keep it from
   being repeated (an unclear receipt ends the connection of Lumen's own tools and a remote one
-  refuses the same request).
+  refuses the same request). What the model is told follows what the server really does: while a
+  receipt of one of Lumen's own tools that may have changed something stays begun, the next tool
+  call of any kind ends the run, so the text says not to call a tool and to tell the person; for a
+  remote connection, whose reading tools keep working, it says to check with a reading tool.
+- Interrupted: a reading call that was under way when the worker died (`Verdict::Interrupted`).
+  "Reading" is `tool_contract::read_only`: the contract says the tool neither writes (`writes`) nor
+  acts on a system outside (`external`; `lumen_infrastructure_run` and `lumen_house_read` write
+  nothing in Lumen and stay locked); a name the contract does not know is not read-only, and a
+  remote connection never is. Such a call changed nothing and may be made again, so it is neither
+  unclear nor marked: the step is stored as an error that says so, and the receipt, which no worker
+  will ever close, is closed in the same step as `failed` with `result.interrupted` and the German
+  text "Unterbrochen: … Er hat nichts geändert und kann wiederholt werden." (the receipt states are
+  `started`, `completed`, `failed`; no new state). Only receipts still `started` are closed, only
+  while the task still has the generation of the continuing run.
+  Staging showed why: a worker killed during `lumen_wait` left a begun receipt, the next
+  generation's first tool call met it and ended the run `failed` after 11 s. The guard "begun or
+  uncertain ends the connection" now applies to `Tools::earlier` and `Tools::history` only for a
+  call that is not read-only, in the same generation as in an earlier one: an interrupted reading
+  call has nothing to be checked, and repeating it weakens no write lock (`carried`, an unclear or
+  begun write, `already_written`, a remote receipt stay as they were).
 - Steps of other tools (loading a skill) belong to no receipt and stay as the engine shows them.
 - A step the engine does not accept ends the run before anything is sent.
 - Before the model reads any of this, every receipt that could be a call that could do harm

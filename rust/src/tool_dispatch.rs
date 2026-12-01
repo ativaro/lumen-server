@@ -1,8 +1,9 @@
 //! taskexec: the task-bound tool dispatcher of the native worker. It answers the engine's
 //! listener (`tool_host::Listener`): which tools this run may see, and one call at a time.
-//! Every call commits its receipt before the tool runs, an uncertain or interrupted call is
-//! never replayed, and what a tool read is recorded with its revisions so that later turns
-//! recheck current consent. The tools themselves stay in their owners (`tool.rs` and the
+//! Every call commits its receipt before the tool runs, an uncertain or interrupted call that may
+//! have changed something is never replayed (a reading call that was interrupted may be made
+//! again), and what a tool read is recorded with its revisions so that later turns recheck
+//! current consent. The tools themselves stay in their owners (`tool.rs` and the
 //! isolated modes); this module holds no domain data.
 use crate::{
     access::{Database, RequestTransaction},
@@ -630,8 +631,9 @@ impl Tools {
     }
 
     /// Earlier calls of this task with their readable results, as the model read them. An
-    /// interrupted or uncertain call ends the connection: its outcome has to be checked, not
-    /// repeated.
+    /// interrupted or uncertain call that may have changed something ends the connection: its
+    /// outcome has to be checked, not repeated. A reading call (`tool_contract::read_only`) changes
+    /// nothing; one that was interrupted ends nothing, in this generation as in an earlier one.
     pub(crate) async fn history(&self) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
@@ -651,8 +653,8 @@ impl Tools {
             }
             let name = row["name"].as_str().unwrap_or_default().to_owned();
             row["result"] = Self::opened(&name, row["result"].take())?;
-            if row["state"] == "started"
-                || row["name"] != "lumen_conversation_read" && row["result"]["uncertain"] == true
+            if !tool_contract::read_only(&name)
+                && (row["state"] == "started" || row["result"]["uncertain"] == true)
             {
                 return Err(ENDED);
             }
@@ -665,8 +667,9 @@ impl Tools {
 
     /// What the checks of a new call need of the task's earlier calls: no results, and the
     /// arguments only of a call by the same name or of this very request. The same checks as
-    /// `history`: an interrupted or uncertain call ends the connection, and a remote call's
-    /// evidence needs its connection's current grant (asked once for each connection).
+    /// `history`: an interrupted or uncertain call that may have changed something ends the
+    /// connection (a reading call never does), and a remote call's evidence needs its connection's
+    /// current grant (asked once for each connection).
     async fn earlier(&self, name: &str, call: Uuid) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
@@ -687,8 +690,8 @@ impl Tools {
                 if !connections.contains(&reference) {
                     connections.push(reference);
                 }
-            } else if row["state"] == "started"
-                || row["name"] != "lumen_conversation_read" && row["uncertain"] == true
+            } else if !tool_contract::read_only(row["name"].as_str().unwrap_or_default())
+                && (row["state"] == "started" || row["uncertain"] == true)
             {
                 return Err(ENDED);
             }

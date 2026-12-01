@@ -7,9 +7,11 @@
 //! A restart can leave tool steps in the session that no result closed. The engine shows such a step
 //! to the model as "interrupted", also when the service carried the call out and only the answer was
 //! lost. Before the run continues, each of them is closed with what the receipts say: carried out,
-//! with the recorded result; refused; not begun; or unclear. A call that was carried out is also
-//! marked in the task (`engine_trace.resume.carried`), and the receipt of its kind refuses the same
-//! call again (`mcp_receipts`, `tool_dispatch`): no write goes out twice because of a restart.
+//! with the recorded result; refused; not begun; interrupted (a reading call, which changed nothing
+//! and may be made again); or unclear. A call that was carried out is also marked in the task
+//! (`engine_trace.resume.carried`), and the receipt of its kind refuses the same call again
+//! (`mcp_receipts`, `tool_dispatch`): no write goes out twice because of a restart. What may have
+//! written stays locked (an unclear call ends the tool connection); what only read never is.
 use crate::{
     access::Database, api::ApiError, engine_process::Engine, file_upload::python_json,
     mcp_receipts, taskexec_context::head, taskexec_engine::Failure, tool_contract, tool_remote,
@@ -30,6 +32,9 @@ pub(crate) const HELD: &str = "Lumen hat den Lauf nach einem Neustart dreimal hi
 pub(crate) const NO_FOLDER: &str = "Der Lauf konnte nicht fortgesetzt werden: Sein Arbeitsordner ist nicht mehr da. Ein neuer Anfang könnte Geschehenes wiederholen, deshalb endet der Lauf hier. Ergebnis prüfen und bei Bedarf neu starten.";
 pub(crate) const NO_SESSION: &str = "Der Lauf konnte nicht fortgesetzt werden: Seine Engine-Sitzung ist nicht mehr erreichbar. Ein neuer Anfang könnte Geschehenes wiederholen, deshalb endet der Lauf hier. Ergebnis prüfen und bei Bedarf neu starten.";
 pub(crate) const OPEN_CALL: &str = "Der Lauf konnte nicht fortgesetzt werden: Ein Werkzeugaufruf war noch offen, und sein Stand ist nicht gesichert. Ergebnis prüfen und bei Bedarf neu starten.";
+
+/// What the receipt of a reading call says that a restart interrupted.
+const INTERRUPTED_RECEIPT: &str = "Unterbrochen: Der Server wurde neu gestartet, während der Aufruf lief. Er hat nichts geändert und kann wiederholt werden.";
 
 /// The path of a session's messages.
 fn messages(session: &str) -> String {
@@ -93,6 +98,8 @@ pub(crate) enum Verdict {
     Refused(usize),
     /// Begun, outcome not secured.
     Unclear,
+    /// A reading call that was under way: it changed nothing and may be made again.
+    Interrupted,
     /// No receipt: the call never began.
     NotRun,
 }
@@ -304,6 +311,7 @@ pub(crate) fn resolve(
             // "Not begun" is said only where nothing speaks for a receipt: a step closed without
             // a receipt of its own (an earlier "not begun", a refusal) uses up no receipt of the
             // call, so counting closed steps cannot show that this one never began.
+            let reading = key.server.is_none() && tool_contract::read_only(&key.tool);
             let verdict = if key.server.is_some() && secret.is_none() {
                 Verdict::Unclear
             } else if found.is_empty() {
@@ -324,6 +332,11 @@ pub(crate) fn resolve(
                 Verdict::NotRun
             } else {
                 Verdict::Unclear
+            };
+            // A reading call that was under way is not unclear: nothing came of it, and it may be made again.
+            let verdict = match verdict {
+                Verdict::Unclear if reading => Verdict::Interrupted,
+                other => other,
             };
             // Every receipt that could be this call and could do harm twice is marked, whether it
             // is known to have been carried out or not: neither is made again.
@@ -353,6 +366,14 @@ pub(crate) fn resolve(
             })
         })
         .collect()
+}
+
+/// Whether a receipt of this run ends its tool connection at the next call: a call of Lumen's own
+/// that may have changed something and whose outcome is not secured (`tool_dispatch::Tools::earlier`).
+fn locks(row: &Value) -> bool {
+    row["source_revisions"]["_remote_mcp"].is_null()
+        && !row["name"].as_str().is_some_and(tool_contract::read_only)
+        && (row["state"] == "started" || row["result"]["uncertain"] == true)
 }
 
 /// What the model reads in place of "interrupted".
@@ -385,7 +406,11 @@ async fn told(
             let why = row["error"].as_str().or(row["result"]["error"].as_str()).unwrap_or("it was refused");
             (false, format!("Not carried out: {why} Nothing happened. Call it again if it is still needed."))
         }
+        // What follows an unclear call is what the server really does: an unclear call of Lumen's own ends
+        // the tool connection at the next call, so nothing can be checked with a tool then.
+        Verdict::Unclear if receipts.iter().any(locks) && key(&resolved.part).is_some_and(|key| key.server.is_none()) => (false, "Outcome unclear: this call had begun when the server restarted, and it may or may not have been carried out. Do not repeat it. Do not call any tool for it: while this outcome is unclear, the server ends the run at your next tool call. Tell the person in your answer that the outcome is unclear and has to be checked.".to_owned()),
         Verdict::Unclear => (false, "Outcome unclear: this call had begun when the server restarted, and it may or may not have been carried out. Do not repeat it. Check its effect with a reading tool or tell the person.".to_owned()),
+        Verdict::Interrupted => (false, "Interrupted: the server restarted while this call was running. It is a reading call and changed nothing. Call it again if it is still needed.".to_owned()),
         Verdict::NotRun => (false, "Not carried out: the server restarted before this call began. Call it again if it is still needed.".to_owned()),
     }
 }
@@ -417,9 +442,6 @@ pub(crate) async fn settle(
     generation: i32,
     messages: &[Value],
 ) -> Result<Vec<Value>, Failure> {
-    if open_parts(messages).is_empty() {
-        return Ok(vec![]);
-    }
     let mut tx = db.mcp_actor(actor).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(c) FROM assistant_tool_calls c WHERE task_id=$1 ORDER BY created,id",
@@ -429,6 +451,19 @@ pub(crate) async fn settle(
     .await?;
     tx.commit().await?;
     let receipts: Vec<Value> = rows.into_iter().map(|row| row.0).collect();
+    // The reading calls the restart interrupted: begun receipts that nothing will ever close.
+    let reading: Vec<Uuid> = receipts
+        .iter()
+        .filter(|row| {
+            row["state"] == "started"
+                && row["source_revisions"]["_remote_mcp"].is_null()
+                && row["name"].as_str().is_some_and(tool_contract::read_only)
+        })
+        .filter_map(|row| row["id"].as_str()?.parse().ok())
+        .collect();
+    if open_parts(messages).is_empty() && reading.is_empty() {
+        return Ok(vec![]);
+    }
     let secret = std::env::var("LUMEN_SECRET_KEY")
         .ok()
         .filter(|secret| secret.chars().count() >= 32);
@@ -450,6 +485,15 @@ pub(crate) async fn settle(
         if marked != 1 {
             return Err(Failure::Other);
         }
+    }
+    // Only what read is closed, and only while the task is still this run's: a call that may have
+    // written, and every call of a remote service, stays begun and locked.
+    if !reading.is_empty() {
+        let mut tx = db.mcp_actor(actor).await?;
+        sqlx::query("UPDATE assistant_tool_calls SET state='failed',error=$3,result=jsonb_build_object('error',$3::text,'interrupted',true),finished=now() WHERE task_id=$1 AND id=ANY($2) AND state='started' AND EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND generation=$4 AND state='running' AND actor_id=lumen_uid())")
+            .bind(task).bind(&reading).bind(INTERRUPTED_RECEIPT).bind(generation)
+            .execute(tx.connection()).await?;
+        tx.commit().await?;
     }
     let run = tool_remote::Run {
         task,
@@ -540,7 +584,7 @@ pub(crate) async fn notice(
         .await?;
     tx.commit().await?;
     let mut text = if restarted {
-        "Lumen server notice, not a message from the person: the server restarted while this run was working, and the run continues in this session. Everything above is your own earlier work. Tool calls that were open at that moment have been closed in your history with what is true of them: carried out with the recorded result, not carried out, or outcome unclear. Do not start over. Do not repeat a call that was carried out or whose outcome is unclear: check its effect with a reading tool or tell the person. Continue the original task.".to_owned()
+        "Lumen server notice, not a message from the person: the server restarted while this run was working, and the run continues in this session. Everything above is your own earlier work. Tool calls that were open at that moment have been closed in your history with what is true of them: carried out with the recorded result, not carried out, interrupted without effect, or outcome unclear. Do not start over. Do not repeat a call that was carried out or whose outcome is unclear; the result of each such call says what to do instead. Continue the original task.".to_owned()
     } else {
         "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     };
@@ -863,12 +907,87 @@ mod tests {
             verdicts(parts, &receipts, None),
             [
                 Verdict::Done(0),
-                Verdict::Unclear,
+                Verdict::Interrupted,
                 Verdict::Refused(2),
                 Verdict::Unclear,
                 Verdict::NotRun
             ]
         );
+    }
+
+    #[test]
+    fn only_a_call_that_can_change_nothing_is_interrupted_and_may_be_made_again() {
+        // A reading call that was under way: nothing came of it, nothing is marked.
+        let wait = receipt("lumen_wait", "started", json!({"seconds":30}), Value::Null);
+        let open = vec![step("lumen_lumen_wait", "running", json!({"seconds":30}))];
+        let resolved = resolve(&[message("msg_1", json!(open))], &[wait], None);
+        assert_eq!(resolved[0].verdict, Verdict::Interrupted);
+        assert!(resolved[0].carried.is_empty());
+        // What may have written, what acts on a system outside and what belongs to another service stays unclear.
+        let write = receipt(
+            "lumen_notes_create",
+            "started",
+            json!({"title":"A"}),
+            Value::Null,
+        );
+        let outside = receipt(
+            "lumen_infrastructure_run",
+            "started",
+            json!({"a":1}),
+            Value::Null,
+        );
+        let secret = b"synthetic-test-key-synthetic-test-key";
+        let remote = remote(
+            "0a1b2c3d-4e5f-6789-abcd-ef0123456789",
+            "read_state",
+            "started",
+            &json!({}),
+            secret,
+        );
+        let parts = vec![
+            step("lumen_lumen_notes_create", "running", json!({"title":"A"})),
+            step("lumen_lumen_infrastructure_run", "running", json!({"a":1})),
+            step("m_0a1b2c3d4e5f_read_state", "running", json!({})),
+        ];
+        let resolved = resolve(
+            &[message("msg_1", json!(parts))],
+            &[write, outside, remote],
+            Some(secret),
+        );
+        assert!(resolved.iter().all(|one| one.verdict == Verdict::Unclear));
+        // The write is marked; the others are not tools that write for Lumen.
+        assert_eq!(resolved[0].carried, [0]);
+    }
+
+    #[test]
+    fn a_begun_receipt_locks_the_tool_connection_unless_the_call_only_read() {
+        let begun = |name: &str| receipt(name, "started", json!({}), Value::Null);
+        assert!(locks(&begun("lumen_notes_create")));
+        assert!(locks(&begun("lumen_infrastructure_run")));
+        assert!(!locks(&begun("lumen_wait")));
+        assert!(!locks(&begun("lumen_conversation_read")));
+        let uncertain = receipt(
+            "lumen_notes_create",
+            "failed",
+            json!({}),
+            json!({"uncertain":true}),
+        );
+        assert!(locks(&uncertain));
+        assert!(!locks(&receipt(
+            "lumen_notes_create",
+            "completed",
+            json!({}),
+            json!({})
+        )));
+        // A remote call has its own rules (`mcp_receipts`): it repeats nothing, and locks no reading tool.
+        let secret = b"synthetic-test-key-synthetic-test-key";
+        assert!(!locks(&remote(
+            "0a1b2c3d-4e5f-6789-abcd-ef0123456789",
+            "write_state",
+            "started",
+            &json!({}),
+            secret
+        )));
     }
 
     #[test]
@@ -878,14 +997,15 @@ mod tests {
         let started = receipt("lumen_notes_search", "started", call.clone(), Value::Null);
         let closed = step("lumen_lumen_notes_search", "completed", call.clone());
         let open = step("lumen_lumen_notes_search", "running", call.clone());
-        // One result recorded, one open; the two receipts differ: unclear, whichever is which.
+        // One result recorded, one open; the two receipts differ: never carried out, whichever is which
+        // (a reading call is told as interrupted, and may be made again).
         assert_eq!(
             verdicts(
                 vec![closed.clone(), open.clone()],
                 &[done.clone(), started.clone()],
                 None
             ),
-            [Verdict::Unclear]
+            [Verdict::Interrupted]
         );
         // The same receipts in the other order give the same answer.
         assert_eq!(
@@ -894,7 +1014,7 @@ mod tests {
                 &[started, done.clone()],
                 None
             ),
-            [Verdict::Unclear]
+            [Verdict::Interrupted]
         );
         // Both carried out, one result recorded: the open one is the other, carried out.
         let more = receipt("lumen_notes_search", "completed", call.clone(), json!([]));
@@ -918,7 +1038,7 @@ mod tests {
         // Two open steps, one receipt: which one began is not known.
         assert_eq!(
             verdicts(vec![open.clone(), open], &[done], None),
-            [Verdict::Unclear, Verdict::Unclear]
+            [Verdict::Interrupted, Verdict::Interrupted]
         );
     }
 
@@ -1083,7 +1203,7 @@ mod tests {
         let resolved = resolve(&[message("msg_1", json!(parts))], &[sent, began], None);
         assert!(resolved.iter().all(|one| one.verdict == Verdict::Unclear));
         assert!(resolved.iter().all(|one| one.carried == [0, 1]));
-        // A reading tool is nothing to mark.
+        // A reading tool is nothing to mark, and nothing to be unclear about: it may be made again.
         let read = receipt(
             "lumen_notes_search",
             "completed",
@@ -1095,7 +1215,7 @@ mod tests {
         assert!(
             resolved
                 .iter()
-                .all(|one| one.verdict == Verdict::Unclear && one.carried.is_empty())
+                .all(|one| one.verdict == Verdict::Interrupted && one.carried.is_empty())
         );
     }
 
