@@ -216,17 +216,13 @@ fn hold(folder: &Path) -> Result<std::fs::File, ApiError> {
 
 /// What the worker writes into a run's folder starts from nothing each time: the folder is open to
 /// the sandboxed engine between two generations, and a link it laid in `config` would lead the
-/// worker's next write to any file the worker may write.
+/// worker's next write (skills, plugin) to any file the worker may write. The three entries are removed
+/// themselves, a link as the link (`clear`, as `sdk` does it); `sdk` then lays the engine's packages
+/// into the new `config`. A project's profile (`sdk` alone) keeps what the engine stored there.
 fn fresh(folder: &Path) -> Result<(), ApiError> {
+    let folder = open(folder, DIRECTORY, Mode::empty()).map_err(|_| FAILED)?;
     for name in ["config", "engine-plugins", "tmp"] {
-        let path = folder.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
-            Ok(_) => std::fs::remove_file(&path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-        .map_err(|_| FAILED)?;
+        clear(&folder, name).map_err(|_| FAILED)?;
     }
     Ok(())
 }
