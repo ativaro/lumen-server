@@ -118,8 +118,8 @@ async fn record(
     .bind(task)
     .execute(tx.connection())
     .await?;
-    // A row of a task that still runs or waits stays: it tells the outflow guard that an event from outside started the run.
-    sqlx::query("DELETE FROM routine_events e WHERE e.routine_id=$1 AND (e.at<now()-interval '7 days' OR e.id<=(SELECT id FROM routine_events WHERE routine_id=$1 ORDER BY id DESC OFFSET 200 LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=e.task_id AND t.state NOT IN ('completed','cancelled','failed','interrupted'))")
+    // A row stays while its task or a task of its conversation still runs or waits: it tells the outflow guard that an event from outside started the run.
+    sqlx::query("DELETE FROM routine_events e WHERE e.routine_id=$1 AND (e.at<now()-interval '7 days' OR e.id<=(SELECT id FROM routine_events WHERE routine_id=$1 ORDER BY id DESC OFFSET 200 LIMIT 1)) AND NOT EXISTS(SELECT 1 FROM tasks t JOIN tasks u ON u.conversation_id=t.conversation_id WHERE t.id=e.task_id AND u.state NOT IN ('completed','cancelled','failed','interrupted'))")
         .bind(id).execute(tx.connection()).await?;
     Ok(())
 }

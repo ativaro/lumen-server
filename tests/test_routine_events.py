@@ -274,8 +274,11 @@ def test_cutting_down_the_events_keeps_the_row_of_a_run_that_still_goes_on(isola
     routine, path, token = _external(a, kind="assistant", prompt="Schalte bei offener Tür das Flurlicht ein.")
     assert a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1}).status_code == 200
     going, ended, waiting = (running_task(user, state=state) for state in ("running", "completed", "queued"))
+    # The run has ended and its conversation goes on: a follow-up turn runs.
+    answered = running_task(user, state="completed")
+    follow_up = running_task(user, conversation_id=answered["conversation_id"])
     with connection() as db:
-        for task in (going, ended, waiting):
+        for task in (going, ended, waiting, answered):
             db.execute("INSERT INTO routine_events(routine_id,event,outcome,task_id,at) VALUES(%s,'haustuer_offen','started',%s,now()-interval '9 days')", (routine["id"], task["id"]))
         db.execute("INSERT INTO routine_events(routine_id,event,outcome,at) SELECT %s,'flut','duplicate',now() FROM generate_series(1,205)", (routine["id"],))
     event = {"id": "ha-1", "event": "haustuer_offen", "data": {"zustand": "on"}}
@@ -283,5 +286,5 @@ def test_cutting_down_the_events_keeps_the_row_of_a_run_that_still_goes_on(isola
     with connection() as db:
         rows = db.execute("SELECT task_id FROM routine_events WHERE routine_id=%s", (routine["id"],)).fetchall()
     kept = {row["task_id"] for row in rows}
-    # The 200 newest rows, and the old rows of the two runs that go on; the row of the finished run is gone.
-    assert going["id"] in kept and waiting["id"] in kept and ended["id"] not in kept and len(rows) == 202
+    # The 200 newest rows, and the old rows of the runs that go on or whose conversation goes on; the row of the finished run is gone.
+    assert going["id"] in kept and waiting["id"] in kept and answered["id"] in kept and ended["id"] not in kept and len(rows) == 203
