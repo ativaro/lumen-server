@@ -166,6 +166,33 @@ def test_native_mcp_routine_reads_match_http_and_recheck_device(rust_server):
 
 
 @pytest.mark.usefixtures("drive_tools")
+def test_a_device_reads_the_answer_of_a_run_in_an_inbox_conversation_only_with_the_inbox_capability(rust_server):
+    """A device reads the answers in the history under the capability with which it reads the tasks themselves."""
+    from psycopg.types.json import Jsonb
+    owner, user = account()
+    saved = routine(owner)
+    root, inbox, plain = uuid4(), uuid4(), uuid4()
+    with connection(user["id"]) as db:
+        for identity, conversation, attachments, result, ago in [(root, root, [{"kind": "inbox", "scope": {"area": "mail"}}], "", 3), (inbox, root, [], "Aus der Mail", 2), (plain, plain, [], "Offen", 1)]:
+            db.execute("""INSERT INTO tasks(id,conversation_id,data_owner,actor_id,prompt,title,idempotency_key,request_hash,state,routine_id,result,attachments,created)
+                          VALUES(%s,%s,%s,%s,'Synthetic','Run',%s,'test','completed',%s,%s,%s,now()-%s*interval '1 minute')""",
+                       (identity, conversation, user["data_owner"], user["id"], str(identity), saved["id"] if identity != root else None, result, Jsonb(attachments), ago))
+    device = owner.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks"]}).json()
+    marker = mcp.caller.set(token_user(device["token"]))
+    try:
+        def answers():
+            return {row["id"]: row["result"] for row in mcp.lumen_server_routine_history(saved["id"])["runs"]}
+        assert answers() == {str(inbox): "", str(plain): "Offen"}
+        with connection() as db:
+            db.execute("UPDATE devices SET capabilities=ARRAY['tasks','inbox'] WHERE id=%s", (device["id"],))
+        assert answers() == {str(inbox): "Aus der Mail", str(plain): "Offen"}
+    finally:
+        mcp.caller.reset(marker)
+    # The person's own browser reads them all, as it reads her tasks.
+    assert {row["id"]: row["result"] for row in rust_server.get("/api/routines/" + saved["id"] + "/history", headers=auth(owner)).json()} == {str(inbox): "Aus der Mail", str(plain): "Offen"}
+
+
+@pytest.mark.usefixtures("drive_tools")
 def test_native_routine_tool_list_stops_at_one_hundred():
     owner, user = account()
     saved = routine(owner)

@@ -139,11 +139,21 @@ So that a recurring run does not tell the same
 twice, `lumen_routine_history` shows it the last 30
 runs of its routine (without an id: its own; older ones are not shown): the answer of each and what
 it told the person (`told`, the title and text of its notices), each cut after 1000 characters (the
-whole answer is the run's file), by the rights of the person like every read. The routine's page shows the same last runs with their answers. Every run with tools is told the moment it begins in the person's time zone by one line
+whole answer is the run's file), by the rights of the person like every read. The routine's page shows the same last runs with their answers. A device reads the answers in the history (HTTP and MCP) under
+the capability `tasks`, as it reads the tasks themselves; a run in an Inbox conversation needs `inbox`
+as well. Every run with tools is told the moment it begins in the person's time zone by one line
+(`Now: …`), whoever started it. Every run with tools is told the moment it begins in the person's time zone by one line
 (`Now: …`), whoever started it.
 Only an approved flow plan (its outputs) and a project run keep the fingerprint of their result
 (`routines.last_fingerprint`, `taskexec_routine::finish`). The notices of the former format
 (`source_key` `routine:<id>`) stay readable and open their run.
+
+A run nobody watched, which is finished, which did not reach the person (no notice of its own) and on
+which nothing waits (no open step, request or proposal), is left out of the standard lists of tasks and
+conversations (`task_read::listed!`): `GET /api/tasks` without `include_dismissed`, `GET /api/conversations`,
+`lumen_tasks_list` and the pickers of sources. The rule names no kind of run and sets no `dismissed`
+(that is the person's own removal). It applies from the first task she watched on: a task written
+before `tasks.watched` existed stays listed.
 
 A run nobody watched, which is finished, which did not reach the person (no notice of its own) and on
 which nothing waits (no open step, request or proposal), is left out of the standard lists of tasks and

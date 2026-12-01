@@ -690,9 +690,38 @@ pub(crate) async fn history_value(
     // The answer of a run is its result; a longer one stays whole in the file (`artifact_id`).
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2) FROM tasks WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30")
         .bind(id).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
-    Ok(json!(
-        rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()
-    ))
+    let mut runs = json!(rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>());
+    withhold(tx, &mut runs).await?;
+    Ok(runs)
+}
+/// A device reads the answer of a run only where it could read the run as a task (`task_read::result_area`):
+/// a run in an Inbox conversation also needs the `inbox` capability. The run stays listed without it.
+async fn withhold(tx: &mut RequestTransaction, runs: &mut Value) -> Result<(), ApiError> {
+    if crate::task_read::device(tx).is_none()
+        || tx.session.capabilities.iter().any(|area| area == "inbox")
+    {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = runs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|run| run["id"].as_str()?.parse().ok())
+        .collect();
+    let rows:Vec<(Uuid,SqlJson<Value>,SqlJson<Value>)>=sqlx::query_as("SELECT t.id,t.attachments,c.attachments FROM tasks t JOIN tasks c ON c.id=t.conversation_id WHERE t.id=ANY($1)")
+        .bind(&ids).fetch_all(tx.connection()).await?;
+    for (id, own, root) in rows {
+        let inbox = |refs: &Value| crate::task_read::inbox_context(refs).unwrap_or(true);
+        if inbox(&own.0) || inbox(&root.0) {
+            for run in runs.as_array_mut().into_iter().flatten() {
+                if run["id"] == json!(id) {
+                    run["result"] = json!("");
+                    run["result_cut"] = json!(false);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 pub(crate) async fn history(
     State(db): State<Database>,
@@ -701,6 +730,8 @@ pub(crate) async fn history(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = history_value(&mut tx, id, None).await?;
+    // The same reader of task answers as the list of tasks and a task's details.
+    crate::task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     tx.commit().await?;
     Ok(Json(result))
 }
