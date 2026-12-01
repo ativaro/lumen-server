@@ -139,7 +139,8 @@ So that a recurring run does not tell the same
 twice, `lumen_routine_history` shows it the last 30
 runs of its routine (without an id: its own; older ones are not shown): the answer of each and what
 it told the person (`told`, the title and text of its notices), each cut after 1000 characters (the
-whole answer is the run's file), by the rights of the person like every read. The routine's page shows the same last runs with their answers.
+whole answer is the run's file), by the rights of the person like every read. The routine's page shows the same last runs with their answers. Every run with tools is told the moment it begins in the person's time zone by one line
+(`Now: …`), whoever started it.
 Only an approved flow plan (its outputs) and a project run keep the fingerprint of their result
 (`routines.last_fingerprint`, `taskexec_routine::finish`). The notices of the former format
 (`source_key` `routine:<id>`) stay readable and open their run.

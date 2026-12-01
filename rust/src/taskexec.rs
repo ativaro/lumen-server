@@ -501,6 +501,12 @@ impl Body {
                     ..Default::default()
                 };
                 let tools = self.connected(&task).await?;
+                // The moment, for every run alike: it has no other way to know what is due, new or late.
+                let text = if tools {
+                    format!("{text}\n\n{}", self.clock().await?)
+                } else {
+                    text
+                };
                 // A run nobody watches is told what it may do for the person and at which level.
                 let text = if tools && !Self::watched(&task) {
                     let mut tx = self.actor().await?;
@@ -686,7 +692,26 @@ impl Body {
         )
         .await
         .map_err(hidden)?;
+        let notice = format!("{notice}\n\n{}", self.clock().await?);
         Ok(Some((session.to_owned(), notice)))
+    }
+
+    /// The moment a run begins or goes on, in the person's time zone (her one zone of the
+    /// notifications): told to every run with tools, whoever started it.
+    async fn clock(&self) -> Result<String, Failure> {
+        let mut tx = self.actor().await?;
+        let prefs = notification_delivery::settings(&mut tx)
+            .await
+            .map_err(hidden)?;
+        tx.commit().await?;
+        let zone = jiff::tz::TimeZone::get(prefs.zone()).map_err(|_| Failure::Other)?;
+        Ok(format!(
+            "Now: {} ({}).",
+            jiff::Timestamp::now()
+                .to_zoned_datetime(zone)
+                .strftime("%A %Y-%m-%d %H:%M %:z"),
+            prefs.zone()
+        ))
     }
 
     /// A request of this task still waits for the person (the worker died before the run could

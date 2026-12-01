@@ -139,6 +139,31 @@ def test_a_recurring_run_sees_what_the_run_before_answered_and_the_model_decides
     assert notice["task_id"] == first["id"]
 
 
+def test_every_run_with_tools_is_told_the_moment_in_the_persons_zone_the_same_way(monkeypatch, isolated_database, rust_server):
+    """The clock reaches a conversation and a run nobody watches by one line, no text of a kind of run."""
+    import re
+    from test_taskexec import submit
+
+    client, user = account()
+    quiet_time(user, 0, 0, "Europe/Berlin")
+    contexts = {}
+
+    def respond(task, context, check, *_):
+        check()
+        contexts[str(task["id"])] = context
+        return "Antwort."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    chat = submit(client, tools=True)
+    assert native_worker.step(f"execute:{chat}:1") == {"ran": "native"}
+    done = run(due(client, dict(name="Review", kind="assistant", prompt="Prüfe die Fristen.")))
+    line = r"Now: (Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) \d{4}-\d{2}-\d{2} \d{2}:\d{2} \+0[12]:00 \(Europe/Berlin\)\."
+    found = [re.findall(line, contexts[str(task)]) for task in (chat, done["id"])]
+    assert all(len(one) == 1 for one in found), contexts
+    # The same line in both: the run nobody watches has the rules of the steps in addition, not another clock.
+    assert "Steps in a run nobody watches" in contexts[str(done["id"])] and "Steps in a run nobody watches" not in contexts[chat]
+
+
 def test_an_old_notice_of_a_routine_still_opens_its_run(isolated_database, rust_server):
     """Notices of the former finding format (key `routine:<id>`, a run's task, no origin) stay readable and open that run."""
     client, user = account()
