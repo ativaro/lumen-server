@@ -6,6 +6,7 @@ does not reach is covered by the Rust tests of `engine_process.rs` and `taskexec
 probe with the real engine that `docs/agent-continuity.md` records.
 """
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -1124,4 +1125,36 @@ def test_a_write_the_engines_input_may_have_hidden_is_marked_all_the_same(monkey
     native_worker.execute(identity, generation=2)
     assert seen["second"][0].status_code == 409 and seen["second"][1].status_code == 200
     assert peer["writes"] == [write, dict(value=2)]
+
+
+@modern
+def test_two_answers_at_the_same_moment_still_wake_the_run(peer, isolated_database, rust_server):
+    """Two requests are approved at the same time. Each settlement looks whether another request is open, and
+    each would see the other still open: the run would never be woken. The task row is locked first, and the
+    second settlement looks again after the first is committed."""
+    from test_rust_service_decisions import path, prepared
+
+    owner, user, config, task, call_, device, headers = prepared(peer)
+    second = ask(user, task["id"], config["id"], task["generation"])
+    with connection() as db:
+        # Each settlement lingers after it was written, so that both are open when each looks for the other.
+        db.execute("CREATE FUNCTION linger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "IF NEW.state='completed' THEN PERFORM pg_sleep(0.8); END IF; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER linger AFTER UPDATE ON service_calls FOR EACH ROW EXECUTE FUNCTION linger()")
+    # Two devices of the person answer: one device is served one answer at a time.
+    other = owner.post("/api/devices", json=dict(name="Second receiver", capabilities=["tasks", "approvals", "services"])).json()
+    tokens = (headers, {"Authorization": "Bearer " + other["token"]})
+
+    def decide(arguments):
+        call_id, authorization = arguments
+        return rust_server.post(path(task, {"id": call_id}), headers=authorization, json={"allow": True})
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(decide, zip((call_["id"], second), tokens)))
+    assert [answer.status_code for answer in answers] == [200, 200], [answer.text for answer in answers]
+    with connection() as db:
+        current = db.execute("SELECT state,generation FROM tasks WHERE id=%s", (task["id"],)).fetchone()
+        states = [row["state"] for row in db.execute("SELECT state FROM service_calls WHERE task_id=%s", (task["id"],)).fetchall()]
+    assert states == ["completed", "completed"] and peer["service_writes"] == [{"value": 7}, {"value": 7}]
+    assert current == dict(state="queued", generation=task["generation"] + 1)
 

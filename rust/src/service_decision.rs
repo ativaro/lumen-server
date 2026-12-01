@@ -192,6 +192,12 @@ pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<
         return Ok(());
     }
     let task = identity(&call["task_id"])?;
+    // The task row is held before the look for another open request: see `settle_service_call`.
+    sqlx::query("SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 FOR UPDATE")
+        .bind(task)
+        .bind(call["task_generation"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(changed)?)
+        .execute(tx.connection())
+        .await?;
     let updated:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 AND NOT EXISTS(SELECT 1 FROM service_calls other WHERE other.task_id=tasks.id AND other.state IN ('pending','executing')) RETURNING to_jsonb(tasks)").bind(task).bind(call["task_generation"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(changed)?).fetch_optional(tx.connection()).await?;
     if let Some(SqlJson(row)) = updated {
         sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
