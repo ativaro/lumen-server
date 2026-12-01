@@ -260,17 +260,22 @@ From then on, for a `carries_out` tool, every address in an argument `url` or `q
   scheme) the front page cuts every page, and on other hosts one host that begins the other or is a
   parent domain of it is related. One query decides this: it reads the calls that hold a trace of
   the host or an address with a host in unicode or with percent signs (the guard compares hosts as
-  the URL parser names them), takes their addresses on related hosts and compares the newest 2000
-  distinct ones; if it fails, the call is refused. Not compared is an address that a bulk writer
-  buried under 2000 newer ones on the same host. The check runs before the tool, so an address that
-  is not seen is never looked up in the DNS. It is left out for an address that the web showed
-  (`from_web`) exactly so, in the result of a completed receipt that the model was shown, and not
-  as the echo of what Lumen wrote: a search hit or a link of a page read is not held back for
-  something Lumen once noted on the same site.
+  the URL parser names them), takes their addresses on related hosts (and on not plain ones that
+  hold a trace of a parent domain) and compares them all; if it fails, or if there are more than
+  2000 distinct ones, the call is refused, with a message that asks the person to name the address.
+  The check runs before the tool, so an address that is not seen is never looked up in the DNS.
+  It is left out for an address that the web showed (`from_web`) exactly so, in the result of a
+  completed receipt that the model was shown, and not as the echo of what Lumen wrote: a search
+  hit or a link of a page read is not held back for something Lumen once noted on the same site.
+  A hit that was made from the query of its own search (the host of an address in the query, a path
+  that begins like the path of that address or that it begins) counts as seen but not as shown by
+  the web; so what Lumen wrote in this conversation, a search in the form of an address
+  included, is compared in memory as well as in the calls.
 
 A `query` has at most 200 characters. A word of it that is written like an address without
-`https://` (a host and then `/` or `?`: `evil.example/?d=x`) is an address too, and counts as
-written by Lumen in every case; `Node.js/Express` is taken for one as well, and the search rephrased.
+`https://` (a host and then `/` or `?`: `evil.example/?d=x`, also as `//host/…`, `site:host/…` or
+`url=host/…`) is an address too, and counts as written by Lumen in every case; `Node.js/Express`
+is taken for one as well, and the search rephrased.
 
 A refusal is the answer of that one call („Leitplanke Abfluss: …“, what was refused and what to
 do instead); the run goes on. A conversation that has read nothing foreign is unchanged. In the
@@ -301,9 +306,10 @@ Not covered, by decision or still open:
   not name the folder; what stands there the person confirmed before it went, and only the rule
   about cuts and extensions protects.
 - A link inside an attachment the person handed to the run is not seen: the guard knows the
-  reference of the attachment (`attachments`), not its text. And of the addresses of a host that a
-  person wrote in her calls (a long history on `github.com`, a routine that writes many links), the
-  newest 2000 are compared with an address of a mail or calendar; older ones are not.
+  reference of the attachment (`attachments`), not its text. And of a host (with its related
+  hosts) of which a person's calls hold more than 2000 different addresses (a long history on
+  `github.com`, a routine that writes many links) no address of a mail or calendar is opened after
+  foreign content unless the person names it.
 - Remote MCP connections: a changing call after foreign content is not refused, except on a
   connection entered as an Infrastructure system, which only reads in every run
   ([infrastructure.md](infrastructure.md)). Remote MCP calls and the reads of paired devices
