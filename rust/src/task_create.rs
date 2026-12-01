@@ -349,9 +349,9 @@ pub(crate) enum Start {
 }
 
 /// What `mark` writes for a task: whether the person watches it and who started it, or nothing.
-/// `seated`: the session is one the person sits at (a browser, the desktop application's own
-/// session, the phone, the conversation of her desktop application with her own key), not a paired
-/// device's token, which a program holds as well. `member`: the
+/// `seated`: the session is one the person sits at (a browser, the phone, or a session of her desktop
+/// application issued with her own key of that desktop), not a paired device's token, which a program holds
+/// as well, nor a session issued with it. `member`: the
 /// member who asks in someone's shared Bestand, while the transaction works as its owner. A member
 /// is always written down, so that no task under the owner's session passes for the owner's own.
 fn classify(
@@ -379,11 +379,14 @@ pub(crate) async fn mark(
     )
     .fetch_one(tx.connection())
     .await?;
-    // The key of the desktop application's conversation (`Database::begin_seat`) counts only on a paired device.
-    let seated = matches!(
-        tx.session.device,
-        Device::Browser | Device::Mobile(_) | Device::Desktop { .. }
-    ) || (matches!(tx.session.device, Device::Paired(_)) && key == Some(true));
+    // A browser or the phone is the person's own sign-in. A session bound to a paired desktop is hers only when
+    // it was issued with her own key of that desktop (`Database::begin_seat`, `auth_desktop::ticket`), which
+    // `lumen.seat` says: the device token alone, which every program on the computer may hold, never is.
+    let seated = matches!(tx.session.device, Device::Browser | Device::Mobile(_))
+        || (matches!(
+            tx.session.device,
+            Device::Paired(_) | Device::Desktop { .. }
+        ) && key == Some(true));
     let member = member.and_then(|member| member.parse::<Uuid>().ok());
     let Some((watched, initiator)) = classify(start, seated, member, tx.session.id) else {
         return Ok(());

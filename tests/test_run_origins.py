@@ -87,8 +87,23 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     """The conversation of the desktop application sends the person's own key (`devices.seat_hash`, issued when she
     pairs); a program holds only the device token. One route takes the key, and nothing but the creation reads it."""
     assert counted(r"\bbegin_seat\(") == {"access.rs": 1, "task_create.rs": 2}, "a route that takes the desktop key"
-    assert counted(r"lumen\.seat\b") == {"access.rs": 2, "task_create.rs": 1}
+    assert counted(r"lumen\.seat\b") == {"access.rs": 3, "task_create.rs": 2}
     assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
+
+
+def test_an_app_session_of_the_desktop_is_the_persons_only_when_issued_with_her_key(isolated_database, rust_server):
+    """`Device::Desktop` is no longer watched by itself: the device token, which a program holds as well, can issue
+    such a session too. Only a session whose ticket carried the person's own key of the desktop counts as hers."""
+    from test_desktop_seat import app_session, asked, bearer, pair
+    from test_project_collections import create
+
+    client, user = account()
+    desktop = pair(client)
+    project = create(client, "Projekt")
+    plain = asked(client, app_session(bearer(desktop["token"]), user, desktop)[0], project)
+    assert plain["watched"] is False and plain["initiator_id"] is None
+    hers = asked(client, app_session(bearer(desktop["seat_token"]), user, desktop)[0], project)
+    assert hers["watched"] is True and hers["initiator_id"] == user["id"]
 
 
 def test_the_desktop_application_over_its_own_key_is_a_start_the_person_watches(isolated_database, rust_server):

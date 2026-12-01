@@ -167,6 +167,10 @@ def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from native_worker import execute
     owner, user, device, native, code, actor = environment(AREAS)
+    # The Code window of the person's desktop holds a session issued with her own key of it (migration 264): the
+    # run is hers and watched. A session issued with the device token alone is not (`test_desktop_seat.py`).
+    with connection() as db:
+        db.execute('UPDATE desktop_app_logins SET seated=true WHERE device_id=%s', (device['id'],))
     owner.put('/api/knowledge-permissions', json={
         'collection': 'Lumen frei', 'allowed': True, 'edit_notes': True, 'revision': 0,
     }).raise_for_status()

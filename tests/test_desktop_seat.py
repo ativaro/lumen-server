@@ -4,7 +4,8 @@ A paired desktop holds a device token that every program on the computer may hol
 local engine). A task sent with it is a paired device without a person and unwatched. When the person pairs or
 re-pairs in her browser, the desktop can ask for one more key; only its conversation sends it, and a task created
 with it is the person's own and watched (`task_create::mark`). The key gives the rights of the device, and no
-more; one route takes it, the one that creates a task.
+more; two routes take it: the one that creates a task, and the ticket of an app session, which then counts as the
+person's own (a session issued with the device token alone stays valid, its tasks are not watched).
 """
 import hashlib
 import re
@@ -17,6 +18,9 @@ from fastapi.testclient import TestClient
 from database import connection
 from gateway_app import app
 from test_auth import account
+from test_desktop_app_session import EXCHANGE, ISSUE, RENEW, web
+from test_project_chat import start
+from test_project_collections import create
 
 RUST = Path(__file__).resolve().parents[1] / "rust/src"
 
@@ -79,13 +83,11 @@ def test_the_client_cannot_set_the_property_itself(isolated_database, rust_serve
     assert task(send(dressed).json()["id"])["watched"] is False
 
 
-def test_the_key_is_taken_by_the_route_that_creates_a_task_and_by_no_other(isolated_database, rust_server):
+def test_the_key_is_taken_by_the_task_route_and_the_ticket_and_by_no_other(isolated_database, rust_server):
     owner, _ = account()
     desktop = pair(owner)
     key, token = bearer(desktop["seat_token"]), bearer(desktop["token"])
     made = send(token).json()["id"]
-    verifier = secrets.token_urlsafe(32)
-    ticket = {"challenge": hashlib.sha256(verifier.encode()).hexdigest(), "app": "notes"}
     probes = [
         ("get", "/bridge/me", None),
         ("get", f"/bridge/tasks/{made}", None),
@@ -94,7 +96,6 @@ def test_the_key_is_taken_by_the_route_that_creates_a_task_and_by_no_other(isola
         ("get", "/bridge/conversations", None),
         ("get", "/bridge/sync", None),
         ("get", "/bridge/models", None),
-        ("post", "/bridge/apps/session-ticket", ticket),
         ("post", "/bridge/apps/session-renew", {"app": "notes", "session_hash": "0" * 64}),
         ("post", "/bridge/disconnect", {}),
         ("post", "/mcp/", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
@@ -102,7 +103,8 @@ def test_the_key_is_taken_by_the_route_that_creates_a_task_and_by_no_other(isola
     for method, path, body in probes:
         answer = getattr(key, method)(path, **({"json": body} if body is not None else {}))
         assert answer.status_code == 401, (path, answer.status_code, answer.text)
-    # The device token still reaches them: the probes fail because of the key, not the request.
+    # The ticket of an app session takes it (below), the renewal does not: a session is never upgraded.
+    # The device token still reaches the probes: they fail because of the key, not the request.
     assert token.get("/bridge/me").status_code == 200
     assert token.get(f"/bridge/tasks/{made}").status_code == 200
     # Nothing a device token holds makes a key.
@@ -138,7 +140,7 @@ def test_the_device_token_alone_cannot_obtain_or_renew_the_key(isolated_database
     writers = {path.name for path in RUST.rglob("*.rs") if re.search(writing, path.read_text().split("#[cfg(test)]\nmod tests")[0])}
     assert writers == {"auth_pairing.rs"}
     migrations = (RUST.parent.parent / "server/migrations")
-    assert [path.name for path in migrations.glob("*.sql") if re.search(r"(?i)\bseat_hash\b", path.read_text())] == ["263_desktop_seat.sql"]
+    assert [path.name for path in migrations.glob("*.sql") if re.search(r"(?i)ADD\s+COLUMN\s+seat_hash\b", path.read_text())] == ["263_desktop_seat.sql"]
 
 
 def test_a_revoked_device_loses_the_key_with_it(isolated_database, rust_server):
@@ -194,3 +196,97 @@ def test_the_key_gives_the_rights_of_the_device_and_no_more(isolated_database, r
     # No `tasks` area on this device: neither the token nor the key may create a task.
     assert send(bearer(desktop["token"])).status_code == 403
     assert send(bearer(desktop["seat_token"])).status_code == 403
+
+
+def app_session(native, user, device, app="projects"):
+    """An app session of the desktop as its window gets one: a ticket over `native`'s bearer, then the exchange."""
+    verifier = secrets.token_urlsafe(32)
+    ticket = native.post(ISSUE, json={"app": app, "challenge": hashlib.sha256(verifier.encode()).hexdigest()})
+    assert ticket.status_code == 200, ticket.text
+    assert set(ticket.json()) == {"ticket", "expires"}
+    window = web()
+    made = window.post(EXCHANGE, json={"ticket": ticket.json()["ticket"], "verifier": verifier, "user_id": str(user["id"]),
+                                       "device_id": device["device_id"], "app": app})
+    assert made.status_code == 200, made.text
+    assert "seat" not in made.text
+    window.headers["X-Lumen-CSRF"] = made.json()["csrf"]
+    return window, hashlib.sha256(window.cookies.get("lumen_session").encode()).hexdigest()
+
+
+def asked(owner, window, project):
+    """A question in a project conversation over an app session: the person starts it in the desktop's window.
+    A question changes the project, so each one is asked of its current revision."""
+    current = owner.get("/api/project-collections/" + project["id"]).json()["project"]
+    made = start(window, current, question="Welche Quellen gibt es?")
+    assert made.status_code == 200, made.text
+    return task(made.json()["task"]["id"])
+
+
+def test_an_app_session_issued_with_the_key_is_the_persons_and_one_with_the_device_token_alone_is_not(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    project = create(owner, "Projekt")
+    # A device holds one session per app: each is used before the next replaces it.
+    with_key, _ = app_session(bearer(desktop["seat_token"]), user, desktop)
+    mine = asked(owner, with_key, project)
+    assert mine["watched"] is True and mine["initiator_id"] == user["id"]
+    me = with_key.get("/api/me").json()["user"]
+    assert me["desktop_app"] == "projects" and me["device_id"] == desktop["device_id"] and me["capabilities"] == ["projects"]
+    with_token, _ = app_session(bearer(desktop["token"]), user, desktop)
+    theirs = asked(owner, with_token, project)
+    assert theirs["watched"] is False and theirs["initiator_id"] is None
+    # The session issued with the device token works as before: same profile, same reads.
+    me = with_token.get("/api/me").json()["user"]
+    assert me["desktop_app"] == "projects" and me["device_id"] == desktop["device_id"] and me["capabilities"] == ["projects"]
+    assert with_token.get("/api/tasks/" + str(theirs["id"])).status_code == 200
+    # A session the person's browser holds is hers however it began.
+    typed = owner.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()))).json()
+    assert task(typed["id"])["watched"] is True
+
+
+def test_a_renewal_never_upgrades_a_session_and_does_not_take_the_key(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    project = create(owner, "Projekt")
+    token, key = bearer(desktop["token"]), bearer(desktop["seat_token"])
+    plain, plain_hash = app_session(token, user, desktop)
+    seated, seated_hash = app_session(key, user, desktop, "code")
+    for app, digest in (("projects", plain_hash), ("code", seated_hash)):
+        renewed = token.post(RENEW, json={"app": app, "session_hash": digest})
+        assert renewed.status_code == 200, renewed.text
+    # The key is no proof for a renewal.
+    assert key.post(RENEW, json={"app": "projects", "session_hash": plain_hash}).status_code == 401
+    assert key.post(RENEW, json={"app": "code", "session_hash": seated_hash}).status_code == 401
+    # Renewed, the plain session is still not hers, and a session of hers stays hers.
+    assert asked(owner, plain, project)["watched"] is False
+    with connection() as db:
+        rows = {row["app"]: row["seated"] for row in db.execute("SELECT app,seated FROM desktop_app_logins WHERE device_id=%s AND session_hash IS NOT NULL", (desktop["device_id"],)).fetchall()}
+    assert rows == {"projects": False, "code": True}
+    again, _ = app_session(key, user, desktop)
+    assert asked(owner, again, project)["watched"] is True
+    assert token.post(RENEW, json={"app": "projects", "session_hash": hashlib.sha256(again.cookies.get("lumen_session").encode()).hexdigest()}).status_code == 200
+    assert asked(owner, again, project)["watched"] is True
+
+
+def test_an_app_session_of_a_revoked_device_is_dead_with_or_without_the_key(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    project = create(owner, "Projekt")
+    with_key, _ = app_session(bearer(desktop["seat_token"]), user, desktop)
+    assert asked(owner, with_key, project)["watched"] is True
+    assert owner.delete("/api/devices/" + desktop["device_id"]).status_code == 200
+    current = owner.get("/api/project-collections/" + project["id"]).json()["project"]
+    assert start(with_key, current).status_code in (401, 403)
+    assert bearer(desktop["seat_token"]).post(ISSUE, json={"app": "projects", "challenge": "0" * 64}).status_code == 401
+    # A new pairing replaces the key: a session of the old one does not live on.
+    again = pair(owner, target=desktop["device_id"])
+    assert start(with_key, current).status_code in (401, 403)
+    assert asked(owner, app_session(bearer(again["seat_token"]), user, again)[0], project)["watched"] is True
+
+
+def test_the_mark_of_a_session_is_written_where_the_ticket_is_issued_and_nowhere_else(isolated_database):
+    writing = r"(?is)(INSERT\s+INTO\s+desktop_app_logins\s*\([^)]*seated|UPDATE\s+desktop_app_logins\s+SET\s[^\"]*?\bseated\s*=)"
+    found = {path.name: len(re.findall(writing, path.read_text().split("#[cfg(test)]\nmod tests")[0])) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in found.items() if count} == {"auth_desktop.rs": 1}
+    migrations = RUST.parent.parent / "server/migrations"
+    assert sorted(path.name for path in migrations.glob("*.sql") if re.search(r"(?is)desktop_app_logins[^;]*\bseated\b", path.read_text())) == ["264_desktop_app_seat.sql"]

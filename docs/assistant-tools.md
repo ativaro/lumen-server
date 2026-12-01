@@ -140,8 +140,9 @@ run (`Tools` in `rust/src/tool_dispatch.rs`, stage `werkzeugkatalog-20261201`):
    [Lumen handelt](acts.md)): she started it herself in a signed-in session and sees it run. Every other
    way a task begins (a routine, a schedule, an event, a webhook, a threshold, a paired device without a
    person, such as a program holding the device token) leaves it unwatched; the conversation of the
-   desktop application is watched through its own second key of the device, which only the route that
-   creates a task takes ([Lumen handelt](acts.md)); the table of all ways is `tests/test_run_origins.py`. `tasks.initiator_id`
+   desktop application, and the tasks of an app session of it, are watched only through its own second key
+   of the device, which the task route and the ticket of an app session take ([Lumen handelt](acts.md)); the
+   table of all ways is `tests/test_run_origins.py`. `tasks.initiator_id`
    says who started it: where that is not the person whose rights the run uses (a member who asks in
    someone's shared Bestand), the run gets only the tools of the shared context.
 3. **Whether the run has read foreign content** (the outflow guard below).

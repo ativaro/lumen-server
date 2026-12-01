@@ -9,7 +9,7 @@ eine Art von Lauf. Ob jemand zuschaut, steht einmal am Auftrag (`tasks.watched`,
 und nie an einem Schlüssel-Präfix: Zugeschaut wird nur bei dem, was die Person selbst in einer
 angemeldeten Sitzung auslöst und laufen sieht (Nachricht im Gespräch über Web oder Handy-App, Frage im
 Projektgespräch, die selbst getippte Frage in der Infrastruktur-App, Nachfrage in der Inbox, Code-Zug, eine
-Mitteilung beantworten). Alles andere läuft ohne Zuschauer: Routinen (Zeitplan, Ereignis, Webhook, „Jetzt
+Mitteilung beantworten; in der Desktop-Anwendung nur mit ihrem zweiten Schlüssel, siehe unten). Alles andere läuft ohne Zuschauer: Routinen (Zeitplan, Ereignis, Webhook, „Jetzt
 ausführen“), jeder Knopf der Infrastruktur-App (Prüfen, Bestand aufnehmen, Patchen, Entwurf, Kennenlernen:
 ihr Text steht fest im Server), Zeitplan und Fenster einer Dauerfreigabe, Schwellenverletzung, Ereignis
 eines Systems und Bericht eines Störfalls, Schritte einer Automation, der Zeitplan eines Projekts und ein
@@ -35,14 +35,25 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   (eine ältere Anwendung) löscht ihn. Er ist aus dem Gerätezugang nicht abzuleiten: weder `session-ticket`,
   `exchange` und `renew` (sie stellen nur Cookie-Sitzungen aus) noch ein anderer Weg des Gerätezugangs
   erzeugen, erneuern oder lesen ihn (`tests/test_desktop_seat.py`).
-- **Annehmen:** nur dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`, `Database::begin_seat`). Jeder
-  andere Weg, auch MCP (`paired_tasks.rs` ruft `create_by_program`), Dateien, Synchronisierung, Lesen,
-  Stopp und die Sitzungsausstellung, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
+- **Annehmen:** an genau zwei Stellen: dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`,
+  `Database::begin_seat`), und beim Ticket einer App-Sitzung (`POST /bridge/apps/session-ticket`, siehe unten).
+  Jeder andere Weg, auch MCP (`paired_tasks.rs` ruft `create_by_program`), Dateien, Synchronisierung, Lesen,
+  Stopp und `session-renew`, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
   mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person
   im Browser; er dient allein der Unterscheidung, und das Gerät widerruft ihn mit sich (`revoked`).
-- **Wirkung:** `task_create::mark` schreibt „schaut zu“ nur, wenn die Transaktion über den Schlüssel begann
-  (`lumen.seat`, nur für diese Transaktion gesetzt). Der Client kann es nicht setzen: Der Auftrag kennt kein
-  solches Feld, jedes unbekannte Feld wird abgelehnt.
+- **App-Sitzungen (`Device::Desktop`, Migration 264):** Auch sie lassen sich mit dem Gerätezugang allein
+  ausstellen (`session-ticket` → `exchange`), also zählen sie nicht von selbst als die Person. Das Ticket nimmt
+  darum den Schlüssel als Nachweis an und schreibt `desktop_app_logins.seated`, einmal und nirgends sonst;
+  `exchange` übernimmt es mit dem Ticket, und `session_transaction` setzt `lumen.seat` für jede Anfrage dieser
+  Sitzung. `session-renew` nimmt nur den Gerätezugang und ändert die Markierung nie: Eine Sitzung wird nie
+  aufgewertet. Eine mit dem Gerätezugang ausgestellte Sitzung bleibt gültig und arbeitet wie bisher; ihre
+  Aufträge (Projektgespräch, Code-Zug, Inbox-Frage in der Desktop-Anwendung) gelten als „schaut nicht zu“, bis
+  die Anwendung neu verbunden ist und ihre Fenster mit dem Schlüssel Sitzungen holen. Bestehende Sitzungen
+  lesen als ohne Schlüssel ausgestellt. Browser und Handy-App (eigene Anmeldung der Person) sind nicht berührt.
+- **Wirkung:** `task_create::mark` schreibt für eine an ein Gerät gebundene Sitzung („schaut zu“ für
+  `Device::Paired` und `Device::Desktop`) nur, wenn die Transaktion über den Schlüssel begann oder die App-Sitzung
+  mit ihm ausgestellt wurde (`lumen.seat`, nur für diese Transaktion gesetzt). Der Client kann es nicht setzen: Der
+  Auftrag kennt kein solches Feld, jedes unbekannte Feld wird abgelehnt.
 - **Ältere Anwendung, Rückweg:** Eine Anwendung ohne Schlüssel arbeitet unverändert weiter; ihre Aufträge gelten
   als „schaut nicht zu“. Eine Anwendung mit Schlüssel gegen einen Server, der ihn nicht kennt (zurückgerollt),
   bekommt 401 und sendet denselben Auftrag danach mit dem Gerätezugang.
@@ -52,9 +63,9 @@ MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann nicht als Perso
 Programm ab, das als derselbe Benutzer auf dem Rechner läuft und die Dateien des Benutzers lesen darf: Der
 Schlüssel liegt in `~/.config/lumen-server/seat.json` (0600), und die lokale Engine hat keine
 Dateisystem-Sandbox. Wer die Datei lesen kann, kann als Person auftreten, ebenso ein Programm, das Eingaben ins
-Gesprächsfenster senden darf. Das ist dieselbe Vertrauensgrenze wie beim Gerätezugang selbst. Nicht geändert:
-Über eine App-Sitzung (`auth_desktop`) kann ein Besitzer des Gerätezugangs schon heute Sitzungen der Apps
-(etwa „projects“) ausstellen, deren Aufträge als „schaut zu“ gelten (Projektgespräch, nur gemeinsame Werkzeuge).
+Gesprächsfenster senden darf. Das ist dieselbe Vertrauensgrenze wie beim Gerätezugang selbst. Eine Verbindung
+über `pair --file` oder den Export (`POST /api/devices`) bekommt keinen Schlüssel: Dort bestätigt niemand im
+Browser. Ihr Gespräch und ihre App-Sitzungen arbeiten, gelten aber als „schaut nicht zu“.
 
 `tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
 Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:

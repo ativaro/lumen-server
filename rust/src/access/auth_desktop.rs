@@ -39,8 +39,15 @@ fn app(body: &Map<String, Value>, default: Option<&str>) -> Result<(String, Stri
     Ok((app, area))
 }
 
-/// Bearer device proof with the previous `device_user` texts; `last_seen` commits on its own.
-async fn device_user(db: &Database, headers: &HeaderMap) -> Result<(Uuid, Uuid), ApiError> {
+/// Bearer device proof with the previous `device_user` texts; `last_seen` commits on its own. With `seat`
+/// the proof may also be the person's own key of this desktop (`devices.seat_hash`), and the third value says
+/// that it was: only a ticket issues a session with it. A renewal takes the device token alone, so it can
+/// never upgrade a session.
+async fn device_user(
+    db: &Database,
+    headers: &HeaderMap,
+    seat: bool,
+) -> Result<(Uuid, Uuid, bool), ApiError> {
     let value = single_header(headers, "authorization").unwrap_or("");
     let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -51,13 +58,14 @@ async fn device_user(db: &Database, headers: &HeaderMap) -> Result<(Uuid, Uuid),
     }
     let hash = digest(token);
     let mut tx = db.transaction().await?;
-    let user: Uuid = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND d.token_hash=$1) FOR SHARE OF u")
-        .bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
-    let device: Uuid = sqlx::query_scalar(
-        "SELECT id FROM devices WHERE user_id=$1 AND NOT revoked AND token_hash=$2 FOR UPDATE",
+    let user: Uuid = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
+        .bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+    let (device, seated): (Uuid, Option<bool>) = sqlx::query_as(
+        "SELECT id,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE",
     )
     .bind(user)
     .bind(&hash)
+    .bind(seat)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::RevokedDeviceToken)?;
@@ -66,7 +74,7 @@ async fn device_user(db: &Database, headers: &HeaderMap) -> Result<(Uuid, Uuid),
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok((user, device))
+    Ok((user, device, seated.unwrap_or(false)))
 }
 
 /// The desktop's current grant revision for this app's area, locked for the request.
@@ -85,7 +93,8 @@ pub(crate) async fn ticket(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let (user, device) = device_user(&db, request.headers()).await?;
+    // The device token, or the person's own key of this desktop: the key marks the session as hers.
+    let (user, device, seated) = device_user(&db, request.headers(), true).await?;
     let body = object(request, false).await?;
     only(&body, &["challenge", "app"])?;
     let challenge = text(&body, "challenge", 64, 64, None)?;
@@ -101,9 +110,9 @@ pub(crate) async fn ticket(
         .bind(&app)
         .execute(&mut *tx)
         .await?;
-    let expires: Value = sqlx::query_scalar("INSERT INTO desktop_app_logins(token_hash,user_id,device_id,challenge,origin,permissions_revision,app) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(expires)")
+    let expires: Value = sqlx::query_scalar("INSERT INTO desktop_app_logins(token_hash,user_id,device_id,challenge,origin,permissions_revision,app,seated) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING to_jsonb(expires)")
         .bind(digest(&ticket)).bind(user).bind(device).bind(&challenge).bind(&db.origin)
-        .bind(revision).bind(&app).fetch_one(&mut *tx).await?;
+        .bind(revision).bind(&app).bind(seated).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(reply(
         StatusCode::OK,
@@ -199,7 +208,8 @@ pub(crate) async fn renew(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let (user, device) = device_user(&db, request.headers()).await?;
+    // The device token alone: a renewal keeps the session as it was issued, seated or not.
+    let (user, device, _) = device_user(&db, request.headers(), false).await?;
     let body = object(request, false).await?;
     only(&body, &["app", "session_hash"])?;
     let (app, area) = app(&body, None)?;

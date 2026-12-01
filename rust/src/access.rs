@@ -536,7 +536,8 @@ impl Database {
     /// paired route, or the person's own key of that desktop (`devices.seat_hash`, issued only when she pairs).
     /// Only the route that creates a task asks for it; every other route, MCP included, takes the token alone.
     /// The key gives the rights of the device and nothing more. It marks the transaction for
-    /// `task_create::mark` (`lumen.seat`, local to the transaction), which is the one place that reads it.
+    /// `task_create::mark` (`lumen.seat`, local to the transaction), which is the one place that reads it. An
+    /// app session issued with the key (`auth_desktop::ticket`) marks its transactions the same way.
     pub(crate) async fn begin_seat(
         &self,
         headers: &HeaderMap,
@@ -958,6 +959,8 @@ impl Database {
             capabilities: Vec::new(),
         };
         let device_id = row.try_get::<Option<Uuid>, _>("device_id")?;
+        // An app session of a desktop issued with the person's own key of it (`auth_desktop::ticket`).
+        let mut seated = false;
         // Fail closed: a browser session whose clock check failed after the lock is not scoped.
         if device_id.is_none() && !browser_scoped {
             return Err(Error::Login);
@@ -970,10 +973,11 @@ impl Database {
             match device.try_get::<&str, _>("kind")? {
                 "mobile" => session.device = Device::Mobile(device_id),
                 "desktop" => {
-                    let app: String = sqlx::query_scalar("SELECT app FROM desktop_app_logins WHERE session_hash=$1 AND user_id=$2 AND device_id=$3 AND consumed AND origin=$4 AND permissions_revision=$5 FOR SHARE")
+                    let (app, seat): (String, bool) = sqlx::query_as("SELECT app,seated FROM desktop_app_logins WHERE session_hash=$1 AND user_id=$2 AND device_id=$3 AND consumed AND origin=$4 AND permissions_revision=$5 FOR SHARE")
                         .bind(hash).bind(id).bind(device_id).bind(&self.origin)
                         .bind(device.try_get::<i32, _>("permissions_revision")?)
                         .fetch_optional(&mut *tx).await?.ok_or(Error::Desktop)?;
+                    seated = seat;
                     let area = desktop_area(&app).ok_or(Error::Desktop)?;
                     if !session.capabilities.iter().any(|value| value == area) {
                         return Err(Error::Desktop);
@@ -1013,6 +1017,11 @@ impl Database {
             if scoped.is_none() {
                 return Err(Error::Login);
             }
+        }
+        if seated {
+            sqlx::query("SELECT set_config('lumen.seat','on',true)")
+                .execute(&mut *tx)
+                .await?;
         }
         Ok(RequestTransaction {
             session,
