@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { api, states } from "./api";
+import { Answer } from "./answer";
 import { tr } from "./i18n";
 import { eventOutcomes, isEvent, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_error: string | null };
-type Run = { id: string; state: string; error: string | null; created: string; artifact_id: string | null };
-type Finding = { key: string; title: string; detail: string; due: string | null };
+type Run = { id: string; state: string; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean };
 const ran = (event: Event) => event.outcome === "started" || event.outcome === "duplicate";
 
 /** One routine: what it received and did, its instruction, and for an event routine its connection. */
@@ -16,7 +16,6 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
   const event = isEvent(routine);
   const [events, setEvents] = useState<Event[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
-  const [findings, setFindings] = useState<Finding[]>([]);
   const [budget, setBudget] = useState<{ remaining: number; limit: number } | null>(null);
   const [filter, setFilter] = useState<"all" | "ran" | "refused">("all");
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -26,10 +25,10 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
   const base = "/routines/" + routine.id;
   const address = `${location.origin}/api/routine-events/${routine.id}`;
   const refresh = async () => {
-    const [history, found, received] = await Promise.all([
-      api<Run[]>(base + "/history"), api<Finding[]>(base + "/findings"), event ? api<Event[]>(base + "/events") : Promise.resolve([]),
+    const [history, received] = await Promise.all([
+      api<Run[]>(base + "/history"), event ? api<Event[]>(base + "/events") : Promise.resolve([]),
     ]);
-    setRuns(history); setFindings(found); setEvents(received);
+    setRuns(history); setEvents(received);
   };
   useEffect(() => {
     void action(refresh);
@@ -104,19 +103,15 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
           )}
           <section aria-labelledby="routine-runs-title">
             <h2 id="routine-runs-title">{tr("Läufe")}</h2>
-            {findings.map(finding => (
-              <article className="routine-finding" key={finding.key}>
-                <h3>{finding.title}</h3><p>{finding.detail}</p>
-                {finding.due && <small>{tr("Fällig:")} {new Date(finding.due).toLocaleString()}</small>}
-              </article>
-            ))}
             <div className="routine-events">
               {runs.map(run => (
                 <article key={run.id}><div>
                   <time dateTime={run.created}>{new Date(run.created).toLocaleString()}</time>
                   <span><strong>{tr(states[run.state] || run.state)}</strong>{run.error && <small>{run.error}</small>}</span>
                   {run.artifact_id && <a href={"/api/files/" + run.artifact_id + "/content"}>{tr("Ergebnis")}</a>}
-                </div></article>
+                </div>
+                {run.result && <section className="routine-answer"><Answer text={run.result_cut ? run.result + " …" : run.result} /></section>}
+                </article>
               ))}
               {runs.length === 0 && <p role="status" className="muted">{tr("Noch keine Ausführung.")}</p>}
             </div>

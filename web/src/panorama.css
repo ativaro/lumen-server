@@ -165,7 +165,10 @@
 .panorama .routine-events code, .panorama .routine-events small { color: var(--muted); font-size: 12px; }
 .panorama .routine-events pre { max-width: 100%; margin: 0; padding: 12px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .panorama .routine-events > p { margin: 0; padding: 20px 16px; }
-.panorama .routine-finding { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-events .routine-answer code, .panorama .routine-events .routine-answer small { color: inherit; font-size: inherit; }
+.panorama .routine-events .routine-answer .answer { margin: 0; }
+.panorama .routine-events .routine-answer .answer > :first-child { margin-top: 0; }
+.panorama .routine-events .routine-answer .answer > :last-child { margin-bottom: 0; }
 .panorama .routine-wakes { display: flex; flex-direction: column; gap: 12px; margin-top: 32px; }
 .panorama .routine-wakes h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
 .panorama .routine-wakes > p { margin: 0; }

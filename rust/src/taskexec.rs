@@ -69,7 +69,7 @@ struct Body {
     waiting: AtomicBool,
     /// The audio of a rendering; it becomes the task's result file.
     audio: Mutex<Option<Vec<u8>>>,
-    /// A scheduled or manual run of a project task: a plain answer, no findings report.
+    /// A scheduled or manual run of a project task.
     project_run: bool,
 }
 

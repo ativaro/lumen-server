@@ -771,10 +771,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::routines::manual_run),
         )
         .route(
-            "/api/routines/{id}/findings",
-            get(crate::routines::findings).head(not_allowed),
-        )
-        .route(
             "/api/routines/{id}/event-key",
             axum::routing::post(crate::routine_events::renew).delete(crate::routine_events::revoke),
         )

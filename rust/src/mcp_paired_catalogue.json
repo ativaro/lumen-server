@@ -534,7 +534,7 @@
   "name": "lumen_server_routine_edit"
  },
  {
-  "description": "Read recent runs and current findings of a private routine.",
+  "description": "Read the recent runs of a private routine, newest first, with the answer of each.",
   "inputSchema": {
    "properties": {
     "routine_id": {

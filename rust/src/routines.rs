@@ -704,23 +704,6 @@ pub(crate) async fn history(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn findings(
-    State(db): State<Database>,
-    Path(id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::GET).await?;
-    let value = findings_value(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(Json(value))
-}
-async fn findings_value(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('key',key,'title',title,'detail',detail,'due',due,'updated',updated) FROM routine_findings WHERE routine_id=$1 AND active ORDER BY due NULLS LAST,key")
-        .bind(id).fetch_all(tx.connection()).await?;
-    Ok(json!(
-        rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()
-    ))
-}
 pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
     call.workflow(db).await?;
     if call.name == "lumen_server_routines" {
@@ -765,8 +748,7 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
             return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
         }
         let runs = history_value(&mut call.request, id, None).await?;
-        let findings = findings_value(&mut call.request, id).await?;
-        return Ok(json!({"runs": runs, "findings": findings}));
+        return Ok(json!({"runs": runs}));
     }
     history_value(&mut call.request, id, owners).await
 }

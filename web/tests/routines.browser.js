@@ -3,19 +3,26 @@ async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
-  const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[],resumes=[];
+  const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[],resumes=[],requested=[];
   const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:{},code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
   const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
   const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
   const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
   let rows=[once,stopped,changes],next=1,budgetLimit=8;
   const stamp=()=>new Date().toISOString();
+  // The runs of a routine with the answer of each: a long one is cut and says so.
+  const runs=[
+    {id:'90000000-0000-4000-8000-000000000001',state:'completed',error:null,created:stamp(),artifact_id:null,result:'**Nichts Neues.** Alle Pakete sind angekommen.',result_cut:false},
+    {id:'90000000-0000-4000-8000-000000000002',state:'completed',error:null,created:stamp(),artifact_id:'91000000-0000-4000-8000-000000000001',result:'Lange Antwort. '.repeat(70),result_cut:true},
+    {id:'90000000-0000-4000-8000-000000000003',state:'failed',error:'Das Modell hat keine Antwort geliefert.',created:stamp(),artifact_id:null,result:'',result_cut:false},
+  ];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
     const send=json=>route.fulfill({json});
     const found=rows.find(row=>path.startsWith('/api/routines/'+row.id));
+    requested.push(method+' '+path);
     if(path==='/api/routines'&&method==='GET')return send(rows);
     if(path==='/api/routines'&&method==='POST'){
       const body=request.postDataJSON();posts.push(body);
@@ -29,7 +36,8 @@ async page => {
     if(found&&path==='/api/routines/'+found.id&&method==='PATCH'){const body=request.postDataJSON();patches.push(body);Object.assign(found,{enabled:body.enabled,revision:found.revision+1,next_run:body.enabled&&found.trigger==='schedule'?stamp():null});return send(found);}
     if(found&&path.endsWith('/event-key')){found.event_key=true;found.revision++;return send({url:origin+'/api/routine-events/'+found.id,token:'synthetic-token'});}
     if(found&&path.endsWith('/event-test')){tests.push(path);return send({outcome:'started'});}
-    if(found&&/\/(history|findings|events)$/.test(path))return send([]);
+    if(found&&path.endsWith('/history'))return send(runs);
+    if(found&&path.endsWith('/events'))return send([]);
     if(path==='/api/automation-budget')return send({remaining:Math.min(5,budgetLimit),limit:budgetLimit});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
@@ -77,6 +85,20 @@ async page => {
   await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   await main.getByRole('heading',{name:'Wochenblick'}).waitFor();
+  // A routine shows its latest runs with their answers, in the one list of runs; no list of findings.
+  const list=main.getByRole('region',{name:'Läufe'});
+  await list.getByText('Alle Pakete sind angekommen.').waitFor();
+  assert(await list.locator('strong',{hasText:'Nichts Neues.'}).count()===1,'The answer is shown as the text it is, not as markup');
+  assert((await list.getByRole('article').count())===3,'Three runs');
+  assert((await list.innerText()).includes('Lange Antwort. Lange Antwort.')&&(await list.innerText()).includes('…'),'A cut answer ends with an ellipsis');
+  assert(await list.getByRole('link',{name:'Ergebnis'}).count()===1,'Only the run with a file links to its result');
+  assert((await list.innerText()).includes('Das Modell hat keine Antwort geliefert.'),'A failed run says why');
+  assert(!requested.some(line=>line.endsWith('/findings')),'No list of findings is asked for: '+requested.filter(line=>line.includes('findings')));
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the answers at '+width);
+  }
+  await page.setViewportSize({width:1440,height:1000});
   assert(posts.length===1,'One create request');
   assert(!('kind' in posts[0])&&!('template' in posts[0]),'No kind and no template: '+JSON.stringify(Object.keys(posts[0])));
   assert(posts[0].name==='Wochenblick'&&posts[0].prompt.startsWith('Fasse zusammen')&&posts[0].trigger==='schedule','Text and start sent');

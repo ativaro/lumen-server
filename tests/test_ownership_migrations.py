@@ -210,7 +210,7 @@ def test_real_cutover_preserves_resources_roles_shares_and_project_names(legacy_
     assert visible_ids(c.editor,'documents')=={c.notes[2]}
 
 
-def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database):
+def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database):
     with psycopg.connect(os.environ['LUMEN_DATABASE_URL']) as db:
         assert db.execute("SELECT to_regclass('workspaces'),to_regclass('memberships'),to_regprocedure('lumen_role(uuid)')").fetchone()==(None,None,None)
         assert db.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND column_name IN ('workspace_id','legacy_scope')").fetchone()[0]==0
@@ -220,14 +220,14 @@ def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database
             pg_get_functiondef(oid) ~ '\\m(workspace_id|workspaces|memberships|lumen_role|legacy_receipt_owner|legacy_create_owner|legacy_create_data_owner|legacy_recording_data_owner)\\M'""").fetchone()[0]==0
         assert db.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND column_name LIKE 'legacy%'").fetchone()[0]==0
         owners=db.execute("SELECT table_name,is_nullable FROM information_schema.columns WHERE table_schema='public' AND column_name='data_owner'").fetchall()
-        assert len(owners)==38
+        assert len(owners)==37  # 38 before migration 267 dropped routine_findings
         for table,nullable in owners:
             assert nullable==('YES' if table=='events' else 'NO')
             attrs=db.execute("SELECT attname,attgenerated FROM pg_attribute WHERE attrelid=%s::regclass AND attname IN ('owner_user_id','owner_project_id')",(table,)).fetchall()
             assert set(attrs)=={('owner_user_id','s'),('owner_project_id','s')}
         # 217 before migrations 256 and 258 dropped five tables with seven policies (initiative_work 3, initiative_proposals,
-        # day_watch_looks, infrastructure_rounds, infrastructure_advisory_rounds one each).
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==210
+        # day_watch_looks, infrastructure_rounds, infrastructure_advisory_rounds one each) and 267 routine_findings with its one.
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==209
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

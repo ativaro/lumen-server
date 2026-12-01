@@ -58,21 +58,8 @@ def test_native_routine_history_is_bounded_and_shows_each_answer_cut(rust_server
     assert runs[1]["result"] == "Private result" and runs[1]["result_cut"] is False
     assert rust_server.get(path, headers=auth(other)).status_code == 404
     assert rust_server.get("/api/routines/" + str(uuid4()) + "/history", headers=auth(owner)).status_code == 404
-
-
-def test_native_findings_preserve_active_order(rust_server):
-    owner, user = account()
-    other, _ = account()
-    saved = routine(owner)
-    with connection(user["id"]) as db:
-        for key, active, due in [("dated", True, "2027-01-01Z"), ("later", True, None), ("old", False, None)]:
-            db.execute("INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,active,due) VALUES(%s,%s,%s,%s,'Evidence',%s,%s)",
-                       (saved["id"], user["data_owner"], key, key, active, due))
-    path = "/api/routines/" + saved["id"] + "/findings"
-    actual = rust_server.get(path, headers=auth(owner))
-    assert actual.status_code == 200, actual.text
-    assert [row["key"] for row in actual.json()] == ["dated", "later"]
-    assert rust_server.get(path, headers=auth(other)).json() == []
+    # No list of findings any more: what a run found is its answer.
+    assert rust_server.get("/api/routines/" + saved["id"] + "/findings", headers=auth(owner)).status_code == 404
 
 
 def test_native_routine_reads_require_current_task_permission(rust_server):
@@ -83,7 +70,7 @@ def test_native_routine_reads_require_current_task_permission(rust_server):
     revision = owner.get(access_path).json()["revision"]
     owner.put(access_path, json={"areas": ["tasks"], "revision": revision}).raise_for_status()
     headers = auth(mobile)
-    paths = ["/api/routines", "/api/routines/" + saved["id"] + "/history", "/api/routines/" + saved["id"] + "/findings"]
+    paths = ["/api/routines", "/api/routines/" + saved["id"] + "/history"]
     for path in paths:
         assert rust_server.get(path, headers=headers).status_code == 200
         assert rust_server.head(path, headers=headers).status_code == 405
@@ -160,7 +147,7 @@ def test_native_mcp_routine_reads_match_http_and_recheck_device(rust_server):
     marker = mcp.caller.set(token_user(device["token"]))
     try:
         assert mcp.lumen_server_routines() == rust_server.get("/api/routines", headers=auth(owner)).json()
-        assert mcp.lumen_server_routine_history(saved["id"]) == {"runs": [], "findings": []}
+        assert mcp.lumen_server_routine_history(saved["id"]) == {"runs": []}
         with pytest.raises(HTTPException) as denied:
             mcp.lumen_server_routine_history(foreign["id"])
         assert denied.value.status_code == 404
