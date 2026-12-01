@@ -142,6 +142,13 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
             ),
         }
     }
+    // Ended wakes stay two days for the budget of the last 24 hours, then they go.
+    if let Err(error) = db.wake_purge().await {
+        eprintln!(
+            "{}",
+            json!({"event":"wake.purge_failed","status":error.0.as_u16()})
+        );
+    }
     // The scheduled tasks of the Infrastructure app share this clock and its one ticker.
     count += crate::infrastructure::due(db, now).await?;
     // The Messwerte of the app are read on the same clock; the lines go out beside it.
@@ -298,6 +305,11 @@ async fn ordinary(
     if !scheduled && latest <= row["last_event"].as_i64().ok_or_else(invalid)? {
         return Ok(false);
     }
+    // A wake of Lumen's own: end date, quiet time, distance between starts and a busy conversation.
+    if let Some(hold) = crate::wake::gate(tx, row, now).await? {
+        crate::wake::hold(tx, id, hold).await?;
+        return Ok(false);
+    }
     if matches!(trigger, "document.changed" | "file.created") && policy::burst(tx, row, now).await?
     {
         return Ok(false);
@@ -307,6 +319,7 @@ async fn ordinary(
     } else {
         policy::event_origin(tx, latest).await?
     };
+    let parent = crate::wake::chain(row, parent);
     let origin = match policy::origin(&parent, tx.session.id, id) {
         Ok(path) => path,
         Err(reason) => {
@@ -328,7 +341,11 @@ async fn ordinary(
         latest.to_string()
     };
     let key = format!("{id}:{occurrence}");
-    Ok(publish(tx, row, &key, &origin, "").await?.is_some())
+    let started = publish(tx, row, &key, &origin, "").await?.is_some();
+    if started {
+        crate::wake::started(tx, row).await?;
+    }
+    Ok(started)
 }
 
 /// One automatic run of a stored routine in the account's ordinary queue; `None` for a known key.
@@ -339,6 +356,9 @@ pub(crate) async fn publish(
     origin: &[String],
     input: &str,
 ) -> Result<Option<Uuid>, ApiError> {
+    if row["origin"] == "lumen" {
+        return crate::wake::publish(tx, row, key, origin, input).await;
+    }
     let id = policy::id(row, "id")?;
     let task = Uuid::new_v4();
     let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,coalesce(nullif(r.prompt,''),r.name)||$4,r.kind,$2,$2,r.id,r.revision,r.source_ids,$1,r.service_refs FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
@@ -370,11 +390,14 @@ pub(crate) const EVENT_BUSY: &str =
     "Diese Routine läuft noch. Das Ereignis wurde nicht übernommen.";
 pub(crate) const EVENT_BUDGET: &str =
     "Das KI-Budget für automatische Läufe ist ausgeschöpft. Das Ereignis wurde nicht übernommen.";
+pub(crate) const EVENT_QUIET: &str =
+    "Dieses Wecken startet erst nach der Ruhezeit. Das Ereignis wurde nicht übernommen.";
 
 /// The external event start: the same locks, pauses and budget as a clock or change start, without
 /// a queue of its own. `input` is the event as data below the routine's stored prompt.
 // an event that meets a running routine or a pause is refused, not queued; add a pending
-// table if events must survive that. The quiet time refuses none: only the run's notice waits.
+// table if events must survive that. The quiet time refuses an event only for a wake of Lumen's own;
+// for a routine of the person only the run's notice waits.
 pub(crate) async fn external(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -391,7 +414,7 @@ pub(crate) async fn external(
         Err(error) if busy(&error) => return Ok(External::Deferred("busy", EVENT_BUSY)),
         Err(error) => return Err(error.into()),
     };
-    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.trigger='external' AND r.user_id=$2 AND r.project_item_id IS NULL AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE")
+    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.trigger='external' AND r.ended IS NULL AND r.user_id=$2 AND r.project_item_id IS NULL AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE")
         .bind(id).bind(actor).fetch_optional(tx.connection()).await?;
     let Some(row) = row.map(|v| v.0) else {
         return Ok(External::Closed);
@@ -421,11 +444,23 @@ pub(crate) async fn external(
     if active {
         return Ok(External::Deferred("busy", EVENT_BUSY));
     }
+    if let Some(hold) = crate::wake::gate(tx, &row, now).await? {
+        return Ok(match hold {
+            crate::wake::Hold::Over => {
+                crate::wake::hold(tx, id, hold).await?;
+                External::Closed
+            }
+            crate::wake::Hold::Quiet(_) => External::Deferred("quiet", EVENT_QUIET),
+            crate::wake::Hold::Wait(_) => External::Deferred("busy", EVENT_BUSY),
+        });
+    }
     if policy::burst(tx, &row, now).await? {
         return Ok(External::Deferred("burst", policy::BURST));
     }
-    // An outside event carries no Lumen chain; the burst pause and the budget bound a loop through the house.
-    let origin = policy::origin(&[], actor, id).map_err(|_| invalid())?;
+    // An outside event carries no Lumen chain of its own (a wake of Lumen's brings the chain it was set
+    // in); the burst pause and the budget bound a loop through the house.
+    let origin =
+        policy::origin(&crate::wake::chain(&row, vec![]), actor, id).map_err(|_| invalid())?;
     if !policy::admitted(tx, &row).await? {
         return Ok(External::Deferred("budget", EVENT_BUDGET));
     }
@@ -435,7 +470,10 @@ pub(crate) async fn external(
         .execute(tx.connection())
         .await?;
     Ok(match publish(tx, &row, &key, &origin, input).await? {
-        Some(task) => External::Started(task),
+        Some(task) => {
+            crate::wake::started(tx, &row).await?;
+            External::Started(task)
+        }
         None => External::Duplicate,
     })
 }

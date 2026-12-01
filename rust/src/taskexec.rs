@@ -499,8 +499,10 @@ impl Body {
                     ..Default::default()
                 };
                 let routine = !task["routine_id"].is_null();
+                // A woken turn answers in its conversation like any run: no finding format.
+                let woken = task["woken"] == true;
                 let mut run = run;
-                run.routine = routine && kind == "assistant" && !self.project_run;
+                run.routine = routine && kind == "assistant" && !self.project_run && !woken;
                 let tools = self.connected(&task).await?;
                 // A run nobody watches is told what it may do for the person and at which level.
                 let text = if tools && !Self::watched(&task) {
@@ -622,7 +624,7 @@ impl Body {
                         answer = engine::respond(&self.db, &again, &context, &Silent(self)).await?;
                     }
                 }
-                if !(routine && kind == "assistant") || self.project_run {
+                if !(routine && kind == "assistant") || self.project_run || woken {
                     return Ok(answer);
                 }
                 let evaluation = crate::taskexec_routine::parse(&answer)?;
@@ -1237,7 +1239,7 @@ async fn artifact(
 
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb))) FROM tasks t WHERE id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb)),'woken',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.origin='lumen')) FROM tasks t WHERE id=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|row| row.0))
 }
@@ -1402,6 +1404,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         Err(error) => return Err(error),
     };
     task["project_chat"] = row["project_chat"].clone();
+    task["woken"] = row["woken"].clone();
     let body = Arc::new(Body {
         db: db.clone(),
         id,

@@ -65,6 +65,17 @@ impl Database {
             .await?)
     }
 
+    /// Wakes of Lumen's own that ended more than two days ago; until then their runs count in the
+    /// budget of the last 24 hours.
+    pub(crate) async fn wake_purge(&self) -> Result<u64, crate::api::ApiError> {
+        Ok(sqlx::query(
+            "DELETE FROM routines WHERE origin='lumen' AND ended<now()-interval '2 days'",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
+    }
+
     pub(crate) async fn routine_schedule(
         &self,
         now: &str,

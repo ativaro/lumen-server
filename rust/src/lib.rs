@@ -290,6 +290,7 @@ mod project_reminders;
 mod routine_clock;
 mod routine_events;
 mod routines;
+mod wake;
 
 mod project_file_updates;
 

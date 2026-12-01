@@ -248,6 +248,7 @@ async fn save_value(
 ) -> Result<Value, ApiError> {
     let owner = if let Some(id) = id {
         let (old, owner) = writable(tx, id).await?;
+        crate::wake::not_here(&old)?;
         if old["code_plan"].as_object().is_some_and(|v| !v.is_empty()) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -477,6 +478,7 @@ pub(crate) async fn manual_run(
     if row["revision"] != body.revision {
         return Err(changed());
     }
+    crate::wake::not_here(&row)?;
     if !row["project_item_id"].is_null()
         || row["code_plan"].as_object().is_none_or(|v| !v.is_empty())
     {
@@ -552,6 +554,7 @@ async fn enable_value(
         return Err(invalid());
     }
     let (row, owner) = writable(tx, id).await?;
+    crate::wake::not_here(&row)?;
     if !row["project_item_id"].is_null() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -602,10 +605,14 @@ pub(crate) async fn delete(
             "Diese Automation wird in Projekte verwaltet.",
         ));
     }
-    sqlx::query("DELETE FROM routines WHERE id=$1")
-        .bind(id)
-        .execute(tx.connection())
-        .await?;
+    if row["origin"] == "lumen" {
+        crate::wake::end(&mut tx, id).await?;
+    } else {
+        sqlx::query("DELETE FROM routines WHERE id=$1")
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -624,14 +631,14 @@ fn public(mut value: Value) -> Value {
         }
     }
     if let Some(object) = value.as_object_mut() {
-        for key in ["data_owner", "owner_user_id", "owner_project_id"] {
+        for key in ["data_owner", "owner_user_id", "owner_project_id", "chain"] {
             object.remove(key);
         }
     }
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL AND ended IS NULL ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()
@@ -705,7 +712,7 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let owners = call.file_owners().await?;
     if call.name == "lumen_routines_list" {
         crate::code_source::fields(&call.arguments, &[])?;
-        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision) FROM routines WHERE ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
             .bind(owners).fetch_all(call.request.connection()).await?;
         return Ok(json!(
             rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()

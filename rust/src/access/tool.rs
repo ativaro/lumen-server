@@ -513,6 +513,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_notifications_list"
         | "lumen_notification_state"
         | "lumen_notification_remind" => ("notifications", true, &["notifications"]),
+        "lumen_wake" => ("tasks", true, &["tasks"]),
         "lumen_tasks_list"
         | "lumen_routine_preview"
         | "lumen_routine_prepare"

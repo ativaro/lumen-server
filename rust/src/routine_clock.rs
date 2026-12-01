@@ -191,7 +191,8 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
     if let Some(clock) = row.get("code_plan").and_then(|v| v.get("clock")) {
         return Ok(code_starts(clock, now, &timezone, 1)?.into_iter().next());
     }
-    if row["trigger"] == "external" {
+    // A once-only wake has its one start and no next one.
+    if row["trigger"] == "external" || row["once"] == true {
         return Ok(None);
     }
     if row["trigger"] == "schedule" {
