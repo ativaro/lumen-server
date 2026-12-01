@@ -104,6 +104,24 @@ def ask(user, task, service_id, generation):
     return identity
 
 
+def leaves_request(service_id, query, tool="lumen_notes_search"):
+    """A tool that leaves a request for the person's answer while it runs: the call of `lumen_notes_search`
+    with this query (or of another tool, whatever its arguments). No tool of the native path does it yet;
+    the request is what such a tool will have made."""
+    with connection() as db:
+        db.execute("CREATE FUNCTION leave_request() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "IF NEW.name='" + tool + "' AND (NEW.arguments->>'query'='" + query + "' OR '" + query + "'='') THEN "
+                   "INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation) "
+                   "SELECT gen_random_uuid(),'" + service_id + "',NEW.actor_id,NEW.data_owner,1,'change','{\"value\":7}','pending',NEW.task_id,t.generation "
+                   "FROM tasks t WHERE t.id=NEW.task_id; END IF; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER leave_request AFTER INSERT ON assistant_tool_calls FOR EACH ROW EXECUTE FUNCTION leave_request()")
+
+
+def requests(task):
+    with connection() as db:
+        return [row["id"] for row in db.execute("SELECT id FROM service_calls WHERE task_id=%s ORDER BY created,id", (task,)).fetchall()]
+
+
 def answer(user, task, call_id, state, result):
     """The person's answer as `service_decision::resume` and `settle_service_call` store it."""
     with connection(user["id"]) as db:
@@ -119,15 +137,16 @@ def test_a_run_that_needs_a_yes_waits_and_continues_in_its_session(monkeypatch, 
     owner, user, body = waiting_service(peer, rust_server)
     identity = submit(owner, tools=True)
     keep(folder(tmp_path, user, identity))
+    leaves_request(body["id"], "b")
     seen = {"asked": []}
 
     def script(task, context, check, progress):
         native = task["_native"]
         if task["generation"] == 1:
             seen["before"] = value(call(native, "lumen_notes_search", {"query": "a"}, 2))
-            seen["asked"].append(ask(user, task["id"], body["id"], task["generation"]))
-            # The call that finds the request open is answered as usual; then the run waits.
+            # The call that leaves the request is answered as usual; then the run waits.
             seen["during"] = value(call(native, "lumen_notes_search", {"query": "b"}, 3))
+            seen["asked"] = requests(task["id"])
             seen["refused"] = call(native, "lumen_notes_search", {"query": "c"}, 4)
             return "Never published"
         seen["resumed"] = (task["generation"], task["prompt"], context)
@@ -170,12 +189,13 @@ def test_a_declined_request_is_told_as_not_carried_out(monkeypatch, tmp_path, pe
     owner, user, body = waiting_service(peer, rust_server)
     identity = submit(owner, tools=True)
     keep(folder(tmp_path, user, identity))
+    leaves_request(body["id"], "a")
     seen = {}
 
     def script(task, context, check, progress):
         if task["generation"] == 1:
-            seen["id"] = ask(user, task["id"], body["id"], task["generation"])
             value(call(task["_native"], "lumen_notes_search", {"query": "a"}, 2))
+            (seen["id"],) = requests(task["id"])
             return "Never published"
         seen["prompt"] = task["prompt"]
         return "Synthetic answer"
@@ -299,11 +319,11 @@ def test_the_count_starts_again_when_the_person_has_answered(monkeypatch, tmp_pa
     owner, user, body = waiting_service(peer, rust_server)
     identity = submit(owner, tools=True)
     keep(folder(tmp_path, user, identity))
+    leaves_request(body["id"], "a")
     with connection() as db:
         db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 2}}), identity))
 
     def script(task, context, check, progress):
-        ask(user, task["id"], body["id"], task["generation"])
         value(call(task["_native"], "lumen_notes_search", {"query": "a"}, 2))
         return "Never published"
 
@@ -701,4 +721,108 @@ def test_the_notice_after_a_restart_names_what_the_person_had_answered(monkeypat
     assert settle(identity)["state"] == "completed"
     assert "server restarted" in seen["prompt"]
     assert str(request) in seen["prompt"] and "Synthetic result" in seen["prompt"] and "completed" in seen["prompt"]
+
+
+def request_service(owner, peer, rust_server):
+    body = {"id": str(uuid4()), "title": "Native TLS test", "origin": peer["origin"], "token_secret": "synthetic-mcp-secret",
+            "always_on": True, "operations": [{"id": "change", "title": "Update", "method": "PATCH", "path": "/api/item/1"}]}
+    response = rust_server.post("/api/services", headers=auth(owner), json=body)
+    assert response.status_code == 200, response.text
+    return body
+
+
+@modern
+def test_nothing_new_starts_while_a_request_waits_whatever_its_way_out(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F3: the barrier holds before the call, for Lumen's own tools and for a remote connection."""
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    service = request_service(owner, peer, rust_server)
+    seen = {}
+
+    def script(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        open_connection(entry)
+        # Another call of the same step left a request; this one comes after it.
+        ask(user, task["id"], service["id"], task["generation"])
+        seen["own"] = call(task["_native"], "lumen_notes_search", {"query": "a"}, 2)
+        seen["remote"] = remote(entry, "write_state", dict(value=1), 3)
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "waiting_approval"
+    assert seen["own"]["isError"] and "waits for the person" in seen["own"]["content"][0]["text"]
+    assert seen["remote"].status_code == 409 and "wartet" in seen["remote"].text
+    assert receipts(identity) == [] and peer.get("writes") is None
+
+
+@modern
+@pytest.mark.parametrize("answers", [("declined", "declined"), ("approved", "declined")])
+def test_a_run_with_two_open_requests_waits_until_both_are_answered(peer, isolated_database, rust_server, answers):
+    """F3: the first answer does not wake the run; the second request stays decidable."""
+    from test_rust_service_decisions import path, prepared
+
+    owner, user, config, task, call_, device, headers = prepared(peer)
+    second = ask(user, task["id"], config["id"], task["generation"])
+    for call_id, answer_ in zip((call_["id"], second), answers):
+        response = rust_server.post(path(task, {"id": call_id}), headers=headers, json={"allow": answer_ == "approved"})
+        assert response.status_code == 200, response.text
+        with connection() as db:
+            current = db.execute("SELECT state,generation FROM tasks WHERE id=%s", (task["id"],)).fetchone()
+        if call_id == call_["id"]:
+            assert current == dict(state="waiting_approval", generation=task["generation"])
+    assert current == dict(state="queued", generation=task["generation"] + 1)
+    assert peer.get("service_writes", []) == ([{"value": 7}] if answers[0] == "approved" else [])
+
+
+@modern
+def test_a_restart_between_a_request_and_the_wait_leaves_the_request_to_decide(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F3 and F8: the worker died after the request and before the run could wait."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, body = waiting_service(peer, rust_server)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    request = ask(user, identity, body["id"], 1)
+    started(identity)
+    native_worker.recover_expired()
+    assert settle(identity)["generation"] == 2
+    ran = []
+    monkeypatch.setattr(native_worker, "run", lambda *args: ran.append(args) or "Never published")
+    native_worker.execute(identity, generation=2)
+    task = settle(identity)
+    # The run goes straight back to waiting; nothing was asked of the model, and the person can still decide.
+    assert not ran and task["state"] == "waiting_approval" and task["generation"] == 2 and task["lease_until"] is None
+    with connection() as db:
+        call_ = db.execute("SELECT state,task_generation FROM service_calls WHERE id=%s", (request,)).fetchone()
+    assert call_ == dict(state="pending", task_generation=2)
+
+
+@modern
+def test_a_run_that_waits_does_not_go_on_to_repair_its_output(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F4: a run with an output format ends its work when it waits: no repair, no new model round."""
+    from test_project_chat import setup
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, project, note = setup()
+    service = request_service(owner, peer, rust_server)
+    started_ = rust_server.post("/api/project-collections/" + project["id"] + "/questions", headers=auth(owner), json={
+        "request_id": str(uuid4()), "revision": project["revision"], "question": "Create a concise report.", "project_chat": True,
+        "purpose": "analysis", "format": "report", "length": "short",
+        "sources": [{"id": note["id"], "kind": "note", "revision": note["revision"]}]})
+    assert started_.status_code == 200, started_.text
+    identity = started_.json()["task"]["id"]
+    keep(folder(tmp_path, user, identity))
+    leaves_request(service["id"], "", tool="lumen_project_read")
+    rounds = []
+
+    def run_(task, context, check, progress):
+        rounds.append("run")
+        value(call(task["_native"], "lumen_project_read", {"project_id": project["id"]}, 2))
+        return "Not a report"
+
+    monkeypatch.setattr(native_worker, "run", run_)
+    monkeypatch.setattr(native_worker, "respond", lambda *args: rounds.append("repair") or "Not a report either")
+    native_worker.execute(identity)
+    task = settle(identity)
+    assert rounds == ["run"], rounds
+    assert task["state"] == "waiting_approval" and task["error"] in (None, "")
 

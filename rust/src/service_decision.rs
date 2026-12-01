@@ -185,12 +185,14 @@ pub(crate) async fn reply(
     }).await
 }
 
+/// The answer to a request brings the task back, once no request of it is open: one that is still
+/// open belongs to this generation and could not be decided in the next.
 pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<(), ApiError> {
     if call["task_id"].is_null() {
         return Ok(());
     }
     let task = identity(&call["task_id"])?;
-    let updated:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 RETURNING to_jsonb(tasks)").bind(task).bind(call["task_generation"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(changed)?).fetch_optional(tx.connection()).await?;
+    let updated:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 AND NOT EXISTS(SELECT 1 FROM service_calls other WHERE other.task_id=tasks.id AND other.state IN ('pending','executing')) RETURNING to_jsonb(tasks)").bind(task).bind(call["task_generation"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(changed)?).fetch_optional(tx.connection()).await?;
     if let Some(SqlJson(row)) = updated {
         sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
             .bind(task)

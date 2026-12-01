@@ -137,6 +137,13 @@ impl Record {
                 "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
             ));
         }
+        // Nothing new goes out while a request of the task waits for the person's answer.
+        if crate::service_jobs::waiting(&mut tx, self.task).await? {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Lauf wartet auf die Antwort der Person auf eine frühere Anfrage. Solange startet nichts Neues.",
+            ));
+        }
         // A call repeats an earlier one when it is the same request to the same service and that one is
         // unfinished, unclear, or finished but its result never reached the engine that asked
         // (`taskexec_resume`: the receipts a continuation carried over).

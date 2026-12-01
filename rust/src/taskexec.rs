@@ -536,6 +536,11 @@ impl Body {
                 } else {
                     engine::respond(&self.db, &run, &text, &**self).await?
                 };
+                // A run that waits for the person's answer has no result to repair or to parse: its
+                // work resumes when the answer is in.
+                if self.waiting.load(Ordering::Acquire) {
+                    return Ok(String::new());
+                }
                 if let Some((schema, format, scope)) = output_contract.as_ref() {
                     // Providers can ignore closed schemas; repair the format twice, with no tools.
                     for attempt in 0..=2 {
@@ -721,7 +726,30 @@ impl Body {
         Ok(Some((session.to_owned(), notice)))
     }
 
+    /// A request of this task still waits for the person (the worker died before the run could
+    /// wait): the run begins by waiting, and the request moves to this generation so that the
+    /// person can still decide it. Nothing is asked of the model, no engine is started.
+    async fn asking(&self) -> Result<bool, Failure> {
+        let mut tx = self.actor().await?;
+        let asking = crate::service_jobs::waiting(&mut tx, self.id)
+            .await
+            .map_err(hidden)?;
+        if asking {
+            sqlx::query("UPDATE service_calls SET task_generation=$2 WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing')")
+                .bind(self.id)
+                .bind(self.generation)
+                .execute(tx.connection())
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(asking)
+    }
+
     async fn tooled(self: &Arc<Self>, run: Run<'_>, text: &str) -> Result<String, Failure> {
+        if self.asking().await? {
+            self.waiting.store(true, Ordering::Release);
+            return Ok(String::new());
+        }
         let (session, notice) = match self.continuation().await? {
             Some((session, notice)) => (Some(session), notice),
             None => (None, String::new()),

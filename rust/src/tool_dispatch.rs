@@ -1122,19 +1122,30 @@ impl Tools {
             let _ = self.limit.set(WRITES);
             return Err(ENDED);
         }
+        // A request of this run waits (one that another call of the same step left, say): nothing
+        // new starts, whatever the way out of the call.
+        if self.asking().await? {
+            return Ok(json!({"error": WAITING}));
+        }
         let result = self.execute(name, arguments, call).await?;
         if result["uncertain"] == true {
             return Err(ENDED);
         }
         // The call is answered as usual. If it left a request for the person's answer, the run
-        // waits: nothing new starts, and the exchange ends once no tool step is open.
+        // waits: the exchange ends once no tool step is open.
+        self.asking().await?;
+        Ok(result)
+    }
+
+    /// Whether a request of this run waits for the person's answer; if so, the run waits too.
+    async fn asking(&self) -> Result<bool, ApiError> {
         let mut tx = self.actor().await?;
         let asking = crate::service_jobs::waiting(&mut tx, self.task).await?;
         tx.commit().await?;
         if asking {
             self.waiting.store(true, Ordering::Release);
         }
-        Ok(result)
+        Ok(asking)
     }
 
     /// The receipts a continuation carried over: calls that were carried out and whose result the
