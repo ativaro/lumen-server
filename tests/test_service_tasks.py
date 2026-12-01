@@ -157,6 +157,9 @@ def test_cancel_revision_and_scope_reject_service_actions(monkeypatch, tmp_path,
     task_execution.execute(newer["id"])
     assert all(reply["isError"] for reply in seen["refused"]) and not peer.get("service_writes")
     assert not peer.get("metadata_requests")
+    # A refused call ends no run (that is the tool connection's rule for a tool it does not offer): the model reads the
+    # refusal and answers; before, the loop failed the task.
+    assert state(newer["id"])["state"] == "completed" and state(newer["id"])["result"] == "Der Dienst steht nicht mehr zur Verfügung."
 
 
 @pytest.mark.parametrize("peer", ["modern"], indirect=True)
