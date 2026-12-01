@@ -54,10 +54,9 @@ by Web, Mobile and paired Desktop. After lost acknowledgement, read the current
 state rather than repeat a write. A receipt records the completed mutation, not
 perpetual current state. No historical tasks or receipts are rewritten. Current
 access is still checked.
-The structured decision loop advertises only its current tools. An unavailable
-tool/service selection receives at most two non-executing correction rounds;
-this never retries an executed or uncertain write or grants another capability.
-No new table, migration, plugin scheduler or parallel client implementation.
+A tool the run is not offered ends its tool connection when called; this never retries an
+executed or uncertain write or grants another capability. No new table, migration, plugin
+scheduler or parallel client implementation.
 
 ## Acceptance
 
@@ -82,7 +81,7 @@ hold for every run with tools; no kind of run has a path of its own.
 - A run with tools works in a run folder (`docs/engine-isolation.md`) that holds its engine
   session. The folder and `tasks.engine_session` are what a run needs to continue. Both
   outlive the engine and the worker; the end of the run removes the folder.
-- The dispatcher asks what the decision loop asks: does a service request of this task wait
+- The dispatcher asks whether a service request of this task waits
   for an answer (`service_jobs::waiting`, state `pending` or `executing`)? It asks before it
   executes a call and after it: a call that finds a request open is answered as "not executed,
   waiting" without a receipt and without execution, and the call that left the request is
@@ -266,13 +265,17 @@ every such step is closed with what the receipts say (`taskexec_resume::settle`)
 `tests/test_run_continuity.py` runs this on the real receipts: a write that went out once reaches
 the service once, however the continuation asks for it again, and a different call goes out.
 
-### What is still missing for the decision loop to go (stage 2)
+### The service tools of the run (stage 2, 1 December 2026)
 
-A tool in the native path that proposes a service operation for the person's approval
-(`service_calls::propose_as` with `Caller::Worker`) with its catalogue; tasks with `service_refs`
-reaching `Body::tooled` (`Body::connected` refuses them today) and the approval route accepting a
-task without `service_refs` (`service_decision::authorize` and `delegated` check them). The
-decision loop (`taskexec_service.rs`) is unchanged.
+A task the person handed services to is an ordinary run: `Body::connected` lets `service_refs`
+through (`mcp_tasks::tool_connection`; the remote connections stay with `authority`, so such a
+task is offered none), and the two tools `lumen_service_read` and `lumen_service_propose`
+(`service_tool.rs`, `needs: services`) take the place of the former decision loop
+(`taskexec_service.rs`, deleted with its `service_protocol`/`service_schema`, the
+`decision_schema` and the switch `LUMEN_NATIVE_MEMORY_TOOLS`). A change is a row of
+`service_calls` before anything is sent; the barrier above holds the run until the person
+answers, and `taskexec_resume::notice` tells it the answer in the same session. The approval
+route is unchanged and still only for tasks that have `service_refs`.
 
 ### Probe against the real engine (1 December 2026)
 

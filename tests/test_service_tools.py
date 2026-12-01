@@ -13,10 +13,11 @@ from psycopg.types.json import Jsonb
 import native_worker
 import tool_dispatch
 from database import connection
+from test_auth import account
 from test_native_tools import rpc
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
-from test_run_continuity import folder, keep, settle
+from test_run_continuity import folder, keep, session, settle, step
 from test_service_tasks import service_fixture as service_fixture  # noqa: F401  (fixture)
 from test_taskexec_tools import STOPPED, call, receipts, value
 from test_tool_rights import names, read_all, refused
@@ -227,3 +228,40 @@ def test_an_unclear_service_call_is_never_repeated(monkeypatch, isolated_databas
     native_worker.execute(identity)
     assert seen["next"]["isError"] and seen["next"]["content"][0]["text"] == STOPPED
     assert settle(identity)["state"] == "failed" and not peer.get("metadata_requests") and not peer.get("service_writes")
+
+
+def test_a_tool_of_services_the_task_does_not_have_is_not_run_and_ends_its_connection(monkeypatch, isolated_database, rust_server):
+    client, user = account()
+    seen = {}
+
+    def script(task, context, check, progress):
+        seen["names"] = {tool["name"] for tool in rpc(task["_native"], "tools/list").json()["result"]["tools"]}
+        seen["called"] = call(task["_native"], "lumen_service_read", dict(service_id=str(uuid4()), operation="status"), 2)
+        check()
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    response = client.post("/api/tasks", json=dict(prompt="Prüfe meinen Dienst", idempotency_key=str(uuid4())))
+    assert response.status_code == 200, response.text
+    identity = response.json()["id"]
+    native_worker.execute(identity)
+    # Not offered, so not run: nothing is stored or sent, and the model's guess ends the run instead of being corrected.
+    assert "lumen_service_read" not in seen["names"] and seen["called"]["isError"]
+    assert seen["called"]["content"][0]["text"] == STOPPED and settle(identity)["state"] == "failed"
+    assert receipts(identity) == [] and requests() == []
+
+
+@pytest.mark.parametrize("name", ["lumen_service_read", "lumen_service_propose"])
+def test_after_a_restart_an_open_call_to_a_service_is_unclear_and_never_repeated(isolated_database, rust_server, name):
+    """A reading tool of Lumen's own that only looks is told as interrupted and may be called again; a call to a
+    service is never one of them (`tool_contract::read_only`): it began, nobody knows how it ended."""
+    _, user = account()
+    task = native_worker.running_task(user, generation=2)
+    arguments = dict(service_id=str(uuid4()), operation="status" if name == "lumen_service_read" else "change")
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state) VALUES(%s,%s,%s,%s,%s,%s,'started')",
+                   (uuid4(), task["id"], task["data_owner"], user["id"], name, Jsonb(arguments)))
+    (closed,) = tool_dispatch._dispatch(task, "resume", messages=session(step("lumen_" + name, "running", **arguments)))
+    assert closed["state"]["status"] == "error"
+    assert "Outcome unclear" in closed["state"]["error"] and "Do not repeat it" in closed["state"]["error"]
+    assert "Interrupted" not in closed["state"]["error"] and "Call it again" not in closed["state"]["error"]

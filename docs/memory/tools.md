@@ -20,9 +20,8 @@ dafür ist eine neue Anfrage erforderlich, statt alte Ergebnisse still zu verwen
 
 Die nativen HTTP-MCP-Verträge (Lesen, Vorschlag, menschliche Freigabe, Vergessen,
 frische Folgeanfrage, Rechte und verlorene Antwort) sind synthetisch getestet.
-Der native Standardpfad verwendet seit dem Quellvertrag vom 22.10.2026 denselben
-aktuell berechtigten Server-App-Katalog wie die strukturierte Ausführung.
-`LUMEN_NATIVE_MEMORY_TOOLS=false` bleibt der ausdrückliche Opt-out. Geräte-,
+Der native Pfad verwendet seit dem Quellvertrag vom 22.10.2026 den aktuell berechtigten
+Server-App-Katalog; einen Opt-out gibt es nicht mehr. Geräte-,
 Projekt-, Code- und Lernrechte werden dadurch nicht erweitert; siehe
 [nativer Ausführungsvertrag](../native-memory.md). Eine echte Modellqualifikation
 und produktive Aktivierung sind getrennte Schritte.

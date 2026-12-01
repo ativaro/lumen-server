@@ -222,9 +222,10 @@ sie erlaubt hat.
 Nach außen gilt in einem Lauf ohne Zuschauer: Ein Aufruf an eine Remote-MCP-Verbindung läuft nur, wenn
 der Dienst das Werkzeug in einer Werkzeugliste als lesend ausgewiesen hat, die der Server gesehen hat
 (`readOnlyHint` ohne `destructiveHint`; eine Liste, die er seit dem Start nicht sah, zählt nicht). Sonst
-lehnt die Leitplanke ab, ohne etwas zu senden, und der Beleg hält den Versuch fest. Der Weg über das Ja
-der Dienstfreigabe (Entscheidungsschleife) ist im nativen Lauf noch nicht erreichbar: Eine Änderung am
-Haus ist ein Schritt mit `lumen_act`, jede andere ändernde Dienstanfrage geht nur in einem Gespräch.
+lehnt die Leitplanke ab, ohne etwas zu senden, und der Beleg hält den Versuch fest. Dasselbe gilt für die
+Dienste, die die Person einem Auftrag übergeben hat (`lumen_service_read`, [Dienstzugänge](service-access.md)):
+Ohne Zuschauer wird nur gelesen, `lumen_service_propose` (die Änderung mit dem Ja der Person, `effect: changes`) wird
+nicht angeboten. Eine Änderung am Haus ist ein Schritt mit `lumen_act`.
 
 ## Beleg und Zurücknehmen
 

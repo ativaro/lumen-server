@@ -6,20 +6,16 @@ als historische Nachweise abgegrenzt; sie belegen keine Installation oder erneut
 Live-Modellabnahme des aktuellen Account-Kandidaten. Der nachgelagerte native
 Lerner vom 13.10.2026 wird unabhängig davon durch die persönlichen Lernschalter
 gesteuert; siehe [Server-Lernen](memory/learning.md).
-Der native Pfad normaler Assistant-Aufträge ist standardmäßig aktiv.
-`LUMEN_NATIVE_MEMORY_TOOLS=false` schaltet ausdrücklich auf die bisherige
-strukturierte Ausführung zurück. Der historische Name dieses Schalters
-beschränkt den aktuellen Katalog nicht auf Gedächtniswerkzeuge.
+Der native Pfad ist der einzige Weg normaler Assistant-Aufträge mit Werkzeugen: Es gibt keinen
+Schalter und keine strukturierte Ersatzausführung mehr (Stufe „Entscheidungsschleife“, 01.12.2026).
+Der historische Name dieses Dokuments beschränkt den aktuellen Katalog nicht auf Gedächtniswerkzeuge.
 
 ## Ablauf und Einbauorte
 
-`rust/src/worker.rs` wählt ohne abweichende Einstellung oder bei
-`LUMEN_NATIVE_MEMORY_TOOLS=true` für normale
-Assistant-Aufträge mit aktivierten Werkzeugen und ohne Routinen oder
-Dienstreferenzen den nativen Pfad (`rust/src/taskexec.rs`, `connected`).
-Gespeicherte Projektgespräche behalten ihren eigenen begrenzten Weg. Routinen,
-fest gewählte Dienstreferenzen und der nachgelagerte Lerner werden dadurch
-nicht auf einen anderen Ausführungspfad umgestellt.
+`rust/src/taskexec.rs` (`connected`) wählt für Assistant-Aufträge mit aktivierten Werkzeugen den nativen
+Pfad, auch wenn die Person dem Auftrag Dienste übergeben hat (deren Werkzeuge:
+[Dienstzugänge](service-access.md)); für Routinen gilt die Auftragsberechtigung (`mcp_tasks::tool_connection`).
+Der nachgelagerte Lerner wird dadurch nicht auf einen anderen Ausführungspfad umgestellt.
 
 `rust/src/engine_process.rs` startet unter `engines/<user>/account/native/<lauf-id>` ein
 eigenes temporäres Engine-Profil mit dem gewöhnlichen

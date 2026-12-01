@@ -157,11 +157,23 @@ declares in the contract what it needs and what it may do:
   preparation is offered unless its area is „nur lesen“, a record stays as it is. A conversation
   the person watches has the tools themselves, as before.
 - `needs`: a tool that works on something only some conversations have (`project`: the sources of a
-  project conversation; `infrastructure`: the Infrastructure app) exists where that is.
+  project conversation; `infrastructure`: the Infrastructure app; `services`: services the person handed to
+  this task) exists where that is.
 - `shared`: the tool answers only from what its own conversation grants and carries nothing of the
   person's own. A project conversation is read by others, so only these tools are offered to it and
   answer in it; the public web reaches as far as the project's saved context says (`permitted` and
   the tool itself: search only in a research task, reading also the project's own web links).
+- Services handed to a task (`service_refs`, [Dienstzugänge](service-access.md)): a task with services is
+  an ordinary run (`rust/src/service_tool.rs`). `lumen_service_read` lists the services with their fixed
+  operations and carries out one reading operation (GET); `lumen_service_propose` stores one change as a
+  request in `service_calls` that stands before anything is sent. The run waits for the person's yes
+  (`Tools::asking`, one answer for every run) and goes on in the same engine session, told what she decided
+  and what the service answered (`taskexec_resume::notice`); a no sends nothing, and the same change is
+  never proposed twice. Where nobody watches, a run only reads: the change is not offered (`effect:
+  changes`), the catalogue lists only reading operations, and after private plus foreign content no call
+  goes at all (`acts::exposed`). Only a task that has services has these tools, and a task with services
+  is offered no remote connection. An interrupted or unclear call is never repeated (it is `external`,
+  so `tool_contract::read_only` does not count it as repeatable).
 - Remote services: in a run nobody watches a call runs only if the service declared the tool
   read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
   sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.

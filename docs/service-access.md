@@ -83,29 +83,35 @@ beliebige HTTP-Operationen ausgegeben. Der inzwischen vorhandene persönliche [B
 [delegierte Vault-MCP-Zugriffe](vault-mcp-sessions.md) haben eigene Freigabe- und
 Schlüsselverträge; sie werden nicht automatisch als gespeicherter Dienstzugang übernommen.
 
-## Begrenzte Serveraufträge und Routinen
+## Aufträge und Routinen mit Diensten
 
-Ein Auftrag erhält höchstens fünf ausdrücklich ausgewählte Dienstreferenzen samt
-Revision. Nur Always-on-freigegebene Zugänge sind im separaten Worker verwendbar.
-Das Modell wählt über ein begrenztes JSON-Protokoll eine feste Aktion oder eine
-Antwort; maximal sechs Dienstanfragen pro Auftrag. Es erhält weder Schlüssel noch
-freie Netzwerk-/Dateiwerkzeuge. Geänderte oder widerrufene Zugänge stoppen den Lauf.
-Eine Schreibanfrage versetzt den Auftrag in „Wartet auf Freigabe“. Browserfreigabe
-prüft zusätzlich Auftrag, Generation und Abbruch; Ausführungsergebnis und erneute
-Queue-Zustellung werden zusammen committet. Unklar bleibt unklar und löst niemals
-selbstständig eine Wiederholung der externen Änderung aus.
+Ein Auftrag erhält höchstens fünf ausdrücklich ausgewählte Dienstreferenzen samt Revision. Nur
+Always-on-freigegebene Zugänge sind im Server-Lauf verwendbar. Ein solcher Auftrag ist ein gewöhnlicher
+Lauf ([Werkzeuge](assistant-tools.md)): Das Modell ruft Werkzeuge, darunter `lumen_service_read`
+(die Dienste mit ihren festen Operationen auflisten, eine lesende Operation ausführen) und
+`lumen_service_propose` (eine Änderung vorschlagen). Es erhält weder Schlüssel noch freie Netzwerk- oder
+Dateiwerkzeuge; jeder Aufruf geht an die feste Adresse des Zugangs. Höchstens sechs Dienstanfragen pro
+Auftrag. Ein geänderter oder widerrufener Zugang wird nicht mehr benutzt: Der Aufruf wird abgewiesen.
 
-Modellentscheidungen werden strukturell validiert, nicht anhand sprachabhängiger
-Wortfilter. Einmal abgelehnte/ausgeführte/unklare gleiche Änderungen werden innerhalb
-desselben Auftrags auch dann blockiert, wenn das Modell sie erneut vorschlägt.
-Dienstaufträge bleiben auf dem Server; fertige Ergebnisse lassen sich separat teilen.
-Lesende Routinen verwenden dasselbe begrenzte Werkzeugprotokoll und die vorhandenen
-stabilen Befundschlüssel. Änderungen pausieren Routinen und benötigen eine erneute
-Aktivierung. Proaktive Dienste sind nicht automatisch für andere Aufgaben freigegeben.
+Eine Änderung steht als Anfrage unter „Anfragen und Freigaben“, bevor etwas gesendet wird, und der Lauf
+wartet auf die Person („Wartet auf Freigabe“; die Anfrage bleibt offen, bis sie entscheidet, und gilt nach
+sieben Tagen ohne Antwort als abgelehnt). Erst ihr Ja im Browser sendet sie, genau einmal; die Freigabe
+prüft zusätzlich Auftrag, Generation und Abbruch, Ausführungsergebnis und erneute Queue-Zustellung werden
+zusammen committet. Danach läuft der Lauf in derselben Sitzung weiter und erfährt, was die Person
+entschieden hat und was der Dienst antwortete. Ein Nein sendet nichts, dieselbe Änderung wird im selben
+Auftrag nicht noch einmal vorgeschlagen, und unklar bleibt unklar: Nach einem Neustart löst nichts eine
+Wiederholung der externen Änderung aus.
 
-Backend-Abnahme verwendet kontrollierte Modellantworten und echte PostgreSQL-
-Transaktionen. Erfolgreiche Live-Inferenz ist weiterhin vom funktionsfähigen
-Anbieterzugang abhängig; diese Grenze wird durch die Werkzeugtests nicht aufgehoben.
+Ein Lauf ohne Zuschauer (Routine, Zeitplan, Ereignis; `tasks.watched`) liest nur. Die Änderung wird ihm
+nicht angeboten und nichts wird gesendet; er schlägt sie der Person in seiner Meldung vor. Hat er Privates
+der Person und Fremdes gelesen, ruft er auch keinen Dienst mehr auf (`acts::exposed`). Proaktive Dienste
+sind nicht automatisch für andere Aufgaben freigegeben. Wie jeder Lauf ohne Zuschauer spricht er mit
+`lumen_notification_send` proaktiv: Die Einstellung der Person und ihre Ruhezeit gelten.
+
+Backend-Abnahme verwendet vorgeschriebene Modellantworten und echte PostgreSQL-Transaktionen
+(`tests/test_service_tools.py`, `tests/test_service_tasks.py`). Ein Lauf mit einem echten Modell über
+einen künstlichen Dienst steht für den nativen Weg noch aus; Modell und Anbieter bleiben eine Grenze, die
+die Werkzeugtests nicht aufheben.
 
 ## Eigene Modellanbieter
 
@@ -118,21 +124,8 @@ Statusabruf ab. Bereits an den Anbieter gesendete Inhalte lassen sich nicht
 zurückholen. Hostseitig gesetzte `LUMEN_PROVIDER_ORIGINS` bleiben dort verwaltet.
 Beim Wechsel der Adresse leert das Formular neu eingegebene Zugangsdaten.
 
-## Reale Modellprüfung
+## Grenzen der Modellprüfung
 
-Die Dienstentscheidung verwendet ein Schema mit vollständigen Alternativen je
-freigegebener Operation. Eine Leseoperation nimmt nur einen leeren Body an;
-Dienst-ID und Operation sind gebunden. Antwortvarianten benötigen echten Text.
-Der Broker prüft diese Grenzen unabhängig erneut. Der normale Hinweis auf fehlende
-Schreibwerkzeuge wird durch eine passende Beschreibung des vermittelten
-Freigabeablaufs ersetzt. Die Engine selbst erhält weiterhin keine externen Tools.
-
-Mit einem künstlichen privaten HTTPS-Dienst und Qwen3-4B geprüft: Leseauftrag,
-separater Änderungsauftrag, unveränderte Vorschau bis zur Freigabe, genau ein PATCH,
-anschließende Modellantwort und Redaktion eines vom Testdienst zurückgespiegelten
-Testtokens. Keine produktiven Konten oder Dienstinhalte verwendet.
-Das Modell ist keine Garantie für korrekte Aufgabenerledigung: die kleinere
-1.7B-Fixture lieferte fehlerhafte Entscheidungen; auch 4B ließ in einer kombinierten
-Lese-/Änderungsfrage die Änderung aus. Dienstverlauf und Vorschau bleiben die
-prüfbare Quelle dafür, was tatsächlich ausgeführt wurde. Keine Behauptung, dass
-beliebige natürliche Aufträge mit jedem Anbieter zuverlässig funktionieren.
+Das Modell ist keine Garantie für korrekte Aufgabenerledigung. Dienstverlauf und gespeicherte Anfrage
+bleiben die prüfbare Quelle dafür, was tatsächlich ausgeführt wurde. Keine Behauptung, dass beliebige
+natürliche Aufträge mit jedem Anbieter zuverlässig funktionieren.
