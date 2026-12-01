@@ -109,8 +109,8 @@ pub(crate) async fn pair(
     let owner = tx.session.id;
     // Device rows are server-owned; the authenticated session stays held in this transaction.
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let (device, token, backup) =
-        issue_device(tx.connection(), owner, &name, &rights, None, None).await?;
+    let (device, token, backup, _) =
+        issue_device(tx.connection(), owner, &name, &rights, None, None, false).await?;
     tx.commit().await?;
     Ok(reply(
         StatusCode::OK,
@@ -244,12 +244,20 @@ struct Confirmation {
     id: Uuid,
     code: String,
     capabilities: Option<Vec<String>>,
+    /// The desktop application asks for the person's own key of its conversation (`devices.seat_hash`).
+    seat: bool,
 }
 
 async fn confirmation(db: &Database, request: Request) -> Result<Confirmation, ApiError> {
     anonymous(db, &request)?;
     let body = object(request, false).await?;
+    let seat = match body.get("seat") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(invalid()),
+    };
     Ok(Confirmation {
+        seat,
         capabilities: capabilities(&body, true)?,
         id: uuid(&body, "id")?.ok_or_else(invalid)?,
         code: text(&body, "code", 40, 100, None)?,
@@ -271,7 +279,7 @@ fn offer(db: &Database, row: &PgRow, rights: &[String]) -> Result<Value, ApiErro
         "name": row.try_get::<String, _>("name")?,
         "capabilities": rights,
         "protocol": 1,
-        "pairing_features": ["capabilities_v1"],
+        "pairing_features": ["capabilities_v1", "seat_v1"],
         "account": row.try_get::<String, _>("account")?,
         "email": row.try_get::<String, _>("email")?,
     }))
@@ -289,7 +297,10 @@ pub(crate) async fn preview(
     Ok(reply(StatusCode::OK, offer(&db, &row, &rights)?, None))
 }
 
-/// Issues or reconnects the desktop credential pair; only the token hashes are stored.
+/// Issues or reconnects the desktop credential pair, and with `seat` the person's own key of its conversation;
+/// only the hashes are stored. This is the one place that writes `devices.seat_hash`, and it is reached only
+/// by a pairing the person started in her browser (or on her phone), whose code the desktop presents: no
+/// device token reaches it. A re-pairing replaces the key, or clears it when the desktop does not ask.
 async fn issue_device(
     db: &mut PgConnection,
     owner: Uuid,
@@ -297,8 +308,11 @@ async fn issue_device(
     rights: &[String],
     target: Option<Uuid>,
     revision: Option<i32>,
-) -> Result<(Uuid, String, String), ApiError> {
+    seat: bool,
+) -> Result<(Uuid, String, String, Option<String>), ApiError> {
     let identity = target.unwrap_or_else(Uuid::new_v4);
+    let seat = if seat { Some(token(48)?) } else { None };
+    let seat_hash = seat.as_deref().map(hash);
     let (token, backup) = (token(48)?, token(48)?);
     let active: Option<bool> =
         sqlx::query_scalar("SELECT active FROM users WHERE id=$1 FOR UPDATE")
@@ -332,13 +346,13 @@ async fn issue_device(
             .bind(identity)
             .execute(&mut *db)
             .await?;
-        sqlx::query("UPDATE devices SET name=$1,token_hash=$2,backup_hash=$3,capabilities=$4,revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1 WHERE id=$5")
-            .bind(name).bind(hash(&token)).bind(hash(&backup)).bind(rights).bind(identity).execute(&mut *db).await?;
+        sqlx::query("UPDATE devices SET name=$1,token_hash=$2,backup_hash=$3,capabilities=$4,seat_hash=$6,revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1 WHERE id=$5")
+            .bind(name).bind(hash(&token)).bind(hash(&backup)).bind(rights).bind(identity).bind(&seat_hash).execute(&mut *db).await?;
     } else {
-        sqlx::query("INSERT INTO devices(id,user_id,name,token_hash,backup_hash,capabilities,backup_target) VALUES ($1,$2,$3,$4,$5,$6,(SELECT target_id FROM storage_classes WHERE name='backup'))")
-            .bind(identity).bind(owner).bind(name).bind(hash(&token)).bind(hash(&backup)).bind(rights).execute(&mut *db).await?;
+        sqlx::query("INSERT INTO devices(id,user_id,name,token_hash,backup_hash,capabilities,backup_target,seat_hash) VALUES ($1,$2,$3,$4,$5,$6,(SELECT target_id FROM storage_classes WHERE name='backup'),$7)")
+            .bind(identity).bind(owner).bind(name).bind(hash(&token)).bind(hash(&backup)).bind(rights).bind(&seat_hash).execute(&mut *db).await?;
     }
-    Ok((identity, token, backup))
+    Ok((identity, token, backup, seat))
 }
 
 pub(crate) async fn approve(
@@ -365,13 +379,14 @@ pub(crate) async fn approve(
             "Nicht angefragte Fähigkeiten können nicht freigegeben werden.",
         ));
     }
-    let (device, token, backup) = issue_device(
+    let (device, token, backup, seat) = issue_device(
         &mut tx,
         row.try_get("user_id")?,
         row.try_get::<&str, _>("name")?,
         &rights,
         row.try_get("target_device_id")?,
         row.try_get("target_revision")?,
+        body.seat,
     )
     .await?;
     sqlx::query("UPDATE device_pairings SET state='connected',device_id=$1 WHERE id=$2")
@@ -384,6 +399,9 @@ pub(crate) async fn approve(
     value["device_id"] = json!(device);
     value["token"] = json!(token);
     value["backup_token"] = json!(backup);
+    if let Some(seat) = seat {
+        value["seat_token"] = json!(seat);
+    }
     Ok(reply(StatusCode::OK, value, None))
 }
 

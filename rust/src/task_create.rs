@@ -350,7 +350,8 @@ pub(crate) enum Start {
 
 /// What `mark` writes for a task: whether the person watches it and who started it, or nothing.
 /// `seated`: the session is one the person sits at (a browser, the desktop application's own
-/// session, the phone), not a paired device's token, which a program holds as well. `member`: the
+/// session, the phone, the conversation of her desktop application with her own key), not a paired
+/// device's token, which a program holds as well. `member`: the
 /// member who asks in someone's shared Bestand, while the transaction works as its owner. A member
 /// is always written down, so that no task under the owner's session passes for the owner's own.
 fn classify(
@@ -373,14 +374,16 @@ pub(crate) async fn mark(
     id: Uuid,
     start: Start,
 ) -> Result<(), ApiError> {
-    let member: Option<String> =
-        sqlx::query_scalar("SELECT nullif(current_setting('lumen.infrastructure_member',true),'')")
-            .fetch_one(tx.connection())
-            .await?;
+    let (member, key): (Option<String>, Option<bool>) = sqlx::query_as(
+        "SELECT nullif(current_setting('lumen.infrastructure_member',true),''),current_setting('lumen.seat',true)='on'",
+    )
+    .fetch_one(tx.connection())
+    .await?;
+    // The key of the desktop application's conversation (`Database::begin_seat`) counts only on a paired device.
     let seated = matches!(
         tx.session.device,
         Device::Browser | Device::Mobile(_) | Device::Desktop { .. }
-    );
+    ) || (matches!(tx.session.device, Device::Paired(_)) && key == Some(true));
     let member = member.and_then(|member| member.parse::<Uuid>().ok());
     let Some((watched, initiator)) = classify(start, seated, member, tx.session.id) else {
         return Ok(());
@@ -977,15 +980,39 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    create_as(&db, request, true).await
+}
+
+/// A task a program sends with the device token (the paired MCP transport): the desktop application's own key
+/// is not taken here, so no program can pass for the person's conversation.
+pub(crate) async fn create_by_program(
+    db: &Database,
+    request: Request,
+) -> Result<Response, ApiError> {
+    create_as(db, request, false).await
+}
+
+async fn create_as(db: &Database, request: Request, seat: bool) -> Result<Response, ApiError> {
+    let db = db.clone();
     let paired = request.uri().path().starts_with("/bridge/");
-    let (headers, value, slot) = crate::notes::input(
-        &db,
-        request,
-        256 * 1024,
-        (!paired).then_some(Scope::Profile),
-        "tasks",
-    )
-    .await?;
+    let seat = seat && paired;
+    let (headers, value, slot) = if seat {
+        // The device token or the person's key of the desktop application's conversation.
+        db.begin_seat(request.headers(), "tasks")
+            .await?
+            .commit()
+            .await?;
+        crate::notes::body(request, 256 * 1024).await?
+    } else {
+        crate::notes::input(
+            &db,
+            request,
+            256 * 1024,
+            (!paired).then_some(Scope::Profile),
+            "tasks",
+        )
+        .await?
+    };
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
     drop(slot);
@@ -996,7 +1023,7 @@ pub(crate) async fn create(
             "Geräte senden ausschließlich Serveraufträge mit Quellenverweisen.",
         ));
     }
-    admit(&db, &headers, intent, paired, false).await
+    admit(&db, &headers, intent, paired, false, seat).await
 }
 
 // audio: R21 Audio Studio media intents use the same admission; only `audio` app sessions are added.
@@ -1010,7 +1037,7 @@ pub(crate) async fn media(
     if !intent.audio() {
         return Err(invalid());
     }
-    admit(db, headers, intent, false, true).await
+    admit(db, headers, intent, false, true, false).await
 }
 
 /// The Audio Studio app session's device. Its media producers read selected sources as the
@@ -1369,8 +1396,9 @@ async fn admit(
     intent: Intent,
     paired: bool,
     media: bool,
+    seat: bool,
 ) -> Result<Response, ApiError> {
-    let mut tx = request_admission(db, headers, paired, media).await?;
+    let mut tx = request_admission(db, headers, paired, media, seat).await?;
     if matches!(tx.session.device, Device::Mobile(_))
         && ((intent.kind != "assistant"
             && intent.kind != "text_transform"
@@ -1411,7 +1439,7 @@ async fn admit(
                 "Dieses Servermodell ist nicht verfügbar.",
             ));
         }
-        tx = request_admission(db, headers, paired, media).await?;
+        tx = request_admission(db, headers, paired, media, seat).await?;
     }
     let project = project_inputs(&mut tx, &intent, db.origin()).await?;
     let attachments = if project.is_some() {
@@ -1465,7 +1493,7 @@ async fn admit(
         };
         // Snapshotting is read-only; release its locks before entering the common writer order.
         prepared_tx.commit().await?;
-        tx = request_admission(db, headers, paired, media).await?;
+        tx = request_admission(db, headers, paired, media, seat).await?;
         attachments
     };
     let audio = audio_device(&mut tx).await?;
@@ -1583,6 +1611,7 @@ async fn request_admission(
     headers: &axum::http::HeaderMap,
     paired: bool,
     media: bool,
+    seat: bool,
 ) -> Result<RequestTransaction, ApiError> {
     if media {
         return audio_admission(db, headers).await;
@@ -1590,7 +1619,11 @@ async fn request_admission(
     if !paired {
         return admission(db, headers).await;
     }
-    let mut tx = db.begin_device(headers, "tasks").await?;
+    let mut tx = if seat {
+        db.begin_seat(headers, "tasks").await?
+    } else {
+        db.begin_device(headers, "tasks").await?
+    };
     task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     Ok(tx)
 }

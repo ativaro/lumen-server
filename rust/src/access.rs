@@ -529,6 +529,28 @@ impl Database {
         headers: &HeaderMap,
         capability: Option<&str>,
     ) -> Result<RequestTransaction, Error> {
+        self.begin_bearer(headers, capability, false).await
+    }
+
+    /// The conversation of the desktop application, where the person types: the device token as for every
+    /// paired route, or the person's own key of that desktop (`devices.seat_hash`, issued only when she pairs).
+    /// Only the route that creates a task asks for it; every other route, MCP included, takes the token alone.
+    /// The key gives the rights of the device and nothing more. It marks the transaction for
+    /// `task_create::mark` (`lumen.seat`, local to the transaction), which is the one place that reads it.
+    pub(crate) async fn begin_seat(
+        &self,
+        headers: &HeaderMap,
+        capability: &str,
+    ) -> Result<RequestTransaction, Error> {
+        self.begin_bearer(headers, Some(capability), true).await
+    }
+
+    async fn begin_bearer(
+        &self,
+        headers: &HeaderMap,
+        capability: Option<&str>,
+        seat: bool,
+    ) -> Result<RequestTransaction, Error> {
         let value = single_header(headers, "authorization").ok_or(Error::MissingDeviceToken)?;
         let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
         if !scheme.eq_ignore_ascii_case("bearer") {
@@ -539,11 +561,14 @@ impl Database {
         }
         let hash = digest(token);
         let mut tx = self.transaction().await?;
-        let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND d.token_hash=$1) FOR SHARE OF u")
-            .bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
+            .bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
         let id: Uuid = user.try_get("id")?;
-        let device = sqlx::query("SELECT id,kind,capabilities FROM devices WHERE user_id=$1 AND NOT revoked AND token_hash=$2 FOR UPDATE")
-            .bind(id).bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let device = sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE")
+            .bind(id).bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let seated: bool = device
+            .try_get::<Option<bool>, _>("seated")?
+            .unwrap_or(false);
         let device_id: Uuid = device.try_get("id")?;
         let capabilities: Vec<String> = device.try_get("capabilities")?;
         if let Some(capability) = capability
@@ -578,6 +603,11 @@ impl Database {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
+        if seated {
+            sqlx::query("SELECT set_config('lumen.seat','on',true)")
+                .execute(&mut *tx)
+                .await?;
+        }
         Ok(RequestTransaction {
             session,
             transaction: tx,

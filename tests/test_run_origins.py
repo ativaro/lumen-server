@@ -83,6 +83,27 @@ def task(identity):
         return db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
 
 
+def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_the_one_route():
+    """The conversation of the desktop application sends the person's own key (`devices.seat_hash`, issued when she
+    pairs); a program holds only the device token. One route takes the key, and nothing but the creation reads it."""
+    assert counted(r"\bbegin_seat\(") == {"access.rs": 1, "task_create.rs": 2}, "a route that takes the desktop key"
+    assert counted(r"lumen\.seat\b") == {"access.rs": 2, "task_create.rs": 1}
+    assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
+
+
+def test_the_desktop_application_over_its_own_key_is_a_start_the_person_watches(isolated_database, rust_server):
+    client, user = account()
+    started = client.post("/api/device-pairings", json=dict(name="Synthetic desktop")).json()
+    desktop = TestClient(app).post("/bridge/pairings/approve", json=dict(id=started["id"], code=started["code"], seat=True)).json()
+    over_key = TestClient(app, headers={"Authorization": "Bearer " + desktop["seat_token"]})
+    over_token = TestClient(app, headers={"Authorization": "Bearer " + desktop["token"]})
+    mine = over_key.post("/bridge/tasks", json=dict(prompt="Im Gespräch", idempotency_key=str(uuid4()))).json()
+    assert task(mine["id"])["watched"] is True and task(mine["id"])["initiator_id"] == user["id"]
+    # The same application's program (an MCP client holding the device token) is a paired device without a person.
+    theirs = over_token.post("/bridge/tasks", json=dict(prompt="Vom Programm", idempotency_key=str(uuid4()))).json()
+    assert task(theirs["id"])["watched"] is False and task(theirs["id"])["initiator_id"] is None
+
+
 def test_only_a_person_in_a_signed_in_session_starts_a_watched_task(isolated_database, rust_server):
     client, user = account()
     made = client.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()))).json()

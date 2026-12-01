@@ -36,6 +36,9 @@ bietet die bisherigen Einträge zur Auswahl. Namen werden nie automatisch zusamm
 - Entfernte Geräte sind kein Wiederverbindungsziel. Bei bereits beauftragter
   Sicherungslöschung ist eine neue Desktop-Kennung erforderlich.
 
+Beim Wiederverbinden eines Desktops ersetzt die Bestätigung auch den zweiten Schlüssel des Gesprächs
+(`devices.seat_hash`, [Lumen handelt](acts.md)); nur wer die Verbindung so wiederherstellt, bekommt ihn.
+
 `POST /api/device-pairings` und `POST /api/auth/mobile` akzeptieren optional
 `target_device_id`. Migration `142_device_reconnect.sql` bindet die kurzlebige
 Anfrage an Gerät und Berechtigungsrevision. Fremde, entfernte oder inzwischen

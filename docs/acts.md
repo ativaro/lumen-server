@@ -22,19 +22,39 @@ getragen hat (etwa eine gelesene Mail), ist dagegen ein zugeschauter Lauf wie je
 getippt und sieht ihn laufen; das Fremde im Verlauf ist ihr bekannt. Übernimmt der Besitzer per Folgezug
 oder Wiederholen den Text eines Mitglieds, ist das seine eigene Handlung mit seinem Katalog.
 
-**Desktop-Anwendung (Stand 01.12.2026, offene Entscheidung):** Der Server kann heute nicht unterscheiden, ob
-die Person im Chat der Desktop-Anwendung tippt oder ein gekoppelter MCP-Client ohne Person (ein Modell auf
-dem Rechner) einen Auftrag sendet. Beide benutzen denselben Gerätezugang, und `/bridge/tasks` hat als Sitzung
-nur `Device::Paired` (`access.rs`, `begin_paired`); der MCP-Weg (`paired_tasks.rs`, Submit) baut dieselbe
-Anfrage und ruft `task_create::create`. Ein Modell mit Shell könnte den Zugang auch selbst nehmen. Darum gilt
-ein Auftrag über den Gerätezugang als „schaut nicht zu“: Gespräche der Desktop-Anwendung bekommen ohne
-Zuschauer-Rolle `lumen_act` und Vorschläge statt der direkt ändernden Werkzeuge. Zugeschaut wird nur bei den
-eigenen Sitzungen mit Anmeldung der Person: Browser, Handy-App und die App-Sitzung einer Desktop-Anwendung
-(`Device::Desktop`, heute nur der App „projects“ für Aufträge). Nötig wäre eines davon: (a) die
-Desktop-Anwendung sendet ihre Gesprächszüge mit ihrer App-Sitzung statt mit dem Gerätezugang, (b) beim Koppeln
-entstehen zwei Zugänge, einer für den Chat der Person und einer für MCP-Clients, oder (c) jeder Zug trägt
-einen Nachweis der Anwesenheit (etwa ein kurzlebiges Ticket aus der angemeldeten Oberfläche). Das ist eine
-Entscheidung des Nutzers, weil sie die tägliche Benutzung der Desktop-Anwendung trifft.
+**Desktop-Anwendung (Stand 01.12.2026, Migration 263):** Die Person tippt im Gespräch der Desktop-Anwendung,
+und ein gekoppelter Rechner kann zugleich Programme tragen (ein MCP-Client, die lokale Engine), die mit demselben
+Gerätezugang einen Auftrag senden. Der Gerätezugang (`devices.token_hash`) gibt darum nie „schaut zu“: Ein
+Auftrag über ihn gilt als gekoppeltes Gerät ohne Person (`Device::Paired`, `access.rs`, `begin_paired`) und
+bekommt ohne Zuschauer `lumen_act` und Vorschläge statt der direkt ändernden Werkzeuge. Für das Gespräch der
+Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_hash`, nur der Hash wird gespeichert):
+
+- **Entstehen:** nur beim Koppeln oder Neukoppeln, das die Person im Browser (oder am Handy) gestartet hat und
+  dessen Code die Desktop-Anwendung vorzeigt (`auth_pairing::approve`, einzige Schreibstelle; die Anfrage trägt
+  `seat: true`, die Vorschau meldet `seat_v1`). Neukoppeln ersetzt den Schlüssel, ein Neukoppeln ohne Wunsch
+  (eine ältere Anwendung) löscht ihn. Er ist aus dem Gerätezugang nicht abzuleiten: weder `session-ticket`,
+  `exchange` und `renew` (sie stellen nur Cookie-Sitzungen aus) noch ein anderer Weg des Gerätezugangs
+  erzeugen, erneuern oder lesen ihn (`tests/test_desktop_seat.py`).
+- **Annehmen:** nur dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`, `Database::begin_seat`). Jeder
+  andere Weg, auch MCP (`paired_tasks.rs` ruft `create_by_program`), Dateien, Synchronisierung, Lesen,
+  Stopp und die Sitzungsausstellung, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
+  mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person
+  im Browser; er dient allein der Unterscheidung, und das Gerät widerruft ihn mit sich (`revoked`).
+- **Wirkung:** `task_create::mark` schreibt „schaut zu“ nur, wenn die Transaktion über den Schlüssel begann
+  (`lumen.seat`, nur für diese Transaktion gesetzt). Der Client kann es nicht setzen: Der Auftrag kennt kein
+  solches Feld, jedes unbekannte Feld wird abgelehnt.
+- **Ältere Anwendung, Rückweg:** Eine Anwendung ohne Schlüssel arbeitet unverändert weiter; ihre Aufträge gelten
+  als „schaut nicht zu“. Eine Anwendung mit Schlüssel gegen einen Server, der ihn nicht kennt (zurückgerollt),
+  bekommt 401 und sendet denselben Auftrag danach mit dem Gerätezugang.
+
+**Grenze, ehrlich:** Die Trennung hält ein Programm ab, dem nur der Gerätezugang gegeben wurde (der
+MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann nicht als Person auftreten. Sie hält kein
+Programm ab, das als derselbe Benutzer auf dem Rechner läuft und die Dateien des Benutzers lesen darf: Der
+Schlüssel liegt in `~/.config/lumen-server/seat.json` (0600), und die lokale Engine hat keine
+Dateisystem-Sandbox. Wer die Datei lesen kann, kann als Person auftreten, ebenso ein Programm, das Eingaben ins
+Gesprächsfenster senden darf. Das ist dieselbe Vertrauensgrenze wie beim Gerätezugang selbst. Nicht geändert:
+Über eine App-Sitzung (`auth_desktop`) kann ein Besitzer des Gerätezugangs schon heute Sitzungen der Apps
+(etwa „projects“) ausstellen, deren Aufträge als „schaut zu“ gelten (Projektgespräch, nur gemeinsame Werkzeuge).
 
 `tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
 Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:

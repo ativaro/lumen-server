@@ -72,7 +72,7 @@ pub(crate) async fn execute(db: &Database, mut input: Input) -> Result<Value, Ap
                 .map_err(|_| invalid())?;
             *request.headers_mut() = headers;
             if matches!(input.method, Method::Submit) {
-                crate::task_create::create(State(db.clone()), request).await?
+                crate::task_create::create_by_program(db, request).await?
             } else {
                 crate::task_device::change(State(db.clone()), Path(id), request)
                     .await?

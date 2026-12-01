@@ -1217,6 +1217,7 @@
   "Versuch löschen": "Delete attempt",
   "Nur erfolglose Versuche können entfernt werden.": "Only unsuccessful attempts can be removed.",
   "Gerät entfernen": "Remove device",
+  "Verbindung wiederherstellen": "Restore connection",
   "Gerät entfernen? Der Zugriff wird beendet. Vorhandene Sicherungen bleiben erhalten.": "Remove device? Access will end. Existing backups will be kept.",
   "Systemabfragen sind ausgeschaltet": "System queries are turned off",
   "Systemabfragen sind standardmäßig aktiv. Prüfe den Schalter unter Verbindung und in Lumen → Einstellungen → Serververbindung. Bei älteren Clients ist ein Update nötig.": "System queries are enabled by default. Check the switch under Connection and in Lumen → Settings → Server connection. Older clients need an update.",
