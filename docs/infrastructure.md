@@ -1970,6 +1970,13 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   `test_a_dauerfreigabe_runs_alone_within_its_window_and_limits`: ein Lauf über zwei Systeme, der erste
   Plan läuft allein, der zweite wartet; außerhalb des Fensters, nach dem Enddatum und eine gewöhnliche
   Frage warten ebenfalls.
+  Ebenda die Einzelfälle der Bindung, je mit Gegenprobe bei gelockerter Bedingung: ein System, das nach
+  Fensterbeginn auf „nur lesen“ gesetzt oder gesperrt wird (nichts vorgeschlagen; ein schon angenommener Plan
+  wird nicht gesendet); ein Aufruf über mehrere Systeme ohne Urteil und bei Höchstzahl 1 nur der erste Aufruf;
+  der Lauf einer widerrufenen Dauerfreigabe unter der neu erteilten; mitverwaltende Person (Folgezug und
+  Wiederholung: in diesem Stand vom Server abgelehnt, 403/404); ein zweiter Vorschlag nach „ruht“ ohne
+  Wiederaufnehmen; ein Quelltext-Wächter, dass nur `infrastructure::timed`, von `infrastructure_standing::window`
+  mit einer Dauerfreigabe aufgerufen, `standing_id` schreibt.
 - Block 2a, `tests/test_infrastructure.py::test_groups_one_plan_over_several_systems_and_an_action_at_the_system_itself`:
   Gruppen je System (Schreibung, Leerzeichen, höchstens acht, unsichtbares Zeichen abgelehnt), die Seite
   zeigt sie; ein Plan über drei Systeme (Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung,
