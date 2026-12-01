@@ -214,10 +214,14 @@ as anything but a boolean, so a new tool has to be placed before it can pass.
   services and systems, and what Lumen recorded from those (earlier turns, notifications, the
   state of the Infrastructure app).
 - `from_outside`: its result shows what stands outside Lumen, as it stands there: mail and
-  calendar entries, web pages, the output of a system, the answer of a service. Never what Lumen
-  stores itself (notes, files, projects, tasks, contacts, notifications, findings of the
-  Infrastructure app, earlier turns): a run may have written an address there. Implies
-  `reads_foreign`.
+  calendar entries, attachments of mail, web pages and search hits, the weather. Never what Lumen
+  stores itself (notes, files, projects, tasks, drafts, contacts, notifications, findings of the
+  Infrastructure app, earlier turns), and never what runs the input of the run: a line on a
+  system, a page of the browser, the house, a request of the vault, and what a header list
+  shows (`lumen_inbox_search`, `lumen_inbox_thread`: sent mail and Lumen's own drafts are among
+  them). The input can put together the address such a result prints, and a run may have written
+  an address in the store. `true`, or for some values of an argument (`lumen_inbox_read`:
+  `{"area": ["mail", "calendar"]}`; the other areas are Lumen's own). Implies `reads_foreign`.
 - `carries_out`: the tool itself can bring text Lumen chose to a place outside Lumen.
 
 A conversation has read foreign content once one of these holds for one of its tasks:
@@ -239,15 +243,20 @@ From then on, for a `carries_out` tool, every address in an argument `url` or `q
   one closing slash, set apart from the words around it, never a longer address or a part of a
   word), or shown to the model by a tool with `from_outside`. What the model was shown is what it
   got of the answer (all of it up to the result limit, else its beginning; in a Code turn all of
-  it) and a part of it that it read on with `lumen_conversation_read`. An address in the
-  part never shown is not seen. Excluded stays an address Lumen itself wrote into the arguments of
-  a call before (a tool that repeats or stores what it was given shows nothing new);
+  it) and a part of it that it read on with `lumen_conversation_read`; of a part read on only
+  the result of a completed receipt counts, never the arguments that open its text (Lumen wrote
+  them, a refused address included). An address in the part never shown is not seen. Excluded
+  stays an address Lumen itself wrote into the arguments of a call before (a tool that repeats or
+  stores what it was given shows nothing new; so does the echo of a search query);
 - and, unless the person typed it, no cut or extension of an address that Lumen wrote into a call
   of this person (any conversation, `assistant_tool_calls.arguments` without the fetched `url`)
-  and that was not itself seen here: a note cut by the result limit, or a system output that
-  repeats an address with `*` or `…` around it, carries what was written. The front page of a site
-  (`https://site/`) carries nothing and is never one. One query for the site of the address
-  decides this; if it fails, or finds more than 5000 addresses, the call is refused.
+  and that was not itself seen here: a note cut by the result limit, or a mail that quotes an
+  address with `*` or `…` around it, carries what was written. The name of a host carries data like
+  a path (and reaches whoever answers the lookup): on the same host (without `www.`, port and
+  scheme) the front page cuts every page, and on other hosts one host that begins the other or is a
+  parent domain of it is related. One query for the calls that hold a trace of the host decides
+  this; if it fails, or finds more than 5000 addresses, the call is refused. The check runs before
+  the tool, so an address that is not seen is never looked up in the DNS.
 
 A `query` has at most 200 characters.
 
@@ -276,8 +285,14 @@ Not covered, by decision or still open:
   itself reach the net (`curl`, `dig`); the guard sees the output of such a line, not what the
   system did. Only a block on the reading account itself, on the system, closes that: no way out
   to the net for it.
-- `lumen_inbox_read` also reads the person's own tasks (`area=tasks`) and counts as from outside;
-  only the rule about cuts and extensions protects there.
+- `lumen_inbox_read` with `area=mail` can also read a mail of the Sent folder, and the result does
+  not name the folder; what stands there the person confirmed before it went, and only the rule
+  about cuts and extensions protects.
+- A link inside an attachment the person handed to the run is not seen: the guard knows the
+  reference of the attachment (`attachments`), not its text. And with more than 5000 different
+  addresses of one host or its relatives in the calls of one person (a long history on
+  `github.com`, a routine that writes many links) every address of that host is refused after
+  foreign content; there is no better rule yet.
 - Remote MCP connections: a changing call after foreign content is not refused, except on a
   connection entered as an Infrastructure system, which only reads in every run
   ([infrastructure.md](infrastructure.md)). Remote MCP calls and the reads of paired devices

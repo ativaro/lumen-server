@@ -984,10 +984,12 @@ etwas gelesen hat, das nicht von der Person stammt (auch Anhänge und mitgegeben
 `lumen_web_read` nimmt dann eine Adresse nur, wenn die Person sie im Auftrag nennt (geparst, ohne
 Fragment, auch ohne `https://`, nie als Teil einer längeren Adresse), sie Treffer einer
 `lumen_web_search` ist, Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert) einer
-gelesenen Seite ist oder in dem stand, was ein Werkzeug von außen (Mail, Web, die Ausgabe von
-`lumen_infrastructure_run`) dem Modell zeigte, und keine Kürzung oder Verlängerung einer Adresse ist,
+gelesenen Seite ist oder in dem stand, was ein Werkzeug von außen (Mail, Kalender, Web) dem Modell
+zeigte, und keine Kürzung oder Verlängerung einer Adresse oder ihres Hosts ist,
 die Lumen selbst geschrieben hat; Weiterleitungen wie bisher. Was in Notizen, Dateien, Befunden oder
 früheren Gesprächen steht, zählt nicht als gesehen: Lumen kann es selbst dort hingeschrieben haben.
+Die Ausgabe von `lumen_infrastructure_run` auch nicht: Eine Zeile kann die Adresse, die sie ausgibt, aus
+Gelesenem zusammensetzen.
 Sonst: „Diese Adresse stammt nicht aus einer Suche, einem gelesenen Inhalt oder dem Auftrag dieses
 Gesprächs …“, ohne die Adresse zu wiederholen, und nichts wird abgerufen. `lumen_web_search` nimmt
 dann höchstens 200 Zeichen. Offen bleibt: die Suchanfrage selbst (bis 200 Zeichen) geht an den
