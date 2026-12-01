@@ -28,8 +28,6 @@ from test_taskexec_tools import call, receipts, value
 
 
 # One peer and one server key: the server keeps the key it started with.
-
-
 modern = pytest.mark.parametrize("peer", ["modern"], indirect=True)
 
 
@@ -227,8 +225,6 @@ def test_a_continuation_without_its_folder_is_not_a_new_start(monkeypatch, tmp_p
 
 
 INTERRUPTED = "Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten."
-
-
 HELD = ("Lumen hat den Lauf nach einem Neustart dreimal hintereinander fortgesetzt und hält jetzt an. "
         "Was er bis dahin gespeichert hat, bleibt erhalten. Stand prüfen und bei Bedarf neu starten.")
 
@@ -702,27 +698,6 @@ def test_a_worker_that_only_hangs_cannot_turn_a_started_write_into_a_finished_on
     assert receipt["state"] != "completed" and receipt["result"]["uncertain"] is True
 
 
-@modern
-def test_the_notice_after_a_restart_names_what_the_person_had_answered(monkeypatch, tmp_path, peer, isolated_database, rust_server):
-    """F8: the answer came with the earlier generation; the worker that should have told the model died."""
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    owner, user, body = waiting_service(peer, rust_server)
-    identity = submit(owner, tools=True)
-    keep(folder(tmp_path, user, identity))
-    request = ask(user, identity, body["id"], 1)
-    with connection(user["id"]) as db:
-        db.execute("UPDATE service_calls SET state='completed',status_code=200,result=%s WHERE id=%s", (Jsonb({"value": "Synthetic result"}), request))
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='queued',generation=3,engine_session='ses_synthetic',engine_trace=%s WHERE id=%s",
-                   (Jsonb({"resume": {"count": 1}}), identity))
-    seen = {}
-    monkeypatch.setattr(native_worker, "run", lambda task, *args: seen.update(prompt=task["prompt"]) or "Synthetic answer")
-    native_worker.execute(identity, generation=3)
-    assert settle(identity)["state"] == "completed"
-    assert "server restarted" in seen["prompt"]
-    assert str(request) in seen["prompt"] and "Synthetic result" in seen["prompt"] and "completed" in seen["prompt"]
-
-
 def request_service(owner, peer, rust_server):
     body = {"id": str(uuid4()), "title": "Native TLS test", "origin": peer["origin"], "token_secret": "synthetic-mcp-secret",
             "always_on": True, "operations": [{"id": "change", "title": "Update", "method": "PATCH", "path": "/api/item/1"}]}
@@ -797,6 +772,27 @@ def test_a_restart_between_a_request_and_the_wait_leaves_the_request_to_decide(m
 
 
 @modern
+def test_the_notice_after_a_restart_names_what_the_person_had_answered(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F8: the answer came with the earlier generation; the worker that should have told the model died."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, body = waiting_service(peer, rust_server)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    request = ask(user, identity, body["id"], 1)
+    with connection(user["id"]) as db:
+        db.execute("UPDATE service_calls SET state='completed',status_code=200,result=%s WHERE id=%s", (Jsonb({"value": "Synthetic result"}), request))
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',generation=3,engine_session='ses_synthetic',engine_trace=%s WHERE id=%s",
+                   (Jsonb({"resume": {"count": 1}}), identity))
+    seen = {}
+    monkeypatch.setattr(native_worker, "run", lambda task, *args: seen.update(prompt=task["prompt"]) or "Synthetic answer")
+    native_worker.execute(identity, generation=3)
+    assert settle(identity)["state"] == "completed"
+    assert "server restarted" in seen["prompt"]
+    assert str(request) in seen["prompt"] and "Synthetic result" in seen["prompt"] and "completed" in seen["prompt"]
+
+
+@modern
 def test_a_run_that_waits_does_not_go_on_to_repair_its_output(monkeypatch, tmp_path, peer, isolated_database, rust_server):
     """F4: a run with an output format ends its work when it waits: no repair, no new model round."""
     from test_project_chat import setup
@@ -825,4 +821,90 @@ def test_a_run_that_waits_does_not_go_on_to_repair_its_output(monkeypatch, tmp_p
     task = settle(identity)
     assert rounds == ["run"], rounds
     assert task["state"] == "waiting_approval" and task["error"] in (None, "")
+
+
+def wait_for(check, seconds=40):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if check():
+            return
+        time.sleep(0.1)
+    raise AssertionError("The worker did not reach its checkpoint")
+
+
+@modern
+@pytest.mark.parametrize("when", ["after the answer", "in flight"])
+def test_a_killed_worker_is_continued_by_the_next_and_the_service_writes_once(isolated_database, tmp_path, monkeypatch, peer, request, when):
+    """The real worker process is killed with SIGKILL while its run is at a remote write, a second worker
+    starts: the clock continues the run, and the service has the write exactly once."""
+    import tool_dispatch
+    from threading import Event
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    data = tmp_path / "data"
+    owner, user = account()
+    open_connection = connected(monkeypatch, peer, request.getfixturevalue("rust_server"), owner)
+    identity = submit(owner, tools=True)
+    keep(folder(data, user, identity))
+    # What the run's engine session leaves on its task as soon as it starts (the test engine has none).
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic',engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 0}}), identity))
+    write = dict(value=1)
+    peer["block_write"] = when == "in flight"
+    seen = {"generations": []}
+
+    def script(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        seen["generations"].append(task["generation"])
+        open_connection(entry)
+        tool = f"{alias}_write_state"
+        if task["generation"] == 1:
+            threading.Thread(target=lambda: remote(entry, "write_state", write, 2), daemon=True).start()
+            Event().wait()  # The model never goes on; the worker is killed during the run.
+        # The next worker, the next generation: its engine would have the session with the step open.
+        seen["prompt"] = task["prompt"]
+        (part,) = tool_dispatch._dispatch(task, "resume", messages=session(step(tool, "running", **write)))
+        seen["told"] = part["state"].get("output") or part["state"].get("error")
+        seen["repeated"] = remote(entry, "write_state", write, 2)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    engine = request.getfixturevalue("scripted_engine")
+
+    def start():
+        return native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    worker = start()
+    try:
+        wait_for(lambda: peer.get("writes"))
+        wait_for(lambda: receipts(identity))
+        if when == "after the answer":
+            wait_for(lambda: receipts(identity)[0]["state"] == "completed")
+        worker.kill()
+        worker.wait(timeout=5)
+        peer["call_release"].set()
+        with connection() as db:
+            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (identity,))
+        worker = start()
+        wait_for(lambda: settle(identity)["state"] in ("completed", "failed", "interrupted"))
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=5)
+    task = settle(identity)
+    assert task["state"] == "completed" and task["result"] == "Synthetic answer", task["error"]
+    assert seen["generations"] == [1, 2] and task["engine_trace"]["resume"]["count"] == 1
+    assert "server restarted" in seen["prompt"]
+    assert "before this call began" not in seen["told"]
+    assert ("WAS carried out" in seen["told"]) or ("Outcome unclear" in seen["told"])
+    assert seen["repeated"].status_code == 409
+    assert peer["writes"] == [write]
+    assert not folder(data, user, identity).exists()
+
+
+@pytest.fixture
+def scripted_engine():
+    """The model seam for whole worker processes; request it after setting `native_worker.run`."""
+    with native_worker.scripted() as engine:
+        yield engine
 
