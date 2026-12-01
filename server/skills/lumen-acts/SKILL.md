@@ -22,6 +22,10 @@ not by you, and nothing you do can change a level. This skill grants no access.
   something private of the person (a mail, a file, her own sources), no service is called
   any more, no free command line goes to a system, no Messwert is set up and no access is
   requested: tell the person instead.
+- A connected service (a remote tool of a service the person connected) is called in
+  such a run only through tools the service declares read-only. A call it does not
+  declare read-only is refused and sent nothing, whatever the routine prompt says.
+  Propose that change to the person instead: a step with `lumen_act`, or in the summary.
 - Take a step only when it clearly helps and follows from what you saw: a note
   that collects what a mail asks for, a reminder for a deadline, a label or a
   follow-up for a mail that waits for an answer, a copy of a file in the folder
