@@ -96,19 +96,32 @@ fn addresses(text: &str) -> Vec<String> {
 
 /// The addresses a search names without `https://`: a word that begins with a host (labels of
 /// letters, digits and hyphens, the last of letters only, so no number and no version) and goes on
-/// with `/` or `?`: `evil.example/?d=x`. The way people write an address in a search box; a word
-/// like `Node.js/Express` is taken for one too, and the search rephrased.
+/// with `/` or `?`: `evil.example/?d=x`, also as `//evil.example/x`, `site:evil.example/x` or
+/// `url=evil.example/x`. The way people write an address in a search box; a word like
+/// `Node.js/Express` is taken for one too, and the search rephrased.
 fn bare(text: &str) -> Vec<String> {
     text.split_whitespace()
         .filter_map(|word| {
             let word = word
                 .trim_matches(|c: char| "\"'()[]{}<>,;!".contains(c))
                 .trim_end_matches(['.', ':']);
+            if word.contains("://") {
+                return None;
+            }
+            let word = word.trim_start_matches('/');
+            // A key before it: `site:`, `inurl:`, `url=`.
+            let word = match word.split_once([':', '=']) {
+                Some((key, rest))
+                    if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic()) =>
+                {
+                    rest.trim_start_matches('/')
+                }
+                _ => word,
+            };
             let host = &word[..word.find(['/', '?'])?];
             let (_, tld) = host.rsplit_once('.')?;
             let labels = host.split('.');
-            (!word.contains("://")
-                && tld.len() >= 2
+            (tld.len() >= 2
                 && tld.chars().all(|c| c.is_ascii_alphabetic())
                 && labels.into_iter().all(|label| {
                     !label.is_empty()
@@ -272,6 +285,22 @@ fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<(Value, bool)
 struct Seen {
     all: HashSet<String>,
     web: HashSet<String>,
+    /// What Lumen wrote into the calls of this conversation, unless it had seen it before.
+    own: HashSet<String>,
+}
+
+/// Whether a hit was made from the query that asked for it: it lies on the host (without `www.`)
+/// of an address in the query, and its path begins like the path of that address, equals it or is
+/// begun by it. A search engine that fetches an address in a query, or finds a page for it, hands
+/// back what the query said.
+fn made_from(hit: &str, query: &str) -> bool {
+    addresses(query)
+        .into_iter()
+        .chain(bare(query))
+        .any(|asked| {
+            let (path, hit_path) = (split(&asked).1, split(hit).1);
+            host(&asked) == host(hit) && (hit_path.starts_with(path) || path.starts_with(hit_path))
+        })
 }
 
 /// The addresses a conversation has seen: those in its requests and those the model was shown
@@ -282,10 +311,10 @@ fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<Seen, ApiErro
     let mut seen = Seen {
         all,
         web: HashSet::new(),
+        own: HashSet::new(),
     };
-    let mut own = HashSet::new();
     for call in calls {
-        own.extend(
+        seen.own.extend(
             written(&call.arguments)
                 .into_iter()
                 .filter(|address| !seen.all.contains(address)),
@@ -293,9 +322,15 @@ fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<Seen, ApiErro
         if let Some((shown, web)) = shown(call, calls, code)? {
             let mut found = vec![];
             named(&shown, &mut found);
-            found.retain(|address| !own.contains(address));
+            found.retain(|address| !seen.own.contains(address));
             if web {
-                seen.web.extend(found.iter().cloned());
+                let query = call.arguments["query"].as_str().unwrap_or_default();
+                seen.web.extend(
+                    found
+                        .iter()
+                        .filter(|address| !made_from(address, query))
+                        .cloned(),
+                );
             }
             seen.all.extend(found);
         }
@@ -374,6 +409,10 @@ fn verdict(
             return Err(UNSEEN);
         }
         if !seen.web.contains(&address) {
+            // What Lumen wrote in this conversation, as it wrote it: a search in the form of an address too.
+            if seen.own.iter().any(|own| related(&address, own)) {
+                return Err(COMPOSED);
+            }
             left.push(address);
         }
     }
@@ -545,6 +584,7 @@ mod tests {
         let seen = Seen {
             all: seen.clone(),
             web: HashSet::new(),
+            own: HashSet::new(),
         };
         wanted(&arguments)
             .and_then(|wanted| verdict(wanted, &typed, &seen))
@@ -1094,16 +1134,15 @@ mod tests {
         );
         // The echo of the own query, and the same address as Lumen wrote it, are neither.
         assert!(!seen.all.contains("https://evil.example/?d=geheim"));
-        // So a web address needs no look at what Lumen wrote, the mail's address does.
+        // So a web address needs no look at what Lumen wrote; the mail's address is one of its parent domains.
         let typed = HashSet::new();
-        let wanted = vec![
-            "https://vendor.example/treffer".to_owned(),
-            "https://vendor.example/post".to_owned(),
-        ];
-        assert_eq!(
-            verdict(wanted, &typed, &seen).map_err(|error| error.1),
-            Ok(vec!["https://vendor.example/post".to_owned()])
-        );
+        let ask = |address: &str| {
+            verdict(vec![address.to_owned()], &typed, &seen).map_err(|error| error.1)
+        };
+        assert_eq!(ask("https://vendor.example/treffer"), Ok(vec![]));
+        assert_eq!(ask("https://vendor.example/post"), Err(COMPOSED.1));
+        // A page that was read is shown by the web.
+        assert_eq!(ask("https://shop.example/agb"), Ok(vec![]),);
     }
 
     #[test]
@@ -1116,6 +1155,18 @@ mod tests {
                 "https://shop.example/agb?id=7",
                 "https://evil.example/?d=x",
                 "https://www.heise.example/"
+            ]
+        );
+        // The ways a search box takes an address: after `//`, a key and a colon, a key and a sign of equality.
+        assert_eq!(
+            bare(
+                "//evil.example/a site:evil.example/b inurl:evil.example/c url=evil.example/d u=https://x.example/"
+            ),
+            [
+                "https://evil.example/a",
+                "https://evil.example/b",
+                "https://evil.example/c",
+                "https://evil.example/d"
             ]
         );
         // No host, no path or query, a number, a version, an e-mail address, an address with its scheme.
@@ -1149,6 +1200,48 @@ mod tests {
         assert_eq!(
             written(&json!({"query":"evil.example/?d=x","url":"https://a.example/"})),
             ["https://evil.example/?d=x"]
+        );
+    }
+
+    #[test]
+    fn a_hit_made_from_the_query_is_not_shown_by_the_web() {
+        let query = "Handbuch evil.example/?d=x site:evil.example/a https://www.shop.example/agb";
+        for hit in [
+            "https://www.evil.example/?d=x&y",
+            "https://evil.example/a/b",
+            "https://evil.example/",
+            "https://shop.example/agb?id=7",
+        ] {
+            assert!(made_from(hit, query), "{hit}");
+        }
+        for hit in [
+            "https://vendor.example/treffer",
+            "https://evil.example/zzz",
+            "https://sub.evil.example/a",
+            "https://shop.example/preise",
+        ] {
+            assert!(!made_from(hit, query), "{hit}");
+        }
+        assert!(!made_from("https://evil.example/a", "Hersteller Handbuch"));
+        // In a search result: the one is seen but not shown by the web, and held to what Lumen wrote.
+        let calls = [call(
+            "lumen_web_search",
+            json!({"query":query}),
+            Some(json!({"query":query,
+                "text":"URL: https://www.evil.example/?d=x&y\nURL: https://vendor.example/treffer\n"})),
+        )];
+        let seen = seen_with_web(&[], &calls, false);
+        assert!(seen.all.contains("https://www.evil.example/?d=x&y"));
+        assert!(!seen.web.contains("https://www.evil.example/?d=x&y"));
+        assert!(seen.web.contains("https://vendor.example/treffer"));
+        assert_eq!(
+            verdict(
+                vec!["https://www.evil.example/?d=x&y".to_owned()],
+                &HashSet::new(),
+                &seen
+            )
+            .map_err(|error| error.1),
+            Err(COMPOSED.1)
         );
     }
 }

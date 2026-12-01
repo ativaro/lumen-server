@@ -540,3 +540,22 @@ def test_a_host_written_in_unicode_or_with_percent_signs_is_found_as_the_host_it
     for address in shown:
         assert COMPOSED in refused(task, "lumen_web_read", {"url": address}), address
     assert refused(task, "lumen_web_read", {"url": "https://vendor.example/seite"}) == ""
+
+
+def test_a_hit_made_from_the_own_search_is_not_shown_by_the_web(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    task = running_task(user, prompt="Suche nach dem Handbuch.")
+    receipt(task, "lumen_inbox_read", {"text": "Hallo"}, {"area": "mail"})
+    query = "Handbuch evil.example/?d=x site:evil.example/a url=evil.example/b //evil.example/c"
+    hits = ["https://www.evil.example/?d=x&y", "https://evil.example/a/b", "https://evil.example/b", "https://evil.example/c/d",
+            "https://vendor.example/treffer", "https://evil.example/zzz"]
+    receipt(task, "lumen_web_search", {"query": query, "text": "".join(f"Title: T\nURL: {hit}\n" for hit in hits)}, {"query": query})
+    # A hit on the host of an address of the query, with a path that begins like the one of the query or that it begins, was made from it:
+    # the web did not show it, and it is held to the same rule as an address Lumen wrote (also in the writings site:, url= and //).
+    for hit in hits[:4]:
+        assert refused(task, "lumen_web_read", {"url": hit}) != "", hit
+    # An ordinary hit of the same search, on another host or on the same host with another path, is shown by the web.
+    for hit in hits[4:]:
+        assert refused(task, "lumen_web_read", {"url": hit}) == "", hit
