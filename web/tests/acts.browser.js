@@ -15,6 +15,9 @@ async page => {
     if(path==='/api/acts/levels'&&method==='GET')return send(levels);
     if(path==='/api/acts/levels'&&method==='PUT'){const body=request.postDataJSON();puts.push(body);
       if('autonomous' in body)levels.autonomous=body.autonomous;levels.revision++;return send(levels);}
+    if(path==='/api/notifications/feed')return send({items:[],next:null});
+    if(path==='/api/notifications/count')return send({unread:0});
+    if(path==='/api/vault/assistant/requests'||path==='/api/vault/assistant/catalogue')return send([]);
     if(path==='/api/acts')return send([]);
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/notifications/preferences')return send({revision:1,proactive_push:false});
@@ -26,7 +29,7 @@ async page => {
     if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/routines','/api/notifications'].includes(path))return send([]);
     return send({});
   });
-  await page.setViewportSize({width:1440,height:1000});await page.goto(origin+'/');
+  await page.setViewportSize({width:1440,height:1000});await page.goto(origin+'/?app=home');
   await page.getByRole('button',{name:'Lumen bleibt dran'}).click();
   const main=page.locator('#main-content');
   await main.getByRole('heading',{name:'Von sich aus handeln'}).waitFor();
