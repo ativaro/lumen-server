@@ -82,14 +82,24 @@ hold for every run with tools; no kind of run has a path of its own.
 - A run with tools works in a run folder (`docs/engine-isolation.md`) that holds its engine
   session. The folder and `tasks.engine_session` are what a run needs to continue. Both
   outlive the engine and the worker; the end of the run removes the folder.
-- After every executed tool call the dispatcher asks what the decision loop asks: does a
-  service request of this task wait for an answer (`service_jobs::waiting`, state `pending`
-  or `executing`)? If so the run starts nothing new. A further tool call is answered as
-  "not executed, waiting" without a receipt and without execution. The exchange ends at the
-  next step boundary: when no tool step of the session is open, so that the engine holds
+- The dispatcher asks what the decision loop asks: does a service request of this task wait
+  for an answer (`service_jobs::waiting`, state `pending` or `executing`)? It asks before it
+  executes a call and after it: a call that finds a request open is answered as "not executed,
+  waiting" without a receipt and without execution, and the call that left the request is
+  answered as usual. The same barrier holds on every way out: a remote connection refuses the
+  call before its receipt is reserved (`mcp_receipts::Record::reserve`, 409), and a run that
+  starts with a request open (the worker died between the request and the wait) begins by
+  waiting: nothing is asked of the model, no engine is started, and the request moves to the
+  generation of the run (`Body::asking`), where the person can still decide it. A task comes
+  back from the wait only when no request of it is open (`service_decision::resume`,
+  `access.rs::settle_service_call`): with two open requests the first answer does not wake the
+  run, and the second request is not left behind in a generation it cannot be decided in.
+  The exchange ends at the next step boundary: when no tool step of the session is open, so that the engine holds
   every answer it was owed and its session holds the run's work. The run then takes the
   existing waiting path: state `waiting_approval`, no lease, the notice "Eine Dienstanfrage
-  wartet auf deine Freigabe", the folder kept, no engine seat. A long wait costs no engine,
+  wartet auf deine Freigabe", the folder kept, no engine seat. The run's work ends there:
+  `Body::result` returns at once, whatever the kind of run, so that no format is repaired and
+  no result parsed and no further model round runs while the run waits. A long wait costs no engine,
   no lease and no standstill time.
 - The call that left the request is answered as usual; its result is the last tool result
   before the wait. The person's answer cannot be that tool result: the call would have to
@@ -163,14 +173,27 @@ every such step is closed with what the receipts say (`taskexec_resume::settle`)
   (`PATCH /session/<id>/message/<id>/part/<id>`, accepted by OpenCode 1.18.34). A remote result
   is read under the connection's current grant; if that fails the call is still told as carried out.
 - Refused before anything happened: stored as an error with the reason, a repeat is allowed.
-- Never begun (no receipt): stored as an error, a repeat is allowed.
+- Never begun: stored as an error, a repeat is allowed. This is said only where no receipt
+  could be the call's own: a step that was closed without a receipt (an earlier "not begun", a
+  refusal, a call answered as "waiting") uses up none, so the count of closed steps never turns
+  a receipt of a write into "not begun". For a write, or a connection to another service,
+  with a receipt of the same tool on record whose arguments differ from the step's, the answer
+  is unclear: the engine's input and the recorded arguments are compared in one canonical form
+  (sorted keys, whole numbers written alike), but nothing has shown on the real engine that
+  they never differ otherwise.
 - Begun, outcome not secured: stored as an error that says so; the existing rules keep it from
   being repeated (an unclear receipt ends the connection of Lumen's own tools and a remote one
   refuses the same request).
 - Steps of other tools (loading a skill) belong to no receipt and stay as the engine shows them.
 - A step the engine does not accept ends the run before anything is sent.
-- Before the model reads any of this, the calls that were carried out and could do harm twice
-  (a connection to another service, a tool that writes) are written to `engine_trace.resume.carried`.
+- Before the model reads any of this, every receipt that could be a call that could do harm
+  twice (a connection to another service, a tool that writes) is written to
+  `engine_trace.resume.carried`, whether it is known to have been carried out or the answer is a
+  doubt. A receipt that is still `started` stays marked if it is finished later; the relay
+  records a result only while its task still runs in its own generation under a valid lease
+  (`mcp_tasks.rs`: `authority` and `FOR SHARE` in the transaction that finishes the receipt), so
+  an old worker that only hangs cannot turn it into a finished one after the next generation
+  has read it.
   A remote connection refuses the same request again ("MCP-Aufruf bereits belegt oder Ausgang
   unklar. Ergebnis zuerst prüfen; nicht wiederholen.", `mcp_receipts::Record::reserve`) and so does
   an external write of Lumen's own tools (`tool_dispatch::Tools::call`). The marks do not
