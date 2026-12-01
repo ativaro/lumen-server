@@ -22,13 +22,14 @@ def created():
 
 
 def test_code_details_show_real_tool_and_source_receipts(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from native_worker import execute
     owner, user, device, native, code, actor, item, task = created()
     source = note(owner)
-    answers = iter([{'action':'tool','tool':'lumen_notes_read','arguments':{'id':source['id']}},
-                    {'action':'answer','text':'Lumen Ergebnis'}])
-    monkeypatch.setattr('native_worker.respond', lambda *args: json.dumps(next(answers)))
+    from test_taskexec_tools import call, value
+    def respond(run, *args):
+        value(call(run['_native'], 'lumen_notes_read', {'id': source['id']}, 2))
+        return 'Lumen Ergebnis'
+    monkeypatch.setattr('native_worker.respond', respond)
     execute(UUID(task['id']))
     paths = {part:code.get('/api/tasks/'+task['id']+'/'+part) for part in PARTS}
     for response in paths.values():

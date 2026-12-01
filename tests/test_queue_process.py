@@ -155,7 +155,7 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
     def respond(task,*args):
         with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('routine_id'))})+'\n')
         time.sleep(.05)
-        return json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.'
+        return 'Alles bereit.'
     monkeypatch.setattr(native_worker,'respond',respond)
     request.getfixturevalue("rust_server")
     log=(tmp_path/'worker.log').open('w')

@@ -34,11 +34,10 @@ def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, t
     assert source.status_code == 200, source.text
     calls = []
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route: the model is mocked.
 
     def model(task, context, check, progress):
         calls.append(task["id"])
-        return '{"action":"answer","text":"Synthetic report"}'
+        return 'Synthetic report'
 
     monkeypatch.setattr("native_worker.respond", model)
     created = a.post("/api/tasks", json={"prompt": "Report", "kind": "assistant",

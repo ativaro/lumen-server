@@ -117,7 +117,6 @@ def test_paired_context_needs_both_capabilities_and_fresh_grant():
 def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, tmp_path):
     import json
     import native_worker as task_execution
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     owner.put(
@@ -132,21 +131,14 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
         "/api/tasks",
         json=dict(prompt="Update my travel note", idempotency_key=str(uuid4())),
     ).json()
-    decisions = iter(
-        [
-            dict(action="tool", tool="lumen_notes_read", arguments=dict(id=doc["id"])),
-            dict(
-                action="tool",
-                tool="lumen_notes_propose_edit",
-                arguments=dict(id=doc["id"], revision=doc["revision"], title="Travel", body="Take the bus"),
-            ),
-            dict(action="answer", text="The note change is prepared."),
-        ]
-    )
-
-    def respond(*args):
+    def respond(t, *args):
+        from test_taskexec_tools import call, value
+        value(call(t["_native"], "lumen_notes_read", dict(id=doc["id"]), 2))
+        value(call(t["_native"], "lumen_notes_propose_edit",
+                   dict(id=doc["id"], revision=doc["revision"], title="Travel", body="Take the bus"), 3))
+        # The change waits for the end of the run: what the run read stays as it was until it answered.
         assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Take the train"
-        return json.dumps(next(decisions))
+        return "The note change is prepared."
 
     monkeypatch.setattr(task_execution, "respond", respond)
     task_execution.execute(job["id"])

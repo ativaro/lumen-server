@@ -158,7 +158,6 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]
     def forbidden(*args,**kwargs):raise AssertionError('Global retrieval/native/learning escaped project scope')
     monkeypatch.setattr(task_execution,'respond',forbidden)
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','true')
     def respond(task,context,check,progress):
         check();calls.append(context)
         assert 'Only this project' in context

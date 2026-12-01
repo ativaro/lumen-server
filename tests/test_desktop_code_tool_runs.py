@@ -8,6 +8,7 @@ from psycopg import sql
 from database import connection
 from test_desktop_code_delegation import environment
 from test_desktop_code_tools import tool
+from test_taskexec_tools import call, value
 
 
 def run(code,item,**changes):
@@ -24,8 +25,6 @@ def note(owner):
 
 
 def test_saved_tool_runs_normal_note_tool_and_readback_once_after_ui_expiry(monkeypatch):
-    # This fixture scripts worker.respond; keep its test on that worker loop.
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     from native_worker import execute
     from test_desktop_app_scopes import app_client
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
@@ -36,17 +35,16 @@ def test_saved_tool_runs_normal_note_tool_and_readback_once_after_ui_expiry(monk
     assert run(code,item,idempotency_key=key).json()['id']==task['id']
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(actor['csrf'],))
-    decisions=iter([{'action':'tool','tool':'lumen_notes_read','arguments':{'id':source['id']}},
-                    {'action':'answer','text':'LUMEN-TOOL-572'}]);contexts=[]
+    seen={}
     def respond(job,context,check,*args):
-        contexts.append(context)
-        assert job['tools_enabled'] and job['_service_schema']['anyOf']
-        return json.dumps(next(decisions))
+        assert job['tools_enabled']
+        seen['read']=value(call(job['_native'],'lumen_notes_read',{'id':source['id']},2))
+        return 'LUMEN-TOOL-572'
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']));execute(UUID(task['id']))
     fresh=app_client(native,user,device,'code');result=fresh.get('/api/tasks/'+task['id'])
     assert result.status_code==200 and result.json()['state']=='completed',result.text
-    assert result.json()['result']=='LUMEN-TOOL-572' and 'LUMEN-TOOL-572' in contexts[-1]
+    assert result.json()['result']=='LUMEN-TOOL-572' and 'LUMEN-TOOL-572' in str(seen['read'])
     with connection(user['id']) as db:
         calls=db.execute('SELECT name,state FROM assistant_tool_calls WHERE task_id=%s',(task['id'],)).fetchall()
         assert len(calls)==1 and calls[0]['name']=='lumen_notes_read' and calls[0]['state']=='completed'
@@ -110,23 +108,24 @@ def test_revoked_regranted_device_and_changed_tool_do_not_revive_queued_work(mon
 
 
 def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from native_worker import execute
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     item=tool(code);source=note(owner);response=run(code,item)
     assert response.status_code==200,response.text
-    task=response.json();decisions=iter([{'action':'tool','tool':'lumen_notes_read','arguments':{'id':source['id']}},
-                                         {'action':'answer','text':'Must not publish stale source'}]);count=[]
+    task=response.json()
+    seen={}
     def respond(job,context,check,*args):
-        count.append(1)
-        if len(count)==2:
-            with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(source['id'],))
-        return json.dumps(next(decisions))
+        value(call(job['_native'],'lumen_notes_read',{'id':source['id']},2))
+        with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(source['id'],))
+        # The consent ended: the same read is refused now, whatever binding the worker has.
+        seen['again']=call(job['_native'],'lumen_notes_read',{'id':source['id']},3)
+        return 'Keine weitere Quelle gelesen'
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
+    assert seen['again']['isError'] and 'LUMEN-TOOL-572' not in str(seen['again'])
     with connection(user['id']) as db:
-        current=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
-        assert current['state']!='completed' and not current['result']
+        calls=db.execute('SELECT state FROM assistant_tool_calls WHERE task_id=%s ORDER BY created',(task['id'],)).fetchall()
+        assert [c['state'] for c in calls]==['completed','failed']
 
 
 

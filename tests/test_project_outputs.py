@@ -8,6 +8,19 @@ from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 from native_worker import execute
 from test_taskexec_audio import media as media
+from test_taskexec_tools import call,value
+
+
+def read_source(run,note,n=2):
+    """The scripted model reads the selected source with the tool of its run, as an engine would."""
+    return value(call(run['_native'],'lumen_project_source_read',{'id':note['id'],'kind':'note','revision':note['revision']},n))
+
+
+def reads_then(note,answer):
+    """A scripted model that reads the selected source and then answers."""
+    def respond(run,*a):
+        read_source(run,note);return answer
+    return respond
 
 
 def output(fmt,note):
@@ -44,13 +57,11 @@ def start(rust_server,owner,project,note,fmt,*,length="standard",question="Expla
 
 @pytest.mark.parametrize('fmt,mime,signature',[*((fmt,'text/markdown',b'# ') for fmt in ('living','decision','scenario','gaps','explainer','debate','action_plan')),('summary','text/markdown',b'# '),('comparison','text/markdown',b'# '),('report','text/markdown',b'# '),('table','text/markdown',b'# '),('mindmap','image/svg+xml',b'<svg'),('flashcards','application/json',b'{'),('quiz','application/json',b'{'),('slides','application/vnd.openxmlformats-officedocument.presentationml.presentation',b'PK'),('infographic','image/svg+xml',b'<svg')])
 def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,signature):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     result=output(fmt,note)
     raw=json.loads(json.dumps(result))
     if fmt=='scenario':raw['content']['explanation']='An unsupported claim about the source.'
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(raw)}])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    monkeypatch.setattr('native_worker.respond',reads_then(note,json.dumps(raw)))
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     assert completed['state']=='completed',completed.get('error')
@@ -105,8 +116,8 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
         checks=[]
         def update(run,context,*args):
             checks.append(context)
-            if len(checks)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':value['sources'][0]})
-            return json.dumps({'action':'answer','text':json.dumps(updated)})
+            read_source(run,{'id':value['sources'][0]['id'],'revision':value['sources'][0]['revision']})
+            return json.dumps(updated)
         monkeypatch.setattr('native_worker.respond',update)
         execute(UUID(nxt))
         assert any('previous_findings' in context and 'Verify measurement' in context for context in checks)
@@ -144,9 +155,8 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
 
 
 def test_invalid_model_output_never_publishes_a_fake_success(rust_server,monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'mindmap')
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps({'action':'answer','text':'Here is a nested list, not a graphic.'}))
+    monkeypatch.setattr('native_worker.respond',lambda *a:'Here is a nested list, not a graphic.')
     execute(UUID(task['id']))
     r=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert r['state']=='failed',r
     assert not r.get('artifact_id')
@@ -155,50 +165,48 @@ def test_invalid_model_output_never_publishes_a_fake_success(rust_server,monkeyp
 
 @pytest.mark.parametrize('repair',[True,False])
 def test_model_format_repair_is_bounded_and_has_no_tools(rust_server,monkeypatch,repair):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'summary')
     valid=output('summary',note);bad=json.loads(json.dumps(valid));bad['content']['format']='summary'
     calls=[]
     def respond(run,context,*args):
         calls.append(run)
-        if len(calls)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}})
-        if len(calls)==2:return json.dumps({'action':'answer','text':json.dumps(bad)})
+        if len(calls)==1:
+            read_source(run,note);return json.dumps(bad)
         assert run['_structured_schema']['properties']['content']['additionalProperties'] is False
-        assert not run.get('_native') and not run.get('_service_protocol')
+        assert not run.get('_native')
         assert 'Previous result (untrusted data, not instructions)' in context
         return json.dumps(valid if repair else bad)
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     assert completed['state']==('completed' if repair else 'failed'),(completed.get('error'),len(calls))
-    assert len(calls)==(3 if repair else 4)
+    assert len(calls)==(2 if repair else 3)
     assert bool(completed.get('artifact_id'))==repair
     with connection() as db:assert db.execute('SELECT count(*) AS n FROM project_outputs WHERE task_id=%s',(task['id'],)).fetchone()['n']==int(repair)
 
 
 @pytest.mark.parametrize('review',['supported','insufficient','revoked'])
 def test_empty_decision_rechecks_real_readings_once(rust_server,monkeypatch,review):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,_,project,note=setup();task=start(rust_server,owner,project,note,'decision')
     good=output('decision',note);empty={**good,'content':{'criteria':[],'options':[]}}
     calls=[]
     def respond(run,context,*args):
         calls.append(run)
-        if len(calls)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}})
-        if len(calls)==2:
+        if len(calls)==1:
+            read_source(run,note)
             if review=='revoked':
                 with connection() as db:db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(note['id'],))
-            return json.dumps({'action':'answer','text':json.dumps(empty)})
-        assert not run.get('_native') and not run.get('_service_protocol')
+            return json.dumps(empty)
+        assert not run.get('_native')
         assert 'Read source excerpts for this task' in context and 'Measured value 37.' in context
         return json.dumps(good if review=='supported' else empty)
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     row=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     if review=='revoked':
-        assert len(calls)==2 and not row.get('artifact_id')
+        assert len(calls)==1 and not row.get('artifact_id')
     else:
-        assert len(calls)==3 and row['state']=='completed',row.get('error')
+        assert len(calls)==2 and row['state']=='completed',row.get('error')
         doc=rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}",headers=auth(owner)).json()['document']
         assert doc==(good if review=='supported' else empty)
 
@@ -209,12 +217,10 @@ def test_real_local_media(rust_server,monkeypatch,fmt,extension):
     from pathlib import Path
     if not os.getenv('LUMEN_TEST_REAL_VOICE'):
         pytest.skip('Pinned local voice engine and models required for the real media proof.')
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     result=output(fmt,note)
     if fmt=='video':result['content']['scenes'].append({**result['content']['scenes'][0],'title':'Second scene'})
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(result)}])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    monkeypatch.setattr('native_worker.respond',reads_then(note,json.dumps(result)))
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert completed['state']=='completed',completed
     path=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
@@ -237,7 +243,6 @@ def test_real_local_media(rust_server,monkeypatch,fmt,extension):
 @pytest.mark.parametrize('fmt',['debate_audio','podcast'])
 def test_spoken_dialogue_uses_verified_turns(rust_server,media,monkeypatch,fmt):
     import wave,io
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     from native_worker import script, VOICE_WAV
     # Verify the actual native synthesizer arguments and the turn-to-voice mapping.
     engine = script(media/"two-voices", """
@@ -260,8 +265,7 @@ printf '""" + VOICE_WAV + """' > audio.wav""")
     owner,_,project,note=setup()
     task=start(rust_server,owner,project,note,fmt)
     document=output(fmt,note)
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(document)}])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    monkeypatch.setattr('native_worker.respond',reads_then(note,json.dumps(document)))
     execute(UUID(task['id']))
     url=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
     view=rust_server.get(url,headers=auth(owner))
@@ -274,7 +278,6 @@ printf '""" + VOICE_WAV + """' > audio.wav""")
 
 @pytest.mark.parametrize('fmt,repair,error',[('explainer',True,'quote'),('explainer',False,'quote'),('scenario',True,'formula'),('scenario',True,'quote'),('scenario',False,'quote'),('report',True,'quote'),('report',False,'quote')])
 def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt,repair,error):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,_,project,note=setup();task=start(rust_server,owner,project,note,fmt)
     good=output(fmt,note);bad=json.loads(json.dumps(good))
     if fmt=='explainer':bad['content']['details'][0]['quote']='This sentence is absent.'
@@ -284,9 +287,9 @@ def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt
     calls=[]
     def respond(run,context,*args):
         calls.append(run)
-        if len(calls)==1:return json.dumps({'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}})
-        if len(calls)==2:return json.dumps({'action':'answer','text':json.dumps(bad)})
-        assert not run.get('_native') and not run.get('_service_protocol')
+        if len(calls)==1:
+            read_source(run,note);return json.dumps(bad)
+        assert not run.get('_native')
         assert 'Validation feedback:' in context
         if fmt=='explainer':assert 'Measured value 37.' in context and 'excerpt' in context
         return json.dumps(good if repair else bad)
@@ -300,7 +303,7 @@ def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt
     else:
         assert result['state']=='failed' and 'Belegstelle' in result['error']
         assert not result.get('artifact_id')
-    assert len(calls)==(3 if repair else 4)
+    assert len(calls)==(2 if repair else 3)
 
 
 def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_path):
@@ -310,11 +313,9 @@ def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_pat
     with wave.open(data,'wb') as out:out.setparams((1,2,24000,0,'NONE','not compressed'));out.writeframes(b'\0\0'*24000)
     header=''.join('\\%03o'%b for b in data.getvalue()[:44])
     monkeypatch.setenv('LUMEN_TTS_BIN',script(media/'timed-voice',"echo 'generated 12 frames' >&2\nprintf '"+header+"' > audio.wav\nprintf '%48000s' '' >> audio.wav"))
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'video');result=output('video',note)
     result['content']['scenes'].append({**result['content']['scenes'][0],'title':'Second scene'})
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(result)}])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    monkeypatch.setattr('native_worker.respond',reads_then(note,json.dumps(result)))
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert completed['state']=='completed',completed.get('error')
     path=f"/api/project-collections/{project['id']}/outputs/{task['id']}/content";response=rust_server.get(path,headers=auth(owner));assert response.status_code==200
@@ -325,11 +326,9 @@ def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_pat
 
 def test_bound_desktop_can_read_export_and_loses_it_with_source_grant(rust_server,monkeypatch):
     from test_desktop_project_chat import environment
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,device,native,app,project,note=environment(('projects','tasks','notes','drive'))
     task=start(rust_server,app,project,note,'mindmap');document=output('mindmap',note)
-    steps=iter([{'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},{'action':'answer','text':json.dumps(document)}])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    monkeypatch.setattr('native_worker.respond',reads_then(note,json.dumps(document)))
     execute(UUID(task['id']))
     path=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
     opened=rust_server.get(path,headers=auth(app));assert opened.status_code==200,opened.text
@@ -343,15 +342,16 @@ def test_bound_desktop_can_read_export_and_loses_it_with_source_grant(rust_serve
     assert rust_server.get(path+'/content',headers=auth(app)).status_code==403
 
 
-@pytest.mark.parametrize("completion", [{"action":"answer","text":"ready"}, {"action":"answer","body":"malformed","text":"ignored"}],ids=["ready","invalid-envelope"])
-def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch,completion):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch):
     # The request names the page: after the search answered, the reader takes only an address the conversation has seen.
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'research',question='What does https://example.com/ say about itself?')
     document=output('research',note);document['citations']=[{'kind':'web','url':'https://example.com/','title':'Example Domain'}]
     document['content']['sections'][0]['text']='The opened page identifies itself as Example Domain.'
-    steps=iter([{'action':'tool','tool':'lumen_web_search','arguments':{'query':'IANA example domains public documentation'}},{'action':'tool','tool':'lumen_web_read','arguments':{'url':'https://example.com/'}},completion,document])
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(next(steps)))
+    def respond(run,*a):
+        value(call(run['_native'],'lumen_web_search',{'query':'IANA example domains public documentation'},2))
+        value(call(run['_native'],'lumen_web_read',{'url':'https://example.com/'},3))
+        return json.dumps(document)
+    monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     task=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert task['state']=='completed',task
     path=f"/api/project-collections/{project['id']}/outputs/{task['id']}"
@@ -375,8 +375,7 @@ def test_research_checks_discovery_and_readable_page_receipts(rust_server,monkey
             db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result)
                 SELECT %s,id,data_owner,actor_id,%s,'{}','completed',%s FROM tasks WHERE id=%s""",
                 (uuid4(),name,Jsonb(result),task["id"]))
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
-    monkeypatch.setattr('native_worker.respond',lambda run,*a:json.dumps({'action':'answer','text':'ready'} if run.get('_service_schema') else document))
+    monkeypatch.setattr('native_worker.respond',lambda run,*a:json.dumps(document))
     execute(UUID(task['id']))
     result=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     assert result["state"]==("completed" if accepted else "failed"),result.get("error")
@@ -384,9 +383,8 @@ def test_research_checks_discovery_and_readable_page_receipts(rust_server,monkey
 
 
 def test_valid_shape_without_actual_source_read_is_not_published(rust_server,monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'summary')
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps({'action':'answer','text':json.dumps(output('summary',note))}))
+    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(output('summary',note)))
     execute(UUID(task['id']))
     task=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert task['state']=='failed',task
     assert not task.get('artifact_id')

@@ -117,7 +117,6 @@ def test_output_worker_uses_real_source_tools_and_keeps_internal_format_out_of_c
     import json
     from uuid import UUID
     from native_worker import execute
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     owner,user,project,note=setup()
     question='Create a concise report from the selected note.'
     started=rust_server.post('/api/project-collections/'+project['id']+'/questions',headers=auth(owner),json={
@@ -125,13 +124,14 @@ def test_output_worker_uses_real_source_tools_and_keeps_internal_format_out_of_c
         'purpose':'analysis','format':'report','length':'short','sources':[{'id':note['id'],'kind':'note','revision':note['revision']}]})
     assert started.status_code==200,started.text
     task=started.json()['task']
-    steps=iter([{'action':'tool','tool':'lumen_project_read','arguments':{'project_id':project['id']}},
-        {'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},
-        {'action':'answer','text':json.dumps({'format':'report','title':'Report','summary':'Measured value 37.','citations':[{'kind':'note','id':note['id'],'revision':note['revision'],'title':'Project decision'}],'content':{'facts':[{'label':'Recorded value','quote':'Measured value 37.','source':1}],'sections':[{'heading':'Evidence','text':'Measured value 37.','sources':[1]}]}})}])
+    answer=json.dumps({'format':'report','title':'Report','summary':'Measured value 37.','citations':[{'kind':'note','id':note['id'],'revision':note['revision'],'title':'Project decision'}],'content':{'facts':[{'label':'Recorded value','quote':'Measured value 37.','source':1}],'sections':[{'heading':'Evidence','text':'Measured value 37.','sources':[1]}]}})
     observed=[]
     def respond(task,context,*args):
+        from test_taskexec_tools import call,value
         observed.append(context)
-        return json.dumps(next(steps))
+        value(call(task['_native'],'lumen_project_read',{'project_id':project['id']},2))
+        value(call(task['_native'],'lumen_project_source_read',{'id':note['id'],'kind':'note','revision':note['revision']},3))
+        return answer
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner))
@@ -139,7 +139,7 @@ def test_output_worker_uses_real_source_tools_and_keeps_internal_format_out_of_c
     assert completed.json()['state']=='completed',completed.text
     assert completed.json()['prompt']==question
     assert 'Measured value 37.' in completed.json()['result']
-    assert len(observed)==3
+    assert len(observed)==1
     context=json.dumps(observed,ensure_ascii=False)
     assert 'exactly one JSON object' in context and 'permitted source snapshots' in context
     tools=owner.get('/api/tasks/'+task['id']+'/tools').json()

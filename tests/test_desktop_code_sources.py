@@ -20,15 +20,15 @@ def items(code):
 
 
 def read_with_worker(monkeypatch, name, identity):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-    contexts = []
-    decisions = iter([{'action': 'tool', 'tool': name, 'arguments': {'id': identity}},
-                      {'action': 'answer', 'text': 'Selected source read'}])
+    """The scripted model reads the selected source with the tool, as an engine would."""
+    from test_taskexec_tools import call, value
+    seen = {}
     def respond(task, context, *args):
-        contexts.append(context)
-        return json.dumps(next(decisions))
+        seen['context'] = context
+        seen['read'] = value(call(task['_native'], name, {'id': identity}, 2))
+        return 'Selected source read'
     monkeypatch.setattr('native_worker.respond', respond)
-    return contexts
+    return seen
 
 
 def test_note_picker_capability_preview_and_real_tool_execution_share_one_reference(monkeypatch):
@@ -45,8 +45,7 @@ def test_note_picker_capability_preview_and_real_tool_execution_share_one_refere
     execute(UUID(response.json()['id']))
     result=code.get('/api/tasks/'+response.json()['id'])
     assert result.status_code==200 and result.json()['state']=='completed',result.text
-    assert len(contexts)==2 and source['id'] in contexts[0]
-    assert 'LUMEN-TOOL-572' in contexts[1]
+    assert source['id'] in contexts['context'] and 'LUMEN-TOOL-572' in str(contexts['read'])
     with connection(user['id']) as db:
         assert db.execute('SELECT name,state FROM assistant_tool_calls WHERE task_id=%s', (response.json()['id'],)).fetchall()==[{'name':'lumen_notes_read','state':'completed'}]
 
@@ -159,8 +158,7 @@ def test_selected_file_is_read_by_tool_and_automation_and_revocation_blocks_the_
     response=run(code,tool(code),attachments=[chosen]);assert response.status_code==200,response.text
     contexts=read_with_worker(monkeypatch, 'lumen_files_read', file['id'])
     execute(UUID(response.json()['id']))
-    assert len(contexts)==2 and file['id'] in contexts[0]
-    assert 'LUMEN-SOURCE-739' in contexts[1]
+    assert file['id'] in contexts['context'] and 'LUMEN-SOURCE-739' in str(contexts['read'])
     with connection(user['id']) as db:
         assert db.execute('SELECT name,state FROM assistant_tool_calls WHERE task_id=%s', (response.json()['id'],)).fetchall()==[{'name':'lumen_files_read','state':'completed'}]
     blocked=run(code,tool(code),attachments=[chosen]);assert blocked.status_code==200,blocked.text

@@ -143,14 +143,13 @@ def test_real_worker_uses_native_search(native, monkeypatch):
     client, user = account()
     source = create(user, "Native-worker.txt")
     monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
-    choices = iter(
-        [
-            dict(action="tool", tool="lumen_files_search", arguments={"query": "Native-worker"}),
-            dict(action="answer", text="Synthetic search completed"),
-        ]
-    )
-    monkeypatch.setattr(task_execution, "respond", lambda *_: json.dumps(next(choices)))
+    from test_taskexec_tools import call, value
+
+    def search(task, *_):
+        value(call(task["_native"], "lumen_files_search", {"query": "Native-worker"}, 2))
+        return "Synthetic search completed"
+
+    monkeypatch.setattr(task_execution, "respond", search)
     response = client.post(
         "/api/tasks", json=dict(prompt="Find the synthetic file", idempotency_key=str(uuid4()))
     )

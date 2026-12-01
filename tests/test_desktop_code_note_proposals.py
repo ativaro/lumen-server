@@ -9,14 +9,13 @@ from test_desktop_code_delegation import environment
 from test_desktop_code_tool_runs import note, run
 from test_desktop_code_tools import tool, submit_test
 from test_desktop_seat import DECISION, seat
+from test_taskexec_tools import call, value
 
 
 AREAS = ('code', 'tasks', 'memory', 'notes')
 
 
 def proposed(monkeypatch, *, areas=AREAS, memory=False, attached=False):
-    # This fixture scripts worker.respond, so run the matching worker loop.
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from native_worker import execute
     owner, user, device, native, code, actor = environment(areas)
     source = note(owner)
@@ -28,12 +27,14 @@ def proposed(monkeypatch, *, areas=AREAS, memory=False, attached=False):
                     revision=source['revision'], mode='reference')]} if attached else {}))
     assert submitted.status_code == 200, submitted.text
     task = submitted.json()
-    decision = dict(action='tool', tool='lumen_memory_propose' if memory else 'lumen_notes_propose_edit',
-                    arguments=dict(title='Lumen geprüfter Vorschlag', body='Mehrsprachig\n\n日本語 · عربي'))
+    arguments = dict(title='Lumen geprüfter Vorschlag', body='Mehrsprachig\n\n日本語 · عربي')
     if not memory:
-        decision['arguments'].update(id=source['id'], revision=source['revision'], manual_review=True)
-    decisions = iter([decision, dict(action='answer', text='Die Vorschau wartet auf deine Freigabe.')])
-    monkeypatch.setattr('native_worker.respond', lambda *args: json.dumps(next(decisions)))
+        arguments.update(id=source['id'], revision=source['revision'], manual_review=True)
+
+    def respond(run, *args):
+        call(run['_native'], 'lumen_memory_propose' if memory else 'lumen_notes_propose_edit', arguments, 2)
+        return 'Die Vorschau wartet auf deine Freigabe.'
+    monkeypatch.setattr('native_worker.respond', respond)
     execute(UUID(task['id']))
     with connection(user['id']) as db:
         calls = db.execute('SELECT state,error FROM assistant_tool_calls WHERE task_id=%s', (task['id'],)).fetchall()
@@ -167,7 +168,6 @@ def test_receipts_follow_only_same_task_exact_approved_revision_chain(monkeypatc
 
 
 def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from native_worker import execute
     owner, user, device, native, code, actor = environment(AREAS)
     # The Code window of the person's desktop holds a session issued with her own key of it (migration 264): the
@@ -180,16 +180,13 @@ def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(
         'title': 'Lumen ursprünglicher Text', 'body': 'Vorher', 'collection': 'Lumen frei',
     }).json()
     task = run(code, tool(code)).json()
-    decisions = iter([
-        dict(action='tool', tool='lumen_notes_read', arguments={'id': source['id']}),
-        dict(action='tool', tool='lumen_notes_propose_edit', arguments={
+    def respond(run, *args):
+        value(call(run['_native'], 'lumen_notes_read', {'id': source['id']}, 2))
+        value(call(run['_native'], 'lumen_notes_propose_edit', {
             'id': source['id'], 'revision': source['revision'], 'title': source['title'], 'body': 'Nachher',
-        }),
-        dict(action='answer', text='Lumen Änderung vorbereitet'),
-    ])
-    def respond(*args):
+        }, 3))
         assert owner.get('/api/documents/' + source['id']).json()['body'] == 'Vorher'
-        return json.dumps(next(decisions))
+        return 'Lumen Änderung vorbereitet'
     monkeypatch.setattr('native_worker.respond', respond)
     execute(UUID(task['id']))
     result = code.get('/api/tasks/' + task['id'])

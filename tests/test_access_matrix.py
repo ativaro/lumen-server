@@ -64,7 +64,6 @@ def test_disabled_account_stops_running_steps_and_offline_device(monkeypatch, tm
         check()
         raise AssertionError("Execution continued after revocation")
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr("native_worker.respond", respond)
     execute(task["id"])
     with connection() as db:

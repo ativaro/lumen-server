@@ -11,11 +11,6 @@ from test_project_collections import create
 from test_project_chat import start,raw
 
 
-@pytest.fixture(autouse=True)
-def scripted_worker(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-
-
 def areas(owner,device,values):
     path='/api/devices/'+device+'/data-access'
     result=owner.put(path,json=dict(areas=values,revision=owner.get(path).json()['revision']))
@@ -48,7 +43,7 @@ def test_mobile_queued_project_turn_rechecks_projects_before_respond(isolated_da
     child=mobile.post('/api/tasks',json=dict(prompt='Continue',parent_id=first['id'],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
     areas(owner,device,['tasks']);seen=[]
-    monkeypatch.setattr(task_execution,'respond',lambda *args:seen.append(args) or '{"action":"answer","text":"Unexpected project metadata"}')
+    monkeypatch.setattr(task_execution,'respond',lambda *args:seen.append(args) or 'Unexpected project metadata')
     task_execution.execute(child.json()['id'])
     assert owner.get('/api/tasks/'+child.json()['id']).json()['state']=='failed'
     assert seen==[]
@@ -64,7 +59,7 @@ def test_mobile_project_followup_with_current_grants_remains_usable(isolated_dat
     child=mobile.post('/api/tasks',json=dict(prompt='Continue with permission',parent_id=first['id'],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
     seen=[]
-    monkeypatch.setattr(task_execution,'respond',lambda task,context,*args:seen.append(context) or '{"action":"answer","text":"Permitted project follow-up"}')
+    monkeypatch.setattr(task_execution,'respond',lambda task,context,*args:seen.append(context) or 'Permitted project follow-up')
     task_execution.execute(child.json()['id'])
     saved=owner.get('/api/tasks/'+child.json()['id']).json()
     assert saved['state']=='completed',saved.get('error')

@@ -75,7 +75,6 @@ CASES = [
 )
 @pytest.mark.parametrize("fmt,title,body,markers", CASES, ids=[c[1] for c in CASES])
 def test_source_drives_output(fmt, title, body, markers, rust_server, media, monkeypatch):
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     owner, _ = account()
     project = create(owner, title)
     note = owner.post("/api/documents", json={"title": title, "body": body, "ai_allowed": True}).json()
@@ -126,7 +125,7 @@ def test_source_drives_output(fmt, title, body, markers, rust_server, media, mon
     provider, model = os.environ["LUMEN_QA_OPENCODE_MODEL"].split("/", 1)
 
     def respond(run, context, *args):
-        schema = run.get("_service_schema") or run["_structured_schema"]
+        schema = run["_structured_schema"]
         session = api.post("/session", json={"title": "Lumen QA " + title})
         session.raise_for_status()
         path = "/session/" + session.json()["id"]

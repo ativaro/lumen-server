@@ -20,8 +20,7 @@ from accounts import no_quiet
 @pytest.fixture(autouse=True)
 def isolated(isolated_database, monkeypatch, tmp_path, record_property):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-    monkeypatch.setattr('native_worker.respond', lambda *args: '{"action":"answer","text":"Completed"}')
+    monkeypatch.setattr('native_worker.respond', lambda *args: 'Completed')
     with connection() as db:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE version='128_task_result_reader_nowait.sql'").fetchone()
         definition = db.execute("SELECT pg_get_functiondef('lumen_lock_task_result_reader(text,text,uuid,text,text)'::regprocedure) AS body").fetchone()['body']
@@ -113,7 +112,6 @@ def test_disabled_item_routine_metadata_is_reused_without_enabling():
 
 
 def test_plain_and_real_standard_routine_reruns_remain_supported(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # The model is mocked: a routine run answers with its check.
     monkeypatch.setattr('native_worker.respond', lambda *args: '{"summary":"Nichts Neues.","findings":[]}')
     owner, user = account()
     plain = owner.post('/api/tasks', json=dict(prompt='Plain', idempotency_key=str(uuid4()))).json()

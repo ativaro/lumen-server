@@ -21,8 +21,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
         client.put("/api/storage/classes/" + category, json={"target_id": identity}).raise_for_status()
     root = tmp_path / "nas"
     root.rename(tmp_path / "disconnected")
-    monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Ich bin weiterhin erreichbar."}')
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route.
+    monkeypatch.setattr("native_worker.respond", lambda *args: 'Ich bin weiterhin erreichbar.')
 
     with client:  # Run application startup with the configured disk already absent.
         assert client.get("/api/status").json()["ready"]
@@ -80,9 +79,8 @@ def test_only_optional_chat_files_tolerate_storage_errors(
     monkeypatch, tmp_path, isolated_database, kind, expected
 ):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route.
     client, user = account()
-    monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
+    monkeypatch.setattr("native_worker.respond", lambda *args: 'Antwort')
     response = client.post("/api/tasks", json={
         "prompt": "Probe", "kind": kind,
         "idempotency_key": str(uuid4()),

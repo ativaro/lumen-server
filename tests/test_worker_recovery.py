@@ -18,7 +18,6 @@ from test_rust_api import rust_server as rust_server
 
 
 def test_hard_worker_exit_stops_at_durable_task_boundary(isolated_database, tmp_path, monkeypatch, rust_server):
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks task_execution.respond.
     a, _ = account()
     response = a.post(
         "/api/tasks",

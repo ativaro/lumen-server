@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException
 from test_auth import account
 import tool_dispatch as tools
+from test_taskexec_tools import call, value
 
 
 def task_for(user, device=None):
@@ -55,7 +56,6 @@ def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
 def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_path):
     import json
     import native_worker as task_execution
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
@@ -73,29 +73,19 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
             idempotency_key=str(uuid4()),
         ),
     ).json()
-    decisions = iter(
-        [
-            dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}),
-            dict(
-                action="tool",
-                tool="lumen_memory_propose",
-                arguments=dict(title="Travel preference", body="Take the train"),
-            ),
-            dict(action="answer", text="A memory preview is ready for your approval."),
-        ]
-    )
-    contexts = []
+    seen = {}
 
     def respond(t, context, check, *args):
-        contexts.append(context)
-        assert t["_service_schema"]["anyOf"]
-        return json.dumps(next(decisions))
+        native = t["_native"]
+        seen["note"] = value(call(native, "lumen_notes_read", {"id": note["id"]}, 2))
+        seen["memory"] = value(call(native, "lumen_memory_propose", dict(title="Travel preference", body="Take the train"), 3))
+        return "A memory preview is ready for your approval."
 
     monkeypatch.setattr(task_execution, "respond", respond)
     task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", result
-    assert "Take the train" in contexts[-1]
+    assert seen["note"]["body"] == "Take the train" and result["result"].startswith("A memory preview")
     proposals = client.get("/api/tasks/" + task["id"] + "/proposals").json()
     assert len(proposals) == 1 and proposals[0]["state"] == "pending"
     assert (
@@ -116,7 +106,6 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     import native_worker as task_execution
     from database import connection
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     device = client.post("/api/devices", json=dict(name="Restricted", capabilities=["tasks"])).json()
@@ -137,13 +126,12 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
         "/api/tasks",
         json=dict(prompt="Read", idempotency_key=str(uuid4())),
     ).json()
-    count = 0
+    seen = []
 
     def respond(t, context, check, *args):
-        nonlocal count
-        count += 1
-        if count == 1:
-            return json.dumps(dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}))
+        # The consent ends in the very transaction that records the finished read: what was read never reaches the model.
+        seen.append(call(t["_native"], "lumen_notes_read", {"id": note["id"]}, 2))
+        check()
         raise AssertionError("Revoked content reached model")
 
     monkeypatch.setattr(task_execution, "respond", respond)
@@ -158,7 +146,7 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
             db.execute("DROP TRIGGER test_revoke_after ON assistant_tool_calls")
             db.execute("DROP FUNCTION test_revoke_after()")
     assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
-    assert count == 1
+    assert len(seen) == 1 and "Do not disclose" not in str(seen)
 
 
 @pytest.mark.usefixtures("drive_tools")
@@ -192,7 +180,6 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
     import native_worker as task_execution
     from database import connection
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
@@ -203,14 +190,19 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
             prompt="Remember this", idempotency_key=str(uuid4())
         ),
     ).json()
-    decision = dict(
-        action="tool",
-        tool="lumen_memory_propose",
-        arguments={"title": "Preference", "body": "One proposal only"},
-    )
-    monkeypatch.setattr(task_execution, "respond", lambda *args: json.dumps(decision))
+    arguments = {"title": "Preference", "body": "One proposal only"}
+    seen = {}
+
+    def respond(t, context, check, *args):
+        seen["first"] = value(call(t["_native"], "lumen_memory_propose", arguments, 2))
+        # The same change again is not made again: the model reads where it stands and the run goes on.
+        seen["again"] = call(t["_native"], "lumen_memory_propose", arguments, 3)
+        return "Eine Vorschau ist bereit."
+
+    monkeypatch.setattr(task_execution, "respond", respond)
     task_execution.execute(job["id"])
-    assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
+    assert client.get("/api/tasks/" + job["id"]).json()["state"] == "completed"
+    assert seen["again"]["isError"] and "already_written" in seen["again"]["content"][0]["text"]
     assert len(client.get("/api/tasks/" + job["id"] + "/proposals").json()) == 1
     with connection() as db:
         db.execute("UPDATE assistant_tool_calls SET state='started' WHERE task_id=%s", (job["id"],))
@@ -273,7 +265,6 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     import native_worker as task_execution
     from database import connection
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     note = client.post(
@@ -291,13 +282,11 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
             idempotency_key=str(uuid4()),
         ),
     ).json()
-    decisions = iter(
-        [
-            dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}),
-            dict(action="answer", text="Private value"),
-        ]
-    )
-    monkeypatch.setattr(task_execution, "respond", lambda *args: json.dumps(next(decisions)))
+    def read(t, *args):
+        value(call(t["_native"], "lumen_notes_read", {"id": note["id"]}, 2))
+        return "Private value"
+
+    monkeypatch.setattr(task_execution, "respond", read)
     task_execution.execute(first["id"])
     assert client.get("/api/tasks/" + first["id"]).json()["state"] == "completed"
     followup = client.post(

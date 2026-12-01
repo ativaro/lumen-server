@@ -44,9 +44,8 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
 
     def respond(task, context, check, progress):
         calls.append(context)
-        return '{"action":"answer","text":"Done"}'
+        return 'Done'
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr("native_worker.respond", respond)
     execute(referenced["id"])
     assert a.get("/api/tasks/" + referenced["id"]).json()["state"] == "failed" and not calls
@@ -88,10 +87,9 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
 def parent_context(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr(
         "native_worker.respond",
-        lambda task, context, check, progress: '{"action":"answer","text":"Parent ready"}',
+        lambda task, context, check, progress: 'Parent ready',
     )
     response = owner.post("/api/tasks", json=dict(prompt="Parent", idempotency_key=str(uuid4())))
     response.raise_for_status()

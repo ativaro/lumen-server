@@ -65,7 +65,6 @@ def test_collections_paths_permissions_and_sync():
 
 
 def test_ai_permission_blocks_sources_and_revocation_preserves_explicit_copies(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     private = owner.post(
@@ -122,7 +121,7 @@ def test_ai_permission_blocks_sources_and_revocation_preserves_explicit_copies(m
         == 403
     )
     calls = []
-    monkeypatch.setattr("native_worker.respond", lambda task, context, *args: calls.append(context) or '{"action":"answer","text":"Done"}')
+    monkeypatch.setattr("native_worker.respond", lambda task, context, *args: calls.append(context) or 'Done')
     execute(references["id"])
     execute(legacy["id"])
     assert not calls

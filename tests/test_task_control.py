@@ -32,8 +32,7 @@ def restart(client, task, request_id=None):
 
 
 def test_rerun_is_new_idempotent_run_and_stop_fences_execution(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # The structured decision route: the model is mocked.
-    monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
+    monkeypatch.setattr("native_worker.respond", lambda *args: 'Antwort')
     owner, user = account()
     outsider, _ = account()
     task = create(owner, user)
@@ -67,7 +66,6 @@ def test_rerun_is_new_idempotent_run_and_stop_fences_execution(monkeypatch):
 
 
 def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # This case deliberately mocks worker.respond.
     owner, user = account()
     note = owner.post(
         "/api/documents",
@@ -106,7 +104,7 @@ def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
     seen = []
     monkeypatch.setattr(
         "native_worker.respond",
-        lambda task, context, *args: seen.append(context) or '{"action":"answer","text":"Neu"}',
+        lambda task, context, *args: seen.append(context) or 'Neu',
     )
     execute(fresh["id"])
     finished = owner.get("/api/tasks/" + fresh["id"]).json()
@@ -136,7 +134,6 @@ def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
 
 
 def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     owner, user = account()
     task = owner.post(
         "/api/tasks",
@@ -154,7 +151,6 @@ def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
 
 
 def test_manual_automation_run_does_not_enable_schedule_and_can_be_disabled(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # The model is mocked: a routine run answers with its check.
     monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Nichts Neues.","findings":[]}')
     owner, user = account()
     no_quiet(owner)
@@ -243,14 +239,13 @@ def test_project_rerun_checks_current_dependencies_and_retains_project_history(m
 @pytest.mark.parametrize('change', ['edit', 'withdraw'])
 def test_plain_chat_rerun_rechecks_earlier_turn_sources(monkeypatch, change):
     """A plain retry is a conversation turn: the earlier turns' source receipts are checked as for a new turn."""
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # This case deliberately mocks worker.respond.
     owner, user = account()
     note = owner.post('/api/documents', json={'title': 'Quelle', 'body': 'Erste Fassung', 'ai_allowed': True}).json()
     first = owner.post('/api/tasks', json={
         'prompt': 'Lies die Quelle', 'idempotency_key': str(uuid4()),
         'attachments': [{'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'}],
     }).json()
-    monkeypatch.setattr('native_worker.respond', lambda *args: '{"action":"answer","text":"Gelesen"}')
+    monkeypatch.setattr('native_worker.respond', lambda *args: 'Gelesen')
     execute(first['id'])
     assert owner.get('/api/tasks/' + first['id']).json()['state'] == 'completed'
     child = owner.post('/api/tasks', json={
@@ -261,7 +256,7 @@ def test_plain_chat_rerun_rechecks_earlier_turn_sources(monkeypatch, change):
     fresh = restart(owner, child)
     assert fresh.status_code == 200, fresh.text
     called = []
-    monkeypatch.setattr('native_worker.respond', lambda *args: called.append(args) or '{"action":"answer","text":"Neu"}')
+    monkeypatch.setattr('native_worker.respond', lambda *args: called.append(args) or 'Neu')
     execute(fresh.json()['id'])
     finished = owner.get('/api/tasks/' + fresh.json()['id']).json()
     assert not called and finished['state'] == 'failed', (finished['state'], finished.get('error'), len(called))

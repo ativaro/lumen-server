@@ -147,9 +147,8 @@ def test_native_cancel_prevents_late_model_publication(rust_server, monkeypatch)
     def delayed(*args, **kwargs):
         entered.set()
         assert release.wait(5)
-        return '{"action":"answer","text":"Must never be published"}'
+        return 'Must never be published'
 
-    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr("native_worker.respond", delayed)
     with ThreadPoolExecutor(max_workers=1) as pool:
         running = pool.submit(execute, UUID(job["id"]))

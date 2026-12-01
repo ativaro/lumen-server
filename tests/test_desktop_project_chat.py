@@ -11,11 +11,6 @@ from test_project_chat import start,raw
 from test_project_collections import create
 
 
-@pytest.fixture(autouse=True)
-def scripted_worker(monkeypatch):
-    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
-
-
 def environment(areas=('projects','tasks','notes')):
     owner,user,device,native=grant_all()
     path='/api/devices/'+device['id']+'/data-access'
@@ -35,23 +30,22 @@ def test_desktop_project_question_tools_answer_and_followup(monkeypatch):
     response=start(app,project,question='Welche Antwort steht in der Projektquelle?')
     assert response.status_code==200,response.text
     first=response.json()['task']
-    steps=iter([{'action':'tool','tool':'lumen_project_read','arguments':{'project_id':project['id']}},
-                {'action':'tool','tool':'lumen_project_source_read','arguments':{'id':note['id'],'kind':'note','revision':note['revision']}},
-                {'action':'answer','text':'Die Antwort ist 37. [Projektquelle](?app=note&document='+note['id']+')'}])
-    seen=[]
+    seen={}
     def respond(task,context,*args):
-        seen.append(context)
-        return json.dumps(next(steps))
+        from test_taskexec_tools import call,value
+        seen['project']=value(call(task['_native'],'lumen_project_read',{'project_id':project['id']},2))
+        seen['source']=value(call(task['_native'],'lumen_project_source_read',{'id':note['id'],'kind':'note','revision':note['revision']},3))
+        return 'Die Antwort ist 37. [Projektquelle](?app=note&document='+note['id']+')'
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(first['id']))
     completed=app.get('/api/tasks/'+first['id']);assert completed.status_code==200,completed.text
     assert completed.json()['state']=='completed',completed.text
-    assert '37' in completed.json()['result'] and len(seen)==3
+    assert '37' in completed.json()['result'] and '37' in str(seen['source'])
     assert [r['name'] for r in app.get('/api/tasks/'+first['id']+'/tools').json()]==['lumen_project_read','lumen_project_source_read']
     child=app.post('/api/tasks',json={'parent_id':first['id'],'prompt':'Fasse die bisherige Antwort zusammen.','idempotency_key':str(uuid4())})
     assert child.status_code==200,child.text
     assert child.json()['project_context']['id']==project['id']
-    monkeypatch.setattr('native_worker.respond',lambda task,context,*args:json.dumps({'action':'answer','text':'Im Projekt steht 37.'}))
+    monkeypatch.setattr('native_worker.respond',lambda task,context,*args:'Im Projekt steht 37.')
     execute(UUID(child.json()['id']))
     saved=app.get('/api/tasks/'+child.json()['id']).json()
     assert saved['state']=='completed' and saved['result']=='Im Projekt steht 37.',saved
@@ -94,10 +88,10 @@ def test_desktop_project_transient_device_lock_rechecks_consent(monkeypatch,with
         # A real app poll can hold this lock during a live check or result publication.
         from threading import Timer
         release=Timer(hold,released.set);release.start()
-        if publish:return json.dumps({'action':'answer','text':'Die Antwort ist 37.'})
+        if publish:return 'Die Antwort ist 37.'
         try:check()
         finally:released.set();holder.join(3);release.join()
-        return json.dumps({'action':'answer','text':'Die Antwort ist 37.'})
+        return 'Die Antwort ist 37.'
     monkeypatch.setattr('native_worker.respond',respond)
     try:execute(UUID(task['id']))
     finally:
@@ -124,7 +118,7 @@ def test_desktop_project_current_cookie_and_original_revision_are_both_required(
     fresh=app_client(native,user,device,'projects')
     assert fresh.get('/api/tasks/'+first['id']).status_code==403
     calls=[]
-    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(args) or '{"action":"answer","text":"Forbidden"}')
+    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(args) or 'Forbidden')
     from native_worker import execute
     execute(UUID(first['id']))
     assert not calls
@@ -147,7 +141,7 @@ def test_desktop_project_queued_source_and_contract_withdrawal_stops_model(monke
         with pytest.raises(HTTPException):tools.invoke(task,'lumen_project_source_read',{'id':note['id'],'kind':'note','revision':note['revision']},uuid4())
         return
     calls=[]
-    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(args) or '{"action":"answer","text":"Forbidden"}')
+    monkeypatch.setattr('native_worker.respond',lambda *args:calls.append(args) or 'Forbidden')
     from native_worker import execute
     execute(UUID(first['id']))
     assert not calls
@@ -176,7 +170,7 @@ def test_desktop_project_worker_outlives_ui_cookie_without_borrowing_a_new_grant
     owner,user,device,native,app,project,note=environment()
     first=start(app,project).json()['task']
     with connection() as db:db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(app.headers['X-Lumen-CSRF'],))
-    monkeypatch.setattr('native_worker.respond',lambda *args:'{"action":"answer","text":"Projektauftrag abgeschlossen."}')
+    monkeypatch.setattr('native_worker.respond',lambda *args:'Projektauftrag abgeschlossen.')
     from native_worker import execute
     execute(UUID(first['id']))
     fresh=app_client(native,user,device,'projects')
