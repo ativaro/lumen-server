@@ -2,8 +2,14 @@
 //! connection to a running engine is the engine crate shared with the desktop (`lumen_engine`).
 use crate::api::ApiError;
 use axum::http::StatusCode;
+use rustix::{
+    fd::{AsRawFd, OwnedFd},
+    fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, symlinkat, unlinkat},
+    io::Errno,
+};
 use serde_json::{Value, json};
 use std::{
+    fs::File,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, LazyLock},
@@ -35,13 +41,59 @@ fn private_dir(path: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn sdk(directory: &Path) -> Result<(), ApiError> {
-    let source = PathBuf::from(
-        std::env::var_os("LUMEN_ENGINE_SDK")
-            .unwrap_or_else(|| "/usr/local/lib/lumen-engine-sdk".into()),
-    );
-    let read = |path: &Path| -> Result<Value, ApiError> {
-        serde_json::from_slice(&std::fs::read(path).map_err(|_| FAILED)?).map_err(|_| FAILED)
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// The folder `name` of `parent`, reached without following a link; a new one where there is none, or only
+/// a file or a link.
+fn directory(parent: &OwnedFd, name: &str) -> std::io::Result<OwnedFd> {
+    match openat(parent, name, DIRECTORY, Mode::empty()) {
+        Ok(folder) => return Ok(folder),
+        Err(Errno::NOENT) => {}
+        Err(_) => unlinkat(parent, name, AtFlags::empty())?,
+    }
+    mkdirat(parent, name, Mode::from_raw_mode(0o700))?;
+    Ok(openat(parent, name, DIRECTORY, Mode::empty())?)
+}
+
+/// Remove `name` of `folder` itself: a link as the link, an installation the engine made as a tree.
+fn clear(folder: &OwnedFd, name: &str) -> std::io::Result<()> {
+    match unlinkat(folder, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        // `remove_dir_all` follows no link either.
+        Err(Errno::ISDIR) => {
+            std::fs::remove_dir_all(format!("/proc/self/fd/{}/{name}", folder.as_raw_fd()))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Put the engine's plugin packages into its profile `root`, as `config/opencode` (`XDG_CONFIG_HOME` is
+/// `root/config`): the two manifests and a link to the read-only tree of the image. OpenCode installs them
+/// from the public registry at start into every configuration folder that lacks `node_modules`, and it has no
+/// switch against that: the first start of a profile then needs the network and ran into its memory limit.
+/// Every engine of the server starts through this, the worker's and the project runtime's.
+///
+/// A project's profile outlives its engines and the engine's sandbox writes into it, so nothing there is
+/// followed: `config` and `config/opencode` are opened without following a link (a file or link in their
+/// place becomes a folder), and the three entries are removed themselves before they are created anew.
+/// Repeatable; an incomplete or wrong packaged tree is refused before anything is written.
+pub(crate) fn sdk(root: &Path) -> std::io::Result<()> {
+    lay(
+        &PathBuf::from(
+            std::env::var_os("LUMEN_ENGINE_SDK")
+                .unwrap_or_else(|| "/usr/local/lib/lumen-engine-sdk".into()),
+        ),
+        root,
+    )
+}
+
+fn lay(source: &Path, root: &Path) -> std::io::Result<()> {
+    let refused = || std::io::Error::other("engine packages");
+    let read = |path: &Path| -> std::io::Result<Value> {
+        serde_json::from_slice(&std::fs::read(path)?).map_err(|_| refused())
     };
     let package = read(&source.join("package.json"))?;
     let lock = read(&source.join("package-lock.json"))?;
@@ -55,14 +107,24 @@ fn sdk(directory: &Path) -> Result<(), ApiError> {
             .join("node_modules/@opencode-ai/plugin/dist/index.js")
             .is_file()
     {
-        return Err(FAILED);
+        return Err(refused());
     }
-    private_dir(directory)?;
+    let folder = directory(
+        &directory(&open(root, DIRECTORY, Mode::empty())?, "config")?,
+        "opencode",
+    )?;
     for name in ["package.json", "package-lock.json"] {
-        std::fs::copy(source.join(name), directory.join(name)).map_err(|_| FAILED)?;
+        clear(&folder, name)?;
+        let mut file = File::from(openat(
+            &folder,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?);
+        std::io::copy(&mut File::open(source.join(name))?, &mut file)?;
     }
-    std::os::unix::fs::symlink(source.join("node_modules"), directory.join("node_modules"))
-        .map_err(|_| FAILED)?;
+    clear(&folder, "node_modules")?;
+    symlinkat(source.join("node_modules"), &folder, "node_modules")?;
     Ok(())
 }
 
@@ -295,7 +357,7 @@ impl Engine {
             .prefix("probe-")
             .tempdir_in(&base)
             .map_err(|_| FAILED)?;
-        sdk(&root.path().join("config/opencode"))?;
+        sdk(root.path()).map_err(|_| FAILED)?;
         private_dir(&root.path().join("tmp"))?;
         let binary = std::env::var_os("LUMEN_OPENCODE_BIN")
             .map(PathBuf::from)
@@ -473,20 +535,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, text).unwrap();
         };
-        let version = lumen_engine::VERSION;
-        write(
-            "sdk/package.json",
-            &json!({"dependencies":{"@opencode-ai/plugin":version}}).to_string(),
-        );
-        write(
-            "sdk/package-lock.json",
-            &json!({"packages":{"":{"dependencies":{"@opencode-ai/plugin":version}},"node_modules/@opencode-ai/plugin":{"version":version}}}).to_string(),
-        );
-        write(
-            "sdk/node_modules/@opencode-ai/plugin/package.json",
-            &json!({"version":version}).to_string(),
-        );
-        write("sdk/node_modules/@opencode-ai/plugin/dist/index.js", "");
+        packages(&path.join("sdk"));
         write("opencode", "");
         write("launcher", launcher);
         use std::os::unix::fs::PermissionsExt;
@@ -510,6 +559,29 @@ mod tests {
             .unwrap();
         assert!(status.success(), "{test} failed in its child process");
         None
+    }
+
+    /// A packaged engine tree as the image holds it, for the version the server pins.
+    fn packages(sdk: &Path) {
+        let write = |name: &str, text: &str| {
+            let file = sdk.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let version = lumen_engine::VERSION;
+        write(
+            "package.json",
+            &json!({"dependencies":{"@opencode-ai/plugin":version}}).to_string(),
+        );
+        write(
+            "package-lock.json",
+            &json!({"packages":{"":{"dependencies":{"@opencode-ai/plugin":version}},"node_modules/@opencode-ai/plugin":{"version":version}}}).to_string(),
+        );
+        write(
+            "node_modules/@opencode-ai/plugin/package.json",
+            &json!({"version":version}).to_string(),
+        );
+        write("node_modules/@opencode-ai/plugin/dist/index.js", "");
     }
 
     const RECORDING: &str =
@@ -566,6 +638,128 @@ mod tests {
         json!({"provider":"fixture","model":"fixture/one","api_key":"private-engine-test"})
     }
 
+    fn hold(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = vec![];
+        for entry in std::fs::read_dir(root).unwrap().flatten() {
+            let path = entry.path();
+            found.push((path.clone(), std::fs::read(&path).unwrap_or_default()));
+        }
+        found.sort();
+        found
+    }
+
+    fn laid(sdk: &Path, profile: &Path) {
+        let folder = profile.join("config/opencode");
+        for name in ["package.json", "package-lock.json"] {
+            assert!(!folder.join(name).is_symlink());
+            assert_eq!(
+                std::fs::read(folder.join(name)).unwrap(),
+                std::fs::read(sdk.join(name)).unwrap()
+            );
+        }
+        assert_eq!(
+            std::fs::read_link(folder.join("node_modules")).unwrap(),
+            sdk.join("node_modules")
+        );
+        assert!(!profile.join("config").is_symlink() && !folder.is_symlink());
+    }
+
+    #[test]
+    fn packages_are_laid_again_over_an_earlier_state_of_the_profile() {
+        let work = tempfile::tempdir().unwrap();
+        let (sdk, profile) = (work.path().join("sdk"), work.path().join("profile"));
+        packages(&sdk);
+        std::fs::create_dir(&profile).unwrap();
+        lay(&sdk, &profile).unwrap();
+        laid(&sdk, &profile);
+        // Repeating changes nothing and fails nowhere.
+        lay(&sdk, &profile).unwrap();
+        laid(&sdk, &profile);
+        // An engine that found no packages installed its own tree; other files of the folder stay.
+        let folder = profile.join("config/opencode");
+        std::fs::remove_file(folder.join("node_modules")).unwrap();
+        std::fs::create_dir_all(folder.join("node_modules/@opencode-ai/plugin")).unwrap();
+        std::fs::write(folder.join("node_modules/@opencode-ai/plugin/old"), "x").unwrap();
+        std::fs::write(folder.join("opencode.json"), "{}").unwrap();
+        lay(&sdk, &profile).unwrap();
+        laid(&sdk, &profile);
+        assert_eq!(std::fs::read(folder.join("opencode.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn a_link_in_the_profile_is_never_followed() {
+        let work = tempfile::tempdir().unwrap();
+        let (sdk, outside) = (work.path().join("sdk"), work.path().join("outside"));
+        packages(&sdk);
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("package.json"), "kept").unwrap();
+        std::fs::write(outside.join("package-lock.json"), "kept").unwrap();
+        let before = hold(&outside);
+        let link = |target: &Path, at: &Path| std::os::unix::fs::symlink(target, at).unwrap();
+        for variant in 0..4 {
+            let profile = work.path().join(format!("profile{variant}"));
+            let folder = profile.join("config/opencode");
+            std::fs::create_dir_all(&folder).unwrap();
+            match variant {
+                // Links where the files and the tree belong: also one that reaches a folder.
+                0 => {
+                    for name in ["package.json", "package-lock.json"] {
+                        link(&outside.join(name), &folder.join(name));
+                    }
+                    link(&outside, &folder.join("node_modules"));
+                }
+                // Dangling links.
+                1 => {
+                    for name in ["package.json", "package-lock.json", "node_modules"] {
+                        link(&outside.join("absent"), &folder.join(name));
+                    }
+                }
+                // A link in place of `config/opencode`, of `config`.
+                2 => {
+                    std::fs::remove_dir(&folder).unwrap();
+                    link(&outside, &folder);
+                }
+                _ => {
+                    std::fs::remove_dir_all(profile.join("config")).unwrap();
+                    link(&outside, &profile.join("config"));
+                }
+            }
+            lay(&sdk, &profile).unwrap();
+            laid(&sdk, &profile);
+            assert_eq!(hold(&outside), before, "variant {variant}");
+        }
+    }
+
+    #[test]
+    fn an_incomplete_or_foreign_package_tree_is_refused_before_anything_is_written() {
+        let work = tempfile::tempdir().unwrap();
+        for part in [
+            "package.json",
+            "package-lock.json",
+            "node_modules/@opencode-ai/plugin/package.json",
+            "node_modules/@opencode-ai/plugin/dist/index.js",
+        ] {
+            let (sdk, profile) = (work.path().join("sdk"), work.path().join("profile"));
+            std::fs::remove_dir_all(&sdk).ok();
+            std::fs::remove_dir_all(&profile).ok();
+            packages(&sdk);
+            std::fs::create_dir(&profile).unwrap();
+            std::fs::remove_file(sdk.join(part)).unwrap();
+            assert!(lay(&sdk, &profile).is_err(), "{part}");
+            assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 0, "{part}");
+        }
+        let (sdk, profile) = (work.path().join("other"), work.path().join("empty"));
+        packages(&sdk);
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(
+            sdk.join("node_modules/@opencode-ai/plugin/package.json"),
+            json!({"version":"0.0.1"}).to_string(),
+        )
+        .unwrap();
+        assert!(lay(&sdk, &profile).is_err());
+        assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 0);
+    }
+
     #[tokio::test]
     async fn spawn_builds_the_exact_private_profile_and_reaps() {
         let Some(root) = child(
@@ -601,6 +795,15 @@ mod tests {
                 std::fs::read_to_string(profile.join("engine-plugins/lumen-continuity.mjs"))
                     .unwrap(),
                 lumen_engine::PLUGIN
+            );
+            let packaged = profile.join("config/opencode");
+            assert_eq!(
+                std::fs::read(packaged.join("package.json")).unwrap(),
+                std::fs::read(root.join("sdk/package.json")).unwrap()
+            );
+            assert_eq!(
+                std::fs::read_link(packaged.join("node_modules")).unwrap(),
+                root.join("sdk/node_modules")
             );
             match kind {
                 "native" | "learning" => {

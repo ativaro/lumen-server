@@ -17,7 +17,7 @@ TOKEN = "synthetic-runtime-token-" * 2
 
 
 @pytest.fixture
-def runtime(tmp_path):
+def runtime(tmp_path, engine_sdk):
     root = tmp_path / "code-projects"
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -27,7 +27,7 @@ def runtime(tmp_path):
     # The engine itself is replaced by a stand-in with the same start arguments; the kernel sandbox of the real
     # launcher has its own tests.
     env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
-               LUMEN_CODE_RUNTIME_PORT=str(port),
+               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_ENGINE_SDK=str(engine_sdk),
                LUMEN_CODE_ENGINE=str(Path(__file__).with_name("fake_code_engine.py")))
     process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=30)
@@ -538,7 +538,7 @@ def test_readiness_check_reports_only_the_target_and_refuses_what_is_not_safe(ss
     assert client.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
 
 
-def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, monkeypatch, tmp_path):
+def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, engine_sdk, monkeypatch, tmp_path):
     from code_runtime_native import runtime as native
     monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
     base = f"/projects/{ssh_target.root.parent.name}/{uuid4()}"
@@ -708,7 +708,7 @@ def test_identical_sources_and_dependencies_are_not_transferred_twice(ssh_runtim
     assert third["uploaded_bytes"] < 30000 and third["input"] != second["input"]
 
 
-def test_stdio_programs_are_opt_in_reach_a_real_mcp_server_and_close_when_withdrawn(ssh_target, monkeypatch, tmp_path):
+def test_stdio_programs_are_opt_in_reach_a_real_mcp_server_and_close_when_withdrawn(ssh_target, engine_sdk, monkeypatch, tmp_path):
     """The Rust MCP client over SSH to a real MCP server built with the official SDK."""
     from code_runtime_native import runtime as native
     monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
@@ -778,6 +778,63 @@ def test_the_engine_uses_only_the_bundled_plugin_and_keeps_the_model_choice(runt
     assert config["model"] == "selected-provider/selected-model"
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
     assert "COPY rust/shared/engine/src/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs" in (
+        Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()
+
+
+def test_the_engine_starts_with_its_packages_in_the_profile_and_follows_no_link(runtime, engine_sdk, tmp_path):
+    """Without the manifests and the link to the packaged tree in its profile the engine installs its plugin SDK from
+    the public registry at start. The profile lasts as long as the conversation and the engine's own sandbox writes
+    into it, so a start never writes through anything the sandbox may have left there."""
+    import shutil
+    from pathlib import Path
+    base, _ = project(runtime)
+    session = runtime.post(base + "/engine/session", json={}).json()["id"]
+    expected = {"package.json": (engine_sdk / "package.json").read_text(),
+                "package-lock.json": (engine_sdk / "package-lock.json").read_text(),
+                "node_modules": str(engine_sdk / "node_modules")}
+    outside, elsewhere = tmp_path / "outside", tmp_path / "elsewhere"
+    outside.mkdir()
+    for name in ("package.json", "package-lock.json"):
+        (outside / name).write_text("kept")
+
+    def start(number):
+        """The next start of the conversation's engine, as the recorded profile of the new process shows it."""
+        opened = runtime.post(base + "/open", json={"configuration": {"model": f"prov/m{number}"}, "mode": "plan", "session_id": session})
+        assert opened.status_code == 200, opened.text
+        return runtime.post(f"{base}/engine/session/{session}/message", json={"parts": []}).json()
+
+    def linked_files(profile):
+        for name in ("package.json", "package-lock.json"):
+            (profile / "config/opencode" / name).unlink()
+            (profile / "config/opencode" / name).symlink_to(outside / name)
+        # What an engine that found no packages installed itself.
+        (profile / "config/opencode/node_modules").unlink()
+        (profile / "config/opencode/node_modules").mkdir()
+        (profile / "config/opencode/node_modules/old").write_text("installed")
+
+    def linked_folder(name):
+        def plant(profile):
+            shutil.rmtree(profile / name)
+            elsewhere.mkdir(exist_ok=True)
+            (profile / name).symlink_to(elsewhere)
+        return plant
+
+    first = start(1)
+    assert first["profile"] == expected
+    profile = Path(first["env"]["HOME"])
+    assert start(2)["profile"] == expected  # a restart finds everything in place
+    for number, plant in enumerate((linked_files, linked_folder("config/opencode"), linked_folder("config")), 3):
+        plant(profile)
+        assert start(number)["profile"] == expected
+        assert [path.read_text() for path in sorted(outside.iterdir())] == ["kept", "kept"]
+        assert not elsewhere.exists() or not list(elsewhere.iterdir())
+        assert not (profile / "config").is_symlink() and not (profile / "config/opencode").is_symlink()
+        assert (profile / "config/opencode/node_modules").is_symlink()
+
+
+def test_the_runtime_image_carries_the_packages_the_engine_would_otherwise_download():
+    from pathlib import Path
+    assert "COPY --from=node /sdk /usr/local/lib/lumen-engine-sdk\n" in (
         Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()
 
 

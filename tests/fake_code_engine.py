@@ -12,6 +12,18 @@ PASSWORD = os.environ["OPENCODE_SERVER_PASSWORD"]
 SESSIONS = {}
 
 
+def laid():
+    """What the profile holds the moment the engine starts: the engine installs its plugin packages from the
+    network unless the manifests and the link to the packaged tree are already there."""
+    folder = os.path.join(os.environ["HOME"], "config/opencode")
+    link = os.path.join(folder, "node_modules")
+    found = {"node_modules": os.readlink(link) if os.path.islink(link) else None}
+    for name in ("package.json", "package-lock.json"):
+        path = os.path.join(folder, name)
+        found[name] = open(path).read() if os.path.isfile(path) and not os.path.islink(path) else None
+    return found
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -46,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/message") and self.command == "POST":
             return self.reply({"echo": json.loads(body), "config": json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]),
                                "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME", "LUMEN_CODE_WORKLOAD_URL", "LUMEN_CODE_WORKLOAD_TOKEN", "PORT", "LUMEN_CODE_RUNTIME_TOKEN")},
-                               "start": START, "path": self.path})
+                               "start": START, "path": self.path, "profile": PROFILE})
         if path in ("/permission", "/question") and self.command == "GET":
             return self.reply([{"id": "perm1", "sessionID": "ses_fake1"}])
         if path.startswith("/permission/") and self.command == "POST":
@@ -73,4 +85,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     assert sys.argv[1] == "isolate" and len(sys.argv) == 3
     START = json.loads(sys.argv[2])
+    PROFILE = laid()
     ThreadingHTTPServer(("127.0.0.1", START["scope"]["port"]), Handler).serve_forever()

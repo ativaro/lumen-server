@@ -684,6 +684,14 @@ impl Projects {
                 previous.stop();
                 state.allocated.remove(&previous.port);
             }
+            // The engine finds its plugin packages in its profile or installs them from the public registry,
+            // which can run it out of memory: the same packages and checks as every other engine of Lumen.
+            crate::engine_process::sdk(&profile).map_err(|_| {
+                http(
+                    503,
+                    "Die Engine-Pakete der Projektlaufzeit fehlen oder passen nicht zur Engine-Version.",
+                )
+            })?;
             let port = Self::allocate(&mut state)?;
             scope.mode = mode.clone();
             state.scopes.insert(repo.root.clone(), scope.clone());

@@ -42,6 +42,9 @@ two package manifests and a link to that tree. The unmodified continuity plugin
 therefore loads without an npm installation during task startup. Missing or
 invalid packaged dependencies reject startup. Existing generated dependency
 caches are replaced; other profile configuration and authentication remain.
+The project runtime's conversation profiles receive the same files from the same
+function (`engine_process::sdk`) before every engine start; the profile outlives
+its engines, so a link found in it is replaced, never followed.
 
 Historical qualification included native redirect rejection, paginated discovery
 after session404 recovery, and offline pagination-cache/scope checks. The
