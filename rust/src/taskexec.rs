@@ -644,6 +644,7 @@ impl Body {
             check,
             failed: AtomicBool::new(false),
             limit: std::sync::OnceLock::new(),
+            waiting: AtomicBool::new(false),
             remote,
             device,
             mobile,
@@ -691,7 +692,42 @@ impl Body {
         Ok(tools)
     }
 
-    async fn tooled(self: &Arc<Self>, mut run: Run<'_>, text: &str) -> Result<String, Failure> {
+    /// The engine session this run continues in: the run waited for the person's answer and
+    /// kept its session and folder. A run that began over would not know what it did, so the one
+    /// that cannot continue ends and says so.
+    async fn continuation(&self) -> Result<Option<(String, String)>, Failure> {
+        let task = self.row();
+        let Some(session) = task["engine_session"].as_str().filter(|id| !id.is_empty()) else {
+            return Ok(None);
+        };
+        if !crate::engine_process::run_folder(self.actor, self.id)
+            .is_some_and(|folder| folder.is_dir())
+        {
+            return Err(shown(crate::taskexec_resume::NO_FOLDER));
+        }
+        let notice =
+            crate::taskexec_resume::notice(&self.db, self.actor, self.id, self.generation - 1)
+                .await
+                .map_err(hidden)?;
+        Ok(Some((session.to_owned(), notice)))
+    }
+
+    async fn tooled(self: &Arc<Self>, run: Run<'_>, text: &str) -> Result<String, Failure> {
+        let (session, notice) = match self.continuation().await? {
+            Some((session, notice)) => (Some(session), notice),
+            None => (None, String::new()),
+        };
+        let (mut run, text) = if session.is_some() {
+            (
+                Run {
+                    prompt: &notice,
+                    ..run
+                },
+                "",
+            )
+        } else {
+            (run, text)
+        };
         let token = crate::access::secret(32).map_err(engine::shown)?;
         let mut remote = crate::tool_remote::configuration(
             &self.db,
@@ -731,6 +767,7 @@ impl Body {
             token,
             port: listener.host.port,
             task: Some(self.id),
+            resume: session,
             remote_mcp: remote.entries,
             ..Default::default()
         };
@@ -742,6 +779,12 @@ impl Body {
         let answered = engine::respond(&self.db, &run, text, &guard).await;
         engine::finish_native(&self.db, &run, &binding).await;
         drop(listener);
+        // A request of the run waits for the person: the run waits with it, with its folder and
+        // session, and nothing is published. A real failure stays one.
+        if tools.waiting() && matches!(answered, Ok(_) | Err(Failure::Other)) {
+            self.waiting.store(true, Ordering::Release);
+            return Ok(String::new());
+        }
         answered
     }
 
@@ -1060,6 +1103,9 @@ impl Guard for Tooled<'_> {
         } else {
             Ok(())
         }
+    }
+    fn pausing(&self) -> bool {
+        self.tools.waiting()
     }
 }
 /// The guard of a background check: live consent, no partial text.

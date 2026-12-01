@@ -341,6 +341,7 @@ async fn decide(engine: &Engine, guard: &Guard, mut payload: Value) -> Result<De
         learning: false,
         ephemeral: true,
         remote: vec![],
+        resume: None,
     };
     let session =
         crate::engine_session::create(engine, &setup, &mut payload, guard.deadline, guard).await?;

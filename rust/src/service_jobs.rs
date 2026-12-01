@@ -122,6 +122,11 @@ pub(crate) async fn configuration(
         ))?;
     crate::service_decision::delegated(tx, task, service, revision).await
 }
+/// A request of this task waits for the person's answer, or its answer is being carried out.
+pub(crate) async fn waiting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
+        .bind(task).fetch_one(tx.connection()).await?)
+}
 async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
     let (mut tx, task) = current(db, input.task, input.generation).await?;
     let refs = task["service_refs"]
@@ -151,8 +156,7 @@ async fn catalogue(db: &Database, input: &Worker) -> Result<Value, ApiError> {
     }
     let calls: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'service_id',service_id,'operation',operation,'body',body,'state',state,'status_code',status_code,'result',left(coalesce(result::text,'null'),12000)) FROM (SELECT id,service_id,operation,body,state,status_code,result,created FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() ORDER BY created DESC,id DESC LIMIT 7) c ORDER BY created,id")
         .bind(input.task).fetch_all(tx.connection()).await?;
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
-        .bind(input.task).fetch_one(tx.connection()).await?;
+    let pending = waiting(&mut tx, input.task).await?;
     live(&mut tx, input.task, input.generation).await?;
     tx.commit().await?;
     Ok(

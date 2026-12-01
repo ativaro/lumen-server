@@ -338,6 +338,7 @@ mod taskexec_context; // taskexec: model context of a running task
 mod taskexec_engine; // taskexec: engine orchestration of one model run
 mod taskexec_inbox; // taskexec: native lumen.inbox.process body
 mod taskexec_learning; // taskexec: native lumen.memory.learn body
+mod taskexec_resume; // taskexec: a run continues in its engine session
 pub mod worker; // worker: native job owner
 
 // assistant-tools

@@ -572,6 +572,7 @@ pub(crate) async fn image(
             learning: false,
             ephemeral: true,
             remote: vec![],
+            resume: None,
         };
         let mut payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
             {"type":"text","text":"What are the dominant colors of the left and right halves? Reply only as JSON with keys left and right, using one English color word for each."},

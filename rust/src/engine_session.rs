@@ -15,7 +15,12 @@ pub(crate) struct Setup {
     pub learning: bool,
     pub ephemeral: bool,
     pub remote: Vec<String>,
+    /// The session of an earlier exchange of this run: it continues there, no new one is made.
+    pub resume: Option<String>,
 }
+
+/// The session a run continues in is gone. The run ends: a new start could repeat what it did.
+const GONE: ApiError = ApiError(StatusCode::CONFLICT, crate::taskexec_resume::NO_SESSION);
 
 pub(crate) fn id(value: &Value) -> Result<String, ApiError> {
     value
@@ -57,6 +62,7 @@ pub(crate) async fn create(
     if setup.title.chars().count() > 200
         || setup.remote.len() > 32
         || setup.learning && !setup.native
+        || (!setup.native || setup.learning || setup.ephemeral) && setup.resume.is_some()
         || (!setup.native || setup.learning) && !setup.remote.is_empty()
         || setup.remote.iter().any(|s| {
             s.is_empty()
@@ -136,6 +142,19 @@ pub(crate) async fn create(
         permissions.push(json!({"permission":"StructuredOutput","pattern":"*","action":"allow"}));
     }
     observer.check().await?;
+    if let Some(session) = &setup.resume {
+        let path = format!(
+            "/session/{}",
+            percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC)
+        );
+        let found = request(engine, Method::GET, &path, None, deadline)
+            .await
+            .map_err(|_| GONE)?;
+        return match id(&found["id"]) {
+            Ok(id) if id == *session => Ok(id),
+            _ => Err(GONE),
+        };
+    }
     let response = request(
         engine,
         Method::POST,

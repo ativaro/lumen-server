@@ -47,6 +47,8 @@ pub(crate) const RESULT_LIMIT: usize = 16_000;
 /// every tool. Far more than any tool answers, and a receipt that `lumen_conversation_read` can
 /// still read to its end (it addresses up to 4 MiB of the text it writes, escapes included).
 const KEPT_LIMIT: usize = 1 << 20;
+/// What the model reads when it calls a tool while a request of the run waits for the person.
+const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request. It continues in this session when the answer arrives; until then no tool call is accepted.";
 /// Tools of a Code turn or a project conversation; an ordinary task never sees them.
 const CONTEXT_TOOLS: [&str; 9] = [
     "lumen_code_material_read",
@@ -80,6 +82,9 @@ pub(crate) struct Tools {
     pub failed: AtomicBool,
     /// The message of the limit that ended the run (`taskexec_engine::LIMITS`), for the person.
     pub limit: std::sync::OnceLock<&'static str>,
+    /// A request of this run waits for the person's answer: the run starts nothing new and ends
+    /// its exchange at the next step boundary to wait with its session.
+    pub waiting: AtomicBool,
     /// Remote connections offered to this run; rechecked with every validation.
     pub remote: Vec<Value>,
     /// The device the task was started on; a phone needs each tool's own areas.
@@ -1061,6 +1066,9 @@ impl Tools {
     /// The engine's call: replay rules first, then at most one new execution.
     async fn call(&self, data: &Value) -> Result<Value, ApiError> {
         self.validate().await?;
+        if self.waiting() {
+            return Ok(json!({"error": WAITING}));
+        }
         let name = data["name"].as_str().ok_or(ENDED)?;
         let arguments = &data["arguments"];
         let spec = tool_contract::get(name).map_err(|_| ENDED)?;
@@ -1108,7 +1116,20 @@ impl Tools {
         if result["uncertain"] == true {
             return Err(ENDED);
         }
+        // The call is answered as usual. If it left a request for the person's answer, the run
+        // waits: nothing new starts, and the exchange ends once no tool step is open.
+        let mut tx = self.actor().await?;
+        let asking = crate::service_jobs::waiting(&mut tx, self.task).await?;
+        tx.commit().await?;
+        if asking {
+            self.waiting.store(true, Ordering::Release);
+        }
         Ok(result)
+    }
+
+    /// A request of this run waits for the person's answer.
+    pub(crate) fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
     }
 
     /// The answer of one listener operation (`check`, `list`, `call`).
