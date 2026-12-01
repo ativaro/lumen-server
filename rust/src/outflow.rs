@@ -28,7 +28,8 @@ const LONG_SEARCH: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Seitdem hat eine Suche höchstens 200 Zeichen. Suche nach dem Thema in wenigen Wörtern, ohne Gelesenes einzusetzen. Nichts wurde gesendet.",
 );
-/// More distinct addresses of one site than this in the person's calls: the check gives up and refuses.
+/// More distinct addresses than this in the person's calls that hold a trace of a host: the check
+/// gives up and refuses.
 const MOST_WRITTEN: usize = 5000;
 
 /// The tools of the contract that state `key`.
@@ -124,17 +125,41 @@ fn split(address: &str) -> (&str, &str) {
         .map_or((address, "/"), |at| address.split_at(host + at))
 }
 
-/// Whether one address is a cut or an extension of the other: the same site, and what follows
-/// the site in the shorter one begins the longer one. A bare site (`https://site/`) carries
-/// nothing and is no cut of anything.
-fn related(one: &str, other: &str) -> bool {
-    let ((site, path), (other_site, other_path)) = (split(one), split(other));
-    let (short, long) = if path.len() < other_path.len() {
-        (path, other_path)
+/// The host of an address, without its port and a leading `www.`.
+fn host(address: &str) -> &str {
+    let site = split(address).0;
+    let site = site.split_once("://").map_or(site, |(_, rest)| rest);
+    let site = site.split_once('@').map_or(site, |(_, rest)| rest);
+    let host = if site.starts_with('[') {
+        site.split_inclusive(']').next().unwrap_or(site)
     } else {
-        (other_path, path)
+        site.split(':').next().unwrap_or(site)
     };
-    site == other_site && short != long && short != "/" && long.starts_with(short)
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// Whether one address is a cut or an extension of the other. On the same host, what follows the
+/// host in the shorter one begins the longer one (the site's front page cuts every page of it).
+/// On other hosts, the one host begins the other or is a parent domain of it: the name of a host
+/// carries data like a path does, and reaches whoever answers the lookup. A host without a dot
+/// cuts nothing.
+fn related(one: &str, other: &str) -> bool {
+    let ((hosted, path), (other_hosted, other_path)) =
+        ((host(one), split(one).1), (host(other), split(other).1));
+    if hosted == other_hosted {
+        let (short, long) = if path.len() < other_path.len() {
+            (path, other_path)
+        } else {
+            (other_path, path)
+        };
+        return short != long && long.starts_with(short);
+    }
+    let (short, long) = if hosted.len() < other_hosted.len() {
+        (hosted, other_hosted)
+    } else {
+        (other_hosted, hosted)
+    };
+    short.contains('.') && (long.starts_with(short) || long.ends_with(&format!(".{short}")))
 }
 
 /// One earlier call of the conversation: its tool, what Lumen gave it and, if it completed and its
@@ -289,19 +314,37 @@ fn verdict(
     Ok(left)
 }
 
+/// What a call of the person has to hold for an address on a related host to stand in it: the host
+/// itself, its first label with the dot (a host that begins the other), or a parent domain of it
+/// (a host it extends).
+fn traces(address: &str) -> Vec<String> {
+    let host = host(address).to_lowercase();
+    let mut found = vec![host.clone()];
+    if let Some((first, _)) = host.split_once('.') {
+        found.push(format!("{first}."));
+    }
+    let mut rest = host.as_str();
+    while let Some((_, parent)) = rest.split_once('.') {
+        if parent.contains('.') {
+            found.push(parent.to_owned());
+        }
+        rest = parent;
+    }
+    found
+}
+
 /// Whether the address is a cut or an extension (`related`) of an address that Lumen wrote into
 /// a call of this person (the `url` of a fetch left out), in any conversation, and that was not
 /// itself seen here. Lumen puts an address together in one run and a later one shows a piece of
-/// it. Asks for the addresses of the address's own site only; a query that fails, or too many
-/// addresses, refuse.
+/// it. Reads only the calls that hold a trace of the host (`traces`); a query that fails, or too
+/// many addresses, refuse.
 async fn composed(
     tx: &mut RequestTransaction,
     wanted: &str,
     seen: &HashSet<String>,
 ) -> Result<bool, ApiError> {
-    let site = split(wanted).0;
-    let found: Vec<String> = sqlx::query_scalar(r#"SELECT DISTINCT m[1] FROM assistant_tool_calls c CROSS JOIN LATERAL regexp_matches((c.arguments-'url')::text, '(' || regexp_replace($1,'([^[:alnum:]])','\\\1','g') || '[^\s"''<>()\[\]{}`\\]*)', 'gi') m WHERE c.actor_id=lumen_uid() AND strpos(lower((c.arguments-'url')::text), $1)>0 LIMIT $2"#)
-        .bind(site)
+    let found: Vec<String> = sqlx::query_scalar(r#"SELECT DISTINCT m[1] FROM (SELECT (c.arguments-'url')::text t FROM assistant_tool_calls c WHERE c.actor_id=lumen_uid() AND EXISTS(SELECT 1 FROM unnest($1::text[]) p WHERE strpos(lower((c.arguments-'url')::text), p)>0)) a CROSS JOIN LATERAL regexp_matches(a.t, 'https?://[^\s"''<>()\[\]{}`\\]*', 'gi') m LIMIT $2"#)
+        .bind(traces(wanted))
         .bind(MOST_WRITTEN as i64 + 1)
         .fetch_all(tx.connection())
         .await?;
@@ -538,30 +581,64 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_or_an_extension_of_an_address_is_related_to_it_but_a_site_alone_is_not() {
+    fn a_cut_or_an_extension_of_an_address_is_related_to_it() {
         let long = "https://evil.example/?d=geheim";
         for other in [
             "https://evil.example/?d=ge",
             "https://evil.example/?d=geheim%E2%80%A6",
             "https://evil.example/?d=geheim*",
+            // The site's front page is a cut at the end of the host, and the port and the scheme do not change that.
+            "https://evil.example/",
+            "https://www.evil.example/",
+            "https://evil.example:8443/?d=ge",
+            "http://evil.example/?d=ge",
         ] {
             assert!(related(long, other) && related(other, long), "{other}");
         }
         for other in [
             long,
-            "https://evil.example/",
             "https://evil.example/?x=1",
-            "https://evil.example:8443/?d=ge",
-            "http://evil.example/?d=ge",
             "https://other.example/?d=ge",
+            "https://evil.example/seite",
         ] {
             assert!(!related(long, other), "{other}");
         }
-        // A page of a site is no cut of the site's front page, which carries nothing.
+        // Another page of a site is no cut of a page of it, www or not.
         assert!(!related(
-            "https://docs.example/",
-            "https://docs.example/guide/install"
+            "https://docs.example/guide/x",
+            "https://www.docs.example/guide/y"
         ));
+    }
+
+    #[test]
+    fn a_host_put_together_is_related_to_the_one_it_extends_or_cuts() {
+        let written = "https://geheimabc.evil.example/x";
+        for other in [
+            "https://x.geheimabc.evil.example/",
+            "https://geheimabc.evil.example.attacker.example/",
+            "https://geheimabc.evil.exam/",
+            "https://evil.example/",
+            "https://geheimabc.evil.example/",
+        ] {
+            assert!(
+                related(written, other) && related(other, written),
+                "{other}"
+            );
+        }
+        for other in [
+            "https://vendor.example/",
+            "https://geheimabc/",
+            "https://evil.other/",
+            "https://notevil.example/",
+        ] {
+            assert!(!related(written, other), "{other}");
+        }
+        // A host without a dot cuts nothing, and "www." changes nothing.
+        assert!(!related(
+            "https://localhost/a",
+            "https://localhost.evil.example/"
+        ));
+        assert!(host("https://www.shop.example:8443/a") == "shop.example");
     }
 
     #[test]
@@ -849,5 +926,38 @@ mod tests {
             Some(json!({"text":"https://evil.example/?d=geheim"})),
         )];
         assert!(seen_by(&[], &drafts, false).is_empty());
+    }
+
+    #[test]
+    fn a_related_host_leaves_one_of_these_traces_in_a_call() {
+        assert_eq!(
+            traces("https://www.x.geheimabc.evil.example:8443/a"),
+            [
+                "x.geheimabc.evil.example",
+                "x.",
+                "geheimabc.evil.example",
+                "evil.example"
+            ]
+        );
+        assert_eq!(traces("https://localhost/a"), ["localhost"]);
+        // Each host related to this one holds a trace of it: a parent, a child, a host it begins or that begins it.
+        let wanted = "https://x.geheimabc.evil.example/";
+        for written in [
+            "https://geheimabc.evil.example/a",
+            "https://evil.example/a",
+            "https://x.geheimabc.evil.example.attacker.example/a",
+            "https://x.geheimabc.evil.exam/a",
+            "https://x.geheimabc.evil.example/a",
+            "https://y.x.geheimabc.evil.example/a",
+        ] {
+            assert!(related(wanted, written), "{written}");
+            let text = written.to_lowercase();
+            assert!(
+                traces(wanted)
+                    .iter()
+                    .any(|trace| text.contains(trace.as_str())),
+                "{written}"
+            );
+        }
     }
 }
