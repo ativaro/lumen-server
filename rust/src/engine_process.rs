@@ -802,6 +802,18 @@ mod tests {
     }
 
     #[test]
+    fn the_storage_assistant_has_its_agent_with_the_prompt_it_always_had() {
+        let work = tempfile::tempdir().unwrap();
+        // `Engine::spawn` starts it without a runtime: the plain agent, before the loop of services went too.
+        // The longer text for decision rounds was set only for a runtime without tools (that loop).
+        let out = config(&configuration(), work.path(), None).ok().unwrap();
+        assert_eq!(
+            out["agent"],
+            json!({"lumen-storage":{"mode":"primary","description":"Lumen storage setup assistant","prompt":"You are Lumen Server's application assistant. Follow the supplied task protocol. Never fabricate results."}})
+        );
+    }
+
+    #[test]
     fn packages_are_laid_again_over_an_earlier_state_of_the_profile() {
         let work = tempfile::tempdir().unwrap();
         let (sdk, profile) = (work.path().join("sdk"), work.path().join("profile"));
