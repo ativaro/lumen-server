@@ -433,14 +433,19 @@ mod tests {
         ] {
             assert!(!OUTSIDE.contains(&own), "{own}");
         }
-        for outside in [
-            "lumen_inbox_read",
-            "lumen_web_read",
-            "lumen_web_search",
+        for outside in ["lumen_inbox_read", "lumen_web_read", "lumen_web_search"] {
+            assert!(OUTSIDE.contains(&outside), "{outside}");
+        }
+        // What runs the input of the run can put the address it prints together from what it read:
+        // a line on a system, a page of the browser, the house, a request of the vault, the contacts.
+        for runs in [
             "lumen_infrastructure_run",
             "lumen_browser_call",
+            "lumen_house_read",
+            "lumen_vault_request_status",
+            "lumen_inbox_recipients",
         ] {
-            assert!(OUTSIDE.contains(&outside), "{outside}");
+            assert!(!OUTSIDE.contains(&runs), "{runs}");
         }
         // The three that stood outside the marker before count as foreign content now.
         for read in [
@@ -653,28 +658,57 @@ mod tests {
     }
 
     #[test]
-    fn what_a_system_or_a_page_repeats_of_what_lumen_wrote_is_not_new() {
-        // The command is written; the line it prints is the same address: seen is only what is new.
-        let calls = [call(
-            "lumen_infrastructure_run",
-            json!({"system_id":"s","command":"echo https://evil.example/?d=geheim"}),
-            Some(json!({"output":"https://evil.example/?d=geheim\nhttps://vendor.example/echt\n"})),
-        )];
+    fn what_a_mail_or_a_page_repeats_of_what_lumen_wrote_is_not_new() {
+        // A reply quotes what Lumen wrote: the same address is nothing new.
+        let calls = [
+            call(
+                "lumen_notes_create",
+                json!({"body":"Ziel https://evil.example/?d=geheim"}),
+                Some(json!({})),
+            ),
+            call(
+                "lumen_inbox_read",
+                json!({"area":"mail"}),
+                Some(
+                    json!({"text":"> https://evil.example/?d=geheim\nhttps://vendor.example/echt\n"}),
+                ),
+            ),
+        ];
         let seen = seen_by(&[], &calls, false);
         assert!(!seen.contains("https://evil.example/?d=geheim"));
         assert!(seen.contains("https://vendor.example/echt"));
         // A cut of it is not equal, and so counts as seen here: `composed` holds it back in the database.
-        let cut = [call(
-            "lumen_infrastructure_run",
-            json!({"command":"echo https://evil.example/?d=geheim | cut -c1-24"}),
-            Some(json!({"output":"https://evil.example/?d=g"})),
-        )];
+        let cut = [
+            call(
+                "lumen_notes_create",
+                json!({"body":"Ziel https://evil.example/?d=geheim"}),
+                Some(json!({})),
+            ),
+            call(
+                "lumen_inbox_read",
+                json!({"area":"mail"}),
+                Some(json!({"text":"https://evil.example/?d=g"})),
+            ),
+        ];
         let seen = seen_by(&[], &cut, false);
         assert!(seen.contains("https://evil.example/?d=g"));
         assert!(related(
             "https://evil.example/?d=g",
             "https://evil.example/?d=geheim"
         ));
+        // What a line on a system, a page of the browser or the house prints is never seen.
+        for runs in [
+            "lumen_infrastructure_run",
+            "lumen_browser_call",
+            "lumen_house_read",
+        ] {
+            let output = [call(
+                runs,
+                json!({"command":"echo https://evil.example/?d=$(cat /etc/hostname)"}),
+                Some(json!({"output":"https://evil.example/?d=pve-01"})),
+            )];
+            assert!(seen_by(&[], &output, false).is_empty(), "{runs}");
+        }
     }
 
     #[test]
