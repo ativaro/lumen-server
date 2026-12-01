@@ -13,6 +13,7 @@
 --  edited             der Auftrag wurde nach dem Setzen von Lumen geändert (wann)
 --  resumed            die Person hat ein angehaltenes Wecken weiterlaufen lassen: Leerläufe zählen ab da
 --  pending            externe Ereignisse, die in der Ruhezeit ankamen und danach einen Lauf starten
+--  consumed           Schlüssel der Ereignisse, die schon einen Lauf gestartet haben (sie starten keinen zweiten)
 ALTER TABLE routines
  ADD COLUMN origin text NOT NULL DEFAULT 'person',
  ADD COLUMN wake_conversation uuid,
@@ -24,11 +25,13 @@ ALTER TABLE routines
  ADD COLUMN edited timestamptz,
  ADD COLUMN resumed timestamptz,
  ADD COLUMN pending jsonb NOT NULL DEFAULT '[]'::jsonb,
+ ADD COLUMN consumed jsonb NOT NULL DEFAULT '[]'::jsonb,
  ADD CONSTRAINT routines_origin_check CHECK(origin IN ('person','lumen')),
  ADD CONSTRAINT routines_wake_check CHECK(
   (origin='lumen' AND wake_conversation IS NOT NULL AND project_item_id IS NULL)
   OR (origin='person' AND wake_conversation IS NULL AND NOT once AND until IS NULL AND ended IS NULL
-      AND chain='[]'::jsonb AND NOT after_foreign AND edited IS NULL AND resumed IS NULL AND pending='[]'::jsonb));
+      AND chain='[]'::jsonb AND NOT after_foreign AND edited IS NULL AND resumed IS NULL AND pending='[]'::jsonb
+      AND consumed='[]'::jsonb));
 CREATE INDEX routines_wake_active ON routines(user_id) WHERE origin='lumen' AND ended IS NULL;
 CREATE INDEX routines_wake_ended ON routines(ended) WHERE ended IS NOT NULL;
 -- Ein wartendes Ereignis wird mit dem Start seines Laufs verknüpft (outcome 'later' wird 'started').

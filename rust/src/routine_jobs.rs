@@ -240,7 +240,7 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         tx.commit().await?;
         return Ok(0);
     }
-    let next = crate::routine_clock::next(&row, now)?;
+    let next = crate::wake::retry(&row, now, crate::routine_clock::next(&row, now)?);
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id)
         .bind(next.map(|t| t.to_string()))
@@ -434,7 +434,7 @@ pub(crate) async fn external(
     .bind(&run_key)
     .fetch_one(tx.connection())
     .await?;
-    if known {
+    if known || crate::wake::consumed(&row, key) {
         return Ok(External::Duplicate);
     }
     let active: bool = sqlx::query_scalar(

@@ -11,7 +11,7 @@ from psycopg.conninfo import make_conninfo
 
 MIGRATIONS = Path(__file__).parents[1] / "server/migrations"
 LAST = "262_wecken.sql"
-NEW = {"origin", "wake_conversation", "once", "until", "chain", "ended", "after_foreign", "edited", "resumed", "pending"}
+NEW = {"origin", "wake_conversation", "once", "until", "chain", "ended", "after_foreign", "edited", "resumed", "pending", "consumed"}
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def test_a_routine_of_the_person_stays_unchanged_and_is_marked_as_the_persons(be
         now = db.execute("SELECT * FROM routines WHERE id=%s", (identity,)).fetchone()
         assert {key: value for key, value in now.items() if key not in NEW} == old
         assert (now["origin"], now["wake_conversation"], now["once"], now["until"], now["chain"], now["ended"],
-                now["after_foreign"], now["edited"], now["resumed"], now["pending"]) == ("person", None, False, None, [], None, False, None, None, [])
+                now["after_foreign"], now["edited"], now["resumed"], now["pending"], now["consumed"]) == ("person", None, False, None, [], None, False, None, None, [], [])
         assert db.execute("SELECT * FROM tasks WHERE id=%s", (task,)).fetchone() == run
 
 

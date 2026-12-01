@@ -939,3 +939,46 @@ def test_n5_the_paired_desktop_cannot_resume_a_wake_either(monkeypatch):
     finally:
         mcp.caller.reset(marker)
     assert row(made["id"])["enabled"] is False
+
+
+def test_f8_a_repeated_event_after_the_start_starts_nothing_and_too_many_are_marked_honestly(monkeypatch, tmp_path):
+    client, user = account()
+    turn, made, remote, path, headers = external_wake(client, user, monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    hour = now.hour
+    quiet_time(user, hour, (hour + 1) % 24, "UTC")
+    end = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    for n in range(22):
+        assert remote.post(path, json={"id": "e%02d" % n, "event": "klingel", "data": {"n": n}}, headers=headers).status_code == 202
+    assert len(row(made["id"])["pending"]) == 20
+    assert tick(end + timedelta(seconds=1)) == 1
+    started = tasks_of(made["id"])[0]
+    with connection() as db:
+        outcomes = [(r["outcome"], r["task_id"]) for r in db.execute("SELECT outcome,task_id FROM routine_events WHERE routine_id=%s ORDER BY id", (made["id"],)).fetchall()]
+    assert outcomes[:2] == [("dropped", None)] * 2 and outcomes[2:22] == [("started", started["id"])] * 20
+    # The same event again, once the quiet time is over: it was run, it does not run twice.
+    finish(started["id"])
+    no_quiet(client)
+    for key in ("e02", "e05", "e21"):
+        again = remote.post(path, json={"id": key, "event": "klingel", "data": {"n": 99}}, headers=headers)
+        assert again.status_code == 202 and again.json()["duplicate"] is True, (key, again.text)
+    assert len(tasks_of(made["id"])) == 1
+
+
+def test_f8_events_do_not_strand_when_the_routine_still_has_a_turn_at_the_end_of_the_quiet_time(monkeypatch, tmp_path):
+    from native_worker import running_task
+
+    client, user = account()
+    turn, made, remote, path, headers = external_wake(client, user, monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    hour = now.hour
+    quiet_time(user, hour, (hour + 1) % 24, "UTC")
+    end = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    assert remote.post(path, json={"id": "a", "event": "klingel", "data": {"wer": "Post"}}, headers=headers).status_code == 202
+    busy = running_task(user, routine_id=made["id"])
+    assert tick(end + timedelta(seconds=1)) == 0
+    saved = row(made["id"])
+    assert saved["next_run"] is not None and len(saved["pending"]) == 1
+    finish(busy["id"])
+    assert tick(end + timedelta(minutes=3)) == 1
+    assert len([t for t in tasks_of(made["id"]) if (t["engine_trace"] or {}).get("woken")]) == 1

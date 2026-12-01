@@ -70,6 +70,17 @@ pub(crate) async fn end(tx: &mut RequestTransaction, id: Uuid) -> Result<(), Api
         .bind(id)
         .execute(tx.connection())
         .await?;
+    dropped(tx, id).await
+}
+
+/// Ein wartendes Ereignis, das nie einen Lauf bekommt (das Wecken endet), steht ehrlich als nicht übernommen.
+async fn dropped(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE routine_events SET outcome='dropped' WHERE routine_id=$1 AND outcome='later'",
+    )
+    .bind(id)
+    .execute(tx.connection())
+    .await?;
     Ok(())
 }
 
@@ -81,7 +92,7 @@ pub(crate) async fn stop(tx: &mut RequestTransaction, id: Uuid) -> Result<(), Ap
         .bind(id)
         .execute(tx.connection())
         .await?;
-    Ok(())
+    dropped(tx, id).await
 }
 
 /// Die Person lässt ein angehaltenes Wecken weiterlaufen; Leerläufe zählen ab jetzt. Sonst ist an einem
@@ -310,6 +321,24 @@ pub(crate) async fn later(
     Ok(true)
 }
 
+/// Ein Ereignis, das schon einen Lauf gestartet hat, startet keinen zweiten.
+pub(crate) fn consumed(row: &Value, key: &str) -> bool {
+    row["origin"] == "lumen"
+        && row["consumed"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|known| known == key))
+}
+
+/// Wann die Uhr ein fälliges Wecken wieder ansieht: Warten Ereignisse auf ihren Lauf, nach einer Minute
+/// (sonst bliebe `next_run` bei einem noch laufenden Zug leer und sie strandeten), sonst wie berechnet.
+pub(crate) fn retry(row: &Value, now: Timestamp, next: Option<Timestamp>) -> Option<Timestamp> {
+    if pending(row).is_empty() {
+        next
+    } else {
+        Some(now + BUSY)
+    }
+}
+
 /// Der Text der wartenden Ereignisse vor dem eines neuen: ein Lauf bekommt alle.
 pub(crate) fn input(row: &Value, new: &str) -> String {
     pending(row)
@@ -332,13 +361,15 @@ pub(crate) async fn started(
     if row["once"] == true {
         end(tx, id).await?;
     }
-    if !pending(row).is_empty() {
-        sqlx::query("UPDATE routines SET pending='[]'::jsonb WHERE id=$1")
-            .bind(id)
-            .execute(tx.connection())
-            .await?;
-        sqlx::query("UPDATE routine_events SET outcome='started',task_id=$2 WHERE routine_id=$1 AND outcome='later'")
-            .bind(id).bind(task).execute(tx.connection()).await?;
+    let waiting = pending(row);
+    if !waiting.is_empty() {
+        // Their keys are remembered: the same event again starts nothing. A trigger ends with the run.
+        let keys: Vec<Value> = waiting.iter().map(|event| event["key"].clone()).collect();
+        sqlx::query("UPDATE routines SET pending='[]'::jsonb,consumed=(SELECT coalesce(jsonb_agg(k),'[]'::jsonb) FROM (SELECT k FROM jsonb_array_elements(consumed||$2::jsonb) WITH ORDINALITY AS e(k,n) ORDER BY n DESC LIMIT 100) latest),next_run=CASE WHEN trigger='external' THEN NULL ELSE next_run END WHERE id=$1")
+            .bind(id).bind(Json(keys)).execute(tx.connection()).await?;
+        // The newest ones started the run; the oldest above the limit never did, and say so.
+        sqlx::query("UPDATE routine_events SET outcome=CASE WHEN id IN (SELECT id FROM routine_events WHERE routine_id=$1 AND outcome='later' ORDER BY id DESC LIMIT $3) THEN 'started' ELSE 'dropped' END,task_id=CASE WHEN id IN (SELECT id FROM routine_events WHERE routine_id=$1 AND outcome='later' ORDER BY id DESC LIMIT $3) THEN $2 END WHERE routine_id=$1 AND outcome='later'")
+            .bind(id).bind(task).bind(waiting.len() as i64).execute(tx.connection()).await?;
     }
     Ok(())
 }

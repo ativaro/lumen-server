@@ -7316,6 +7316,7 @@
   "Weiterlaufen lassen": "Let it go on",
   "Dein KI-Budget erlaubt nur einen Lauf am Tag. Davon bekommen die Wecken nichts: Sie starten erst, wenn du das Budget unten erhöhst.": "Your AI budget allows only one run a day. The wake-ups get none of it: they start only once you raise the budget below.",
   "Angenommen, startet nach der Ruhezeit": "Accepted, starts after the quiet time",
+  "Nicht übernommen: zu viele wartende Ereignisse": "Not taken: too many waiting events",
   "Dieses Wecken hat Lumen selbst gesetzt. Du kannst es beenden; ändern kann es nur Lumen.": "Lumen set this wake-up itself. You can end it; only Lumen can change it.",
   "Wecken setzen": "Set wake-up"
 }

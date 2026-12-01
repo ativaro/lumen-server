@@ -32,6 +32,7 @@ export const eventOutcomes: Record<string, string> = {
   // Only events recorded earlier: the quiet time refuses no event any more.
   quiet: "Abgelehnt: Ruhezeit",
   later: "Angenommen, startet nach der Ruhezeit",
+  dropped: "Nicht übernommen: zu viele wartende Ereignisse",
   burst: "Abgelehnt: zu viele Starts in kurzer Zeit",
   budget: "Abgelehnt: KI-Budget ausgeschöpft",
   invalid: "Abgelehnt: Meldung nicht lesbar",
