@@ -943,13 +943,17 @@ impl Tools {
                 && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND lower(ref->>'id')=lower($2))")
                     .bind(self.task).bind(arguments["id"].as_str().unwrap_or("")).fetch_one(tx.connection()).await?;
             if !selected {
-                let ids: Vec<Uuid> = if single {
-                    vec![uuid(&arguments["id"])?]
-                } else {
-                    rows()
-                        .map(|row| uuid(&row["id"]))
-                        .collect::<Result<_, _>>()?
-                };
+                let ids: Vec<Uuid> =
+                    if single && name == "lumen_routine_history" && arguments["id"].is_null() {
+                        // The routine of this very run: its guard holds it, the run names no other one.
+                        vec![]
+                    } else if single {
+                        vec![uuid(&arguments["id"])?]
+                    } else {
+                        rows()
+                            .map(|row| uuid(&row["id"]))
+                            .collect::<Result<_, _>>()?
+                    };
                 crate::proposal_sources::resources(
                     &self.db,
                     &mut tx,

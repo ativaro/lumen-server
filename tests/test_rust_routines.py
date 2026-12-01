@@ -1,4 +1,4 @@
-"""Native routine metadata keeps read/write authority and exposes no task results."""
+"""Native routine metadata keeps read/write authority; the history shows each run's answer, cut."""
 from uuid import uuid4
 
 import pytest
@@ -35,7 +35,7 @@ def test_native_routine_list_contains_only_owned_rows(rust_server):
     assert rust_server.get("/api/routines").status_code == 401
 
 
-def test_native_routine_history_is_bounded_and_has_no_result_content(rust_server):
+def test_native_routine_history_is_bounded_and_shows_each_answer_cut(rust_server):
     owner, user = account()
     other, _ = account()
     saved = routine(owner)
@@ -43,16 +43,19 @@ def test_native_routine_history_is_bounded_and_has_no_result_content(rust_server
         db.execute("""INSERT INTO tasks(id,conversation_id,data_owner,actor_id,prompt,title,
             idempotency_key,request_hash,state,routine_id,result,created)
             SELECT id,id,%s,%s,'Synthetic','Run',
-            gen_random_uuid()::text,'test','completed',%s,'Private result',
+            gen_random_uuid()::text,'test','completed',%s,CASE WHEN n=1 THEN repeat('ä',1500) ELSE 'Private result' END,
             now()-n*interval '1 minute'
             FROM (SELECT n,gen_random_uuid() AS id FROM generate_series(1,35) n) rows""",
                    (user["data_owner"], user["id"], saved["id"]))
     path = "/api/routines/" + saved["id"] + "/history"
     actual = rust_server.get(path, headers=auth(owner))
     assert actual.status_code == 200, actual.text
-    assert len(actual.json()) == 30
-    assert all(set(row) == {"id", "state", "error", "created", "artifact_id"} for row in actual.json())
-    assert "Private result" not in actual.text
+    runs = actual.json()
+    assert len(runs) == 30
+    assert all(set(row) == {"id", "state", "error", "created", "artifact_id", "result", "result_cut"} for row in runs)
+    # Newest first; a long answer is cut after 1000 characters and says so, a short one is whole.
+    assert runs[0]["result"] == "ä" * 1000 and runs[0]["result_cut"] is True
+    assert runs[1]["result"] == "Private result" and runs[1]["result_cut"] is False
     assert rust_server.get(path, headers=auth(other)).status_code == 404
     assert rust_server.get("/api/routines/" + str(uuid4()) + "/history", headers=auth(owner)).status_code == 404
 
@@ -107,6 +110,27 @@ def test_native_routine_tools_are_read_only_and_bounded():
 
 
 @pytest.mark.usefixtures("drive_tools")
+def test_a_recurring_run_reads_what_its_earlier_runs_answered_without_naming_the_routine():
+    owner, user = account()
+    saved = routine(owner)
+    earlier = running(owner, user)
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET state='completed',lease_until=NULL,routine_id=%s,routine_revision=%s,manual_run=true,result='Frist am Montag gemeldet' WHERE id=%s", (saved["id"], saved["revision"], earlier["id"]))
+    now = running(owner, user)
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,watched=false WHERE id=%s", (saved["id"], saved["revision"], now["id"]))
+    # Without an id: the routine this run belongs to, newest first, this run itself still without an answer.
+    runs = invoke(now, "lumen_routine_history", {})
+    assert [(row["id"], row["result"]) for row in runs] == [(str(now["id"]), ""), (str(earlier["id"]), "Frist am Montag gemeldet")]
+    assert runs == invoke(now, "lumen_routine_history", {"id": saved["id"]})
+    # A conversation belongs to no routine: nothing to read, and no other routine is guessed.
+    chat = running(owner, user)
+    with pytest.raises(HTTPException) as none:
+        invoke(chat, "lumen_routine_history", {})
+    assert none.value.status_code == 404
+
+
+@pytest.mark.usefixtures("drive_tools")
 def test_native_routine_tools_cannot_leak_private_routines_into_shared_tasks():
     from test_account_sync import share
     owner, user = account()
@@ -118,6 +142,12 @@ def test_native_routine_tools_cannot_leak_private_routines_into_shared_tasks():
     with pytest.raises(HTTPException) as denied:
         invoke(task, "lumen_routine_history", {"id": saved["id"]})
     assert denied.value.status_code in (403, 404)
+    # The run of a private routine, shown in a shared destination, reads nothing of it either.
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true WHERE id=%s", (saved["id"], saved["revision"], task["id"]))
+    with pytest.raises(HTTPException) as shared:
+        invoke(task, "lumen_routine_history", {})
+    assert shared.value.status_code in (403, 404)
 
 
 @pytest.mark.usefixtures("drive_tools")

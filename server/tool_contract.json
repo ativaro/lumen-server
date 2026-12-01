@@ -6412,7 +6412,7 @@
       "from_web": false,
       "native": true,
       "reads_private": true,
-      "description": "Read recent run states of a routine across accessible content, without executing it or reading historical private results.",
+      "description": "Read the recent runs of a routine across accessible content, newest first, without executing it: state, time and the answer of each run (cut after 1000 characters, result_cut says so; the whole answer is the run's file). Without id it is the routine this run belongs to. In a recurring run look here first for what was already reported, and report nothing twice.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6422,9 +6422,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "id"
-        ],
         "title": "lumen_routine_historyInput",
         "type": "object"
       }

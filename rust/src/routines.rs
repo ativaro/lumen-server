@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
+/// How much of the answer of a run the history shows; the whole answer is the run's file.
+const ANSWER_SHOWN: i32 = 1000;
+
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Routine {
@@ -684,8 +687,9 @@ pub(crate) async fn history_value(
     if !allowed {
         return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
     }
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id) FROM tasks WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30")
-        .bind(id).fetch_all(tx.connection()).await?;
+    // The answer of a run is its result; a longer one stays whole in the file (`artifact_id`).
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2) FROM tasks WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30")
+        .bind(id).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()
     ))
@@ -733,10 +737,23 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         ));
     }
     crate::code_source::fields(&call.arguments, &["id"])?;
-    let id = call.arguments["id"]
-        .as_str()
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(invalid)?;
+    let id = match call.arguments["id"].as_str() {
+        Some(id) => id.parse().map_err(|_| invalid())?,
+        // Without an id the history is that of the routine this run belongs to: what the earlier
+        // runs answered, so that a recurring run need not tell the person the same twice.
+        None if call.name == "lumen_routine_history" => {
+            let own: Option<Option<Uuid>> =
+                sqlx::query_scalar("SELECT routine_id FROM tasks WHERE id=$1")
+                    .bind(call.task_id())
+                    .fetch_optional(call.request.connection())
+                    .await?;
+            own.flatten().ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "Dieser Lauf gehört zu keiner Routine.",
+            ))?
+        }
+        None => return Err(invalid()),
+    };
     if call.name == "lumen_server_routine_history" {
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND project_item_id IS NULL)",
