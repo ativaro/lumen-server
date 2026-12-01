@@ -361,7 +361,7 @@ async fn conversations(
     project: Option<Uuid>,
 ) -> Result<Vec<Value>, ApiError> {
     principal.area(tx, "tasks").await?;
-    rows(tx,"SELECT to_jsonb(c) FROM (SELECT DISTINCT ON(t.conversation_id) t.conversation_id AS id,t.title,t.created AS updated FROM tasks t WHERE t.kind='assistant' AND t.state='completed' AND NOT t.dismissed AND t.conversation_id IS NOT NULL AND (($1::uuid IS NULL AND t.actor_id=lumen_uid()) OR EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$1 AND l.kind='conversation' AND l.resource_id=t.conversation_id)) ORDER BY t.conversation_id,t.created DESC,t.id DESC) c ORDER BY updated DESC,id LIMIT 51",project).await
+    rows(tx,concat!("SELECT to_jsonb(c) FROM (SELECT DISTINCT ON(t.conversation_id) t.conversation_id AS id,t.title,t.created AS updated FROM tasks t WHERE t.kind='assistant' AND t.state='completed' AND NOT t.dismissed AND ", crate::task_read::listed!("t"), " AND t.conversation_id IS NOT NULL AND (($1::uuid IS NULL AND t.actor_id=lumen_uid()) OR EXISTS(SELECT 1 FROM project_collection_links l WHERE l.project_id=$1 AND l.kind='conversation' AND l.resource_id=t.conversation_id)) ORDER BY t.conversation_id,t.created DESC,t.id DESC) c ORDER BY updated DESC,id LIMIT 51"),project).await
 }
 async fn sources(
     tx: &mut RequestTransaction,

@@ -381,7 +381,7 @@ pub(crate) async fn list(
             .as_ref()
             .map(|(a, c, id)| (*a, c.as_str(), *id))
             .unwrap_or((false, "1970-01-01T00:00:00Z", Uuid::nil()));
-        let rows:Vec<(Uuid,bool,String)>=sqlx::query_as("SELECT id,state NOT IN ('completed','failed','cancelled','interrupted') AS active,created::text FROM tasks WHERE NOT photo_background AND ($1 OR NOT dismissed) AND NOT kind=ANY($2) AND (NOT $3 OR (actor_id=lumen_uid() AND kind='text_transform' AND target='server' AND NOT tools_enabled)) AND ($4 OR (state NOT IN ('completed','failed','cancelled','interrupted'),created,id)<($5,$6::text::timestamptz,$7)) ORDER BY active DESC,created DESC,id DESC LIMIT $8")
+        let rows:Vec<(Uuid,bool,String)>=sqlx::query_as(concat!("SELECT id,state NOT IN ('completed','failed','cancelled','interrupted') AS active,created::text FROM tasks WHERE NOT photo_background AND ($1 OR (NOT dismissed AND ", crate::task_read::listed!("tasks"), ")) AND NOT kind=ANY($2) AND (NOT $3 OR (actor_id=lumen_uid() AND kind='text_transform' AND target='server' AND NOT tools_enabled)) AND ($4 OR (state NOT IN ('completed','failed','cancelled','interrupted'),created,id)<($5,$6::text::timestamptz,$7)) ORDER BY active DESC,created DESC,id DESC LIMIT $8"))
             .bind(include).bind(&hidden).bind(compose).bind(cursor.is_none()).bind(active).bind(created).bind(id).bind(limit.min(100)).fetch_all(tx.connection()).await?;
         if rows.is_empty() {
             break;
@@ -422,7 +422,7 @@ pub(crate) async fn conversations(
         .transpose()?;
     let mut items = Vec::new();
     while items.len() < 6 {
-        let ids:Vec<Uuid>=sqlx::query_scalar("WITH latest AS (SELECT DISTINCT ON(conversation_id) id,conversation_id,data_owner,created FROM tasks WHERE kind='assistant' AND NOT dismissed ORDER BY conversation_id,created DESC,id DESC) SELECT latest.id FROM latest JOIN tasks root ON root.id=latest.conversation_id AND root.data_owner=latest.data_owner WHERE ($1::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=$1)) ORDER BY latest.created DESC,latest.id DESC LIMIT 6")
+        let ids:Vec<Uuid>=sqlx::query_scalar(concat!("WITH latest AS (SELECT DISTINCT ON(conversation_id) id,conversation_id,data_owner,created FROM tasks WHERE kind='assistant' AND NOT dismissed AND ", crate::task_read::listed!("tasks"), " ORDER BY conversation_id,created DESC,id DESC) SELECT latest.id FROM latest JOIN tasks root ON root.id=latest.conversation_id AND root.data_owner=latest.data_owner WHERE ($1::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=$1)) ORDER BY latest.created DESC,latest.id DESC LIMIT 6"))
             .bind(after).fetch_all(tx.connection()).await?;
         if ids.is_empty() {
             break;

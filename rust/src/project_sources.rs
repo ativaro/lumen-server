@@ -69,13 +69,20 @@ pub(crate) async fn search_values(
         }
         "url" => "SELECT id,title,updated FROM project_web_links",
         "task" => {
-            "SELECT id,title,updated,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed"
+            concat!(
+                "SELECT id,title,updated,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed AND ",
+                crate::task_read::listed!("tasks")
+            )
         }
         "project_task" => {
             "SELECT id,title,updated,kind AS task_kind FROM project_items WHERE kind NOT IN ('project','initiative') AND NOT archived"
         }
         "conversation" => {
-            "SELECT DISTINCT ON(conversation_id) conversation_id AS id,title,created AS updated FROM tasks WHERE kind='assistant' AND NOT dismissed AND conversation_id IS NOT NULL ORDER BY conversation_id,created DESC,id DESC"
+            concat!(
+                "SELECT DISTINCT ON(conversation_id) conversation_id AS id,title,created AS updated FROM tasks WHERE kind='assistant' AND NOT dismissed AND ",
+                crate::task_read::listed!("tasks"),
+                " AND conversation_id IS NOT NULL ORDER BY conversation_id,created DESC,id DESC"
+            )
         }
         _ => return Err(invalid()),
     };

@@ -143,6 +143,13 @@ Only an approved flow plan (its outputs) and a project run keep the fingerprint 
 (`routines.last_fingerprint`, `taskexec_routine::finish`). The notices of the former format
 (`source_key` `routine:<id>`) stay readable and open their run.
 
+A run nobody watched, which is finished, which did not reach the person (no notice of its own) and on
+which nothing waits (no open step, request or proposal), is left out of the standard lists of tasks and
+conversations (`task_read::listed!`): `GET /api/tasks` without `include_dismissed`, `GET /api/conversations`,
+`lumen_tasks_list` and the pickers of sources. The rule names no kind of run and sets no `dismissed`
+(that is the person's own removal). It applies from the first task she watched on: a task written
+before `tasks.watched` existed stays listed.
+
 ## One catalogue for every run
 
 What a run is offered follows three properties that are the same for every run, never the kind of the

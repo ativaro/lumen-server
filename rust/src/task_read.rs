@@ -8,6 +8,27 @@ use serde_json::Value;
 use sqlx::{Row, types::Json};
 use uuid::Uuid;
 
+/// The one read condition of the standard lists of tasks and conversations (`$t` names the table or its
+/// alias): a run is left out when nobody watched it, it is finished, it did not reach the person (no
+/// notice of its own) and nothing waits on her (no step, request or proposal still open). Whatever
+/// kind of run it is, it is listed as soon as one of these is not so, and a list that can show
+/// everything (`include_dismissed`) still does. Not `dismissed`: that is the person's own removal.
+/// Whether someone watched is known only from her first watched task on (`tasks.watched` was never
+/// written for the older ones): those stay listed.
+macro_rules! listed {
+    ($t:literal) => {
+        concat!(
+            "NOT (", $t, ".state='completed' AND NOT ", $t, ".watched AND ", $t,
+            ".created>=coalesce((SELECT min(w.created) FROM tasks w WHERE w.watched AND w.actor_id=lumen_uid()),'infinity'::timestamptz)",
+            " AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.task_id=", $t, ".id)",
+            " AND NOT EXISTS(SELECT 1 FROM acts a WHERE a.task_id=", $t, ".id AND a.state='proposed' AND a.expires>clock_timestamp())",
+            " AND NOT EXISTS(SELECT 1 FROM service_calls c WHERE c.task_id=", $t, ".id AND c.state='pending' AND c.expires>clock_timestamp())",
+            " AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.task_id=", $t, ".id AND p.state='pending' AND p.expires>clock_timestamp()))"
+        )
+    };
+}
+pub(crate) use listed;
+
 pub(crate) const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
 pub(crate) const BUSY: &str = "Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.";
 pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
