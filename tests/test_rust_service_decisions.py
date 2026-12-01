@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from native_tool import _run
+import tool_dispatch
 from database import connection
 from test_auth import account
 from test_rust_api import rust_server as rust_server
@@ -50,8 +50,9 @@ def prepared(peer, *, read=False):
                 (uuid4(), task["id"], task["generation"], config["id"]),
             ).fetchone()
     else:
-        call = _run('services',dict(operation='propose',task=str(task['id']),generation=task['generation'],
-            request={'service_id':config['id'],'call':{'id':str(uuid4()),'operation':'change','body':{'value':7}}}),mode='service-jobs')
+        # As a run proposes it: the tool stores the request and the run waits for the person's yes.
+        stored = tool_dispatch.invoke(task, "lumen_service_propose", dict(service_id=config["id"], operation="change", body={"value": 7}))
+        call = {"id": stored["request"]}
     with connection() as db:
         db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (task["id"],))
     # A desktop connected in the browser; the person's yes comes from it with its own key.

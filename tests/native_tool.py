@@ -5,7 +5,6 @@ runs them; the dispatcher itself (permits, receipts, replay) is covered by test_
 """
 
 import json
-import hashlib
 from contextlib import nullcontext
 import math
 import os
@@ -161,22 +160,15 @@ def _run(name, invocation, *, mode="tool"):
         return _code_tool(invocation)
     if mode == 'device-tool':
         return _device_tool(invocation)
-    if mode in ('routine-jobs', 'service-jobs', 'code-events'):
+    if mode in ('routine-jobs', 'code-events'):
         from service_keys import base_url, service_cipher
         import httpx
-        path, purpose, timeout = {'routine-jobs': ('routine-job', 'routine-job', 275), 'service-jobs': ('service-job', 'service-job', 40),
+        path, purpose, timeout = {'routine-jobs': ('routine-job', 'routine-job', 275),
                                   'code-events': ('code-event-check', 'code-event-check', 60)}[mode]
-        payload = None
-        if mode == 'service-jobs' and invocation.get('operation') in ('mcp-propose', 'propose'):
-            invocation = dict(invocation)
-            payload = json.dumps(invocation.pop('request'), ensure_ascii=False).encode()
-            if len(payload) > 65536:
-                raise HTTPException(413, 'Die Dienstanfrage ist zu groß.')
-            invocation['content_sha256'] = hashlib.sha256(payload).hexdigest()
         ticket=service_cipher().encrypt(json.dumps({**invocation, 'purpose': purpose}).encode()).decode()
         try:
             with httpx.Client(timeout=timeout,trust_env=False,follow_redirects=False) as client:
-                with client.stream('POST',base_url()+'/api/internal/'+path,headers={'Authorization':'Bearer '+ticket},content=payload) as response:
+                with client.stream('POST',base_url()+'/api/internal/'+path,headers={'Authorization':'Bearer '+ticket}) as response:
                     raw=bytearray()
                     for part in response.iter_bytes():
                         if len(raw)+len(part)>1024*1024:

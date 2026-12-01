@@ -48,7 +48,7 @@ struct Propose {
 
 /// The method of one operation of a service of this task, from its catalogue.
 fn method(catalogue: &Value, service: Uuid, operation: &str) -> Option<String> {
-    catalogue["catalogue"]
+    catalogue
         .as_array()?
         .iter()
         .filter(|item| item["id"] == json!(service))
@@ -98,7 +98,7 @@ pub(crate) async fn read(
         }
         let catalogue = service_jobs::task_catalogue(db, task, generation).await?;
         call.finish().await?;
-        return Ok(json!({"services": catalogue["catalogue"]}));
+        return Ok(json!({"services": catalogue}));
     };
     // A service call carries text out: not once the run has read private and foreign content, while
     // nobody watches.

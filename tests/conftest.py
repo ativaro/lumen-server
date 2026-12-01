@@ -261,7 +261,7 @@ def native_presence_routes(monkeypatch, request):
 
     def run(name, invocation, *, mode="tool"):
         nonlocal native
-        if mode in ("service-jobs", "code-tool", "routine-jobs", "code-events",
+        if mode in ("code-tool", "routine-jobs", "code-events",
                     "device-tool"):  # devices2: agent/MCP/schedule device callers
             with lock:
                 if native is None:

@@ -1,18 +1,24 @@
-"""Worker service context comes from current persisted authority, without remote I/O."""
+"""The services of a run come from the current persisted authority of its task, without remote I/O.
+
+A run reaches them through `lumen_service_read` and `lumen_service_propose` (`rust/src/service_tool.rs`); the
+paired MCP reaches them through its own tools. Each test drives the dispatcher of a stored running task.
+"""
 import json
 from uuid import uuid4
 
+from fastapi import HTTPException
 import pytest
 from psycopg.types.json import Jsonb
 
 from database import connection
 from service_keys import service_cipher
+import tool_dispatch
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
 from test_rust_service_calls import service
 
+ENDED = "Die Werkzeugverbindung ist beendet."
 pytestmark = [pytest.mark.usefixtures("isolated_database"), pytest.mark.parametrize("peer", ["modern"], indirect=True)]
-PATH = "/api/internal/service-job"
 
 
 def running(peer, api):
@@ -24,31 +30,31 @@ def running(peer, api):
     return owner, user, cfg, task
 
 
-def context(api, task, **changes):
-    value = dict(purpose="service-job", operation="catalogue", task=str(task["id"]), generation=task["generation"])
-    value.update(changes)
-    token = service_cipher().encrypt(json.dumps(value).encode()).decode()
-    return api.post(PATH, headers={"Authorization": "Bearer " + token})
+def listing(task):
+    return tool_dispatch.invoke(task, "lumen_service_read", {})["services"]
 
 
-def test_native_worker_catalogue_uses_current_service_and_bounded_history(peer, rust_server):
-    _, user, cfg, task = running(peer, rust_server)
-    with connection(user["id"]) as db:
-        db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,result,task_id,task_generation) VALUES(%s,%s,%s,%s,1,'status','{}','completed',%s,%s,1)",
-                   (uuid4(), cfg["id"], user["id"], user["data_owner"], Jsonb({"value": "Current state"}), task["id"]))
-    response = context(rust_server, task)
-    assert response.status_code == 200, response.text
-    value = response.json()
-    assert [row["id"] for row in value["catalogue"]] == [cfg["id"]]
-    assert value["catalogue"][0]["always_on"] and value["catalogue"][0]["unlocked"]
-    assert {op["id"] for op in value["catalogue"][0]["operations"]} == {"status", "change"}
-    assert json.loads(value["calls"][0]["result"]) == {"value": "Current state"}
-    assert "synthetic-mcp-secret" not in response.text
+def refused(task, name, arguments, call_id=None):
+    """The status and text of a call the dispatcher refused, or None if it ran."""
+    try:
+        tool_dispatch.execute(task, name, arguments, call_id)
+    except HTTPException as error:
+        return error.status_code, error.detail
+    return None
+
+
+def test_a_run_lists_the_current_service_and_nothing_secret(peer, rust_server):
+    _, _, cfg, task = running(peer, rust_server)
+    services = listing(task)
+    assert [row["id"] for row in services] == [cfg["id"]]
+    assert services[0]["always_on"] and services[0]["unlocked"]
+    assert {op["id"] for op in services[0]["operations"]} == {"status", "change"}
+    assert "synthetic-mcp-secret" not in str(services)
     assert not peer.get("metadata_requests") and not peer.get("service_writes")
 
 
 @pytest.mark.parametrize("fault", ["generation", "lease", "cancel", "dismiss", "service_revision", "revoked", "always_off", "inactive"])
-def test_native_catalogue_rechecks_current_task_and_service_authority(peer, rust_server, fault):
+def test_the_listing_rechecks_current_task_and_service_authority(peer, rust_server, fault):
     _, user, cfg, task = running(peer, rust_server)
     with connection() as db:
         if fault == "generation":
@@ -71,110 +77,52 @@ def test_native_catalogue_rechecks_current_task_and_service_authority(peer, rust
             db.execute("UPDATE service_access SET config_cipher=%s WHERE id=%s", (service_cipher().encrypt(json.dumps(value).encode()).decode(), cfg["id"]))
         else:
             db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
-    response = context(rust_server, task)
-    expected = (401,) if fault == "inactive" else (403, 404, 409)
-    assert response.status_code in expected, response.text
-    assert cfg["title"] not in response.text and not peer.get("metadata_requests")
-
-
-@pytest.mark.parametrize("change", [{"purpose": "routine-job"}, {"operation": "unknown"}, {"generation": True}, {"generation": 0}, {"actor_id": str(uuid4())}, {"device": str(uuid4())}])
-def test_service_ticket_cannot_add_or_replace_authority(peer, rust_server, change):
-    *_, task = running(peer, rust_server)
-    assert context(rust_server, task, **change).status_code == 403
+    status, text = refused(task, "lumen_service_read", {})
+    # A run whose own authority is gone ends its tool connection before any tool; a service that changed is refused.
+    if fault in ("generation", "lease", "cancel", "inactive"):
+        assert (status, text) == (503, ENDED)
+    else:
+        assert status in (403, 404, 409), (status, text)
+    assert cfg["title"] not in text and not peer.get("metadata_requests")
 
 
 @pytest.mark.parametrize("manual", [False, True])
-def test_catalogue_keeps_manual_routine_grant_but_only_exposes_reads(peer, rust_server, manual):
+def test_the_listing_keeps_the_manual_routine_grant_but_only_exposes_reads(peer, rust_server, manual):
     owner, _, cfg, task = running(peer, rust_server)
     routine = owner.post("/api/routines", json={"name": "Selected service check", "kind": "assistant", "service_ids": [cfg["id"]]}).json()
     with connection() as db:
         # A routine's run is one nobody watches (`tasks.watched`, written when it is created).
         db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=%s,watched=false WHERE id=%s", (routine["id"], manual, task["id"]))
-    response = context(rust_server, task)
     if manual:
-        assert response.status_code == 200, response.text
-        assert [op["id"] for op in response.json()["catalogue"][0]["operations"]] == ["status"]
+        assert [op["id"] for op in listing(task)[0]["operations"]] == ["status"]
     else:
-        assert response.status_code == 409
+        assert refused(task, "lumen_service_read", {}) == (503, ENDED)
 
 
 @pytest.mark.parametrize("watched", [False, True])
-def test_catalogue_exposes_only_reads_where_nobody_watches(peer, rust_server, watched):
+def test_the_listing_exposes_only_reads_where_nobody_watches(peer, rust_server, watched):
     """The same for every run, whatever began it: no routine is needed, `tasks.watched` decides."""
     _, _, _, task = running(peer, rust_server)
     with connection() as db:
         db.execute("UPDATE tasks SET watched=%s WHERE id=%s", (watched, task["id"]))
-    operations = [op["id"] for op in context(rust_server, task).json()["catalogue"][0]["operations"]]
-    assert operations == (["change", "status"] if watched else ["status"])
+    assert [op["id"] for op in listing(task)[0]["operations"]] == (["change", "status"] if watched else ["status"])
 
 
-def test_service_history_has_seven_receipts_and_bounded_result_previews(peer, rust_server):
-    _, user, cfg, task = running(peer, rust_server)
-    with connection(user["id"]) as db:
-        for _ in range(10):
-            db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,result,task_id,task_generation) VALUES(%s,%s,%s,%s,1,'status','{}','completed',%s,%s,1)",
-                       (uuid4(), cfg["id"], user["id"], user["data_owner"], Jsonb({"value": "Unicode 安" * 10000}), task["id"]))
-    value = context(rust_server, task).json()
-    assert len(value["calls"]) == 7
-    assert all(len(call["result"]) == 12000 for call in value["calls"])
-    assert not peer.get("metadata_requests")
-
-
-def test_pending_receipt_outside_model_excerpt_still_blocks_progress(peer, rust_server):
-    _, user, cfg, task = running(peer, rust_server)
-    ids = [uuid4() for _ in range(10)]
-    with connection(user["id"]) as db:
-        for index, identity in enumerate(ids):
-            db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation,created) VALUES(%s,%s,%s,%s,1,'change','{}',%s,%s,1,now()+%s*interval '1 second')",
-                       (identity, cfg["id"], user["id"], user["data_owner"], "pending" if index == 0 else "completed", task["id"], index))
-    response = context(rust_server, task)
-    assert response.status_code == 200, response.text
-    assert response.json()["pending"] is True
-    assert [row["id"] for row in response.json()["calls"]] == [str(value) for value in ids[-7:]]
-
-
-@pytest.mark.parametrize("operation", ["catalogue", "propose"])
-def test_catalogue_lease_expiry_while_waiting_for_service_lock_is_not_accepted(peer, rust_server, operation):
-    import time
-    from concurrent.futures import ThreadPoolExecutor
+@pytest.mark.parametrize("name", ["lumen_service_read", "lumen_service_propose"])
+def test_a_call_that_finds_the_service_locked_does_not_wait_for_it_and_stores_nothing(peer, rust_server, name):
+    """Someone else changes the service access right now: the call is refused at once, no lease runs out unseen behind a lock."""
     _, _, cfg, task = running(peer, rust_server)
-    with connection() as db:
-        db.execute("UPDATE tasks SET lease_until=clock_timestamp()+interval '500 milliseconds' WHERE id=%s", (task["id"],))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with connection() as holder:
-            pid = holder.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
-            holder.execute("SELECT id FROM service_access WHERE id=%s FOR UPDATE", (cfg["id"],))
-            answer = pool.submit(context, rust_server, task) if operation == "catalogue" else pool.submit(worker_request, rust_server, task, cfg["id"], uuid4())
-            deadline = time.monotonic() + 2
-            with connection() as observer:
-                while not observer.execute("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))) waiting", (pid,)).fetchone()["waiting"]:
-                    assert time.monotonic() < deadline, "Native reader never waited for the service"
-                    time.sleep(.01)
-                while observer.execute("SELECT lease_until>clock_timestamp() live FROM tasks WHERE id=%s", (task["id"],)).fetchone()["live"]:
-                    assert time.monotonic() < deadline
-                    time.sleep(.01)
-        response = answer.result(timeout=3)
-    assert response.status_code == 409, response.text
-    assert "catalogue" not in response.text
+    arguments = {} if name == "lumen_service_read" else dict(service_id=cfg["id"], operation="change", body={"value": 1})
+    with connection() as holder:
+        holder.execute("SELECT id FROM service_access WHERE id=%s FOR UPDATE", (cfg["id"],))
+        assert refused(task, name, arguments) == (503, "Der Dienst ist vorübergehend nicht verfügbar.")
     with connection() as db:
         assert not db.execute("SELECT 1 FROM service_calls WHERE task_id=%s", (task["id"],)).fetchone()
+    assert not peer.get("metadata_requests") and not peer.get("service_writes")
+    assert listing(task)
 
 
-@pytest.mark.parametrize("fault", ["missing", "duplicate", "expired", "future", "body"])
-def test_private_service_entry_rejects_untrusted_transport(peer, rust_server, fault):
-    import time
-    *_, task = running(peer, rust_server)
-    value = dict(purpose="service-job", operation="catalogue", task=str(task["id"]), generation=task["generation"])
-    stamp = int(time.time()) + (120 if fault == "future" else -61 if fault == "expired" else 0)
-    token = service_cipher().encrypt_at_time(json.dumps(value).encode(), current_time=stamp).decode()
-    headers = [] if fault == "missing" else [("Authorization", "Bearer " + token)]
-    if fault == "duplicate":
-        headers *= 2
-    response = rust_server.post(PATH, headers=headers, content=b"{}" if fault == "body" else b"")
-    assert response.status_code == 403, response.text
-
-
-def test_paired_service_grant_is_rechecked_for_worker_context(peer, rust_server):
+def test_a_paired_service_grant_is_rechecked_for_the_run(peer, rust_server):
     owner, _, cfg = service(peer, rust_server, always=True)
     device = owner.post("/api/devices", json={"name": "Service worker", "capabilities": ["tasks", "services"]}).json()
     response = rust_server.post("/bridge/tasks", headers={"Authorization": "Bearer " + device["token"]},
@@ -182,9 +130,9 @@ def test_paired_service_grant_is_rechecked_for_worker_context(peer, rust_server)
     assert response.status_code == 200, response.text
     with connection() as db:
         task = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *", (response.json()["id"],)).fetchone()
-    assert context(rust_server, task).status_code == 200
+    assert listing(task)
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]}).raise_for_status()
-    assert context(rust_server, task).status_code == 403
+    assert refused(task, "lumen_service_read", {}) == (503, ENDED)
     assert not peer.get("metadata_requests")
 
 
@@ -329,37 +277,6 @@ def test_mcp_write_waits_for_native_confirmation_without_a_parallel_sender(peer,
     assert repeated["state"] == "completed" and peer["service_writes"] == [{"value": 26}]
 
 
-@pytest.mark.parametrize("fault", ["missing_hash", "wrong_hash", "changed_body", "mixed_authority", "payload_owner", "unknown_call_field", "oversize"])
-def test_mcp_proposal_binds_exact_body_and_cannot_replace_authority(peer, rust_server, fault):
-    import hashlib
-    owner, user, cfg = service(peer, rust_server)
-    device = owner.post("/api/devices", json={"name": "Signed service request", "capabilities": ["services"]}).json()
-    identity = str(uuid4())
-    payload = {"service_id": cfg["id"], "call": {"id": identity, "operation": "change", "body": {"value": 27}}}
-    if fault == "payload_owner":
-        payload["data_owner"] = str(user["data_owner"])
-    elif fault == "unknown_call_field":
-        payload["call"]["task_id"] = str(uuid4())
-    body = json.dumps(payload).encode()
-    if fault == "oversize":
-        body += b" " * 65536
-    ticket = dict(purpose="service-job", operation="mcp-propose", device=device["id"], content_sha256=hashlib.sha256(body).hexdigest())
-    if fault == "missing_hash":
-        ticket.pop("content_sha256")
-    elif fault == "wrong_hash":
-        ticket["content_sha256"] = "0" * 64
-    elif fault == "changed_body":
-        body += b" "
-    elif fault == "mixed_authority":
-        ticket.update(task=str(uuid4()), generation=1)
-    token = service_cipher().encrypt(json.dumps(ticket).encode()).decode()
-    response = rust_server.post(PATH, content=body, headers={"Authorization": "Bearer " + token})
-    assert response.status_code == 403, response.text
-    with connection(user["id"]) as db:
-        assert not db.execute("SELECT 1 FROM service_calls WHERE id=%s", (identity,)).fetchone()
-    assert not peer.get("metadata_requests") and not peer.get("service_writes")
-
-
 @pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
 def test_mcp_proposal_rechecks_cached_caller_before_reservation(peer, rust_server, fault):
     from fastapi import HTTPException
@@ -403,19 +320,8 @@ def test_mcp_cannot_read_task_receipt_without_task_permission(peer, rust_server)
     assert not peer.get("service_writes")
 
 
-def worker_request(api, task, service_id, request_id, operation="change", body=None, **changes):
-    import hashlib
-    payload = json.dumps({"service_id": service_id, "call": {
-        "id": str(request_id), "operation": operation, "body": body or {}}}).encode()
-    ticket = dict(purpose="service-job", operation="propose", task=str(task["id"]),
-                  generation=task["generation"], content_sha256=hashlib.sha256(payload).hexdigest())
-    ticket.update(changes)
-    token = service_cipher().encrypt(json.dumps(ticket).encode()).decode()
-    return api.post(PATH, content=payload, headers={"Authorization": "Bearer " + token})
-
-
 @pytest.mark.parametrize("read", [False, True])
-def test_worker_requests_use_native_read_or_pending_write_without_retry(peer, rust_server, read):
+def test_a_run_reads_natively_or_stores_a_write_that_waits_and_is_not_repeated(peer, rust_server, read):
     from test_rust_api import auth
     owner, user, cfg, task = running(peer, rust_server)
     if read:
@@ -425,24 +331,23 @@ def test_worker_requests_use_native_read_or_pending_write_without_retry(peer, ru
         with connection() as db:
             db.execute("UPDATE tasks SET service_refs=%s WHERE id=%s", (Jsonb([{"id": cfg["id"], "revision": 2}]), task["id"]))
     identity = uuid4()
-    operation = "status" if read else "change"
-    body = {} if read else {"value": 29}
-    response = worker_request(rust_server, task, cfg["id"], identity, operation, body)
-    assert response.status_code == 200, response.text
-    result = response.json()
+    name, arguments = (("lumen_service_read", dict(service_id=cfg["id"], operation="status")) if read
+                       else ("lumen_service_propose", dict(service_id=cfg["id"], operation="change", body={"value": 29})))
+    result = tool_dispatch.invoke(task, name, arguments, identity)
     assert result["state"] == ("completed" if read else "pending")
-    assert result["task_id"] == str(task["id"]) and result["task_generation"] == task["generation"]
     assert not peer.get("service_writes")
     if read:
         assert result["result"]["resource"] == peer["origin"] + "/mcp"
-    assert worker_request(rust_server, task, cfg["id"], identity, operation, body).json() == result
+    # The same call again answers what it answered; nothing is sent or stored twice.
+    assert tool_dispatch.invoke(task, name, arguments, identity) == result
     with connection(user["id"]) as db:
-        assert db.execute("SELECT count(*) n FROM service_calls WHERE task_id=%s", (task["id"],)).fetchone()["n"] == 1
+        stored = db.execute("SELECT id,task_id,task_generation FROM service_calls WHERE task_id=%s", (task["id"],)).fetchall()
+    assert [(str(row["id"]), row["task_id"], row["task_generation"]) for row in stored] == [(str(identity), task["id"], task["generation"])]
     assert len(peer.get("metadata_requests", [])) == int(read)
 
 
 @pytest.mark.parametrize("boundary", ["six_calls", "pending", "duplicate_write", "routine_write", "unwatched_write", "other_task"])
-def test_worker_cannot_bypass_current_limits_or_receipt_binding(peer, rust_server, boundary):
+def test_a_run_cannot_bypass_current_limits_or_receipt_binding(peer, rust_server, boundary):
     owner, user, cfg, task = running(peer, rust_server)
     identity = uuid4()
     with connection(user["id"]) as db:
@@ -461,9 +366,9 @@ def test_worker_cannot_bypass_current_limits_or_receipt_binding(peer, rust_serve
     if boundary == "unwatched_write":
         with connection() as db:
             db.execute("UPDATE tasks SET watched=false WHERE id=%s", (task["id"],))
-    response = worker_request(rust_server, task, cfg["id"], identity, body={"value": 31 if boundary == "pending" else 30})
-    assert response.status_code == (429 if boundary == "six_calls" else 403 if boundary in ("routine_write", "unwatched_write") else 409), response.text
-    assert "Unrelated result" not in response.text
+    status, text = refused(task, "lumen_service_propose", dict(service_id=cfg["id"], operation="change", body={"value": 31 if boundary == "pending" else 30}), identity)
+    assert status == (429 if boundary == "six_calls" else 403 if boundary in ("routine_write", "unwatched_write") else 409), (status, text)
+    assert "Unrelated result" not in text
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) n FROM service_calls").fetchone()["n"] == count
     assert not peer.get("metadata_requests") and not peer.get("service_writes")
