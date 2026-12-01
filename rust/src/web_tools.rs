@@ -70,6 +70,10 @@ impl Net for Public {
         limit: usize,
         seconds: u64,
     ) -> Option<Reply> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("LUMEN_TEST_WEB").is_some() {
+            return Some(stand_in(url));
+        }
         let host = url.host_str()?;
         let addresses = tokio::time::timeout(
             Duration::from_secs(5),
@@ -89,6 +93,30 @@ impl Net for Public {
             return None;
         }
         request(url, addresses[0], body, headers, limit, seconds).await
+    }
+}
+
+/// The tests' stand-in for the internet (debug builds, `LUMEN_TEST_WEB`): a page for every
+/// address, a hit for every search, nothing leaves the machine.
+#[cfg(debug_assertions)]
+fn stand_in(url: &reqwest::Url) -> Reply {
+    let (content_type, text) = if url.host_str() == Some("mcp.exa.ai") {
+        ("application/json", json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text",
+            "text":"Title: Treffer\nURL: https://vendor.example/treffer\nText: Ein Stand-in-Treffer."}]}}).to_string())
+    } else {
+        (
+            "text/html",
+            format!(
+                "<html><head><title>Stand-in</title></head><body><main><p>Stand-in für {url}</p><a href=\"/weiter\">weiter</a></main></body></html>"
+            ),
+        )
+    };
+    Reply {
+        status: 200,
+        location: None,
+        content_type: content_type.into(),
+        encoding: None,
+        bytes: text.into_bytes(),
     }
 }
 
