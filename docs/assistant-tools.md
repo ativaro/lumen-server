@@ -217,7 +217,10 @@ transaction; the old Python send implementation has been removed.
   enforces its audience; it cannot publish private account data through a tool
   result. This is retained ACL compatibility, not a product workspace selection.
 - Notes require `ai_allowed`; memories require `confirmed`. Consents and membership
-  are rechecked before prior tool output is reused. Attached file references keep
+  are rechecked before prior tool output is reused. The sources of a run's receipts are rechecked at every
+  call and at its end (`taskexec::Body::check`) except for a task an app, a device or a saved automation owns:
+  its owner's own guard judges it, because `proposal_sources::staged` knows the capabilities of a paired device and
+  the data areas of a Code device, not those of the other desktop apps (Projects). Attached file references keep
   their revision checks; explicit snapshots retain their original semantics.
 - Each tool call receives a durable receipt before execution. Interrupted receipts
   are not automatically replayed and end the tool connection: a receipt that was begun and

@@ -239,6 +239,11 @@ impl Body {
             // A routine or an Audio Studio script reads only notes released for Lumen.
             return Err(Failure::Other);
         }
+        // A task an app, a device or a saved automation owns is judged here by its owner's guard (`guard`),
+        // not by the sources of its receipts: `proposal_sources::staged` knows the capabilities of a paired
+        // device and the data areas of a Code device, not those of the other desktop apps (Projects reads
+        // notes by its `notes` area): a project output of the desktop would fail at its first check
+        // (`test_bound_desktop_can_read_export_and_loses_it_with_source_grant`).
         if !bound {
             let turns = self
                 .turns

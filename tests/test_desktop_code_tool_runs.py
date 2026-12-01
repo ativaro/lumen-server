@@ -126,10 +126,10 @@ def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monke
     with connection(user['id']) as db:
         calls=db.execute('SELECT state FROM assistant_tool_calls WHERE task_id=%s ORDER BY created',(task['id'],)).fetchall()
         assert [c['state'] for c in calls]==['completed','failed']
-
-
-
-
+        # The end of the run: the answer of the model stands, the withdrawn source was read no more. What a bound run
+        # answers after its source was withdrawn is not stopped at the end (the owner's guard judges it, `taskexec.rs`).
+        current=db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
+        assert (current['state'],current['result'])==('completed','Keine weitere Quelle gelesen')
 
 
 def test_tool_origin_cannot_be_adopted_from_old_native_task_or_lost_when_entry_is_removed(monkeypatch):
