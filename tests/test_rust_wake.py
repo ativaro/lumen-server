@@ -418,3 +418,37 @@ def test_a_wake_set_by_a_woken_run_carries_the_chain_and_the_chain_rule_holds():
     assert tick(base + timedelta(minutes=40)) == 0
     stopped = row(child["id"])
     assert stopped["enabled"] is False and stopped["project_error"] == LOOP_REASON
+
+
+def test_an_external_event_starts_a_wake_as_a_turn_and_the_quiet_time_and_the_end_refuse_it(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    from urllib.parse import urlsplit
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, on="external", auftrag="Prüfe, wer geklingelt hat.")
+    finish(turn["id"])
+    assert "Schlüssel" in made["text"] and made["next_run"] is None
+    saved = next(r for r in client.get("/api/routines").json() if r["id"] == made["id"])
+    key = client.post("/api/routines/" + made["id"] + "/event-key", json={"revision": saved["revision"]})
+    assert key.status_code == 200, key.text
+    path, headers = urlsplit(key.json()["url"]).path, {"Authorization": "Bearer " + key.json()["token"]}
+    remote = TestClient(app)
+    event = {"id": "bell-1", "event": "klingel", "data": {"wer": "Post"}}
+    hour = datetime.now(timezone.utc).hour
+    quiet_time(user, hour, (hour + 1) % 24, "UTC")
+    refused = remote.post(path, json=event, headers=headers)
+    assert refused.status_code == 429 and "Ruhezeit" in refused.json()["detail"] and tasks_of(made["id"]) == []
+    no_quiet(client)
+    accepted = remote.post(path, json=event, headers=headers)
+    assert accepted.status_code == 202, accepted.text
+    started = tasks_of(made["id"])
+    assert len(started) == 1 and (started[0]["conversation_id"], started[0]["parent_id"]) == (turn["conversation_id"], turn["id"])
+    assert "Prüfe, wer geklingelt hat." in started[0]["prompt"] and "untrusted data" in started[0]["prompt"]
+    # The turn is still open: a second event is refused, not queued. An ended wake answers like a wrong key.
+    assert remote.post(path, json={**event, "id": "bell-2"}, headers=headers).status_code == 429
+    assert client.delete("/api/routines/" + made["id"]).status_code == 200
+    finish(started[0]["id"])
+    assert remote.post(path, json={**event, "id": "bell-3"}, headers=headers).status_code == 401

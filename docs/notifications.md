@@ -199,7 +199,8 @@ zu speichern. KDE-Fremdmeldungen und deren Aktionen bleiben ausschließlich loka
 `notification_delivery.py` verwendet die vorhandene Push-Infrastruktur: je Meldungstyp
 nur Lumen, zeitnah oder tägliche Zusammenfassung, dazu Zeitzone und die eine Ruhezeit. In ihr
 warten Meldungen, Push und Inbox-Hinweise bis zu ihrem Ende; geplante Routinen und Ereignisse
-laufen zu ihrer Zeit, nur ihre Meldung wartet. Standard ist nur Lumen. Vorhandene proaktive Push-Freigaben bleiben erhalten, bis eine ausdrückliche
+laufen zu ihrer Zeit, nur ihre Meldung wartet. Ausnahme: Ein von Lumen selbst gesetztes Wecken
+(`lumen_wake`) startet in der Ruhezeit nicht, sondern danach. Standard ist nur Lumen. Vorhandene proaktive Push-Freigaben bleiben erhalten, bis eine ausdrückliche
 neue Zustellungswahl sie ersetzt. Die alten und neuen Einstellwege widersprechen sich
 nicht. Eine spätere Aktivierung versendet keine gesamte Historie. Gleiche Digest-Fenster
 werden zusammengefasst; gelesene, erledigte, archivierte, aufgeschobene und abgelaufene

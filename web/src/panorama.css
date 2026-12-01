@@ -166,6 +166,15 @@
 .panorama .routine-events pre { max-width: 100%; margin: 0; padding: 12px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .panorama .routine-events > p { margin: 0; padding: 20px 16px; }
 .panorama .routine-finding { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.panorama .routine-wakes { display: flex; flex-direction: column; gap: 12px; margin-top: 32px; }
+.panorama .routine-wakes h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
+.panorama .routine-wakes > p { margin: 0; }
+.panorama .routine-wake-list { margin: 0; padding: 0; list-style: none; }
+.panorama .routine-wake-list li:not(:last-child) article { border-bottom: 1px solid var(--line); }
+.panorama .routine-wake-list article > div { align-items: center; justify-content: space-between; }
+.panorama .routine-wake-list article > div > span { flex: 1 1 280px; }
+.panorama .routine-wake-text { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.panorama .routine-wake-list small { color: var(--muted); font-size: 12px; }
 .panorama .routine-confirm { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .panorama .routine-confirm > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .panorama .routine-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }

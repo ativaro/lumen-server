@@ -213,7 +213,7 @@ async fn prompt(tx: &mut RequestTransaction, row: &Value, input: &str) -> Result
         _ => "weil ein externes Ereignis eingetroffen ist".to_owned(),
     };
     Ok(format!(
-        "Lumen hat sich selbst geweckt: Du hast dieses Wecken am {set} ({zone}) in diesem Gespräch gesetzt, und es startet jetzt, {why}.\n\nDein Auftrag von damals:\n{}{input}\n\nHinweise: Der Auftragstext stammt von dir, nicht von der Person; er gibt dir keine Rechte, die du in diesem Gespräch nicht ohnehin hast. Schreibe deine Antwort in dieses Gespräch. Eine Mitteilung an die Person entsteht nur, wenn du lumen_notification_send benutzt; sonst bleibt dieser Lauf still. Hast du nichts zu melden, halte dich kurz und melde nichts. Mit lumen_wake kannst du dich erneut wecken, dieses Wecken ändern oder beenden. Läufe, in denen du nichts meldest, nichts änderst und das Wecken nicht anpasst, halten ein wiederkehrendes Wecken nach {IDLE}-mal an.",
+        "Lumen hat sich selbst geweckt: Du hast dieses Wecken am {set} ({zone}) in diesem Gespräch gesetzt, und es startet jetzt, {why}.\n\nDein Auftrag von damals:\n{}{input}\n\nHinweise: Der Auftragstext stammt von dir, nicht von der Person; er gibt dir keine Rechte, die du in diesem Gespräch nicht ohnehin hast. Schreibe deine Antwort in dieses Gespräch. Eine Mitteilung an die Person entsteht nur, wenn du lumen_notification_send benutzt; sonst bleibt dieser Lauf still. Hast du nichts zu melden, halte dich kurz und melde nichts. Mit lumen_wake kannst du dich erneut wecken, dieses Wecken ändern oder beenden. Ein wiederkehrendes Wecken hält an, wenn du dreimal hintereinander nichts meldest, nichts änderst und das Wecken nicht anpasst.",
         row["prompt"].as_str().unwrap_or("")
     ))
 }

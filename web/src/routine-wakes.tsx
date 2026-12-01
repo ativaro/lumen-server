@@ -1,0 +1,85 @@
+import { useState } from "react";
+import { AlarmClock, Copy } from "lucide-react";
+import { api } from "./api";
+import { tr } from "./i18n";
+import { startLabel, type Action, type Routine } from "./routines";
+
+/** Wakes Lumen set for itself: each with its text word for word, when Lumen reports again, and a way to end it. */
+export const isWake = (routine: Routine) => routine.origin === "lumen";
+
+const events: Record<string, string> = {
+  "document.changed": "bei einer geänderten Notiz",
+  "file.created": "bei einer neuen Datei",
+  external: "bei einem externen Ereignis",
+};
+
+/** When Lumen reports again, in the words of the list. */
+export function wakeLine(routine: Routine): string {
+  if (!routine.enabled) return tr("Angehalten");
+  const date = (value: string) => new Date(value).toLocaleString();
+  const event = events[routine.trigger];
+  // An event wake has no time of its own: its next_run only paces the check for changes.
+  const head = event ? tr("Lumen meldet sich wieder ") + tr(event)
+    : routine.next_run ? tr("Lumen meldet sich wieder am ") + date(routine.next_run) : tr("Lumen meldet sich wieder");
+  const how = routine.once || event ? "" : " · " + startLabel(routine)[1];
+  return head + how + (routine.until ? " · " + tr("Bis ") + date(routine.until) : "");
+}
+
+export function Wakes({ rows, action, reload, openConversation }: {
+  rows: Routine[]; action: Action; reload: () => Promise<void>; openConversation?: (id: string) => void;
+}) {
+  const [secret, setSecret] = useState<{ id: string; token: string; url: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  return (
+    <section className="routine-wakes" aria-labelledby="routine-wakes-title">
+      <h2 id="routine-wakes-title"><AlarmClock size={18} aria-hidden="true" />{tr("Von Lumen gesetzt")}</h2>
+      <p className="muted">{tr("Diese Wecken hat sich Lumen selbst gesetzt, ohne dass du jedem zustimmen musstest. Jedes zählt im KI-Budget, wartet das Ende deiner Ruhezeit ab und hält an, wenn nichts dabei herauskommt. Du siehst jeden Auftrag im Wortlaut und kannst jedes beenden.")}</p>
+      {rows.length === 0
+        ? <p role="status" className="muted">{tr("Lumen hat sich gerade nichts gesetzt.")}</p>
+        : (
+          <ul className="routine-events routine-wake-list">
+            {rows.map(wake => (
+              <li key={wake.id}>
+                <article aria-label={tr("Wecken")}>
+                  <div>
+                    <span>
+                      <p className="routine-wake-text">{wake.prompt}</p>
+                      <small>{wakeLine(wake)}</small>
+                      {wake.project_error && <small role="status">{tr(wake.project_error)}</small>}
+                      {wake.trigger === "external" && !wake.event_key && <small>{tr("Noch kein Schlüssel: ohne ihn kommt kein Ereignis an.")}</small>}
+                    </span>
+                    <div className="routine-row-actions">
+                      {wake.trigger === "external" && (
+                        <button type="button" className="secondary" onClick={() => action(async () => {
+                          const made = await api<{ token: string; url: string }>("/routines/" + wake.id + "/event-key", { revision: wake.revision }, "POST");
+                          setSecret({ id: wake.id, token: made.token, url: made.url }); setCopied(false);
+                          await reload();
+                        })}>{tr(wake.event_key ? "Neuen Schlüssel erzeugen" : "Schlüssel einrichten")}</button>
+                      )}
+                      {openConversation && wake.wake_conversation && (
+                        <button type="button" onClick={() => openConversation(wake.wake_conversation!)}>{tr("Gespräch öffnen")}</button>
+                      )}
+                      <button type="button" className="secondary" onClick={() => action(async () => {
+                        await api("/routines/" + wake.id, undefined, "DELETE");
+                        await reload();
+                      })}>{tr("Beenden")}</button>
+                    </div>
+                  </div>
+                  {secret?.id === wake.id && (
+                    <div className="secret-once" role="status">
+                      <strong>{tr("Neuer Schlüssel · nur jetzt sichtbar")}</strong>
+                      <code>{secret.token}</code>
+                      <small>{tr("Adresse")}: <code>{secret.url}</code></small>
+                      <button type="button" className="secondary" onClick={() => action(async () => { await navigator.clipboard.writeText(secret.token); setCopied(true); })}>
+                        <Copy size={16} />{tr(copied ? "Kopiert" : "Schlüssel kopieren")}
+                      </button>
+                    </div>
+                  )}
+                </article>
+              </li>
+            ))}
+          </ul>
+        )}
+    </section>
+  );
+}

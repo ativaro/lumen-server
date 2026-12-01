@@ -8,6 +8,7 @@ import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { RoutineDetail } from "./routine-detail";
 import { RoutineEditor } from "./routine-editor";
+import { isWake, Wakes } from "./routine-wakes";
 
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
@@ -16,6 +17,8 @@ export type Routine = {
   enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean;
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
+  /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
+  origin?: string; wake_conversation?: string | null; once?: boolean; until?: string | null;
 };
 
 /** What an event did, in the words of the status lines. */
@@ -52,8 +55,8 @@ type View = typeof views[number][0];
 const inView = (routine: Routine, view: View) =>
   view === "all" || (view === "paused" ? !routine.enabled : view === "event" ? isEvent(routine) : !isEvent(routine));
 
-export function Routines({ canCreate, action, openCode, ask, onDirty }: {
-  canCreate: boolean; action: Action; openCode?: (id: string) => void; ask?: (text: string) => void; onDirty: (dirty: boolean) => void;
+export function Routines({ canCreate, action, openCode, openConversation, ask, onDirty }: {
+  canCreate: boolean; action: Action; openCode?: (id: string) => void; openConversation?: (id: string) => void; ask?: (text: string) => void; onDirty: (dirty: boolean) => void;
 }) {
   const [rows, setRows] = useState<Routine[]>([]);
   const [codeRows, setCodeRows] = useState<Entry[]>([]);
@@ -85,18 +88,21 @@ export function Routines({ canCreate, action, openCode, ask, onDirty }: {
     return <RoutineDetail routine={shown} action={action} reload={load} openCode={openCode}
       onBack={() => setPage({ kind: "list" })} onEdit={() => setPage({ kind: "edit", id: shown.id })} />;
 
-  const linked = new Set(rows.map(row => row.code_entry_id));
+  // The wakes Lumen set for itself have their own list below; the views are the person's routines.
+  const own = rows.filter(row => !isWake(row));
+  const wakes = rows.filter(isWake);
+  const linked = new Set(own.map(row => row.code_entry_id));
   const additional = codeRows.filter(row => !linked.has(row.id));
   const additionalIn = (filter: View) => additional.filter(row => filter === "all" || (filter === "paused" && !row.block_trigger_enabled));
   const visibleCode = additionalIn(view);
-  const visible = rows.filter(row => inView(row, view));
+  const visible = own.filter(row => inView(row, view));
   return (
     <div className="routine-layout">
       <nav className="routine-views" aria-label={tr("Routinen")}>
         <p className="eyebrow">{tr("ROUTINEN")}</p>
         {views.map(([id, label]) => (
           <button key={id} type="button" aria-current={view === id ? "true" : undefined} onClick={() => setView(id)}>
-            <span>{tr(label)}</span><small>{rows.filter(row => inView(row, id)).length + additionalIn(id).length}</small>
+            <span>{tr(label)}</span><small>{own.filter(row => inView(row, id)).length + additionalIn(id).length}</small>
           </button>
         ))}
       </nav>
@@ -105,7 +111,7 @@ export function Routines({ canCreate, action, openCode, ask, onDirty }: {
           <button className="primary" disabled={!canCreate} onClick={() => setPage({ kind: "edit" })}><Plus size={17} />{tr("Neue Routine")}</button>
         </PageTitle>
         <p className="muted">{tr("Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.")}</p>
-        {rows.length === 0 && additional.length === 0
+        {own.length === 0 && additional.length === 0
           ? <section className="panel"><Empty icon={Clock} title={tr("Dein Rhythmus. Deine Regeln.")} text={tr("Lege deine erste Routine an. Du entscheidest, wann sie startet und was sie darf.")} /></section>
           : (
             <div className="routine-table">
@@ -151,6 +157,7 @@ export function Routines({ canCreate, action, openCode, ask, onDirty }: {
             </div>
           )}
         {nextPage !== null && <button type="button" onClick={() => void action(() => loadCode(nextPage))}>{tr("Weitere laden")}</button>}
+        <Wakes rows={wakes} action={action} reload={load} openConversation={openConversation} />
         <AutomationBudget />
       </div>
     </div>

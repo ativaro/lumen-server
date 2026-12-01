@@ -99,7 +99,7 @@ def test_native_routine_tools_are_read_only_and_bounded():
         assert assistant_tools.TOOLS[name]["native"]
     listed = invoke(task, "lumen_routines_list", {})
     assert [row["id"] for row in listed] == [saved["id"]]
-    assert set(listed[0]) == {"id", "name", "kind", "trigger", "enabled", "next_run", "revision"}
+    assert set(listed[0]) == {"id", "name", "kind", "trigger", "enabled", "next_run", "revision", "origin", "conversation_id"}
     assert invoke(task, "lumen_routine_history", {"id": saved["id"]}) == []
     with connection(user["id"]) as db:
         assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (saved["id"],)).fetchone()["enabled"]

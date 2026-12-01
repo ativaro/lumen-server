@@ -3,8 +3,12 @@ async page => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
-  const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[];
-  let rows=[],next=1;
+  const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[];
+  const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:{},code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
+  const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00'});
+  const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Dreimal hintereinander nichts gemeldet, nichts geändert und das Wecken nicht angepasst. Lumen hat dieses Wecken angehalten.'});
+  const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00'});
+  let rows=[once,stopped,changes],next=1;
   const stamp=()=>new Date().toISOString();
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -18,6 +22,8 @@ async page => {
       const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:null,code_entry_id:null};
       rows.push(row);return send(row);
     }
+    if(found&&path==='/api/routines/'+found.id&&method==='DELETE'){deletes.push(found.id);rows=rows.filter(row=>row!==found);return send({ok:true});}
+    if(path.startsWith('/api/conversations/')&&method==='GET'){opened.push(path);return send({id:'80000000-0000-4000-8000-000000000001',kind:'assistant',state:'completed',prompt:'Setze ein Wecken.',result:'Erledigt.',title:'Pakete',created:stamp(),conversation_id:path.split('/').pop(),can_write:true});}
     if(found&&path==='/api/routines/'+found.id&&method==='PUT'){const body=request.postDataJSON();puts.push(body);Object.assign(found,body,{revision:found.revision+1});return send(found);}
     if(found&&path==='/api/routines/'+found.id&&method==='PATCH'){const body=request.postDataJSON();patches.push(body);Object.assign(found,{enabled:body.enabled,revision:found.revision+1,next_run:body.enabled&&found.trigger==='schedule'?stamp():null});return send(found);}
     if(found&&path.endsWith('/event-key')){found.event_key=true;found.revision++;return send({url:origin+'/api/routine-events/'+found.id,token:'synthetic-token'});}
@@ -36,6 +42,25 @@ async page => {
   await page.setViewportSize({width:1440,height:1000});await page.goto(origin+'/?app=routines');
   const main=page.locator('#main-content');
   await main.getByText('Dein Rhythmus. Deine Regeln.',{exact:true}).waitFor();
+
+  // The wakes Lumen set for itself: a list of their own, apart from the routines of the person.
+  assert(await main.getByRole('table').count()===0,'The wakes are not rows of the routine table');
+  const wakes=main.getByRole('region',{name:'Von Lumen gesetzt'});
+  await wakes.getByRole('heading',{name:'Von Lumen gesetzt'}).waitFor();
+  const wording=await wakes.innerText();
+  for(const part of ['Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.','Lumen meldet sich wieder am','Fasse jeden Montag die offenen Aufgaben zusammen.','Angehalten','Lumen hat dieses Wecken angehalten.','Lumen meldet sich wieder bei einer geänderten Notiz','Bis '])assert(wording.includes(part),'The list shows: '+part+' in '+wording);
+  assert(await wakes.getByRole('listitem').count()===3&&await wakes.getByRole('button',{name:'Beenden'}).count()===3,'Three wakes, each with its end button');
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the wakes at '+width);
+  }
+  // End one with the keyboard: it is gone at once, the others stay.
+  const first=wakes.getByRole('listitem').first().getByRole('button',{name:'Beenden'});
+  await first.focus();await page.keyboard.press('Enter');
+  await wakes.getByRole('listitem').nth(2).waitFor({state:'detached'});
+  assert(deletes.length===1&&deletes[0]===once.id,'The end asked the server once for the right wake: '+deletes);
+  assert(!(await wakes.innerText()).includes('Prüfe um 7 Uhr'),'The ended wake is gone from the list');
+  await page.setViewportSize({width:1440,height:1000});
 
   // Create: a text and a start, saved and switched on.
   await main.getByRole('button',{name:'Neue Routine'}).click();
@@ -78,6 +103,11 @@ async page => {
     await page.setViewportSize({width,height:900});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow '+width);
   }
+  // A wake leads to its conversation.
+  await main.getByRole('button',{name:'Zurück zu den Routinen'}).click().catch(()=>{});
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('region',{name:'Von Lumen gesetzt'}).getByRole('button',{name:'Gespräch öffnen'}).first().click();
+  assert(opened.length===1&&opened[0]==='/api/conversations/70000000-0000-4000-8000-000000000001','The conversation of the wake was asked for: '+opened);
   assert(errors.length===0,'No browser errors: '+errors.join(','));
-  return {passed:true,created:posts.length,changed:puts.length,runOnce:tests.length};
+  return {passed:true,created:posts.length,changed:puts.length,runOnce:tests.length,wakes:deletes.length};
 }

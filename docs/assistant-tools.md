@@ -18,6 +18,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Projects | Read explicit project collections; create requested initiatives and task drafts without starting them |
 | Tasks | Inspect recent titles, status and timestamps |
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
+| Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation, without a per-Wecken approval; budget, quiet time, spacing, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#von-lumen-gesetzte-wecken-01122026)) |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Devices | Discover allowed desktops, request services/update-availability checks, retrieve progress/results, Wake-on-LAN through an already configured relay |
 | Backups/Vault | Backup/check/restore timestamps, encrypted version metadata and published entry labels; secret use requires the separate explicit Vault consent below |

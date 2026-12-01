@@ -179,7 +179,7 @@ export function Household({
       </div>
       <p className="muted">
         {tr(
-          "Belege und Fristen bleiben in deinem persönlichen Haushalt. Erinnerungen aktivierst du ausdrücklich unter Routinen.",
+          "Belege und Fristen bleiben in deinem persönlichen Haushalt. Eine Erinnerung daran gibt es nur, wenn du unter Routinen eine einrichtest oder Lumen sich selbst weckt; beides siehst du dort und kannst es beenden.",
         )}
       </p>
       {error && (

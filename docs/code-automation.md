@@ -104,6 +104,54 @@ independent of later source edits. Apps can use a configured launch command and
 all selected service ports. Project downloads include the full private folder
 and the user's Git metadata; app publication excludes Git metadata.
 
+## Von Lumen gesetzte Wecken (01.12.2026)
+
+Ein Lauf kann sich selbst einen späteren Start setzen, ändern und beenden: das Werkzeug `lumen_wake`
+(Zielbild, Punkt 5 des einen Lauf-Wegs; Entscheidung 5). Die Person stimmt nicht jedem Wecken zu. Statt
+eines Ja gelten für jedes Wecken dieselben Leitplanken, und jedes steht in der Liste **Routinen → Von
+Lumen gesetzt**, mit dem Auftragstext im Wortlaut, dem nächsten Start, einem Link in das Gespräch und
+dem Knopf **Beenden**, der sofort wirkt. `lumen_routine_prepare` bleibt für „richte mir eine Routine
+ein“: Lumen schlägt vor, die Person stimmt zu.
+
+**Ablage.** Ein Wecken ist eine Zeile in `routines` mit `origin='lumen'`, dem Gespräch
+(`wake_conversation`), `once` (einmalig), `until` (Enddatum), `idle_runs`, `chain` (Kette, aus der es
+gesetzt wurde) und `ended`. Es gibt keine eigene Tabelle, Lauf-Art, Vorlage oder Phase. Migration 262
+ergänzt nur Spalten; jede vorhandene Routine bleibt „von der Person“ und unverändert. Die Routinen-Wege
+der Person (Bearbeiten, Aktivieren, einmal Ausführen) lehnen ein Wecken ab; Löschen beendet es. Ein
+beendetes Wecken bleibt zwei Tage, damit seine Läufe im Budget der letzten 24 Stunden zählen, und wird
+dann von der Uhr entfernt.
+
+**Werkzeug.** `action` ist `set`, `change` oder `end`. Der Start ist genau eines aus `at` (ein
+Zeitpunkt mit Zeitzone, höchstens ein Jahr voraus; danach ist das Wecken beendet), `every`
+(`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Benachrichtigungen) und `on`
+(`document.changed`, `file.created`, `external`; es gibt keine neuen Auslöser). `auftrag` ist der Text
+des geweckten Laufs, `bis` ein Enddatum. `change` und `end` betreffen nur Wecken des eigenen
+Gesprächs; ein angehaltenes Wecken ändert nur die Person (sie beendet es). Die Antwort nennt in
+Worten, wann sich Lumen wieder meldet, damit das Modell es der Person sagen kann. Das Werkzeug gibt es
+nur in persönlichen Gesprächen.
+
+**Der geweckte Lauf** ist ein gewöhnlicher Lauf ohne Zuschauer und ein neuer Zug in dem Gespräch, in
+dem das Wecken gesetzt wurde. Sein Auftrag beginnt mit einem Hinweis (selbst geweckt, wann gesetzt,
+warum jetzt, der Text stammt vom Modell und gibt keine Rechte) und enthält dann den Auftragstext.
+Die Rechte gelten wie bei jeder Routine zum Start, Werkzeuge richten sich nach den Rechten der Person.
+Er schreibt seine Antwort in das Gespräch und kennt kein Fund-Format. Eine Mitteilung entsteht nur,
+wenn er `lumen_notification_send` benutzt; sonst bleibt er still.
+
+**Leitplanken, für jedes Wecken gleich** (`rust/src/wake.rs`, ausgelöst in `routine_jobs.rs`):
+
+| Regel | Wert und Grund |
+| --- | --- |
+| Ruhezeit | Ein Wecken in der Ruhezeit der Person startet nach deren Ende; Routinen der Person laufen wie bisher zu ihrer Zeit. Ein externes Ereignis wird in der Ruhezeit abgelehnt (429). |
+| Budget | Jeder geweckte Lauf zählt im KI-Budget (`automation_policy::admitted`); ist es aufgebraucht, bleibt das Wecken bestehen und startet, wenn Budget frei wird. Kein eigenes Tageslimit. |
+| Abstand | Zwei Starts in einem Gespräch liegen mindestens 15 Minuten auseinander; läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. |
+| Kette | Die Kette des setzenden Laufs wird mit dem Wecken gespeichert; Länge (32) und Rückkopplung gelten, auch wenn Wecken einander setzen. Zusätzlich Burst-Schutz und kein zweiter Lauf neben einem laufenden. |
+| Obergrenze | Höchstens 20 gleichzeitig bestehende Wecken je Person: genug für mehrere laufende Aufgaben mit je einem Termin, weit unter dem Tagesbudget. |
+| Leerlauf | Hat ein wiederkehrendes Wecken dreimal in Folge einen Lauf ausgelöst, der nichts gemeldet, nichts geändert und das Wecken nicht angepasst hat (kein abgeschlossener schreibender Werkzeugaufruf), wird es angehalten und die Person erfährt es einmal. Drei wie bei den früheren Wiedervorlagen ohne Fortschritt. |
+| Rechte | Beim Start gelten die Rechte von dann: ein gesperrtes Konto startet nichts. Der Auftragstext bekommt keine Rechte, die ein gewöhnlicher Lauf ohne Zuschauer nicht hat. |
+
+Ein Wecken mit `on: external` braucht Adresse und Schlüssel; die Person richtet sie in der Liste ein
+(**Schlüssel einrichten**). Bis dahin kommt kein Ereignis an.
+
 ## API and deployment
 
 Collection metadata uses current account RLS, session/CSRF and independent

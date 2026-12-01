@@ -1175,6 +1175,7 @@ function App() {
           {page === "routines" && (
             <Routines
               openCode={id=>{if(go("code"))setJump({id,kind:"code"});}}
+              openConversation={async id=>{const task=await api<Task>("/conversations/"+id);if(go("conversations"))setSelected(task);}}
               ask={text=>void discussNotification({prompt:text,parent_id:null,origin:{}})}
               onDirty={setUnsaved}
               canCreate={canCreate}
