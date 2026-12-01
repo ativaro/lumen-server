@@ -101,7 +101,11 @@ def test_tool_rules_by_kind_of_run():
     # Keine Liste von Werkzeugen je Art des Laufs; `DENIED` und `OUTSIDE` sind nur Fehlertexte.
     assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED", "infrastructure::OUTSIDE"} == set(), HINT
     fields = set(re.findall(r"^    pub (\w+):", block(production("tool_dispatch.rs"), "pub(crate) struct Tools {", "\n}\n"), re.M))
-    assert fields - {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "remote", "device", "mobile"} == {"policy", "watched", "member", "code"}, HINT
+    # `limit` ist die Meldung der einen Grenzregel, die den Lauf beendet hat (`taskexec_engine::LIMITS`; im Code-Zug werden Ergebnisse ganz
+    # gezeigt). Das Feld stand schon in `Tools`, bevor diese Prüfung geschrieben wurde, und gehört zu keiner Art von Lauf: kein neuer
+    # Sonderweg. Wie `code` eine geführte Ausnahme (dem Nutzer gemeldet).
+    caller = {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "limit", "remote", "device", "mobile"}
+    assert fields - caller == {"policy", "watched", "member", "code"}, HINT
     # Der Vertrag kennt keine Werkzeuglisten je Lauf-Art; Eigenschaften stehen am Werkzeug selbst.
     assert set(json.loads((ROOT / "server/tool_contract.json").read_text())) == {"version", "tools"}, HINT
     assert "TOOLS" not in production("infrastructure.rs") and "RECORDING" not in production("infrastructure.rs"), HINT

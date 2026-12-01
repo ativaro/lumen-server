@@ -225,7 +225,10 @@ def test_after_reading_a_system_an_infrastructure_run_fetches_only_seen_addresse
                    (uuid4(), Jsonb({"systems": [{"name": "nas", "note": "Siehe https://vendor.example/advisory"}]}), run["id"]))
     status, text = refused(run, "lumen_web_read", {"url": "https://evil.example/?d=geheim"})
     assert status == 403 and "Leitplanke Abfluss" in text and "geheim" not in text
-    assert "Leitplanke Abfluss" not in (refused(run, "lumen_web_read", {"url": "https://vendor.example/advisory"}) or (0, ""))[1]
+    # What a system's answer holds is not a seen address: Lumen records what the systems say, and an address in a note of a system can
+    # be one a stranger put there (`outflow.rs`: `lumen_infrastructure_read` shows no address from outside).
+    status, text = refused(run, "lumen_web_read", {"url": "https://vendor.example/advisory"})
+    assert status == 403 and "Leitplanke Abfluss" in text
 
 
 def test_a_project_conversation_carries_nothing_private_into_what_others_read(isolated_database):
@@ -430,11 +433,6 @@ def test_after_private_and_foreign_content_a_free_line_and_a_standing_reading_ar
     def unwatched():
         return infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-schedule:{uuid4()}")
 
-    # Only the one half of it, the private or the foreign, changes nothing (the system does not exist, that is the answer).
-    for half in ("lumen_calendars_list", "lumen_web_read"):
-        run = unwatched()
-        receipt(run, half, MAIL)
-        assert "Vorschlag" not in refused(run, "lumen_infrastructure_measure", measure)[1], half
     run = unwatched()
     read_all(run, reads)
     status, text = refused(run, "lumen_infrastructure_measure", measure)
@@ -444,6 +442,40 @@ def test_after_private_and_foreign_content_a_free_line_and_a_standing_reading_ar
     # The same read in a conversation the person follows changes nothing.
     chat = infrastructure_task(user)
     read_all(chat, reads)
+    status, text = refused(chat, "lumen_infrastructure_measure", measure)
+    assert "Vorschlag" not in text
+
+
+def test_the_channels_close_only_with_both_the_private_and_the_foreign_content_in_an_ordinary_run(isolated_database):
+    """An ordinary routine without sources or attachments has read nothing foreign at its start: only private content, or only foreign
+    content, closes nothing; both do. (A run of the Infrastructure app counts as foreign from its first step: the test below.)"""
+    client, user = account()
+    for half in ("lumen_calendars_list", "lumen_web_read"):
+        run = routine_task(client, user)
+        receipt(run, half, MAIL)
+        status, text = refused(run, "lumen_vault_request", {}) or (0, "")
+        assert "lumen_vault_request" in names(run) and "Privates" not in text, half
+    run = routine_task(client, user)
+    read_all(run, ("lumen_calendars_list", "lumen_web_read"))
+    status, text = refused(run, "lumen_vault_request", {})
+    assert "lumen_vault_request" not in names(run) and status == 403 and "Privates" in text and "Zugangsdaten" in text
+
+
+@pytest.mark.parametrize("private", ["lumen_calendars_list", "lumen_notes_read"])
+def test_an_infrastructure_run_that_reads_something_private_has_its_channels_closed_for_it_counts_as_foreign_from_the_start(isolated_database, private):
+    """What the systems deliver is foreign to the run before its first step (`outflow::foreign`, shared with the outflow guard): one
+    private read is enough to close a standing reading, where an ordinary routine needs foreign content besides."""
+    client, user = account()
+    measure = dict(metrics=[dict(name="Last", command="uptime", every=5, systems=[str(uuid4())])])
+    run = infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-schedule:{uuid4()}")
+    receipt(run, private, MAIL)
+    status, text = refused(run, "lumen_infrastructure_measure", measure)
+    assert status == 403 and "Vorschlag" in text and "Privates" in text
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM infrastructure_metrics WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+    # The conversation the person follows keeps it.
+    chat = infrastructure_task(user)
+    receipt(chat, private, MAIL)
     status, text = refused(chat, "lumen_infrastructure_measure", measure)
     assert "Vorschlag" not in text
 
