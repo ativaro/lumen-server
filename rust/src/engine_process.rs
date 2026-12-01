@@ -312,7 +312,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     private_dir(plugin.parent().ok_or(FAILED)?)?;
     std::fs::write(&plugin, lumen_engine::PLUGIN).map_err(|_| FAILED)?;
     let plugin_url = reqwest::Url::from_file_path(plugin).map_err(|_| FAILED)?;
-    let mut out = json!({"permission":{"*":"deny"}, "plugin":[plugin_url.as_str()], "agent":{"lumen-tools":{"mode":"primary","description":"Lumen Server application decision worker","prompt":"You are Lumen Server's application assistant. Follow the supplied task protocol. Never fabricate results."}}});
+    let mut out = json!({"permission":{"*":"deny"}, "plugin":[plugin_url.as_str()], "agent":{"lumen-storage":{"mode":"primary","description":"Lumen storage setup assistant","prompt":"You are Lumen Server's application assistant. Follow the supplied task protocol. Never fabricate results."}}});
     if !key.is_empty() && !provider.is_empty() {
         out["provider"] = json!({provider:{"options":{"apiKey":key}}});
     }
@@ -364,10 +364,6 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
             let mut mcp = native.remote_mcp.clone();
             mcp.insert("lumen".into(),json!({"type":"remote","url":native.url,"enabled":true,"headers":{"Authorization":format!("Bearer {}",native.token)},"oauth":false}));
             out["mcp"] = Value::Object(mcp);
-        } else {
-            out["agent"]["lumen-tools"]["prompt"] = json!(
-                "You are Lumen Server's application assistant. Follow the supplied task protocol. StructuredOutput is the transport for ONE decision round, not necessarily the final user answer. The server executes action=tool or action=call AFTER this round and then calls you with its real result. Choose the appropriate available operation when information must be retrieved. Only action=answer ends the user's task. Never fabricate results."
-            );
         }
         if runtime.vision {
             if runtime.native.is_some() || provider.is_empty() || model.is_empty() {

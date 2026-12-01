@@ -26,7 +26,7 @@ root = Path(os.environ["HOME"])
 (root / "pid").write_text(str(os.getpid()))
 SPLIT = "\\n\\nContext and actual execution history:\\n"
 def decide(body):
-    assert body["agent"] == "lumen-tools" and body["format"]["type"] == "json_schema"
+    assert body["agent"] == "lumen-storage" and body["format"]["type"] == "json_schema"
     schema = body["format"]["schema"]
     assert schema["title"] == "Decision" and schema["additionalProperties"] is False
     assert schema["properties"]["action"]["enum"] == ["catalogue", "inspect_root", "answer"]

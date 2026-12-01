@@ -78,9 +78,8 @@ def _answer(stream, failures):
         if asked["native"]:
             task["_native"] = dict(asked["native"], check=check)
             task["_memory_learning"] = asked["native"]["learning"]
-        for key in ("service_protocol", "service_schema", "structured_schema"):
-            if asked[key] is not None:
-                task["_" + key] = asked[key]
+        if asked["structured_schema"] is not None:
+            task["_structured_schema"] = asked["structured_schema"]
         if asked["ephemeral"]:
             task["_ephemeral"] = True
         task["_system"] = asked.get("system")

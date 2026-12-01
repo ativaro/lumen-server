@@ -49,9 +49,23 @@ def test_kinds_of_run_in_the_engine_exchange():
     """Was ein Lauf heute über sich wissen muss, damit der Server ihn anders behandelt."""
     fields = set(re.findall(r"^    pub (\w+):", block(production("taskexec_engine.rs"), "pub(crate) struct Run<'a> {", "\n}\n"), re.M))
     general = {"task", "actor", "generation", "title", "prompt", "model", "persona_choice", "native"}
-    assert fields - general == {
-        "ephemeral", "service_protocol", "service_schema", "structured_schema",
-        "routine"}, HINT
+    assert fields - general == {"ephemeral", "structured_schema", "routine"}, HINT
+
+
+def test_no_loop_of_decisions_returns():
+    """Stufe 2, Entscheidungsschleife: Ein Lauf mit Diensten ist ein gewöhnlicher Zug. Der Server fragt je Runde keine
+    Entscheidung ab, führt nichts im Auftrag des Modells aus und kettet nichts; die Dienste sind Werkzeuge des Laufs
+    (`service_tool.rs`), eine Änderung wartet im allgemeinen Warten auf das Ja der Person."""
+    assert not (RUST / "taskexec_service.rs").exists(), HINT
+    everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
+    for word in ("taskexec_service", "decision_schema", "lumen-tools", "service_protocol", "service_schema",
+                 "LUMEN_NATIVE_MEMORY_TOOLS", "opted_out"):
+        assert word not in everything, (word, HINT)
+    assert "decision_schema" not in (ROOT / "server/engine_contract.json").read_text(), HINT
+    assert "lumen-tools" not in (RUST / "engine_process.rs").read_text(), HINT
+    # Die beiden Werkzeuge der Dienste hängen am Auftrag (`needs`), nicht an einer Art von Lauf.
+    tools = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
+    assert {name for name, spec in tools.items() if spec.get("needs") == "services"} == {"lumen_service_read", "lumen_service_propose"}, HINT
 
 
 def test_routines_have_no_templates():

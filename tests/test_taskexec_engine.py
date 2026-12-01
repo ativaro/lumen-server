@@ -41,7 +41,6 @@ CASES = [
          native=dict(learning=False, remote_mcp={"m_0123456789ab": {}})),
     dict(name="learning", task=dict(prompt="Load the skill.", _memory_learning=True), context="",
          native=dict(learning=True, remote_mcp={}), profile=STYLE),
-    dict(name="service", task=dict(prompt="Sende es.", _service_protocol="Protocol v1\nOperations: none"), context="Verlauf"),
     dict(name="structured", task=dict(prompt="Extrahiere.", _structured_schema=SCHEMA, routine_id="r"), context="Text"),
     dict(name="routine", task=dict(prompt="Prüfe Fristen.", routine_id="r"), context="Quelle"),
     dict(name="project-run", task=dict(prompt="Arbeite.", routine_id="r", project_run=True), context=""),
@@ -58,7 +57,7 @@ CASES = [
 
 
 
-@pytest.mark.parametrize("name", ["plain", "native", "learning", "service", "routine"])
+@pytest.mark.parametrize("name", ["plain", "native", "learning", "routine"])
 def test_capture_covers_each_run_shape(name):
     assert name in {row["name"] for row in json.loads(PAYLOADS.read_text())}
 

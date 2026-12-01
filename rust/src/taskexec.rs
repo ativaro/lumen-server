@@ -123,7 +123,7 @@ impl Body {
     /// `tool_dispatch::Tools::permitted`), a routine's too (it has its tools by the rights of its
     /// person like any run; the task authority decides).
     async fn connected(&self, task: &Value) -> Result<bool, Failure> {
-        if opted_out() || task["kind"] != "assistant" {
+        if task["kind"] != "assistant" {
             return Ok(false);
         }
         if !task["routine_id"].is_null() {
@@ -519,40 +519,8 @@ impl Body {
                 } else {
                     text
                 };
-                let delegated = task["service_refs"]
-                    .as_array()
-                    .is_some_and(|refs| !refs.is_empty());
-                // App tools through bounded decisions: an interactive task without the tool
-                // connection.
-                let applied = task["tools_enabled"] == true && !routine;
                 let mut answer = if tools {
                     self.tooled(run, &text).await?
-                } else if delegated || applied {
-                    // Explicitly delegated services and app tools: bounded decisions.
-                    let app = if applied {
-                        Some(self.dispatcher(vec![]).await?)
-                    } else {
-                        None
-                    };
-                    let step = crate::taskexec_service::run(
-                        &self.db,
-                        &task,
-                        &run,
-                        &text,
-                        app.as_deref(),
-                        output_contract
-                            .as_ref()
-                            .is_some_and(|(_, format, _)| format.research()),
-                        &Silent(self),
-                    )
-                    .await?;
-                    match step {
-                        crate::taskexec_service::Step::Answer(answer) => answer,
-                        crate::taskexec_service::Step::Waiting => {
-                            self.waiting.store(true, Ordering::Release);
-                            return Ok(String::new());
-                        }
-                    }
                 } else if routine {
                     // A background check shows no partial text.
                     engine::respond(&self.db, &run, &text, &Silent(self)).await?
@@ -1271,11 +1239,6 @@ fn native(task: &Value) -> bool {
                 | "photo_import"
         )
     ) && task["target"] == "server"
-}
-
-/// The explicit opt-out from the tool connection: tools then run through bounded decisions.
-fn opted_out() -> bool {
-    std::env::var("LUMEN_NATIVE_MEMORY_TOOLS").is_ok_and(|value| value != "true")
 }
 
 async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result<(), ApiError> {

@@ -655,10 +655,12 @@ impl Tools {
         Ok(result)
     }
 
-    /// Earlier calls of this task with their readable results, as the model read them. An
-    /// interrupted or uncertain call that may have changed something ends the connection: its
-    /// outcome has to be checked, not repeated. A reading call (`tool_contract::read_only`) changes
-    /// nothing; one that was interrupted ends nothing, in this generation as in an earlier one.
+    /// The test seam's view of the task's earlier calls with their readable results, as the model read
+    /// them (`tests/tool_dispatch.py`, `history`). An interrupted or uncertain call that may have
+    /// changed something ends the connection: its outcome has to be checked, not repeated; a reading
+    /// call (`tool_contract::read_only`) changes nothing, and one that was interrupted ends nothing.
+    /// A run asks the same of `earlier`, call by call.
+    #[cfg(debug_assertions)]
     pub(crate) async fn history(&self) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
