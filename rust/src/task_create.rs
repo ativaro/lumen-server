@@ -388,13 +388,29 @@ pub(crate) async fn mark(
             Device::Paired(_) | Device::Desktop { .. }
         ) && key == Some(true));
     let member = member.and_then(|member| member.parse::<Uuid>().ok());
+    // The person typed it, but in a session bound to her desktop that is not hers for the Server (issued without
+    // her own key): the one reason a refusal can name and send her to the way out.
+    // (Only a start by a person can be watched at all: `classify` says so for a seated session.)
+    let keyless = !seated
+        && matches!(
+            tx.session.device,
+            Device::Paired(_) | Device::Desktop { .. }
+        )
+        && classify(start, true, None, tx.session.id).is_some();
     let Some((watched, initiator)) = classify(start, seated, member, tx.session.id) else {
+        if keyless {
+            sqlx::query("UPDATE tasks SET device_key_missing=true WHERE id=$1")
+                .bind(id)
+                .execute(tx.connection())
+                .await?;
+        }
         return Ok(());
     };
-    sqlx::query("UPDATE tasks SET watched=$2,initiator_id=$3 WHERE id=$1")
+    sqlx::query("UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4 WHERE id=$1")
         .bind(id)
         .bind(watched)
         .bind(initiator)
+        .bind(keyless)
         .execute(tx.connection())
         .await?;
     Ok(())

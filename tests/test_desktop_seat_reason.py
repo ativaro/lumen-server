@@ -1,0 +1,68 @@
+"""Review 01.12.2026, Fund 3: a run that is not watched because her desktop is not connected once more says so.
+
+Without the person's own key of the desktop a session bound to it is not hers for the Server: its tasks are not
+watched, a changing tool is refused, and the model needs the reason and the way out to tell her.
+"""
+from fastapi.testclient import TestClient
+
+import native_worker
+from database import connection
+from gateway_app import app
+from test_auth import account
+from test_desktop_seat import bearer, pair, send, task
+from test_project_chat import start
+from test_project_collections import create
+from test_desktop_seat import app_session
+from test_tool_rights import refused, routine_task
+
+REASON = "Dieses Gespräch läuft ohne den Schlüssel der Person"
+WAY = "Verbindung wiederherstellen"
+
+
+def flag(identity):
+    return task(identity)["device_key_missing"]
+
+
+def test_the_task_remembers_whether_a_missing_key_is_why_nobody_watches(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    project = create(owner, "Projekt")
+    # Her conversation over the device token: typed by her, not hers for the Server.
+    plain = task(send(bearer(desktop["token"])).json()["id"])
+    assert plain["watched"] is False and plain["device_key_missing"] is True
+    # With her own key: watched, nothing missing.
+    mine = task(send(bearer(desktop["seat_token"])).json()["id"])
+    assert mine["watched"] is True and mine["device_key_missing"] is False
+    # An app session of her desktop issued with the device token: the same, whatever app asks.
+    window, _ = app_session(bearer(desktop["token"]), user, desktop)
+    current = owner.get("/api/project-collections/" + project["id"]).json()["project"]
+    asked = task(start(window, current).json()["task"]["id"])
+    assert asked["watched"] is False and asked["device_key_missing"] is True
+    # A browser conversation and a routine's run have no desktop to reconnect.
+    assert flag(owner.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(__import__("uuid").uuid4()))).json()["id"]) is False
+    assert routine_task(owner, user)["device_key_missing"] is False
+
+
+def test_a_refused_changing_tool_names_the_reason_and_the_way_only_when_the_key_is_why(isolated_database):
+    client, user = account()
+    keyless = native_worker.running_task(user, watched=False, device_key_missing=True)
+    status, text = refused(keyless, "lumen_notes_create", dict(title="Direkt", body="x"))
+    assert status == 403 and REASON in text and WAY in text and "Desktop-Anwendung" in text and "lumen_act" in text, text
+    # Another run nobody watches gets the old text: a routine has no desktop to reconnect.
+    routine = routine_task(client, user)
+    status, text = refused(routine, "lumen_notes_create", dict(title="Direkt", body="x"))
+    assert status == 403 and REASON not in text and WAY not in text and "niemand zuschaut" in text, text
+    # A conversation she watches is offered the tool itself, as before.
+    assert refused(native_worker.running_task(user), "lumen_act", {}) is not None
+
+
+def test_what_a_code_turn_without_the_key_loses_and_what_it_keeps():
+    """The Code app's own file and shell tools belong to the engine, not to the catalogue; what a run nobody
+    watches loses are the catalogue's tools that change at once (git, processes, ports), and their reading
+    counterparts stay. The doc (acts.md) says so; this pins the contract it rests on."""
+    import tool_dispatch
+
+    for name in ("lumen_code_git", "lumen_code_process_start", "lumen_code_process_stop", "lumen_code_ports"):
+        assert tool_dispatch.TOOLS[name]["effect"] == "changes", name
+    for name in ("lumen_code_process_status", "lumen_code_material_read", "lumen_code_result"):
+        assert tool_dispatch.TOOLS[name].get("writes") is not True, name

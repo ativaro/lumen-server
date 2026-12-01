@@ -54,6 +54,21 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   erst mit dem Schlüssel; das Lesen der wartenden Bestätigungen geht weiter mit dem Gerätezugang. Die Desktop-Anwendung
   sendet ihre Bestätigungen über den Dienst mit dem Schlüssel. Davor galt: Ein Programm mit nur dem Gerätezugang
   konnte einen ungeschauten Auftrag anlegen und dessen Vorschläge selbst bestätigen.
+- **Ohne Schlüssel sagt der Lauf es selbst (Migration 265):** `task_create::mark` schreibt bei einem Auftrag, den die
+  Person in einer an ihr Gerät gebundenen Sitzung ohne Schlüssel tippt, zusätzlich `tasks.device_key_missing`. Ein
+  direkt änderndes Werkzeug (`effect: changes`), das in einem solchen Lauf verweigert wird, antwortet dem Modell mit
+  genau diesem Grund und dem Weg („Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist
+  noch nicht neu verbunden …, Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte
+  ‚Verbindung wiederherstellen‘“), und derselbe Satz steht in den Regeln, die ein Lauf ohne Zuschauer bekommt, damit
+  das Modell es der Person sagen kann. Andere Läufe ohne Zuschauer (Routine, Ereignis) behalten den alten Text.
+  **Was die Code-App ohne Schlüssel noch kann:** Ihre Fenster arbeiten, und der Code-Zug liest, plant und bearbeitet
+  mit den eigenen Werkzeugen der Engine (Dateien, Shell im Profil des Projekts; sie laufen nicht über den
+  Werkzeugkatalog). Verweigert werden dem Modell die Werkzeuge des Katalogs, die sofort ändern: `lumen_code_git`,
+  `lumen_code_process_start`, `lumen_code_process_stop`, `lumen_code_ports`, ebenso `lumen_notes_create`,
+  `lumen_drive_edit` und `lumen_project_*`; Lesen (`lumen_code_process_status`, `lumen_code_material_read`,
+  `lumen_code_result`) und `lumen_act`-Schritte nach Stufe des Bereichs bleiben. Bis zum Neuverbinden ist die
+  Code-App für das, was nur diese Werkzeuge tun (Git, Prozesse und Ports durch das Modell), also nur lesend; die
+  Knöpfe ihrer Oberfläche bleiben davon unberührt.
 - **App-Sitzungen (`Device::Desktop`, Migration 264):** Auch sie lassen sich mit dem Gerätezugang allein
   ausstellen (`session-ticket` → `exchange`), also zählen sie nicht von selbst als die Person. Das Ticket nimmt
   darum den Schlüssel als Nachweis an und schreibt `desktop_app_logins.seated`, einmal und nirgends sonst;

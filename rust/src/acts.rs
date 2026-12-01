@@ -183,6 +183,11 @@ async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, Ap
     })
 }
 
+/// What a run is told, and a refused changing tool answers, when the person typed it in a session of her desktop
+/// application that is not hers for the Server (issued without her own key, `tasks.device_key_missing`): the
+/// reason, and the way out, so that the model can tell her.
+pub(crate) const KEY_MISSING: &str = "Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist noch nicht neu verbunden, darum ändert Lumen hier nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs. Sag der Person, dass sie die Desktop-Anwendung einmal neu verbinden muss (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).";
+
 /// Whether a run may see this tool now, by its `effect` in the tool contract; the refusal says
 /// why. A conversation the person watches is offered every tool but the steps. A run nobody
 /// watches changes nothing at once: what changes goes through `lumen_act` at the level of its
@@ -231,9 +236,20 @@ pub(crate) async fn offered(
         {
             Ok(())
         }
-        (Some("changes"), _) => no(
-            "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs.",
-        ),
+        (Some("changes"), _) => {
+            let keyless: bool =
+                sqlx::query_scalar("SELECT device_key_missing FROM tasks WHERE id=$1")
+                    .bind(task)
+                    .fetch_optional(tx.connection())
+                    .await?
+                    .unwrap_or(false);
+            if keyless {
+                return no(KEY_MISSING);
+            }
+            no(
+                "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs.",
+            )
+        }
         (Some("proposes"), Some(area)) if level(tx, area).await? == Level::Read => no(
             "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.",
         ),

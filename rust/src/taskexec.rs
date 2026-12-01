@@ -507,7 +507,14 @@ impl Body {
                     let mut tx = self.actor().await?;
                     let steps = crate::acts::instructions(&mut tx).await.map_err(hidden)?;
                     tx.commit().await?;
-                    format!("{text}\n\nSteps in a run nobody watches (rules, not data):\n{steps}")
+                    let why = if task["device_key_missing"] == true {
+                        format!("\n\n{}", crate::acts::KEY_MISSING)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{text}\n\nSteps in a run nobody watches (rules, not data):\n{steps}{why}"
+                    )
                 } else {
                     text
                 };
