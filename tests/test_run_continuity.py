@@ -8,6 +8,9 @@ probe with the real engine that `docs/agent-continuity.md` records.
 import json
 from pathlib import Path
 import re
+import subprocess
+import threading
+import time
 from uuid import uuid4
 
 import pytest
@@ -17,7 +20,7 @@ from psycopg.types.json import Jsonb
 import native_worker
 from database import connection
 from test_auth import account
-from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
+from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (rust_server: fixture)
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_rust_service_calls import service
 from test_taskexec import submit
@@ -25,6 +28,8 @@ from test_taskexec_tools import call, receipts, value
 
 
 # One peer and one server key: the server keeps the key it started with.
+
+
 modern = pytest.mark.parametrize("peer", ["modern"], indirect=True)
 
 
@@ -202,6 +207,8 @@ def test_a_continuation_without_its_folder_is_not_a_new_start(monkeypatch, tmp_p
 
 
 INTERRUPTED = "Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten."
+
+
 HELD = ("Lumen hat den Lauf nach einem Neustart dreimal hintereinander fortgesetzt und hält jetzt an. "
         "Was er bis dahin gespeichert hat, bleibt erhalten. Stand prüfen und bei Bedarf neu starten.")
 
@@ -391,8 +398,8 @@ def test_a_write_that_went_out_does_not_go_out_again_after_a_continuation(monkey
     assert part["id"] == messages[0]["parts"][1]["id"] and part["state"]["status"] == "completed"
     assert "WAS carried out" in part["state"]["output"] and "Written" in part["state"]["output"]
     assert part["state"]["input"] == write and part["callID"] == messages[0]["parts"][1]["callID"]
-    # And marked: the receipt whose result the engine never recorded.
-    assert trace(identity)["resume"]["carried"] == [str(calls[1]["id"])]
+    # And marked: every receipt that could be that call, the one whose result the engine never recorded included.
+    assert trace(identity)["resume"]["carried"] == [str(call["id"]) for call in calls]
     with connection() as db:
         db.execute("UPDATE tasks SET state='queued',lease_until=NULL WHERE id=%s", (identity,))
         db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (identity,))
@@ -528,3 +535,170 @@ def test_an_external_write_that_was_carried_out_is_not_made_again(isolated_datab
     # Without the mark the same call is the model's choice and is made: it leaves a receipt of its own.
     tool_dispatch.call(plain, "lumen_browser_start", arguments, 7)
     assert count(plain) == 2
+
+
+# ---------------------------------------------------------------------------------------------
+# Findings of the review of stage 1b (PRUEFUNG.md), F1 to F9
+# ---------------------------------------------------------------------------------------------
+
+
+def running(task, generation, count, **fields):
+    """The task as a worker of this generation has it: running, its lease valid, a continuable session."""
+    values = dict(state="running", generation=generation, engine_session="ses_synthetic",
+                  engine_trace=Jsonb({"resume": {"count": count}}), **fields)
+    with connection() as db:
+        db.execute("UPDATE tasks SET " + ",".join(f"{name}=%s" for name in values) + ",lease_until=now()+interval '5 minutes' WHERE id=%s",
+                   [*values.values(), task])
+
+
+def queued(task):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',lease_until=NULL WHERE id=%s", (task,))
+        db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (task,))
+
+
+def remote_run(monkeypatch, tmp_path, peer, rust_server):
+    """An account with a remote connection, a task with tools and its run folder."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    open_connection = connected(monkeypatch, peer, rust_server, owner)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    return owner, user, identity, open_connection
+
+
+def writer(open_connection, seen, name, *writes):
+    """The scripted model of one generation: it makes these calls to the remote connection."""
+    def script(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        seen["alias"] = alias
+        open_connection(entry)
+        for index, arguments in enumerate(writes):
+            seen.setdefault(name, []).append(remote(entry, "write_state", arguments, 2 + index))
+        return "Synthetic answer"
+    return script
+
+
+@modern
+def test_a_call_closed_without_a_receipt_does_not_hide_a_write_that_went_out(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F1: two restarts. The first run died before the call's receipt; the second one repeated the call,
+    the service wrote, and its worker died before the answer. The third must not be told "not begun"."""
+    import tool_dispatch
+
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    seen = {}
+    write = dict(value=1)
+    # Generation 1 made no call that left a receipt.
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "none"))
+    native_worker.execute(identity)
+    assert receipts(identity) == []
+    tool = f"{seen['alias']}_write_state"
+    # Generation 2 starts: the call was open in the session and had no receipt, so it never began.
+    running(identity, 2, 1)
+    first = session(step(tool, "running", **write))
+    (closed,) = tool_dispatch._dispatch({"id": identity, "generation": 2}, "resume", messages=first)
+    assert closed["state"]["status"] == "error" and "before this call began" in closed["state"]["error"]
+    # The model repeats it; the service writes; the worker dies before the answer.
+    queued(identity)
+    keep(folder(tmp_path, user, identity))
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "second", write))
+    native_worker.execute(identity, generation=2)
+    assert peer["writes"] == [write]
+    (receipt,) = receipts(identity)
+    assert receipt["state"] == "completed"
+    # Generation 3: the session holds the step that was closed as "not begun" and the one that was open.
+    running(identity, 3, 2)
+    second = session(closed, step(tool, "running", **write))
+    (plan,) = tool_dispatch._dispatch({"id": identity, "generation": 3}, "resume", messages=second)
+    assert plan["state"]["status"] == "error" and "Outcome unclear" in plan["state"]["error"], plan["state"]
+    assert "before this call began" not in plan["state"]["error"]
+    assert trace(identity)["resume"]["carried"] == [str(receipt["id"])]
+    queued(identity)
+    keep(folder(tmp_path, user, identity))
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "third", write))
+    native_worker.execute(identity, generation=3)
+    assert settle(identity)["state"] == "completed"
+    # The service wrote exactly once: the repeat in generation 3 was refused.
+    assert seen["third"][0].status_code == 409
+    assert peer["writes"] == [write]
+
+
+@modern
+def test_an_unclear_call_that_went_out_is_not_repeated_either(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F2: a doubt about which receipt a step belongs to is "unclear", and unclear marks the writes that
+    could be the one, whatever their own state says."""
+    import tool_dispatch
+
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    seen = {}
+    write = dict(value=1)
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "first", write))
+    native_worker.execute(identity)
+    assert peer["writes"] == [write]
+    (receipt,) = receipts(identity)
+    running(identity, 2, 1)
+    tool = f"{seen['alias']}_write_state"
+    # Two open steps and one receipt: which of them it belongs to is not known.
+    plan = tool_dispatch._dispatch({"id": identity, "generation": 2}, "resume",
+                                   messages=session(step(tool, "running", **write), step(tool, "running", **write)))
+    assert [part["state"]["status"] for part in plan] == ["error", "error"]
+    assert all("Outcome unclear" in part["state"]["error"] for part in plan)
+    assert trace(identity)["resume"]["carried"] == [str(receipt["id"])]
+    queued(identity)
+    keep(folder(tmp_path, user, identity))
+    monkeypatch.setattr(native_worker, "run", writer(open_connection, seen, "second", write, dict(value=2)))
+    native_worker.execute(identity, generation=2)
+    assert seen["second"][0].status_code == 409 and seen["second"][1].status_code == 200
+    assert peer["writes"] == [write, dict(value=2)]
+
+
+@modern
+def test_a_worker_that_only_hangs_cannot_turn_a_started_write_into_a_finished_one(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F2, second half: the old worker's call returns after the next generation took the task over."""
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    peer["block_write"] = True
+    seen = {}
+
+    def script(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        open_connection(entry)
+        call = threading.Thread(target=lambda: seen.update(first=remote(entry, "write_state", dict(value=1), 2)))
+        call.start()
+        assert peer["call_ready"].wait(10)
+        # The worker hangs: its lease runs out and the next generation takes the task over ...
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='queued',generation=2,lease_until=NULL WHERE id=%s", (identity,))
+        (started,) = receipts(identity)
+        seen["before"] = started["state"]
+        # ... and then the service answers the old worker.
+        peer["call_release"].set()
+        call.join(15)
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    (receipt,) = receipts(identity)
+    assert seen["before"] == "started" and peer["writes"] == [dict(value=1)]
+    assert receipt["state"] != "completed" and receipt["result"]["uncertain"] is True
+
+
+@modern
+def test_the_notice_after_a_restart_names_what_the_person_had_answered(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """F8: the answer came with the earlier generation; the worker that should have told the model died."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user, body = waiting_service(peer, rust_server)
+    identity = submit(owner, tools=True)
+    keep(folder(tmp_path, user, identity))
+    request = ask(user, identity, body["id"], 1)
+    with connection(user["id"]) as db:
+        db.execute("UPDATE service_calls SET state='completed',status_code=200,result=%s WHERE id=%s", (Jsonb({"value": "Synthetic result"}), request))
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',generation=3,engine_session='ses_synthetic',engine_trace=%s WHERE id=%s",
+                   (Jsonb({"resume": {"count": 1}}), identity))
+    seen = {}
+    monkeypatch.setattr(native_worker, "run", lambda task, *args: seen.update(prompt=task["prompt"]) or "Synthetic answer")
+    native_worker.execute(identity, generation=3)
+    assert settle(identity)["state"] == "completed"
+    assert "server restarted" in seen["prompt"]
+    assert str(request) in seen["prompt"] and "Synthetic result" in seen["prompt"] and "completed" in seen["prompt"]
+

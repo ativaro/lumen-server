@@ -189,6 +189,9 @@ def peer(request, monkeypatch, tmp_path):
             elif method == 'tools/call' and value['params']['name'] == 'write_state':
                 # A write to the service: the peer keeps what reached it.
                 state.setdefault('writes', []).append(value['params']['arguments'])
+                if state.get('block_write'):
+                    state['call_ready'].set()
+                    state['call_release'].wait(8)
                 result = {'content': [{'type': 'text', 'text': 'Written ' + json.dumps(value['params']['arguments'])}], 'isError': False}
             elif method == 'tools/call':
                 assert value['params']['name'] == 'read_state'

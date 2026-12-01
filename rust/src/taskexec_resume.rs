@@ -115,12 +115,40 @@ struct Key {
     arguments: String,
 }
 
+/// A value in one form, whichever way its keys were ordered and its whole numbers written: two
+/// arguments that mean the same call compare equal. Nothing here depends on how `serde_json` keeps
+/// the keys of an object.
+pub(crate) fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort();
+            let fields: Vec<String> = keys
+                .into_iter()
+                .map(|key| format!("{}:{}", json!(key), canonical(&fields[key])))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(canonical).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Number(number) => match number.as_f64() {
+            Some(float) if float.fract() == 0.0 && float.abs() < 9e15 => {
+                format!("{}", float as i64)
+            }
+            _ => number.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
 /// The engine names a tool after its connection (`lumen_` for Lumen's own, whose tool names begin
 /// with `lumen_` themselves, `m_<12 hex>_` for a remote one). Other steps, such as loading a skill,
 /// belong to no receipt and stay as the engine shows them.
 fn key(part: &Value) -> Option<Key> {
     let tool = part["tool"].as_str()?;
-    let arguments = serde_json::to_string(&part["state"]["input"]).ok()?;
+    let arguments = canonical(&part["state"]["input"]);
     if let Some(rest) = tool.strip_prefix("m_")
         && let Some(alias) = rest.get(..12)
         && alias
@@ -154,29 +182,31 @@ fn sanitized(name: &str) -> String {
         .collect()
 }
 
-/// Whether a receipt is the record of this call.
-fn matches(key: &Key, row: &Value, secret: Option<&[u8]>) -> bool {
+/// Whether a receipt is the record of this call. With `exact` false, only the tool is compared, not
+/// its arguments: the receipt may be of this call or of an earlier one to the same tool.
+fn matches(key: &Key, input: &Value, row: &Value, secret: Option<&[u8]>, exact: bool) -> bool {
     let remote = &row["source_revisions"]["_remote_mcp"];
     match &key.server {
         None => {
             remote.is_null()
                 && row["name"] == key.tool
-                && serde_json::to_string(&row["arguments"]).is_ok_and(|text| text == key.arguments)
+                && (!exact || canonical(&row["arguments"]) == key.arguments)
         }
         Some(alias) => {
-            let (Some(id), Some(tool), Some(hash), Some(secret)) = (
-                remote["id"].as_str(),
-                remote["tool"].as_str(),
-                remote["request_hash"].as_str(),
-                secret,
-            ) else {
+            let (Some(id), Some(tool)) = (remote["id"].as_str(), remote["tool"].as_str()) else {
                 return false;
             };
             let simple: String = id.chars().filter(|c| *c != '-').take(12).collect();
-            let arguments: Value = serde_json::from_str(&key.arguments).unwrap_or(Value::Null);
-            simple == *alias
-                && sanitized(tool) == key.tool
-                && mcp_receipts::request_hash(tool, &arguments, secret) == hash
+            if simple != *alias || sanitized(tool) != key.tool {
+                return false;
+            }
+            !exact
+                || match (remote["request_hash"].as_str(), secret) {
+                    (Some(hash), Some(secret)) => {
+                        mcp_receipts::request_hash(tool, input, secret) == hash
+                    }
+                    _ => false,
+                }
         }
     }
 }
@@ -212,8 +242,11 @@ fn writes(row: &Value) -> bool {
 /// Calls with the same tool and arguments cannot be told apart by the engine's step alone, so they
 /// are judged together: the receipts that no closed step accounts for belong to the open ones. When
 /// they differ, or fewer of them exist than there are open steps, the answer is the careful one:
-/// unclear, which nothing repeats. Nothing is reported as carried out unless every receipt that
-/// could be the one says so.
+/// unclear, which nothing repeats. A step is "not begun" only where no receipt could be its own: a
+/// closed step is no proof of a receipt (a step closed as "not begun" or refused has none), so the
+/// count of closed steps never turns a receipt of a write into "not begun". Nothing is reported as
+/// carried out unless every receipt that could be the one says so, and what could do harm twice is
+/// marked whether it is known to have been carried out or not.
 pub(crate) fn resolve(
     messages: &[Value],
     receipts: &[Value],
@@ -239,31 +272,54 @@ pub(crate) fn resolve(
     open.into_iter()
         .filter_map(|part| {
             let key = key(part)?;
+            let input = &part["state"]["input"];
             let found: Vec<usize> = (0..receipts.len())
-                .filter(|index| matches(&key, &receipts[*index], secret))
+                .filter(|index| matches(&key, input, &receipts[*index], secret, true))
                 .collect();
             let unaccounted = found
                 .len()
                 .saturating_sub(closed.get(&key).copied().unwrap_or(0));
             let classes: Vec<Class> = found.iter().map(|index| class(&receipts[*index])).collect();
             let uniform = classes.windows(2).all(|pair| pair[0] == pair[1]);
+            let opened = opened.get(&key).copied().unwrap_or(1);
+            let harmful = if found.is_empty() {
+                // No receipt of this call: one of an earlier call to the same tool may still be this
+                // one, if the engine wrote the arguments in another way than they were recorded.
+                receipts
+                    .iter()
+                    .any(|row| matches(&key, input, row, secret, false) && writes(row))
+            } else {
+                writes(&receipts[found[0]])
+            };
+            // "Not begun" is said only where nothing speaks for a receipt: a step closed without
+            // a receipt of its own (an earlier "not begun", a refusal) uses up no receipt of the
+            // call, so counting closed steps cannot show that this one never began.
             let verdict = if key.server.is_some() && secret.is_none() {
                 Verdict::Unclear
-            } else if unaccounted == 0 {
-                Verdict::NotRun
-            } else if !uniform || unaccounted < opened.get(&key).copied().unwrap_or(1) {
-                Verdict::Unclear
-            } else {
+            } else if found.is_empty() {
+                if harmful {
+                    Verdict::Unclear
+                } else {
+                    Verdict::NotRun
+                }
+            } else if uniform && unaccounted >= opened {
                 let last = found[found.len() - 1];
                 match classes[0] {
                     Class::Done => Verdict::Done(last),
                     Class::Refused => Verdict::Refused(last),
                     Class::Unclear => Verdict::Unclear,
                 }
+            } else if unaccounted == 0 && !harmful {
+                // A reading tool that no step accounts for: telling the model to read again is harmless.
+                Verdict::NotRun
+            } else {
+                Verdict::Unclear
             };
+            // Every receipt that could be this call and could do harm twice is marked, whether it
+            // is known to have been carried out or not: neither is made again.
             let carried = match verdict {
-                Verdict::Done(_) if writes(&receipts[found[0]]) => {
-                    found[found.len() - unaccounted..].to_vec()
+                Verdict::Done(_) | Verdict::Unclear if !found.is_empty() && harmful => {
+                    found.clone()
                 }
                 _ => vec![],
             };
@@ -355,11 +411,13 @@ pub(crate) async fn settle(
         .filter(|secret| secret.chars().count() >= 32);
     let resolved = resolve(messages, &receipts, secret.as_deref().map(str::as_bytes));
     // The marks come first: when the model reads the truth, a repeat is already refused.
-    let carried: Vec<Value> = resolved
-        .iter()
-        .flat_map(|one| one.carried.iter())
-        .map(|index| receipts[*index]["id"].clone())
-        .collect();
+    let mut carried: Vec<Value> = vec![];
+    for index in resolved.iter().flat_map(|one| one.carried.iter()) {
+        let id = receipts[*index]["id"].clone();
+        if !carried.contains(&id) {
+            carried.push(id);
+        }
+    }
     if !carried.is_empty() {
         let mut tx = db.mcp_actor(actor).await?;
         let marked = sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{resume}',coalesce(engine_trace->'resume','{}'::jsonb)||jsonb_build_object('carried',coalesce(engine_trace->'resume'->'carried','[]'::jsonb)||$2::jsonb)) WHERE id=$1 AND generation=$3 AND state='running' AND actor_id=lumen_uid()")
@@ -386,7 +444,9 @@ pub(crate) async fn settle(
 
 /// Whether a call repeats one that was carried out while the engine that asked never saw the result.
 pub(crate) fn repeats(carried: &[Value], row: &Value, name: &str, arguments: &Value) -> bool {
-    carried.contains(&row["id"]) && row["name"] == name && &row["arguments"] == arguments
+    carried.contains(&row["id"])
+        && row["name"] == name
+        && canonical(&row["arguments"]) == canonical(arguments)
 }
 
 /// The session as it stands, and the request that continues it: a message that follows the
@@ -446,17 +506,28 @@ pub(crate) async fn notice(
     earlier: i32,
     restarted: bool,
 ) -> Result<String, ApiError> {
-    if restarted {
-        return Ok("Lumen server notice, not a message from the person: the server restarted while this run was working, and the run continues in this session. Everything above is your own earlier work. Tool calls that were open at that moment have been closed in your history with what is true of them: carried out with the recorded result, not carried out, or outcome unclear. Do not start over. Do not repeat a call that was carried out or whose outcome is unclear: check its effect with a reading tool or tell the person. Continue the original task.".to_owned());
-    }
+    // After a wait: what the person answered in the generation before. After a restart: every answer
+    // given before it, because the worker that should have told the model may have died first.
     let mut tx = db.mcp_actor(actor).await?;
-    let calls: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'operation',operation,'state',state,'status',status_code,'result',left(coalesce(result::text,'null'),2000)) FROM service_calls WHERE task_id=$1 AND task_generation=$2 AND user_id=lumen_uid() AND state NOT IN ('pending','executing') ORDER BY created,id LIMIT 7")
+    let calls: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'operation',operation,'state',state,'status',status_code,'result',left(coalesce(result::text,'null'),2000)) FROM (SELECT * FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state NOT IN ('pending','executing') AND CASE WHEN $3 THEN task_generation<=$2 ELSE task_generation=$2 END ORDER BY created DESC,id DESC LIMIT 7) c ORDER BY created,id")
         .bind(task)
         .bind(earlier)
+        .bind(restarted)
         .fetch_all(tx.connection())
         .await?;
     tx.commit().await?;
-    let mut text = "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.\nThe person answered:".to_owned();
+    let mut text = if restarted {
+        "Lumen server notice, not a message from the person: the server restarted while this run was working, and the run continues in this session. Everything above is your own earlier work. Tool calls that were open at that moment have been closed in your history with what is true of them: carried out with the recorded result, not carried out, or outcome unclear. Do not start over. Do not repeat a call that was carried out or whose outcome is unclear: check its effect with a reading tool or tell the person. Continue the original task.".to_owned()
+    } else {
+        "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
+    };
+    if !calls.is_empty() {
+        text += if restarted {
+            "\nThe person has answered these requests of the run (you may not have been told yet):"
+        } else {
+            "\nThe person answered:"
+        };
+    }
     for SqlJson(call) in calls {
         let (id, operation) = (&call["id"], call["operation"].as_str().unwrap_or(""));
         text += &match call["state"].as_str().unwrap_or("") {
@@ -476,7 +547,9 @@ pub(crate) async fn notice(
             ),
         };
     }
-    text += "\nContinue the original task with these answers.";
+    if !restarted {
+        text += "\nContinue the original task with these answers.";
+    }
     Ok(text)
 }
 
@@ -807,7 +880,7 @@ mod tests {
             ),
             [Verdict::Done(1)]
         );
-        // One receipt, one recorded result: the open step never began.
+        // One receipt of a reading tool, one recorded result: the open step never began; reading again is harmless.
         assert_eq!(
             verdicts(
                 vec![closed.clone(), open.clone()],
@@ -821,6 +894,117 @@ mod tests {
             verdicts(vec![open.clone(), open], &[done], None),
             [Verdict::Unclear, Verdict::Unclear]
         );
+    }
+
+    #[test]
+    fn a_closed_step_without_a_receipt_never_turns_a_write_into_not_begun() {
+        // F1: the closed step was closed by the server as "not begun" (or refused): it has no receipt.
+        // The open step is the repeat, and its receipt says the service wrote. The count of closed
+        // steps must not use that receipt up.
+        let call = json!({"title":"A"});
+        let write = receipt(
+            "lumen_notes_create",
+            "completed",
+            call.clone(),
+            json!({"id":"n"}),
+        );
+        let parts = || {
+            vec![
+                step("lumen_lumen_notes_create", "error", call.clone()),
+                step("lumen_lumen_notes_create", "running", call.clone()),
+            ]
+        };
+        let resolved = resolve(
+            &[message("msg_1", json!(parts()))],
+            std::slice::from_ref(&write),
+            None,
+        );
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].verdict, Verdict::Unclear);
+        assert_eq!(resolved[0].carried, [0]);
+        // The same for a remote connection.
+        let secret = b"synthetic-test-key-synthetic-test-key";
+        let connection = "0a1b2c3d-4e5f-6789-abcd-ef0123456789";
+        let arguments = json!({"value":1});
+        let sent = remote(connection, "write_state", "completed", &arguments, secret);
+        let both = vec![
+            step("m_0a1b2c3d4e5f_write_state", "error", arguments.clone()),
+            step("m_0a1b2c3d4e5f_write_state", "running", arguments.clone()),
+        ];
+        let resolved = resolve(&[message("msg_1", json!(both))], &[sent], Some(secret));
+        assert_eq!(resolved[0].verdict, Verdict::Unclear);
+        assert_eq!(resolved[0].carried, [0]);
+        // Only a step that no receipt of its tool could belong to was never begun.
+        let other = vec![step("lumen_lumen_drive_edit", "running", json!({}))];
+        assert_eq!(
+            verdicts(other, std::slice::from_ref(&write), None),
+            [Verdict::NotRun]
+        );
+    }
+
+    #[test]
+    fn a_receipt_the_engines_arguments_may_have_hidden_is_not_passed_over() {
+        // The engine's input and the receipt's arguments may differ in a way nothing here foresaw. A write
+        // of the same tool is then on record, and the open step is said to be unclear, not "not begun".
+        let write = receipt(
+            "lumen_notes_create",
+            "completed",
+            json!({"title":"A"}),
+            json!({}),
+        );
+        let open = vec![step(
+            "lumen_lumen_notes_create",
+            "running",
+            json!({"title":"A "}),
+        )];
+        assert_eq!(verdicts(open, &[write], None), [Verdict::Unclear]);
+    }
+
+    #[test]
+    fn every_write_that_could_be_the_call_is_marked_when_the_answer_is_a_doubt() {
+        // F2: unclear marks the writes, whatever their own state says.
+        let call = json!({"title":"A"});
+        let sent = receipt("lumen_notes_create", "completed", call.clone(), json!({}));
+        let began = receipt("lumen_notes_create", "started", call.clone(), Value::Null);
+        let parts = vec![
+            step("lumen_lumen_notes_create", "running", call.clone()),
+            step("lumen_lumen_notes_create", "running", call.clone()),
+        ];
+        let resolved = resolve(&[message("msg_1", json!(parts))], &[sent, began], None);
+        assert!(resolved.iter().all(|one| one.verdict == Verdict::Unclear));
+        assert!(resolved.iter().all(|one| one.carried == [0, 1]));
+        // A reading tool is nothing to mark.
+        let read = receipt(
+            "lumen_notes_search",
+            "completed",
+            json!({"query":"q"}),
+            json!([]),
+        );
+        let open = vec![step("lumen_lumen_notes_search", "running", json!({"query":"q"})); 2];
+        let resolved = resolve(&[message("msg_1", json!(open))], &[read], None);
+        assert!(
+            resolved
+                .iter()
+                .all(|one| one.verdict == Verdict::Unclear && one.carried.is_empty())
+        );
+    }
+
+    #[test]
+    fn the_same_call_compares_equal_however_it_was_written() {
+        let engine = json!({"b":[1,{"y":2,"x":1}],"a":"ä","n":3});
+        let receipt =
+            serde_json::from_str::<Value>(r#"{"n":3.0,"a":"ä","b":[1.0,{"x":1,"y":2.0}]}"#)
+                .unwrap();
+        assert_eq!(canonical(&engine), canonical(&receipt));
+        assert_ne!(canonical(&json!({"n":3})), canonical(&json!({"n":3.5})));
+        assert_ne!(canonical(&json!({"a":"1"})), canonical(&json!({"a":1})));
+        let row = json!({"id":"r1","name":"lumen_browser_start","arguments":receipt});
+        assert!(repeats(
+            &[json!("r1")],
+            &row,
+            "lumen_browser_start",
+            &engine
+        ));
     }
 
     #[test]
@@ -845,17 +1029,24 @@ mod tests {
             ),
             [Verdict::Done(0)]
         );
-        // Other arguments, another connection or another tool are other calls: none began.
-        for (input, name) in [
-            (json!({"value":2}), "m_0a1b2c3d4e5f_write_state"),
-            (arguments.clone(), "m_ffffffffffff_write_state"),
-            (arguments.clone(), "m_0a1b2c3d4e5f_read_state"),
-        ] {
+        // Another connection or another tool are other calls: none began.
+        for name in ["m_ffffffffffff_write_state", "m_0a1b2c3d4e5f_read_state"] {
             assert_eq!(
-                verdicts(part(input, name), &receipts, Some(secret)),
+                verdicts(part(arguments.clone(), name), &receipts, Some(secret)),
                 [Verdict::NotRun]
             );
         }
+        // Other arguments to the same tool: probably another call, but a write of the tool is on record
+        // and the arguments the engine shows may differ from those recorded, so nothing is said as begun
+        // or not begun.
+        assert_eq!(
+            verdicts(
+                part(json!({"value":2}), "m_0a1b2c3d4e5f_write_state"),
+                &receipts,
+                Some(secret)
+            ),
+            [Verdict::Unclear]
+        );
         // Without the server key the fingerprint cannot be checked, so nothing is claimed.
         assert_eq!(
             verdicts(
