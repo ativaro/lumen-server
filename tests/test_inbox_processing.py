@@ -27,9 +27,11 @@ def test_queued_mail_requires_original_device_grant_and_never_sends_after_revoke
     monkeypatch, tmp_path, isolated_database, rust_server
 ):
     from test_desktop_inbox import connect
+    from test_desktop_seat import seat
 
     owner, user, cfg = setup(monkeypatch, tmp_path)
     device, client = connect(owner, user)
+    seat(device["id"])
     draft = client.post(
         "/api/inbox/drafts",
         json={

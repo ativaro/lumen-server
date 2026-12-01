@@ -126,6 +126,8 @@ pub(crate) async fn approve(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::POST).await?;
+    // A yes, a refusal and an undo are hers: through her desktop they need her key (`task_approvals::needs_key`).
+    crate::task_approvals::needs_key(&mut tx).await?;
     let visible = proposal(&mut tx, id).await?;
     let result = crate::proposal_decision::apply(
         &db,
@@ -146,6 +148,8 @@ pub(crate) async fn revoke(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::DELETE).await?;
+    // A yes, a refusal and an undo are hers: through her desktop they need her key (`task_approvals::needs_key`).
+    crate::task_approvals::needs_key(&mut tx).await?;
     let visible = proposal(&mut tx, id).await?;
     let task = identity(&visible["task_id"])?;
     crate::proposal_decision::authorize(&db, &mut tx, task, &visible, true, false).await?;
@@ -172,6 +176,8 @@ pub(crate) async fn undo(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::POST).await?;
+    // A yes, a refusal and an undo are hers: through her desktop they need her key (`task_approvals::needs_key`).
+    crate::task_approvals::needs_key(&mut tx).await?;
     let visible = proposal(&mut tx, id).await?;
     let task = identity(&visible["task_id"])?;
     crate::proposal_decision::authorize(&db, &mut tx, task, &visible, true, true).await?;

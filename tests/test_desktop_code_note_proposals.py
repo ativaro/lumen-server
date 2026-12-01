@@ -8,6 +8,7 @@ from database import connection
 from test_desktop_code_delegation import environment
 from test_desktop_code_tool_runs import note, run
 from test_desktop_code_tools import tool, submit_test
+from test_desktop_seat import DECISION, seat
 
 
 AREAS = ('code', 'tasks', 'memory', 'notes')
@@ -100,6 +101,7 @@ def test_own_proposal_receipt_never_accepts_a_later_manual_edit(monkeypatch):
         'revision': applied.json()['revision'], 'title': 'Lumen manueller Stand', 'body': 'Nicht überschreiben'})
     assert changed.status_code == 200, changed.text
     assert code.get('/api/tasks/' + task['id']).status_code == 409
+    seat(device['id'])
     assert code.post(url + '/undo', json={}).status_code == 409
     assert owner.get('/api/documents/' + source['id']).json()['body'] == 'Nicht überschreiben'
 
@@ -124,6 +126,7 @@ def test_selected_note_context_retains_exact_own_write_receipt(monkeypatch):
     owner, user, device, native, code, item, task, source, calls, rows = proposed(monkeypatch, attached=True)
     assert len(rows) == 1, calls
     path = '/api/proposals/' + str(rows[0]['id'])
+    seat(device['id'])
     approved = code.post(path + '/approve', json={})
     assert approved.status_code == 200, approved.text
     assert code.get('/api/tasks/' + task['id']).status_code == 200
@@ -169,8 +172,7 @@ def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(
     owner, user, device, native, code, actor = environment(AREAS)
     # The Code window of the person's desktop holds a session issued with her own key of it (migration 264): the
     # run is hers and watched. A session issued with the device token alone is not (`test_desktop_seat.py`).
-    with connection() as db:
-        db.execute('UPDATE desktop_app_logins SET seated=true WHERE device_id=%s', (device['id'],))
+    seat(device['id'])
     owner.put('/api/knowledge-permissions', json={
         'collection': 'Lumen frei', 'allowed': True, 'edit_notes': True, 'revision': 0,
     }).raise_for_status()
@@ -196,3 +198,25 @@ def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(
     preview = code.get('/api/tasks/' + task['id'] + '/proposals').json()[0]
     assert preview['state'] == 'applied' and preview['applied_automatically']
     assert code.post('/api/proposals/' + preview['id'] + '/undo', json={}).status_code == 200
+
+
+def test_a_decision_in_the_code_window_needs_the_persons_key(monkeypatch):
+    """Review 01.12.2026, M1: the Code window's session is issued with the device token alone as well, which every
+    program on the computer holds. Her yes, her refusal and her undo come only from a session issued with her key."""
+    owner, user, device, native, code, item, task, source, calls, rows = proposed(monkeypatch, attached=True)
+    assert len(rows) == 1, calls
+    url = '/api/proposals/' + str(rows[0]['id'])
+    for method, path in (('post', '/approve'), ('delete', ''), ('post', '/undo')):
+        denied = getattr(code, method)(url + path, **({'json': {}} if method == 'post' else {}))
+        assert denied.status_code == 403 and DECISION in denied.json()['detail'], (path, denied.status_code, denied.text)
+        assert 'Verbindung wiederherstellen' in denied.json()['detail']
+    # Nothing happened, and the session may still read what waits for her.
+    assert owner.get('/api/documents/' + source['id']).json()['body'] == source['body']
+    assert code.get('/api/tasks/' + task['id'] + '/proposals').json()[0]['state'] == 'pending'
+    seat(device['id'])
+    approved = code.post(url + '/approve', json={})
+    assert approved.status_code == 200, approved.text
+    assert owner.get('/api/documents/' + source['id']).json()['body'] == approved.json()['body']
+    assert code.post(url + '/undo', json={}).status_code == 200
+    # Past the key the request goes on to its own business: a proposal that is no longer open is no refusal for the key.
+    assert DECISION not in code.delete(url).text

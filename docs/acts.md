@@ -46,14 +46,29 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Stopp und `session-renew`, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
   mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person
   im Browser; er dient allein der Unterscheidung, und das Gerät widerruft ihn mit sich (`revoked`).
-- **Bestätigungen:** Das „Ja“ der Person zu einem Vorschlag oder einem Dienstaufruf
-  (`POST /bridge/tasks/{id}/approvals/proposal|call/{id}`, auch das „Nein“) nimmt eine Gerätesitzung nur mit dem
-  Schlüssel an (`RequestTransaction::person_key`). Mit dem Gerätezugang allein antwortet der Server mit 403 und
-  dem Text „Eine Bestätigung gilt nur mit dem Schlüssel der Person …“ samt Weg zum Neuverbinden, auch wenn die
-  Person die Fähigkeit `approvals` für das Gerät freigegeben hat. Bestehende Freigaben bleiben stehen und wirken
-  erst mit dem Schlüssel; das Lesen der wartenden Bestätigungen geht weiter mit dem Gerätezugang. Die Desktop-Anwendung
-  sendet ihre Bestätigungen über den Dienst mit dem Schlüssel. Davor galt: Ein Programm mit nur dem Gerätezugang
-  konnte einen ungeschauten Auftrag anlegen und dessen Vorschläge selbst bestätigen.
+- **Bestätigungen:** Das „Ja“ der Person (ebenso ihr „Nein“ zu einem Vorschlag und ihr Zurücknehmen) nimmt eine
+  Gerätesitzung nur mit dem Schlüssel an (`RequestTransaction::person_key`, an einer Stelle geprüft:
+  `task_approvals::needs_key`; `tests/test_run_origins.py` zählt die Aufrufer, ein neuer Weg bricht sie). Mit dem
+  Gerätezugang allein, auch durch eine damit ausgestellte App-Sitzung, antwortet der Server mit 403 und dem Text
+  „Eine Bestätigung gilt nur mit dem Schlüssel der Person …“ samt Weg zum Neuverbinden, auch wenn die Person die
+  Fähigkeit für das Gerät freigegeben hat. Das gilt für
+  - die Brücke: `POST /bridge/tasks/{id}/approvals/proposal|call/{id}` (Vorschlag und Dienstaufruf eines Auftrags),
+  - die Fenster der Desktop-Anwendung (`Device::Desktop`): Vorschläge der Code-App (`POST /api/proposals/{id}/approve`,
+    `DELETE /api/proposals/{id}`, `POST /api/proposals/{id}/undo`), das Freigeben eines Mailentwurfs zum Versand
+    (`POST /api/inbox/drafts/{id}/approve`) und das Genehmigen einer Kalenderänderung
+    (`POST /api/calendar/proposals/{id}/approve`), beides in der Inbox-App.
+
+  Lesen und gewöhnliches Bearbeiten in den Fenstern bleibt, ebenso alles, was nichts freigibt: Entwurf ablehnen,
+  wiederherstellen oder den Versand abbrechen, Kalenderänderung ablehnen. Bestehende Freigaben bleiben stehen und
+  wirken erst mit dem Schlüssel; das Lesen der wartenden Bestätigungen geht weiter mit dem Gerätezugang. Die
+  Desktop-Anwendung sendet ihre Bestätigungen über den Dienst mit dem Schlüssel, und ihre Fenster holen Sitzungen mit
+  ihm. Davor galt: Ein Programm mit nur dem Gerätezugang konnte einen ungeschauten Auftrag anlegen und dessen
+  Vorschläge selbst bestätigen, oder sich eine App-Sitzung holen und mit ihr Vorschläge bestätigen, Entwürfe zum
+  Versand freigeben und Kalenderänderungen genehmigen. Die übrigen Bestätigungen (Dienstaufrufe, `lumen_act`,
+  Infrastruktur-Pläne, Mitteilungen) liegen in Bereichen, die eine App-Sitzung nie hat: Sie bekommt genau den Bereich
+  ihrer App (`desktop_area`). Bewusst nicht erfasst bleiben die Freigaben aus dem Tresor (`vault_use::approve`,
+  `mcp_vault::approve`, Bereich `vault_sync`): Ihr Rumpf trägt das entschlüsselte Geheimnis des Tresors, das ein
+  Programm mit dem Gerätezugang allein nicht hat.
 - **Ohne Schlüssel sagt der Lauf es selbst (Migration 265):** `task_create::mark` schreibt bei einem Auftrag, den die
   Person in einer an ihr Gerät gebundenen Sitzung ohne Schlüssel tippt, zusätzlich `tasks.device_key_missing`. Ein
   direkt änderndes Werkzeug (`effect: changes`), das in einem solchen Lauf verweigert wird, antwortet dem Modell mit
@@ -101,7 +116,14 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   lassen.
 
 **Grenze, ehrlich:** Die Trennung hält ein Programm ab, dem nur der Gerätezugang gegeben wurde (der
-MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann nicht als Person auftreten. Sie hält kein
+MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann keinen Auftrag als Gespräch der Person senden und
+kein „Ja“ für sie abgeben, weder an der Brücke noch über eine App-Sitzung, die es sich selbst ausstellt. Es schreibt
+aber weiter, was die Gerätefähigkeiten erlauben: Seine direkten MCP-Werkzeugaufrufe außerhalb eines Auftrags
+(`access/tool.rs`, `reader_tool`, `watched: true`) gelten als zugeschaut und schreiben nach der Gerätefreigabe, nicht
+nach dem Schlüssel (Entwürfe, Vorschläge, Kontakte, Projektaufgaben, Erinnerungen und anderes; die Liste steht dort).
+Wer einem Programm eine Fähigkeit gibt, gibt ihm diese Wege. Vorschläge, Entwürfe und Kalenderänderungen, die es so
+anlegt, wirken erst nach dem „Ja“ der Person, und das braucht den Schlüssel; anderes schreibt es unmittelbar, soweit
+die Gerätefähigkeit es erlaubt. Sie hält kein
 Programm ab, das als derselbe Benutzer auf dem Rechner läuft und die Dateien des Benutzers lesen darf: Der
 Schlüssel liegt in `~/.config/lumen-server/seat.json` (0600), und die lokale Engine hat keine
 Dateisystem-Sandbox. Wer die Datei lesen kann, kann als Person auftreten, ebenso ein Programm, das Eingaben ins

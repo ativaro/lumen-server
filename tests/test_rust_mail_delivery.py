@@ -15,6 +15,7 @@ from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_smtp import smtp_server as smtp_server, imap_server as imap_server, configure
 from test_desktop_inbox import connect
+from test_desktop_seat import seat
 
 
 def dispatch(user, draft):
@@ -143,6 +144,7 @@ def test_native_dispatch_rechecks_approval_before_smtp(
 ):
     owner, user, body, value, native = prepare(imap_server, smtp_server, request, monkeypatch, tmp_path)
     device, desktop = connect(owner, user, ["inbox"])
+    seat(device["id"])
     result = native.post(
         "/api/inbox/drafts/" + value["id"] + "/approve",
         headers=auth(desktop),

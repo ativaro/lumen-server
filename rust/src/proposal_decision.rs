@@ -58,9 +58,7 @@ pub(crate) async fn reply(
         return Err(crate::access::Error::Scope.into());
     }
     // The person's yes comes from the person: a device session confirms only with her own key.
-    if !tx.person_key().await? {
-        return Err(crate::task_approvals::KEY_NEEDED);
-    }
+    crate::task_approvals::needs_key(&mut tx).await?;
     let result = apply(&db, &mut tx, task, id, decision.allow, None, false).await?;
     tx.commit().await?;
     Ok(Json(result))

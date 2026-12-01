@@ -462,6 +462,8 @@ pub(crate) async fn approve(
 }
 async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Value, ApiError> {
     let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
+    // The calendar is written in her name: through her desktop only with her key (`task_approvals::needs_key`).
+    crate::task_approvals::needs_key(&mut tx).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now() FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;

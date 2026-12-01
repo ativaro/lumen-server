@@ -52,9 +52,7 @@ async fn receiver(db: &Database, headers: &HeaderMap) -> Result<RequestTransacti
         return Err(denied());
     }
     // The person's yes comes from the person: a device session confirms only with her own key.
-    if !tx.person_key().await? {
-        return Err(crate::task_approvals::KEY_NEEDED);
-    }
+    crate::task_approvals::needs_key(&mut tx).await?;
     Ok(tx)
 }
 async fn call(tx: &mut RequestTransaction, task: Uuid, id: Uuid) -> Result<Value, ApiError> {

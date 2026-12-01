@@ -12,6 +12,8 @@ from test_rust_api import auth, rust_server as rust_server
 from test_rust_calendar_series import native_calendar as native_calendar
 from test_rust_calendar_series import separate_database as separate_database
 from database import connection
+from test_desktop_inbox import connect
+from test_desktop_seat import DECISION, seat
 
 
 @pytest.mark.parametrize("scenario", [
@@ -73,3 +75,21 @@ def test_native_proposal_expiry_revocation_decline_and_competing_approvals(rust_
     path = "/api/calendar/proposals/" + other["id"]
     assert rust_server.post(path + "/decline", headers=auth(owner)).json() == {"ok": True}
     assert rust_server.post(path + "/approve", headers=auth(owner)).status_code == 409
+
+
+def test_a_desktop_session_approves_a_calendar_proposal_only_with_the_persons_key(rust_server):
+    """Review 01.12.2026, M1: a calendar change is written in her name; the Inbox window's session, which a program with
+    the device token can issue as well, says yes for her only when it was issued with her own key."""
+    owner, user = account()
+    cal = owner.post("/api/calendar/local", json={"id": str(uuid4()), "title": "Review"}).json()
+    value = rust_server.post("/api/calendar/local/" + cal["id"] + "/proposals", headers=auth(owner), json=event_body()).json()
+    device, desktop = connect(owner, user, ["inbox"])
+    path = "/api/calendar/proposals/" + value["id"]
+    denied = rust_server.post(path + "/approve", headers=auth(desktop))
+    assert denied.status_code == 403 and DECISION in denied.json()["detail"], denied.text
+    assert "Verbindung wiederherstellen" in denied.json()["detail"]
+    assert rust_server.get("/api/calendar/proposals", headers=auth(desktop)).json()[0]["state"] == "pending"
+    # The refusal changed nothing: the same proposal is still open for the session that carries her key.
+    seat(device["id"])
+    approved = rust_server.post(path + "/approve", headers=auth(desktop))
+    assert approved.status_code == 200 and approved.json() == {"id": value["id"], "state": "accepted"}, approved.text

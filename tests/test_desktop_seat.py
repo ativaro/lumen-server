@@ -52,6 +52,13 @@ def bearer(value):
     return TestClient(app, headers={"Authorization": "Bearer " + value})
 
 
+def seat(device):
+    """The app sessions of this desktop as if its windows had been issued with her own key (migration 264): a shortcut
+    for tests of a device that was exported (`POST /api/devices`) and has no key to issue them with."""
+    with connection() as db:
+        db.execute("UPDATE desktop_app_logins SET seated=true WHERE device_id=%s", (device,))
+
+
 def send(native, **extra):
     return native.post("/bridge/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()), **extra))
 

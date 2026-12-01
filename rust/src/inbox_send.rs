@@ -111,6 +111,8 @@ pub(crate) async fn approve(
         ));
     }
     let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
+    // Sending is hers to release: through her desktop it needs her key (`task_approvals::needs_key`).
+    crate::task_approvals::needs_key(&mut tx).await?;
     let row = inbox_drafts::active(&mut tx, id).await?;
     if row["revision"] != body.revision || row["state"] != "pending" {
         return Err(ApiError(

@@ -91,7 +91,12 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     code = lambda pattern: {name: n for name, n in counted(pattern).items() if name != "tests.rs"}  # the contract test is no route
     assert code(r"\bbegin_seat\(") == {"access.rs": 1, "notes.rs": 1, "proposal_decision.rs": 1, "provider_models.rs": 1,
                                            "service_decision.rs": 1, "task_create.rs": 1}, "a route that takes the desktop key"
-    assert code(r"\bperson_key\(") == {"access.rs": 1, "proposal_decision.rs": 1, "service_decision.rs": 1}
+    assert code(r"\bperson_key\(") == {"access.rs": 1, "task_approvals.rs": 1}
+    # ...and the routes that confirm, release or send for her through a device or an app session of her desktop ask
+    # for it first (`task_approvals::needs_key`): the two decisions of the bridge, the proposals of the Code app, the
+    # release of a mail draft and the approval of a calendar change. A new such route is a new line here.
+    assert code(r"\bneeds_key\(") == {"task_approvals.rs": 1, "proposal_decision.rs": 1, "service_decision.rs": 1, "proposal_api.rs": 3,
+                                       "inbox_send.rs": 1, "calendar_proposals.rs": 1}
     assert code(r"lumen\.seat\b") == {"access.rs": 4, "task_create.rs": 2}
     assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
 

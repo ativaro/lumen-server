@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from database import connection
 from test_auth import account
 from test_desktop_inbox import connect
+from test_desktop_seat import DECISION, seat
 from test_inbox import setup
 from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_api import auth, rust_server as rust_server
@@ -30,6 +31,7 @@ def prepared(request, monkeypatch, tmp_path, **changes):
 def test_native_approval_is_revision_bound_and_cancellable(request, monkeypatch, tmp_path):
     owner, user, cfg, body, native = prepared(request, monkeypatch, tmp_path)
     device, desktop = connect(owner, user, ["inbox"])
+    seat(device["id"])
     path = "/api/inbox/drafts/" + body["id"]
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(
@@ -52,6 +54,27 @@ def test_native_approval_is_revision_bound_and_cancellable(request, monkeypatch,
     when = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     again = native.post(path + "/approve", headers=auth(desktop), json={"revision": 3, "send_at": when})
     assert again.status_code == 200 and again.json()["state"] == "scheduled"
+
+
+def test_a_desktop_session_releases_a_draft_only_with_the_persons_key(request, monkeypatch, tmp_path):
+    """Review 01.12.2026, M1: sending is hers to release. The Inbox window's session is issued with the device token
+    alone as well, which every program on the computer holds; only one issued with her own key may say yes."""
+    owner, user, cfg, body, native = prepared(request, monkeypatch, tmp_path)
+    device, desktop = connect(owner, user, ["inbox"])
+    path = "/api/inbox/drafts/" + body["id"]
+    denied = native.post(path + "/approve", headers=auth(desktop), json={"revision": 1})
+    assert denied.status_code == 403 and DECISION in denied.json()["detail"], denied.text
+    assert "Verbindung wiederherstellen" in denied.json()["detail"]
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT state,approved_revision FROM mail_drafts WHERE id=%s", (body["id"],)).fetchone()
+    assert row["state"] == "pending" and row["approved_revision"] is None
+    # The window still reads and edits the draft, and her browser needs no key.
+    assert native.get(path, headers=auth(desktop)).status_code == 200
+    seat(device["id"])
+    released = native.post(path + "/approve", headers=auth(desktop), json={"revision": 1})
+    assert released.status_code == 200 and released.json()["state"] == "queued", released.text
+    # Taking it back is no yes: it works either way.
+    assert native.post(path + "/cancel", headers=auth(desktop), json={"revision": 2}).status_code == 200
 
 
 def test_native_approval_rejects_expiry_invalid_fields_and_missing_attachments(
