@@ -36,6 +36,15 @@ def test_a_task_with_model_attachments_and_parent_over_the_key_is_watched(runtim
     plain = send(token, model="other/two", attachments=[source])
     assert plain.status_code == 200, plain.text
     assert task(plain.json()["id"])["watched"] is False
+    # A large selection as the desktop sends it: a context file posted with the device token, then referenced.
+    # (The review feared `Reopen::Session(headers)` for large attachments; a device only sends references, which
+    # are read without reopening, and a copy is refused before any reading.)
+    context = token.post(f"/bridge/context-files/{uuid4()}", json=dict(name="Auswahl.md", text="Zeile\n" * 9000))
+    assert context.status_code == 200, context.text
+    large = dict(id=context.json()["id"], kind="file", revision=context.json()["version"], mode="reference")
+    over_key = send(key, model="other/two", attachments=[source, large])
+    assert over_key.status_code == 200, over_key.text
+    assert task(over_key.json()["id"])["watched"] is True
     # A model the catalogue does not hold is refused as before, with either credential, and nothing is created.
     for credential in (key, token):
         missing = send(credential, model="fixture/missing")

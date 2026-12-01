@@ -37,6 +37,17 @@ def pair(owner, *, seat=True, target=None):
     return done.json()
 
 
+def keyed_device(owner, name="Synthetic desktop", capabilities=None):
+    """A desktop connected in the browser with its own key (migration 263), for tests of what the person's yes needs.
+    The answer of the confirmation, plus `id` as `/api/devices` names it."""
+    body = {"name": name, **({"capabilities": capabilities} if capabilities is not None else {})}
+    started = owner.post("/api/device-pairings", json=body)
+    assert started.status_code == 200, started.text
+    done = TestClient(app).post("/bridge/pairings/approve", json={"id": started.json()["id"], "code": started.json()["code"], "seat": True})
+    assert done.status_code == 200, done.text
+    return {**done.json(), "id": done.json()["device_id"]}
+
+
 def bearer(value):
     return TestClient(app, headers={"Authorization": "Bearer " + value})
 

@@ -92,17 +92,25 @@ def test_native_approval_needs_separate_capability_and_exact_task(isolated_datab
     owner, user = account()
     other, _ = account()
     change = proposal(owner, user)
-    device = owner.post("/api/devices", json=dict(name="Native", capabilities=["tasks"])).json()
+    # A desktop connected in the browser, with its own key of the conversation (migration 263): the person's yes
+    # comes from the desktop with that key; the device token alone, which a program holds as well, never says it.
+    request = owner.post("/api/device-pairings", json=dict(name="Native", capabilities=["tasks"])).json()
+    device = TestClient(app).post("/bridge/pairings/approve", json=dict(id=request["id"], code=request["code"], seat=True)).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    desktop = TestClient(app, headers={"Authorization": "Bearer " + device["seat_token"]})
     task_id = str(change["task_id"])
     path = "/bridge/tasks/" + task_id + "/approvals/proposal/" + str(change["id"])
     assert native.post(path, json={"allow": True}).status_code == 403
-    owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks", "approvals"]})
+    assert desktop.post(path, json={"allow": True}).status_code == 403
+    owner.put("/api/devices/" + device["device_id"] + "/permissions", json={"capabilities": ["tasks", "approvals"]})
     preview = native.get("/bridge/tasks/" + task_id + "/approvals").json()
     assert preview[0]["body"] == change["body"]
     assert other.post("/api/proposals/" + str(change["id"]) + "/approve", json={}).status_code == 404
-    assert native.post(path, json={"allow": True}).status_code == 200
-    assert native.post(path, json={"allow": True}).status_code == 409
+    refused = native.post(path, json={"allow": True})
+    assert refused.status_code == 403 and "Schlüssel der Person" in refused.json()["detail"]
+    assert native.get("/bridge/tasks/" + task_id + "/approvals").json() == preview, "nothing was confirmed"
+    assert desktop.post(path, json={"allow": True}).status_code == 200
+    assert desktop.post(path, json={"allow": True}).status_code == 409
     assert native.get("/bridge/tasks/" + task_id + "/approvals").json() == []
 
 

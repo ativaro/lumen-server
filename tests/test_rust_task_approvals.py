@@ -11,15 +11,24 @@ from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
 
 
+KEYS = {}
+
+
 def device(owner, permissions):
-    row = owner.post("/api/devices", json={"name": "Approval tests", "capabilities": permissions}).json()
+    """A desktop connected in the browser: the device token reads the previews; the person's yes comes from the
+    desktop with its own key (`decision`), as a program holding the token alone cannot say it."""
+    from test_desktop_seat import keyed_device
+
+    row = keyed_device(owner, "Approval tests", permissions)
+    KEYS[row["token"]] = row["seat_token"]
     return row, {"Authorization": "Bearer " + row["token"]}
 
 
 def decision(native, headers, change, allow=True, task=None):
+    key = KEYS[headers["Authorization"].split(" ", 1)[1]]
     return native.post(
         "/bridge/tasks/" + str(task or change["task_id"]) + "/approvals/proposal/" + str(change["id"]),
-        headers=headers,
+        headers={"Authorization": "Bearer " + key},
         json={"allow": allow},
     )
 
@@ -390,6 +399,10 @@ def test_native_code_approval_rechecks_real_remote_receipt(peer, rust_server, re
     from service_keys import ticket
 
     owner, user, original, native, code, actor = environment(("code", "tasks", "memory", "notes", "services"))
+    # The Code window of the person's desktop holds a session issued with her own key of it (migration 264): the
+    # run is hers and watched, as a remote tool of a run nobody watches would be refused.
+    with connection() as db:
+        db.execute("UPDATE desktop_app_logins SET seated=true WHERE device_id=%s", (original["id"],))
     service = owner.post(
         "/api/services/mcp",
         json=dict(

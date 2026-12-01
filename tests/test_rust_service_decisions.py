@@ -54,10 +54,11 @@ def prepared(peer, *, read=False):
             request={'service_id':config['id'],'call':{'id':str(uuid4()),'operation':'change','body':{'value':7}}}),mode='service-jobs')
     with connection() as db:
         db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (task["id"],))
-    device = owner.post(
-        "/api/devices", json=dict(name="Approval receiver", capabilities=["tasks", "approvals", "services"])
-    ).json()
-    return owner, user, config, task, call, device, {"Authorization": "Bearer " + device["token"]}
+    # A desktop connected in the browser; the person's yes comes from it with its own key.
+    from test_desktop_seat import keyed_device
+
+    device = keyed_device(owner, "Approval receiver", ["tasks", "approvals", "services"])
+    return owner, user, config, task, call, device, {"Authorization": "Bearer " + device["seat_token"]}
 
 
 def path(task, call):
@@ -93,15 +94,21 @@ def test_native_service_approval_writes_once_redacts_and_resumes(peer, rust_serv
 
 def test_native_service_decline_has_no_external_effect_and_needs_capabilities(peer, rust_server):
     owner, user, config, task, call, device, headers = prepared(peer)
-    limited = owner.post(
-        "/api/devices", json=dict(name="No service permission", capabilities=["tasks", "approvals"])
-    ).json()
-    assert (
-        rust_server.post(
-            path(task, call), headers={"Authorization": "Bearer " + limited["token"]}, json={"allow": False}
-        ).status_code
-        == 403
+    from test_desktop_seat import keyed_device
+
+    limited = keyed_device(owner, "No service permission", ["tasks", "approvals"])
+    for secret in (limited["seat_token"], limited["token"]):
+        assert (
+            rust_server.post(
+                path(task, call), headers={"Authorization": "Bearer " + secret}, json={"allow": False}
+            ).status_code
+            == 403
+        )
+    # With the services right the device token alone still does not decide: the person's yes needs her key.
+    token_only = rust_server.post(
+        path(task, call), headers={"Authorization": "Bearer " + device["token"]}, json={"allow": False}
     )
+    assert token_only.status_code == 403 and "Schlüssel der Person" in token_only.text, token_only.text
     assert (
         rust_server.post(path({"id": uuid4()}, call), headers=headers, json={"allow": False}).status_code
         == 404
