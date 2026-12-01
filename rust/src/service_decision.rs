@@ -192,7 +192,12 @@ pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<
         return Ok(());
     }
     let task = identity(&call["task_id"])?;
-    // The task row is held before the look for another open request: see `settle_service_call`.
+    // THE ORDER OF LOCKS of every answer to a request: the request row first, then the task row, never
+    // the other way round. Every caller holds the request row already (`reply`, `decline_action`,
+    // `lapse` and the overdue ones of `list` have updated it; `settle_service_call` locks it first),
+    // and the task row is held here, before the look for another open request, so that two answers at
+    // the same moment do not each see the other's request still open. A settlement that took the task
+    // first deadlocked with a second answer that held the request and wanted the task.
     sqlx::query("SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 FOR UPDATE")
         .bind(task)
         .bind(call["task_generation"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(changed)?)

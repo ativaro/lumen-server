@@ -992,19 +992,19 @@ def test_a_request_nobody_answers_for_seven_days_is_declined_and_the_run_goes_on
     # After fifteen minutes and after almost seven days it is open still, and the run waits.
     for how_far in ("16 minutes", "6 days 23 hours"):
         move(identity, how_far)
-        assert native_worker.step("requests") == {"declined": 0}
+        assert native_worker.step("requests")["declined"] == 0
     with connection() as db:
         assert db.execute("SELECT state FROM service_calls WHERE id=%s", (request,)).fetchone()["state"] == "pending"
     assert settle(identity)["state"] == "waiting_approval"
     # After seven days it counts as declined, with its reason, and the run is brought back like after a No.
     move(identity, "2 hours")
-    assert native_worker.step("requests") == {"declined": 1}
+    assert native_worker.step("requests")["declined"] == 1
     with connection() as db:
         declined = db.execute("SELECT state,result FROM service_calls WHERE id=%s", (request,)).fetchone()
     assert declined == dict(state="declined", result={"expired": True, "reason": SEVEN_DAYS})
     task = settle(identity)
     assert (task["state"], task["generation"]) == ("queued", 2)
-    assert native_worker.step("requests") == {"declined": 0}
+    assert native_worker.step("requests")["declined"] == 0
     native_worker.execute(identity, generation=2)
     assert settle(identity)["state"] == "completed"
     assert "declined" in seen["prompt"] and "seven days" in seen["prompt"] and "nothing was sent" in seen["prompt"]
@@ -1021,7 +1021,7 @@ def test_cancelling_a_run_that_waits_ends_task_request_and_folder(monkeypatch, t
     assert cancelled.status_code == 200, cancelled.text
     assert settle(identity)["state"] == "cancelled"
     # The request ends with the task, and nothing brings the task back; the folder goes with the next sweep.
-    assert native_worker.step("requests") == {"declined": 1}
+    assert native_worker.step("requests")["declined"] == 1
     with connection() as db:
         declined = db.execute("SELECT state,result FROM service_calls WHERE id=%s", (request,)).fetchone()
     assert declined["state"] == "declined" and declined["result"]["reason"] == "Auftrag beendet"
@@ -1042,14 +1042,14 @@ def test_with_two_open_requests_one_expiring_the_run_waits_for_the_other(monkeyp
         db.execute("UPDATE service_calls SET expires=now()-interval '1 second' WHERE id=%s", (first,))
         db.execute("UPDATE service_calls SET expires=now()+interval '1 day' WHERE id=%s", (second,))
         db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL,engine_session='ses_synthetic' WHERE id=%s", (identity,))
-    assert native_worker.step("requests") == {"declined": 1}
+    assert native_worker.step("requests")["declined"] == 1
     task = settle(identity)
     assert (task["state"], task["generation"]) == ("waiting_approval", 1)
     with connection() as db:
         states = {row["id"]: row["state"] for row in db.execute("SELECT id,state FROM service_calls").fetchall()}
         db.execute("UPDATE service_calls SET expires=now()-interval '1 second' WHERE id=%s", (second,))
     assert states == {first: "declined", second: "pending"}
-    assert native_worker.step("requests") == {"declined": 1}
+    assert native_worker.step("requests")["declined"] == 1
     task = settle(identity)
     assert (task["state"], task["generation"]) == ("queued", 2)
 
@@ -1157,4 +1157,22 @@ def test_two_answers_at_the_same_moment_still_wake_the_run(peer, isolated_databa
         states = [row["state"] for row in db.execute("SELECT state FROM service_calls WHERE task_id=%s", (task["id"],)).fetchall()]
     assert states == ["completed", "completed"] and peer["service_writes"] == [{"value": 7}, {"value": 7}]
     assert current == dict(state="queued", generation=task["generation"] + 1)
+
+
+@modern
+def test_a_request_that_stayed_executing_is_closed_as_unclear_and_never_sent_again(peer, isolated_database, rust_server):
+    """The service wrote and settling the request failed: it stays `executing`. A new answer cannot send it
+    again, and the clock closes it as unclear after two minutes and brings the run back, as the list does."""
+    from test_rust_service_decisions import path, prepared
+
+    owner, user, config, task, call_, device, headers = prepared(peer)
+    with connection() as db:
+        db.execute("UPDATE service_calls SET state='executing',started=now()-interval '3 minutes' WHERE id=%s", (call_["id"],))
+    again = rust_server.post(path(task, call_), headers=headers, json={"allow": True})
+    assert again.status_code == 409 and not peer.get("service_writes")
+    assert native_worker.step("requests")["unclear"] == 1
+    with connection() as db:
+        state = db.execute("SELECT c.state AS call,t.state AS task,t.generation FROM service_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=%s", (call_["id"],)).fetchone()
+    assert state == dict(call="uncertain", task="queued", generation=task["generation"] + 1)
+    assert native_worker.step("requests")["unclear"] == 0 and not peer.get("service_writes")
 

@@ -758,7 +758,10 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
         "engines" => json!({"removed": crate::engine_process::sweep(db).await.map_err(failed)?}),
-        "requests" => json!({"declined": crate::service_calls::lapse(db).await.map_err(failed)?}),
+        "requests" => {
+            let (declined, unclear) = crate::service_calls::lapse(db).await.map_err(failed)?;
+            json!({"declined": declined, "unclear": unclear})
+        }
         "updates" => {
             crate::server_updates::notify_administrators(db)
                 .await

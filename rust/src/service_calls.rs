@@ -426,12 +426,18 @@ pub(crate) const RUN_WAITS_DAYS: i32 = 7;
 pub(crate) const UNANSWERED: &str = "keine Antwort innerhalb von sieben Tagen";
 const ENDED: &str = "Auftrag beendet";
 
+/// Requests that stayed `executing` for two minutes: the service may have been written to and the answer
+/// was lost, so they count as unclear, which is never sent again.
+const OVERDUE: &str = "WITH overdue AS (SELECT id FROM service_calls WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '2 minutes' ORDER BY started LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE service_calls SET state='uncertain' FROM overdue WHERE service_calls.id=overdue.id RETURNING to_jsonb(service_calls)";
+
 /// A request of a run that nobody answered in time counts as declined, and the task comes back as
 /// after a No; a request whose task is over is declined with it. The clock calls this, for every
-/// run alike. Returns how many requests it declined.
-pub(crate) async fn lapse(db: &Database) -> Result<usize, ApiError> {
+/// run alike. Returns how many requests it declined and how many it closed as unclear.
+pub(crate) async fn lapse(db: &Database) -> Result<(usize, usize), ApiError> {
     let mut tx = db.worker_transaction().await?;
     let due: Vec<(Uuid, Uuid, bool)> = sqlx::query_as("SELECT c.id,c.user_id,t.state IN ('cancelled','failed','interrupted','completed') FROM service_calls c JOIN tasks t ON t.id=c.task_id WHERE c.state='pending' AND (c.expires<clock_timestamp() OR t.state IN ('cancelled','failed','interrupted','completed')) ORDER BY c.expires,c.id LIMIT 100")
+        .fetch_all(&mut *tx).await?;
+    let stale: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT user_id FROM service_calls WHERE state='executing' AND started<now()-interval '2 minutes'")
         .fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut declined = 0;
@@ -462,7 +468,21 @@ pub(crate) async fn lapse(db: &Database) -> Result<usize, ApiError> {
         }
         tx.commit().await?;
     }
-    Ok(declined)
+    // A request that stayed `executing` (the service was written to and settling failed, or the worker
+    // died after sending) is closed as unclear and its task comes back, as the list of requests does.
+    let mut unclear = 0;
+    for user in stale {
+        let mut tx = db.mcp_actor(user).await?;
+        let overdue: Vec<SqlJson<Value>> = sqlx::query_scalar(OVERDUE)
+            .fetch_all(tx.connection())
+            .await?;
+        for call in overdue {
+            service_decision::resume(&mut tx, &call.0).await?;
+            unclear += 1;
+        }
+        tx.commit().await?;
+    }
+    Ok((declined, unclear))
 }
 
 pub(crate) async fn approve(
@@ -511,8 +531,9 @@ pub(crate) async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = service_access::begin(&db, &headers, &Method::GET).await?;
-    let expired:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH overdue AS (SELECT id FROM service_calls WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '2 minutes' ORDER BY started LIMIT 100 FOR UPDATE SKIP LOCKED) UPDATE service_calls SET state='uncertain' FROM overdue WHERE service_calls.id=overdue.id RETURNING to_jsonb(service_calls)")
-        .fetch_all(tx.connection()).await?;
+    let expired: Vec<SqlJson<Value>> = sqlx::query_scalar(OVERDUE)
+        .fetch_all(tx.connection())
+        .await?;
     for call in expired {
         service_decision::resume(&mut tx, &call.0).await?;
     }

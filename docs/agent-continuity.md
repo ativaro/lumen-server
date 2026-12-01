@@ -96,10 +96,19 @@ hold for every run with tools; no kind of run has a path of its own.
   run, and the second request is not left behind in a generation it cannot be decided in. The
   look for another open request is made with the task row held (`FOR UPDATE`, only while the
   task waits): two answers at the same moment would each see the other's request still open and
-  never wake the run; the second looks again after the first is committed. No lock cycle can
-  form: a settlement takes the task and then its own request, a refusal its own request and then
-  the task, and each holds a request no other answer needs; a task that runs is not locked at
-  all, so an open tool call (`FOR KEY SHARE`) is never waited for.
+  never wake the run; the second looks again after the first is committed. One order of locks
+  holds for every answer to a request: the request row first, then the task row
+  (`service_decision::resume` names it; `reply`, `decline_action`, `lapse` and the overdue ones
+  of the list have updated the request when they reach it, and `settle_service_call` locks it
+  first). A settlement that took the task first deadlocked with a second answer that held the
+  request and wanted the task (PostgreSQL 40P01): the first answer got a 503 after the service
+  had written and its request stayed `executing`. A task that runs is not locked at all, so an
+  open tool call (`FOR KEY SHARE`) is never waited for.
+- A settlement that fails for the database being unavailable for a moment is tried again up to
+  four times (`settle_service_call`), because the service has been written to by then. A request
+  that still stays `executing` for two minutes is closed as unclear by the clock
+  (`service_calls::lapse`, the same rule as the list of requests) and its task comes back. A new
+  answer to an `executing` request is refused (409): nothing is sent twice.
   The exchange ends at the next step boundary: when no tool step of the session is open, so that the engine holds
   every answer it was owed and its session holds the run's work. The run then takes the
   existing waiting path: state `waiting_approval`, no lease, the notice "Eine Dienstanfrage

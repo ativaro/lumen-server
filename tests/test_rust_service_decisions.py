@@ -165,6 +165,38 @@ def test_native_service_concurrent_approval_has_one_winner(peer, rust_server):
     assert len(peer["service_writes"]) == 1
 
 
+def test_a_second_answer_waiting_on_the_request_does_not_deadlock_with_the_settlement(peer, rust_server):
+    """The first answer is sending: it holds its request row. A second answer for the same request queues on that
+    row. When the first has sent, it settles the request and looks at the task, and the second, now holding the
+    request row, looks at the task as well. Both must take the request first and the task second; with the
+    task first in the settlement each waited for what the other held (PostgreSQL 40P01) and the request stayed
+    `executing` although the service had written."""
+    owner, user, config, task, call, device, headers = prepared(peer)
+    other = owner.post("/api/devices", json=dict(name="Second receiver", capabilities=["tasks", "approvals", "services"])).json()
+    second = {"Authorization": "Bearer " + other["token"]}
+    for repetition in range(6):
+        if repetition:
+            owner, user, config, task, call, device, headers = prepared(peer)
+            other = owner.post("/api/devices", json=dict(name="Second receiver", capabilities=["tasks", "approvals", "services"])).json()
+            second = {"Authorization": "Bearer " + other["token"]}
+        writes = len(peer.get("service_writes", []))
+        peer["call_ready"].clear(), peer["call_release"].clear()
+        peer["block_call"] = True
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(rust_server.post, path(task, call), headers=headers, json={"allow": True})
+            assert peer["call_ready"].wait(10)
+            again = pool.submit(rust_server.post, path(task, call), headers=second, json={"allow": True})
+            time.sleep(0.4)  # the second answer waits for the request row
+            peer["call_release"].set()
+            answers = [first.result(40), again.result(40)]
+        peer["block_call"] = False
+        assert [answer.status_code for answer in answers] == [200, 409], [(a.status_code, a.text) for a in answers]
+        assert len(peer["service_writes"]) == writes + 1
+        with connection() as db:
+            state = db.execute("SELECT c.state AS call,t.state AS task,t.generation FROM service_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=%s", (call["id"],)).fetchone()
+        assert state == dict(call="completed", task="queued", generation=task["generation"] + 1)
+
+
 def test_native_service_finishes_after_receiving_client_disconnects(peer, rust_server):
     owner, user, config, task, call, device, headers = prepared(peer)
     peer["block_call"] = True

@@ -423,6 +423,10 @@ impl Database {
         Ok(())
     }
     /// Settle only an already reserved action, including after its receiving device was revoked.
+    ///
+    /// The service has been written to by now. A settlement that fails for the database being
+    /// unavailable for a moment (a lock that timed out, a deadlock) is tried again a few times; left
+    /// as it is, the request would stay `executing` until the clock closes it as unclear.
     pub(crate) async fn settle_service_call(
         &self,
         actor: Uuid,
@@ -432,11 +436,42 @@ impl Database {
         status: Option<i32>,
         result: serde_json::Value,
     ) -> Result<serde_json::Value, crate::api::ApiError> {
+        let mut attempt = 0;
+        loop {
+            match self
+                .settle_once(actor, call, task, state, status, &result)
+                .await
+            {
+                Err(error)
+                    if error.0 == axum::http::StatusCode::SERVICE_UNAVAILABLE && attempt < 4 =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * attempt)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn settle_once(
+        &self,
+        actor: Uuid,
+        call: Uuid,
+        task: Option<Uuid>,
+        state: &str,
+        status: Option<i32>,
+        result: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::api::ApiError> {
         use sqlx::types::Json;
         if !matches!(state, "completed" | "failed" | "uncertain") {
             return Err(crate::api::invalid());
         }
         let mut tx = self.transaction().await?;
+        // The request row first, then the task row (`service_decision::resume` names the order).
+        sqlx::query("SELECT 1 FROM service_calls WHERE id=$1 FOR UPDATE")
+            .bind(call)
+            .execute(&mut *tx)
+            .await?;
         if let Some(task) = task {
             // Whether another request of the task is open is decided with the task row held: two answers
             // at the same moment would each see the other's request still open and never wake the run.
