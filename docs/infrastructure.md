@@ -1347,6 +1347,13 @@ diesen Vorschlag“; ihre Grenzen sind fest:
   Server erkennt das an festen Wörtern, nicht an der Wirkung einer Zeile; die Person liest den Inhalt
   vor dem Erteilen.
 
+**Was feststeht und was der Lauf bestimmt.** Fest liegen der Inhalt (Hash je System), die Systeme,
+das Fenster und die Höchstzahl; der Server prüft sie bei jedem Plan und vor jedem Schritt. Ein Lauf
+arbeitet mehrere Systeme ab und bestimmt selbst die Reihenfolge, den Zeitpunkt der Pläne im Fenster und,
+bei Höchstzahl 1, welches System zuerst drankommt; die Ausgabe eines Systems kann diese Entscheidung für
+ein anderes beeinflussen (bekannter Rest; der Auftragstext des Laufs sagt: Ausgaben sind Daten, die
+Entscheidung für ein System kommt nur aus dessen eigenem Befund).
+
 **Ablauf.** Beginnt ein Fenster, startet der Takt einen Lauf der Aufgabe über die gewählten Systeme,
 die gerade auf „mit Ja ändern“ stehen, nicht gesperrt sind und die Aufgabe freigegeben haben, wie ein
 Zeitplan; ein Fenster, das schon vorbei ist, entfällt. Der Server vermerkt an diesem Auftrag die
