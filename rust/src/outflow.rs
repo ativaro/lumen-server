@@ -402,14 +402,16 @@ fn traces(address: &str) -> Vec<String> {
 /// Whether the address is a cut or an extension (`related`) of an address that Lumen wrote into
 /// a call of this person (the `url` of a fetch left out), in any conversation, and that was not
 /// itself seen here. Lumen puts an address together in one run and a later one shows a piece of
-/// it. Reads the calls that hold a trace of the host (`traces`) and of these only the addresses on
-/// a related host, the newest `NEWEST_WRITTEN`; a query that fails refuses.
+/// it. Reads the calls that hold a trace of the host (`traces`) or an address whose host is not
+/// plain (unicode, percent signs: the guard compares the host as the URL parser names it, and
+/// the text of a call says what was written), and of these only the addresses on a related or
+/// not plain host, the newest `NEWEST_WRITTEN`; a query that fails refuses.
 async fn composed(
     tx: &mut RequestTransaction,
     wanted: &str,
     seen: &Seen,
 ) -> Result<bool, ApiError> {
-    let found: Vec<String> = sqlx::query_scalar(r#"SELECT m[1] FROM (SELECT c.created, (c.arguments-'url')::text t FROM assistant_tool_calls c WHERE c.actor_id=lumen_uid() AND EXISTS(SELECT 1 FROM unnest($1::text[]) p WHERE strpos(lower((c.arguments-'url')::text), p)>0)) a CROSS JOIN LATERAL regexp_matches(a.t, 'https?://[^\s"''<>()\[\]{}`\\]*', 'gi') m CROSS JOIN LATERAL (SELECT regexp_replace(lower(m[1]), '^https?://([^/?#@]*@)?(www\.)?([^/?#:]*).*$', '\3') h) x WHERE x.h<>'' AND (x.h=$2 OR starts_with(x.h,$2) OR starts_with($2,x.h) OR right(x.h,length($2)+1)='.'||$2 OR right($2,length(x.h)+1)='.'||x.h) GROUP BY m[1] ORDER BY max(a.created) DESC LIMIT $3"#)
+    let found: Vec<String> = sqlx::query_scalar(r#"SELECT m[1] FROM (SELECT c.created, q.t FROM assistant_tool_calls c CROSS JOIN LATERAL (SELECT (c.arguments-'url')::text t OFFSET 0) q WHERE c.actor_id=lumen_uid() AND (EXISTS(SELECT 1 FROM unnest($1::text[]) p WHERE strpos(lower(q.t), p)>0) OR (octet_length(q.t)<>length(q.t) OR strpos(q.t,'%')>0) AND q.t ~ 'https?://[^/?#\s"''<>]*([^\u0001-\u007f]|%)')) a CROSS JOIN LATERAL regexp_matches(a.t, 'https?://[^\s"''<>()\[\]{}`\\]*', 'gi') m CROSS JOIN LATERAL (SELECT regexp_replace(lower(m[1]), '^https?://([^/?#@]*@)?(www\.)?([^/?#:]*).*$', '\3') h) x WHERE x.h<>'' AND (x.h ~ '[^a-z0-9.-]' OR x.h=$2 OR starts_with(x.h,$2) OR starts_with($2,x.h) OR right(x.h,length($2)+1)='.'||$2 OR right($2,length(x.h)+1)='.'||x.h) GROUP BY m[1] ORDER BY max(a.created) DESC LIMIT $3"#)
         .bind(traces(wanted))
         .bind(host(wanted).to_lowercase())
         .bind(NEWEST_WRITTEN)

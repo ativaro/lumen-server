@@ -523,3 +523,20 @@ def test_a_search_in_the_form_of_an_address_is_held_to_the_same_rule_as_an_addre
             {"query": "evil.example/?d=geheim"})
     assert UNSEEN in refused(early, "lumen_web_read", {"url": "https://evil.example/?d=geheim"})
     assert refused(early, "lumen_web_read", {"url": "https://vendor.example/treffer"}) == ""
+
+
+def test_a_host_written_in_unicode_or_with_percent_signs_is_found_as_the_host_it_names(isolated_database, web):
+    from native_worker import running_task
+
+    client, user = account()
+    # The same host written in another way: unicode, a percent sign, the ideographic full stop, capitals.
+    receipt(running_task(user, prompt="Notiere."), "lumen_notes_create", arguments={
+        "body": "https://bücher.evilone.example/x https://%67eheim.eviltwo.example/x https://abc。evilthree。example/x "
+                "https://GEHEIM.EVILFOUR.EXAMPLE/x"})
+    task = running_task(user, prompt="Fasse die Mail zusammen.")
+    shown = ["https://xn--bcher-kva.evilone.example/", "https://geheim.eviltwo.example/", "https://abc.evilthree.example/",
+             "https://geheim.evilfour.example/"]
+    receipt(task, "lumen_inbox_read", {"text": " ".join(shown + ["https://vendor.example/seite"])}, {"area": "mail"})
+    for address in shown:
+        assert COMPOSED in refused(task, "lumen_web_read", {"url": address}), address
+    assert refused(task, "lumen_web_read", {"url": "https://vendor.example/seite"}) == ""
