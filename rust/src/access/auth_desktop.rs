@@ -39,15 +39,8 @@ fn app(body: &Map<String, Value>, default: Option<&str>) -> Result<(String, Stri
     Ok((app, area))
 }
 
-/// Bearer device proof with the previous `device_user` texts; `last_seen` commits on its own. With `seat`
-/// the proof may also be the person's own key of this desktop (`devices.seat_hash`), and the third value says
-/// that it was: only a ticket issues a session with it. A renewal takes the device token alone, so it can
-/// never upgrade a session.
-async fn device_user(
-    db: &Database,
-    headers: &HeaderMap,
-    seat: bool,
-) -> Result<(Uuid, Uuid, bool), ApiError> {
+/// The bearer of a device proof, as its hash, with the previous `device_user` texts.
+fn bearer_hash(headers: &HeaderMap) -> Result<String, ApiError> {
     let value = single_header(headers, "authorization").unwrap_or("");
     let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -56,27 +49,50 @@ async fn device_user(
     if token.is_empty() || token.chars().count() > 200 {
         return Err(Error::InvalidDeviceToken.into());
     }
-    let hash = digest(token);
-    let mut tx = db.transaction().await?;
+    Ok(digest(token))
+}
+
+/// Proves the bearer in `tx`, holding the account and the device row until `tx` ends: user, device and whether
+/// the proof was the person's own key of this desktop (`devices.seat_hash`). With `seat` false only the device
+/// token proves; a secret that no device has is `SeatUnknown` where the key is taken.
+async fn prove(
+    tx: &mut Transaction<'static, Postgres>,
+    hash: &str,
+    seat: bool,
+) -> Result<(Uuid, Uuid, bool), ApiError> {
     let Some(user): Option<Uuid> = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
-        .bind(&hash).bind(seat).fetch_optional(&mut *tx).await? else {
-        return Err(super::unknown_secret(&mut tx, &hash, seat).await?.into());
+        .bind(hash).bind(seat).fetch_optional(&mut **tx).await? else {
+        return Err(super::unknown_secret(tx, hash, seat).await?.into());
     };
     let (device, seated): (Uuid, Option<bool>) = sqlx::query_as(
         "SELECT id,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE",
     )
     .bind(user)
-    .bind(&hash)
+    .bind(hash)
     .bind(seat)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::RevokedDeviceToken)?;
+    Ok((user, device, seated.unwrap_or(false)))
+}
+
+/// Bearer device proof with the previous `device_user` texts; `last_seen` commits on its own. With `seat`
+/// the proof may also be the person's own key of this desktop, and the third value says that it was: only a
+/// ticket issues a session with it. A renewal takes the device token alone, so it can never upgrade a session.
+async fn device_user(
+    db: &Database,
+    headers: &HeaderMap,
+    seat: bool,
+) -> Result<(Uuid, Uuid, bool), ApiError> {
+    let hash = bearer_hash(headers)?;
+    let mut tx = db.transaction().await?;
+    let proved = prove(&mut tx, &hash, seat).await?;
     sqlx::query("UPDATE devices SET last_seen=now() WHERE id=$1")
-        .bind(device)
+        .bind(proved.1)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok((user, device, seated.unwrap_or(false)))
+    Ok(proved)
 }
 
 /// The desktop's current grant revision for this app's area, locked for the request.
@@ -95,8 +111,11 @@ pub(crate) async fn ticket(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    // The device token, or the person's own key of this desktop: the key marks the session as hers.
-    let (user, device, seated) = device_user(&db, request.headers(), true).await?;
+    // The device token, or the person's own key of this desktop: the key marks the session as hers. A first proof
+    // turns a stranger away before the body is read; the one the ticket rests on is made in the transaction that
+    // writes it, so that a new pairing in between cannot leave a ticket marked by a key that is no longer valid.
+    let hash = bearer_hash(request.headers())?;
+    device_user(&db, request.headers(), true).await?;
     let body = object(request, false).await?;
     only(&body, &["challenge", "app"])?;
     let challenge = text(&body, "challenge", 64, 64, None)?;
@@ -104,6 +123,7 @@ pub(crate) async fn ticket(
     let (app, area) = app(&body, Some("notes"))?;
     let ticket = token(32)?;
     let mut tx = db.transaction().await?;
+    let (user, device, seated) = prove(&mut tx, &hash, true).await?;
     let revision = live_device(&mut tx, user, device, &area).await?;
     sqlx::query("DELETE FROM desktop_app_logins WHERE device_id=$1 AND expires<now() AND session_hash IS NULL")
         .bind(device).execute(&mut *tx).await?;

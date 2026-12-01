@@ -86,6 +86,20 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   als „schaut nicht zu“. Eine Anwendung mit Schlüssel gegen einen Server, der ihn nicht kennt (zurückgerollt),
   bekommt 401 und sendet denselben Auftrag danach mit dem Gerätezugang.
 
+- **Ticket und Sichtbarkeit (Review 01.12.2026, Fund 5):** Das Ticket beweist den Aufrufer ein zweites Mal in der
+  Transaktion, die es schreibt (`auth_desktop::ticket`, `prove`): Ein Neukoppeln dazwischen kann kein Ticket mit der
+  Marke eines ungültigen Schlüssels ergeben (sein `permissions_revision` ist ohnehin überholt). Die Geräteliste
+  (`GET /api/devices`) nennt je Gerät `conversation_key` (ja oder nein, nie den Schlüssel), die Geräteseite zeigt es
+  als „Gespräch am Desktop“, und der Koppel-Dialog sagt in einem Satz, dass das Gerät damit im Gespräch als du gilt.
+  Beim Koppeln läuft der Schlüssel einmal durch den Python-Prozess der Desktop-Oberfläche (`pairing_request`, dann
+  `save_seat`), bevor er in `seat.json` liegt; im Betrieb liest und sendet ihn nur der Rust-Dienst.
+- **Reihenfolge beim Ausrollen:** (1) das Desktop-Update: Es arbeitet gegen den alten Server unverändert, denn ohne
+  Schlüssel sendet es alles mit dem Gerätezugang, und die Bitte `seat: true` beim Koppeln ignoriert ein alter Server;
+  (2) der Server (Migrationen 263 bis 265): Eine Anwendung ohne Schlüssel arbeitet weiter, ihre Aufträge gelten als
+  „schaut nicht zu“, und Bestätigungen brauchen von nun an den Schlüssel; (3) einmal neu verbinden („Verbindung
+  wiederherstellen“ im Server). Der Server vor dem Desktop-Update würde Bestätigungen und die Fenster ohne Hinweis
+  lassen.
+
 **Grenze, ehrlich:** Die Trennung hält ein Programm ab, dem nur der Gerätezugang gegeben wurde (der
 MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann nicht als Person auftreten. Sie hält kein
 Programm ab, das als derselbe Benutzer auf dem Rechner läuft und die Dateien des Benutzers lesen darf: Der

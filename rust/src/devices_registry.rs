@@ -167,6 +167,7 @@ pub(crate) async fn devices_of(
         .bind(user).execute(&mut *db).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(q) FROM (SELECT d.id,d.name,d.kind,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
+            (d.seat_hash IS NOT NULL) AS conversation_key,
             (SELECT a.result FROM desktop_actions a WHERE a.device_id=d.id AND a.user_id=d.user_id
              AND a.app='system_snapshot' AND a.state='completed' ORDER BY a.updated DESC LIMIT 1) AS snapshot,
             CASE WHEN backup_state='running' AND backup_seen<now()-interval '15 minutes' THEN 'interrupted' ELSE backup_state END AS backup_state

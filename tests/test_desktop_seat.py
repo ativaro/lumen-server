@@ -8,6 +8,7 @@ more; two routes take it: the one that creates a task, and the ticket of an app 
 person's own (a session issued with the device token alone stays valid, its tasks are not watched).
 """
 import hashlib
+import json
 import re
 import secrets
 from pathlib import Path
@@ -369,3 +370,84 @@ def test_a_follow_up_with_the_device_token_is_not_watched_even_after_a_watched_t
     assert third.status_code == 200 and task(third.json()["id"])["watched"] is True
     # There is no rerun over a device: the person's browser reruns, as the person.
     assert token.post(f"/bridge/tasks/{first}/rerun", json={}).status_code in (404, 405)
+
+
+def listed(owner, device):
+    return next(row for row in owner.get("/api/devices").json() if row["id"] == device)
+
+
+def test_the_device_list_says_whether_the_desktop_holds_the_key(isolated_database, rust_server):
+    owner, _ = account()
+    with_key = pair(owner)
+    without = pair(owner, seat=None)
+    exported = owner.post("/api/devices", json={"name": "Exportiert"}).json()
+    assert listed(owner, with_key["device_id"])["conversation_key"] is True
+    assert listed(owner, without["device_id"])["conversation_key"] is False
+    assert listed(owner, exported["id"])["conversation_key"] is False
+    # Only whether, never the key or its hash.
+    assert "seat" not in json.dumps({k: v for k, v in listed(owner, with_key["device_id"]).items() if k != "conversation_key"})
+    # A new pairing that does not ask for it takes it away, and the list says so.
+    pair(owner, target=with_key["device_id"], seat=None)
+    assert listed(owner, with_key["device_id"])["conversation_key"] is False
+
+
+def test_a_pairing_is_confirmed_once_and_an_expired_one_changes_nothing(isolated_database, rust_server):
+    owner, _ = account()
+    first = pair(owner)
+    # Confirmed twice (a lost answer, a replay): the second is gone and the key of the first stays.
+    started = owner.post("/api/device-pairings", json={"name": "Wieder", "target_device_id": first["device_id"]}).json()
+    ask = {"id": started["id"], "code": started["code"], "seat": True}
+    done = TestClient(app).post("/bridge/pairings/approve", json=ask)
+    assert done.status_code == 200 and done.json()["seat_token"] != first["seat_token"]
+    again = TestClient(app).post("/bridge/pairings/approve", json=ask)
+    assert again.status_code == 410, again.text
+    assert stored(first["device_id"])["seat_hash"] == hashlib.sha256(done.json()["seat_token"].encode()).hexdigest()
+    # Expired before it was confirmed: gone, and neither token nor key of the live pairing changes.
+    live = done.json()
+    pending = owner.post("/api/device-pairings", json={"name": "Abgelaufen", "target_device_id": first["device_id"]}).json()
+    with connection() as db:
+        db.execute("UPDATE device_pairings SET expires=now()-interval '1 minute' WHERE id=%s", (pending["id"],))
+    late = TestClient(app).post("/bridge/pairings/approve", json={"id": pending["id"], "code": pending["code"], "seat": True})
+    assert late.status_code == 410, late.text
+    assert stored(first["device_id"])["seat_hash"] == hashlib.sha256(live["seat_token"].encode()).hexdigest()
+    assert send(bearer(live["seat_token"])).status_code == 200 and send(bearer(live["token"])).status_code == 200
+    # A wrong code for a live request is the same refusal, and the request stays open for the right one.
+    open_one = owner.post("/api/device-pairings", json={"name": "Offen"}).json()
+    wrong = TestClient(app).post("/bridge/pairings/approve", json={"id": open_one["id"], "code": "x" * 43, "seat": True})
+    assert wrong.status_code == 410
+    right = TestClient(app).post("/bridge/pairings/approve", json={"id": open_one["id"], "code": open_one["code"], "seat": True})
+    assert right.status_code == 200 and right.json()["seat_token"]
+
+
+def test_a_ticket_issued_before_a_new_pairing_is_no_session_after_it(isolated_database, rust_server):
+    """The window the review named: a ticket marked by a key must not outlive the pairing that replaced the key."""
+    owner, user = account()
+    first = pair(owner)
+    verifier = secrets.token_urlsafe(32)
+    ticket = bearer(first["seat_token"]).post(ISSUE, json={"app": "projects", "challenge": hashlib.sha256(verifier.encode()).hexdigest()})
+    assert ticket.status_code == 200
+    with connection() as db:
+        assert db.execute("SELECT seated FROM desktop_app_logins WHERE device_id=%s", (first["device_id"],)).fetchone()["seated"] is True
+    pair(owner, target=first["device_id"])
+    spent = web().post(EXCHANGE, json={"ticket": ticket.json()["ticket"], "verifier": verifier, "user_id": str(user["id"]),
+                                       "device_id": first["device_id"], "app": "projects"})
+    assert spent.status_code == 403, spent.text
+    # And the old key can no more ask for one.
+    assert bearer(first["seat_token"]).post(ISSUE, json={"app": "projects", "challenge": "0" * 64}).status_code == 401
+
+
+def test_sessions_and_tickets_of_before_the_migration_read_as_issued_without_the_key(isolated_database, rust_server):
+    with connection() as db:
+        column = db.execute("SELECT is_nullable,column_default FROM information_schema.columns WHERE table_name='desktop_app_logins' AND column_name='seated'").fetchone()
+        assert column["is_nullable"] == "NO" and column["column_default"] == "false"
+        tasks = db.execute("SELECT is_nullable,column_default FROM information_schema.columns WHERE table_name='tasks' AND column_name='device_key_missing'").fetchone()
+        assert tasks["is_nullable"] == "NO" and tasks["column_default"] == "false"
+    owner, user = account()
+    desktop = pair(owner, seat=None)
+    project = create(owner, "Projekt")
+    window, _ = app_session(bearer(desktop["token"]), user, desktop)
+    with connection() as db:
+        # The row as a session of before 264 is read: written without the column, which then holds its default.
+        db.execute("UPDATE desktop_app_logins SET seated=DEFAULT WHERE device_id=%s", (desktop["device_id"],))
+    assert window.get("/api/me").status_code == 200
+    assert asked(owner, window, project)["watched"] is False

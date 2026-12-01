@@ -88,10 +88,11 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     pairs); a program holds only the device token. One route takes the key, and nothing but the creation reads it."""
     # The sites that take the key: the task route (its input and its admission), the check of the task's model, and the
     # two decisions of approvals (a device session says yes only with her own key: `person_key`). Nothing else.
-    assert counted(r"\bbegin_seat\(") == {"access.rs": 1, "notes.rs": 1, "proposal_decision.rs": 1, "provider_models.rs": 1,
+    code = lambda pattern: {name: n for name, n in counted(pattern).items() if name != "tests.rs"}  # the contract test is no route
+    assert code(r"\bbegin_seat\(") == {"access.rs": 1, "notes.rs": 1, "proposal_decision.rs": 1, "provider_models.rs": 1,
                                            "service_decision.rs": 1, "task_create.rs": 1}, "a route that takes the desktop key"
-    assert counted(r"\bperson_key\(") == {"access.rs": 1, "proposal_decision.rs": 1, "service_decision.rs": 1}
-    assert counted(r"lumen\.seat\b") == {"access.rs": 4, "task_create.rs": 2}
+    assert code(r"\bperson_key\(") == {"access.rs": 1, "proposal_decision.rs": 1, "service_decision.rs": 1}
+    assert code(r"lumen\.seat\b") == {"access.rs": 4, "task_create.rs": 2}
     assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
 
 

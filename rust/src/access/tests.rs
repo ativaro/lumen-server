@@ -101,8 +101,35 @@ async fn visible(db: &Database, h: &HeaderMap, ids: &[Uuid]) -> Vec<Uuid> {
     values
 }
 
+fn bearer(secret: &Value) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {}", secret.as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    headers
+}
+
+/// Whether a transaction that began with this bearer (`begin_seat`) is the person's own, as its mark says.
+async fn marked_bearer(db: &Database, h: &HeaderMap) -> bool {
+    let mut request = db.begin_seat(h, "tasks").await.unwrap();
+    let marked = request.person_key().await.unwrap();
+    request.commit().await.unwrap();
+    marked
+}
+
+/// The same for a session cookie (an app session of a desktop).
+async fn marked_session(db: &Database, h: &HeaderMap) -> bool {
+    let mut request = db.begin(h, &Method::GET, Scope::Profile).await.unwrap();
+    let marked = request.person_key().await.unwrap();
+    request.commit().await.unwrap();
+    marked
+}
+
 async fn clean_pool(db: &Database, pid: i32) {
-    let row = sqlx::query("SELECT pg_backend_pid() pid,current_user=session_user role,nullif(current_setting('lumen.user_id',true),'') IS NULL clear,current_setting('application_name') name")
+    let row = sqlx::query("SELECT pg_backend_pid() pid,current_user=session_user role,nullif(current_setting('lumen.user_id',true),'') IS NULL AND nullif(current_setting('lumen.seat',true),'') IS NULL clear,current_setting('application_name') name")
         .fetch_one(&db.pool).await.unwrap();
     assert_eq!(row.get::<i32, _>("pid"), pid);
     assert!(row.get::<bool, _>("role") && row.get::<bool, _>("clear"));
@@ -314,6 +341,50 @@ async fn postgres_contract() {
         .await
         .unwrap();
     assert_eq!(title, "Rust R04 fixture");
+
+    // The mark of the person's own key lasts one transaction (review 01.12.2026, test 2). On this pool of one
+    // connection each request below gets the very connection of the one before, and none may inherit its mark:
+    // the key, then the device token; an app session issued with the key, then one issued without it, then the
+    // token; a transaction that is dropped, not committed; and a refused one.
+    let (key, token) = (bearer(&f["seat"]["key"]), bearer(&f["seat"]["token"]));
+    let (seated_app, plain_app) = (
+        headers(&f["seat"]["seated_app"]),
+        headers(&f["seat"]["plain_app"]),
+    );
+    for (expected, which) in [
+        (true, "key"),
+        (false, "token"),
+        (false, "plain app session"),
+        (true, "seated app session"),
+        (false, "plain app session"),
+        (true, "key"),
+        (false, "token"),
+        (true, "seated app session"),
+        (false, "token"),
+    ] {
+        let marked = match which {
+            "key" => marked_bearer(&db, &key).await,
+            "token" => marked_bearer(&db, &token).await,
+            "plain app session" => marked_session(&db, &plain_app).await,
+            _ => marked_session(&db, &seated_app).await,
+        };
+        assert_eq!(marked, expected, "{which}");
+        clean_pool(&db, pid).await;
+    }
+    let mut dropped = db.begin_seat(&key, "tasks").await.unwrap();
+    assert!(dropped.person_key().await.unwrap());
+    drop(dropped);
+    assert!(!marked_bearer(&db, &token).await);
+    clean_pool(&db, pid).await;
+    let mut wrong = key.clone();
+    wrong.insert("authorization", "Bearer not-a-key".parse().unwrap());
+    assert_eq!(
+        db.begin_seat(&wrong, "tasks").await.err(),
+        Some(Error::SeatUnknown)
+    );
+    assert!(marked_bearer(&db, &key).await);
+    assert!(!marked_bearer(&db, &token).await);
+    clean_pool(&db, pid).await;
 
     // A saturated one-connection pool fails within its configured acquisition bound.
     let held = db.begin(&a, &Method::GET, Scope::Profile).await.unwrap();

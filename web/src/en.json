@@ -7288,5 +7288,9 @@
   "Schritte nimmt Lumen nur in einem Lauf vor, dem niemand zuschaut. In einem Gespräch tun die Werkzeuge selbst, was die Person verlangt.": "Lumen takes steps only in a run nobody is watching. In a conversation the tools themselves do what the person asks.",
   "Das Haus liest Lumen nur in einem Lauf, dem niemand zuschaut.": "Lumen reads the house only in a run nobody is watching.",
   "Ergebnisse aus deinen Routinen und Aufträgen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.": "Results from your routines and tasks. Permitted work continues even when you close Lumen.",
-  "Mitteilungen": "Notifications"
+  "Mitteilungen": "Notifications",
+  "Gespräch am Desktop": "Conversation on the desktop",
+  "Verbunden · das Gerät gilt im Gespräch als du": "Connected · the device counts as you in the conversation",
+  "Nicht verbunden · Änderungen nur als Vorschlag, bis die Verbindung wiederhergestellt ist": "Not connected · changes only as proposals until the connection has been restored",
+  "Mit dieser Verbindung gilt das Gerät im Gespräch als du: Was du dort tippst, behandelt Lumen wie im Browser. Programme auf dem Rechner, die nur den Gerätezugang haben, gelten nicht als du.": "With this connection the device counts as you in the conversation: Lumen treats what you type there as in the browser. Programs on the computer that only hold the device access do not count as you."
 }

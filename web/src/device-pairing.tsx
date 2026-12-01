@@ -87,6 +87,11 @@ export function DevicePairing({
           "Verbinde deinen Desktop und bestätige Server, Konto und Fähigkeiten einmal in Lumen.",
         )}
       </p>
+      <p className="muted">
+        {tr(
+          "Mit dieser Verbindung gilt das Gerät im Gespräch als du: Was du dort tippst, behandelt Lumen wie im Browser. Programme auf dem Rechner, die nur den Gerätezugang haben, gelten nicht als du.",
+        )}
+      </p>
       {device && <p className="dw-access-hint">{device.name} · {device.id.slice(0, 8)}<br/>{tr("Der bisherige Eintrag, seine Zuordnungen und Sicherungen bleiben erhalten. Erst nach der Bestätigung am Desktop wird der alte Zugang ersetzt.")}</p>}
       {!pairing ||
       (pairing.state !== "pending" && pairing.state !== "connected") ? (

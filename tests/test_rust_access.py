@@ -49,15 +49,24 @@ def test_rust_session_and_rls_contract(tmp_path):
     def session(client, user):
         return dict(id=str(user['id']), cookie='lumen_session='+client.cookies.get('lumen_session'), csrf=client.headers['X-Lumen-CSRF'])
 
+    from test_desktop_seat import app_session, bearer, pair  # here: that module's imports reach this one
+
+    # One desktop with the person's own key: the key, the token, an app session issued with the key and one without.
+    keyed_owner, keyed_user = account()
+    keyed = pair(keyed_owner)
+    seated, _ = app_session(bearer(keyed['seat_token']), keyed_user, keyed, 'notes')
+    plain, _ = app_session(bearer(keyed['token']), keyed_user, keyed, 'code')
+    seat = dict(key=keyed['seat_token'], token=keyed['token'], seated_app=session(seated, keyed_user), plain_app=session(plain, keyed_user))
+
     fixture = tmp_path / 'rust-access.json'
     fixture.touch(mode=0o600)
-    fixture.write_text(json.dumps(dict(url=url, a=session(a, first), b=session(b, second), desktop=session(desktop, desktop_user), mobile=session(mobile, mobile_user), native={'id':device['id'],'token':device['token']}, documents=identities, project=project['id'])))
+    fixture.write_text(json.dumps(dict(url=url, a=session(a, first), b=session(b, second), desktop=session(desktop, desktop_user), mobile=session(mobile, mobile_user), native={'id':device['id'],'token':device['token']}, seat=seat, documents=identities, project=project['id'])))
     env = {**os.environ, 'LUMEN_RUST_TEST_FIXTURE': str(fixture)}
     try:
         result = subprocess.run(['cargo', 'test', '--locked', '--manifest-path', str(root / 'rust/Cargo.toml'), '--lib', 'postgres_contract', '--', '--ignored', '--test-threads=1'],
                                 cwd=root, env=env, capture_output=True, text=True, timeout=240)
         output = result.stdout + result.stderr
-        for secret in (url, config['password'], device['token'], *[client.cookies.get('lumen_session') for client in (a, b, desktop, mobile)], *[client.headers['X-Lumen-CSRF'] for client in (a, b, desktop, mobile)]):
+        for secret in (url, config['password'], device['token'], keyed['seat_token'], keyed['token'], *[client.cookies.get('lumen_session') for client in (a, b, desktop, mobile, seated, plain)], *[client.headers['X-Lumen-CSRF'] for client in (a, b, desktop, mobile, seated, plain)]):
             assert secret not in output, 'Rust test output exposed a credential.'
         assert result.returncode == 0, output
         assert '1 passed' in output, output

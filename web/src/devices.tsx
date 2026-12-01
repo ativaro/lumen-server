@@ -66,6 +66,8 @@ type Device = {
   wake_profile?: { relay: string; mac: string; broadcast: string };
   memory_synced_at?: string;
   memory_synced_count?: number;
+  /** The desktop holds the person's own key of its conversation (`devices.seat_hash`): the device counts as her there. */
+  conversation_key?: boolean;
 };
 type Command = {
   device: string;
@@ -699,6 +701,18 @@ export function Devices({
                           ? device.inventory.lumen.slice(0, 12)
                           : tr("Nicht gemeldet"),
                       ],
+                      ...(device.kind === "desktop"
+                        ? [
+                            [
+                              "Gespräch am Desktop",
+                              device.conversation_key
+                                ? tr("Verbunden · das Gerät gilt im Gespräch als du")
+                                : tr(
+                                    "Nicht verbunden · Änderungen nur als Vorschlag, bis die Verbindung wiederhergestellt ist",
+                                  ),
+                            ],
+                          ]
+                        : []),
                     ].map(([k, v]) => (
                       <div className="dw-info-line" key={k}>
                         <span>{tr(k)}</span>
