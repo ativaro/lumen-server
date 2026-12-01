@@ -34,7 +34,7 @@ def test_mobile_code_revocation_and_regrant_never_revives_old_task(case, monkeyp
 
 def test_mobile_routine_run_is_bound_to_exact_schedule_revision(case,monkeypatch):
     phone,user,_=credential(case,'mobile',['code','tasks'])
-    response=phone.post('/api/routines',json={'name':'Lumen Wochenblick','kind':'summary','prompt':'Fasse kurz zusammen.'})
+    response=phone.post('/api/routines',json={'name':'Lumen Wochenblick','kind':'assistant','prompt':'Fasse kurz zusammen.'})
     assert response.status_code==200,response.text
     routine=response.json();body={'revision':routine['revision'],'idempotency_key':str(uuid4())}
     response=phone.post('/api/routines/'+routine['id']+'/runs',json=body)

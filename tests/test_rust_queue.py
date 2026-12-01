@@ -37,7 +37,7 @@ def queue_fixture(isolated_database, tmp_path):
     with connection() as db:
         native_worker.apply_schema(db)
     browser, _ = account()
-    response = browser.post("/api/tasks", json={"kind": "summary", "prompt": "Rust queue contract",
+    response = browser.post("/api/tasks", json={"kind": "assistant", "prompt": "Rust queue contract",
                                                "idempotency_key": str(uuid4())})
     assert response.status_code == 200, response.text
     task = response.json()

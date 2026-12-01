@@ -96,7 +96,7 @@ pub(crate) async fn search_values(
         .push_bind(query)
         .push("))>0");
     if category == "results" {
-        sql.push(" AND task_kind IN ('analysis','research','summary','photo_analyze')");
+        sql.push(" AND task_kind IN ('analysis','research','photo_analyze')");
     }
     sql.push(" ORDER BY updated DESC,id LIMIT 51 OFFSET ")
         .push_bind(after);

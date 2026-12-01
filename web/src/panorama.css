@@ -85,7 +85,6 @@
 .panorama .routine-flow-step { display: flex; flex-direction: column; gap: 16px; }
 .panorama .routine-flow-step h2 { font-size: 18px; line-height: 26px; margin: 0; }
 .panorama .routine-flow-step h2:not(:first-child) { margin-top: 12px; }
-.panorama .routine-flow-note { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
 .panorama .routine-flow-sentence { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); }
 .panorama .routine-flow-sentence label { font-weight: 600; }
 .panorama .routine-flow-sentence > div { display: flex; flex-wrap: wrap; gap: 8px; }

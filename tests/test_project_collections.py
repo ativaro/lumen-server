@@ -261,10 +261,10 @@ def test_resource_search_results_filter_type_before_pagination():
     device, _ = paired(owner, ["projects"])
     assert device.get(path.replace('/api/', '/bridge/') + "&category=results").json() == filtered.json()
     with connection() as db:
-        for kind in ("research", "summary", "photo_analyze", "assistant", "manual"):
+        for kind in ("research", "photo_analyze", "assistant", "manual"):
             identity = uuid4()
             db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,%s,'Fixture',%s,'completed',%s,'fixture',%s)", (identity, user['data_owner'], user['id'], 'Typed '+kind, kind, str(identity), identity))
     runs = owner.get("/api/project-collections/resources/search?kind=task&category=results&query=Typed").json()
-    assert {r['task_kind'] for r in runs['items']} == {'research', 'summary', 'photo_analyze'}
+    assert {r['task_kind'] for r in runs['items']} == {'research', 'photo_analyze'}
     assert outsider.get("/api/project-collections/resources/search?kind=task&category=results&query=Typed").json()['items'] == []
     assert device.get("/bridge/project-collections/resources/search?kind=task&category=results").status_code == 403

@@ -1,18 +1,3 @@
-.morning-overview{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--line);border-radius:var(--radius);margin-bottom:32px}
-.morning-overview header{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
-.morning-overview header svg{color:var(--muted)}
-.morning-overview h2,.panorama .morning-overview h2{font-size:16px;line-height:24px;font-weight:500;margin:0}
-.morning-overview header small{color:var(--muted);font-size:12px;margin-left:auto}
-.morning-overview ul{margin:0;padding:0;list-style:none;display:grid;gap:6px;max-width:78ch}
-.morning-overview p{margin:0;max-width:78ch}
-.morning-actions{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
-.morning-actions button{display:inline-flex;align-items:center;gap:8px}
-.morning-actions label{display:inline-flex;flex-direction:row;align-items:center;gap:8px}
-.overview-pick{margin-left:auto}
-.morning-overview header small+.overview-pick{margin-left:0}
-.overview-audio{max-width:100%;height:36px}
-.overview-error,.overview-wait{flex-basis:100%;order:1}
-.overview-wait{font-size:12px}
 .today-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:24px}
 .today-heading h1{font-size:26px;font-weight:500;line-height:1.3;margin:8px 0}
 .today-heading p{color:var(--muted);margin:0}
@@ -62,9 +47,6 @@
 .observation-sources button{padding:4px;border:0;background:none}
 @media(max-width:600px){.observation-row{flex-direction:column}.observations>.section-title{align-items:flex-start;flex-wrap:wrap}.observations>.section-title h2{font-size:21px}}
 @media(max-width:700px){.today-heading{flex-wrap:wrap;gap:16px}.today-presence{padding:20px;gap:12px}.today-presence strong{font-size:18px}.today-results .section-title{align-items:flex-start}.today-results .notification-card{padding:24px 0}.dashboard-overview>.dashboard-grid{grid-template-columns:1fr}}
-.watch-day{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:32px;margin-bottom:32px;align-items:start}
-.watch-main .morning-overview{margin-bottom:24px}
-.watch-day h2,.panorama .watch-day h2{font-size:16px;line-height:24px;font-weight:500;margin:0 0 12px}
 .watch-list{display:grid;border-top:1px solid var(--line)}
 .watch-notice{display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;padding:16px 0;border-bottom:1px solid var(--line)}
 .watch-notice>time{color:var(--muted);font-size:12px;line-height:24px;font-variant-numeric:tabular-nums}
@@ -76,37 +58,13 @@
 .watch-top .chip[data-kind=suggestion],.watch-top .chip[data-kind=done]{border-color:var(--accent);color:var(--accent)}
 .watch-row{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-top:8px}
 .watch-row button{display:inline-flex;align-items:center;gap:8px}
-.watch-react button{background:none;border:1px solid transparent;border-radius:var(--radius);color:var(--muted);font-size:12px;padding:4px 8px}
-.watch-react button:hover{color:var(--text);border-color:var(--line)}
-.watch-react button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
 .watch-why{font-size:12px;color:var(--muted);margin-top:8px}
 .watch-why summary{cursor:pointer;padding:4px 0}
 .watch-why ul{margin:4px 0 0;padding-left:20px;display:grid;gap:4px}
-.watch-pick{border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;margin:8px 0 0;display:grid;gap:8px;min-width:0}
-.watch-pick legend{font-weight:500;padding:0 4px}
-.watch-pick label{display:flex;align-items:center;gap:8px;min-width:0}
-.watch-pick input[type=text]{flex:1;min-width:0}
-.watch-off{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px;border:1px solid var(--line);border-radius:var(--radius)}
-.watch-off p{margin:0;flex:1;min-width:200px}
-.watch-silent{margin-top:16px;color:var(--muted)}
-.watch-silent summary{cursor:pointer;padding:8px 0}
-.watch-silent ul{margin:4px 0;padding-left:20px;display:grid;gap:4px}
-.watch-side{display:grid;align-content:start;gap:24px}
-.watch-side h3{font-size:14px;font-weight:500;margin:0 0 8px}
-.watch-side>button{justify-self:start}
-.watch-side p{margin:4px 0}
-.watch-meter{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
-.watch-meter i{display:block;height:100%;background:var(--accent)}
-.watch-learned{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-.watch-learned li{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
-.watch-learned small{display:block;color:var(--muted);font-size:12px}
 .watch-setup{display:grid;gap:32px;max-width:900px}
 .watch-setup h2,.panorama .watch-setup h2{font-size:16px;line-height:24px;font-weight:500;margin:0 0 8px}
 .watch-setup h3{font-size:14px;font-weight:500;margin:0}
 .watch-setup p{margin:0 0 12px;max-width:78ch}
-.watch-master{display:flex;align-items:flex-start;gap:16px;padding:16px;border:1px solid var(--line);border-radius:var(--radius)}
-.watch-master input[role=switch],.watch-line input[role=switch]{width:20px;height:20px;margin-top:2px;accent-color:var(--accent);flex:none}
-.watch-master p{margin:4px 0 0}
 .watch-levels{display:grid;border-top:1px solid var(--line)}
 .watch-level{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
 .watch-level svg{color:var(--muted)}
@@ -119,13 +77,8 @@
 .watch-line{display:flex;justify-content:space-between;align-items:center;gap:12px 24px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}
 .watch-line>div:first-child{min-width:0;flex:1 1 260px}
 .watch-line small{display:block;font-size:12px;margin-top:2px}
-.watch-step{display:inline-flex;align-items:center;gap:12px}
-.watch-step button{width:32px;height:32px;padding:0}
-@media(max-width:860px){.watch-day{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:560px){.watch-notice{grid-template-columns:minmax(0,1fr);gap:2px}.watch-level{grid-template-columns:20px minmax(0,1fr)}.watch-level .watch-seg{grid-column:1/-1}}
 .watch-line select{width:auto;min-width:96px}
-.watch-line input[type=time]{width:auto}
-.watch-step button{border:1px solid var(--line);border-radius:var(--radius);background:none;color:var(--text)}
 .watch-level .watch-house{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;margin:6px 0 0;font-size:12px;color:var(--muted);text-align:left}
 .watch-house select{width:auto;max-width:100%;font-size:12px;padding:3px 6px}
 .watch-stepline{overflow-wrap:anywhere}

@@ -43,7 +43,7 @@ def ready(client, **changes):
     no_quiet(client)
     row = client.post(
         "/api/routines",
-        json={"name": "Clock fixture", "kind": "summary", **changes},
+        json={"name": "Clock fixture", "kind": "assistant", **changes},
     ).json()
     client.patch(
         "/api/routines/" + row["id"], json={"enabled": True, "revision": row["revision"]}
@@ -286,10 +286,10 @@ def test_project_source_file_is_read_by_native_background_identity(clock):
         assert task["attachments"][0]["text"] == "Source copied by the background reader.\n"
 
 
-def test_budget_does_not_block_plain_reminders_or_count_manual_runs(clock):
+def test_budget_blocks_a_routine_and_does_not_count_manual_runs(clock):
     client, user = account()
     client.put("/api/automation-budget", json=dict(daily_limit=8, revision=0)).raise_for_status()
-    first = ready(client, kind="assistant")
+    first = ready(client)
     assert clock() == 1
     with connection() as db:
         template = db.execute(
@@ -301,12 +301,10 @@ def test_budget_does_not_block_plain_reminders_or_count_manual_runs(clock):
                 "INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,state,routine_id,created,manual_run) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id,now()-interval '1 hour',%s FROM tasks WHERE id=%s",
                 (manual, template),
             )
-    blocked = ready(client, kind="assistant")
-    plain = ready(client, kind="summary")
-    assert clock() == 1
+    blocked = ready(client)
+    assert clock() == 0
     with connection(user["id"]) as db:
         assert not db.execute("SELECT id FROM tasks WHERE routine_id=%s", (blocked["id"],)).fetchone()
-        assert db.execute("SELECT id FROM tasks WHERE routine_id=%s", (plain["id"],)).fetchone()
         assert db.execute("SELECT next_run FROM routines WHERE id=%s", (blocked["id"],)).fetchone()[
             "next_run"
         ] > datetime.now(timezone.utc) + timedelta(hours=22)

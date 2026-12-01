@@ -75,7 +75,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
         assert client.get("/api/files/" + completed["artifact_id"] + "/content").text == "Ich bin weiterhin erreichbar."
 
 
-@pytest.mark.parametrize("kind,expected", [("assistant", "completed"), ("summary", "failed")])
+@pytest.mark.parametrize("kind,expected", [("assistant", "completed"), ("text_transform", "failed")])
 def test_only_optional_chat_files_tolerate_storage_errors(
     monkeypatch, tmp_path, isolated_database, kind, expected
 ):

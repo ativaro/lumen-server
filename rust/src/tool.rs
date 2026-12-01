@@ -393,16 +393,6 @@ pub(crate) async fn execute_with(
             crate::notification_tool::execute(database, &mut call, operation).await?
         }
         "lumen_about" => crate::about::execute(&mut call).await?,
-        "lumen_initiative_propose"
-        | "lumen_initiative_read"
-        | "lumen_initiative_plan_propose"
-        | "lumen_initiative_step_done"
-        | "lumen_initiative_wait"
-        | "lumen_initiative_finish"
-        | "lumen_initiative_decision"
-        | "lumen_initiative_balance" => {
-            crate::initiatives::execute(database, &mut call, operation).await?
-        }
         "lumen_act" => {
             crate::acts::execute(database, &mut call, operation.ok_or_else(invalid)?).await?
         }
@@ -434,7 +424,7 @@ pub(crate) async fn execute_with(
         | "lumen_infrastructure_propose" => {
             crate::infrastructure::tool(database, &mut call, operation).await?
         }
-        // A Wunsch is recorded where it is recognised: in a conversation or by the Wachdienst.
+        // A Wunsch is recorded where it is recognised: in a conversation.
         "lumen_infrastructure_wish" => {
             crate::infrastructure_wishes::tool(&mut call, operation).await?
         }

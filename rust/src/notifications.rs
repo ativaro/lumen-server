@@ -442,10 +442,7 @@ pub(crate) async fn change_value(
         let blocked=match reference["kind"].as_str(){
             Some("task")=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval')").bind(reference_id).fetch_one(tx.connection()).await?,
             Some("service_call")=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE id=$1 AND user_id=lumen_uid() AND state='pending')").bind(reference_id).fetch_one(tx.connection()).await?,
-            // A Vorhaben's decision is open while its preparation or plan proposal waits.
-            Some("mail_draft")=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now())").bind(reference_id).fetch_one(tx.connection()).await?,
-            Some("calendar_proposal")=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM calendar_proposals WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now())").bind(reference_id).fetch_one(tx.connection()).await?,
-            Some("initiative_proposal")=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM initiative_proposals WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now())").bind(reference_id).fetch_one(tx.connection()).await?,_=>false};
+            _=>false};
         if blocked {
             return Err(ApiError(
                 StatusCode::CONFLICT,

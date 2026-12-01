@@ -72,7 +72,7 @@ def test_proposal_key_cannot_replay_a_different_task_kind(transport):
     compiled=prompt(description);task_key='block-proposal:'+item['id']+':1:'+hashlib.sha256(key.encode()).hexdigest()
     sent=compiled if transport=='raw' else 'Lumen Ablaufvorschlag '+hashlib.sha256(compiled.encode()).hexdigest()
     with connection(user['id']) as db:
-        task=submit(TaskRequest(kind='summary',prompt=sent,idempotency_key=task_key),user,transaction=db)
+        task=submit(TaskRequest(kind='assistant',prompt=sent,idempotency_key=task_key),user,transaction=db)
         if transport=='digest':db.execute('UPDATE tasks SET prompt=%s WHERE id=%s',(compiled,task['id']))
     assert client.post('/api/code-library/'+item['id']+'/block-proposal',json={'request':description,'idempotency_key':key}).status_code==409
     with connection(user['id']) as db:assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==1

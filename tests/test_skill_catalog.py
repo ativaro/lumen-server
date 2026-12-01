@@ -10,7 +10,7 @@ def test_shared_skill_catalogue_is_public_fixed_and_matches_native_bytes():
     response = client.get('/api/skills/index.json')
     assert response.status_code == 200
     rows = response.json()['skills']
-    assert [row['name'] for row in rows] == ['lumen-memory', 'lumen-audio', 'lumen-service-access', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-browser', 'lumen-overview', 'lumen-day-watch', 'lumen-initiative', 'lumen-infrastructure']
+    assert [row['name'] for row in rows] == ['lumen-memory', 'lumen-audio', 'lumen-service-access', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-browser', 'lumen-overview', 'lumen-infrastructure']
     for row in rows:
         assert row['files'] == ['SKILL.md']
         response = client.get('/api/skills/' + row['name'] + '/SKILL.md')
@@ -36,7 +36,7 @@ def test_shared_app_and_code_skill_operations_exist_in_the_current_contracts():
     import re
     import tool_dispatch as assistant_tools
     import paired_mcp as mcp
-    names = ('lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-code', 'lumen-browser', 'lumen-overview', 'lumen-day-watch', 'lumen-initiative', 'lumen-infrastructure')
+    names = ('lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox', 'lumen-code', 'lumen-browser', 'lumen-overview', 'lumen-infrastructure')
     for name in names:
         text=(Path('server/skills') / name / 'SKILL.md').read_text()
         operations=set(re.findall(r'\b(lumen_[a-z_]+)\b', text))

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
 /// The areas in the order the overview lists them.
-pub(crate) const AREAS: [&str; 11] = [
+pub(crate) const AREAS: [&str; 10] = [
     "mail",
     "calendar",
     "tasks",
@@ -23,7 +23,6 @@ pub(crate) const AREAS: [&str; 11] = [
     "household",
     "infrastructure",
     "runs",
-    "watch",
     "done",
     "decisions",
 ];
@@ -85,7 +84,7 @@ fn readers(area: &str) -> &'static [&'static str] {
         "household" => &["lumen_household_list"],
         "infrastructure" => &["lumen_infrastructure_read"],
         "runs" => &["lumen_tasks_list"],
-        "watch" | "decisions" => &["lumen_notifications_list"],
+        "decisions" => &["lumen_notifications_list"],
         "done" => &[
             "lumen_inbox_tasks",
             "lumen_project_tasks",
@@ -107,29 +106,16 @@ fn midnight(day: Date, zone: &TimeZone) -> Result<Timestamp, ApiError> {
         .timestamp())
 }
 
-/// `since` as asked (at most 31 days back, not in the future), otherwise the caller's last
-/// completed Morgen- or Abendüberblick, otherwise 24 hours ago.
+/// `since` as asked (at most 31 days back, not in the future), otherwise 24 hours ago. The zone as
+/// asked, otherwise the person's one of Lumen Notification.
 async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> {
     let now = Timestamp::now();
-    let stored: Option<String> = sqlx::query_scalar(
-        "SELECT timezone FROM routines WHERE user_id=lumen_uid() AND template IN ('morning_overview','evening_overview') ORDER BY template DESC LIMIT 1",
-    )
-    .fetch_optional(call.request.connection())
-    .await?;
-    // Without an overview the person's zone is the one of Lumen Notification.
-    let delivery = match stored {
-        Some(_) => None,
+    let timezone = match &input.timezone {
+        Some(zone) => zone.clone(),
         None => crate::notification_delivery::settings(&mut call.request)
             .await
-            .ok()
-            .map(|prefs| prefs.quiet().2.to_owned()),
+            .map_or_else(|_| "UTC".into(), |prefs| prefs.quiet().2.to_owned()),
     };
-    let timezone = input
-        .timezone
-        .clone()
-        .or(stored)
-        .or(delivery)
-        .unwrap_or_else(|| "UTC".into());
     if timezone.chars().count() > 80 {
         return Err(invalid());
     }
@@ -145,14 +131,7 @@ async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> 
             }
             since
         }
-        None => {
-            let last: Option<i64> = sqlx::query_scalar("SELECT (extract(epoch FROM max(t.created))*1000000)::bigint FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE r.user_id=lumen_uid() AND r.template IN ('morning_overview','evening_overview') AND t.state='completed' AND t.id IS DISTINCT FROM $1")
-                .bind(call.task_id()).fetch_one(call.request.connection()).await?;
-            match last {
-                Some(micros) => Timestamp::from_microsecond(micros).map_err(|_| invalid())?,
-                None => now - SignedDuration::from_hours(24),
-            }
-        }
+        None => now - SignedDuration::from_hours(24),
     };
     let today = now.to_zoned_datetime(zone.clone()).date();
     let day = match input.day.as_deref() {
@@ -460,14 +439,6 @@ async fn runs(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     Ok(page(rows, json!({})))
 }
 
-/// Notices of the Wachdienst that waited without push because the day's push budget was used up;
-/// they belong in the next Morgen- or Abendüberblick.
-async fn watch(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'at',created) FROM notifications WHERE user_id=lumen_uid() AND source_key LIKE 'day-watch:%' AND origin->>'held'='true' AND NOT resolved AND NOT archived AND created>$1::text::timestamptz ORDER BY created DESC,id LIMIT 200")
-        .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
-    Ok(page(rows, json!({})))
-}
-
 /// What got done since the moment: Inbox tasks and project to-dos ticked off, and Lumen's own steps
 /// (`acts`) that ran – without asking or after the person's yes – and whether one was taken back.
 async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
@@ -491,7 +462,7 @@ async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 }
 
 /// What waits for the person now, whenever it came: open questions and decisions in Lumen
-/// Notification (a step with yes, a plan, a Vorhaben), oldest first.
+/// Notification (a step with yes, a plan), oldest first.
 async fn decisions(call: &mut ToolCall) -> Result<Value, ApiError> {
     let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT resolved AND NOT archived AND visible_after<=now() ORDER BY created,id LIMIT 200")
         .fetch_all(call.request.connection()).await?);
@@ -513,7 +484,6 @@ async fn area(
         "household" => household(call, w).await,
         "infrastructure" => infrastructure(call, w).await,
         "runs" => runs(call, w).await,
-        "watch" => watch(call, w).await,
         "done" => done(call, w).await,
         "decisions" => decisions(call).await,
         _ => Err(invalid()),

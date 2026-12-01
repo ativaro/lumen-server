@@ -15,7 +15,7 @@ def create(client, user, **values):
         "/api/tasks",
         json=dict(
             prompt="Prüfung",
-            kind="summary",
+            kind="assistant",
             idempotency_key=str(uuid4()),
             **values,
         ),
@@ -31,7 +31,9 @@ def restart(client, task, request_id=None):
     )
 
 
-def test_rerun_is_new_idempotent_run_and_stop_fences_execution():
+def test_rerun_is_new_idempotent_run_and_stop_fences_execution(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # The structured decision route: the model is mocked.
+    monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
     owner, user = account()
     outsider, _ = account()
     task = create(owner, user)
@@ -151,14 +153,16 @@ def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
     assert finished["state"] == "cancelled" and finished["result"] == "" and finished["artifact_id"] is None
 
 
-def test_manual_automation_run_does_not_enable_schedule_and_can_be_disabled():
+def test_manual_automation_run_does_not_enable_schedule_and_can_be_disabled(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # The model is mocked: a routine run answers with its check.
+    monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Nichts Neues.","findings":[]}')
     owner, user = account()
     no_quiet(owner)
     routine = owner.post(
         "/api/routines",
         json={
             "name": "Tagesnotizen",
-            "kind": "summary",
+            "kind": "assistant",
         },
     ).json()
     old = create(owner, user)

@@ -34,12 +34,14 @@ def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, t
     assert source.status_code == 200, source.text
     calls = []
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route: the model is mocked.
+
     def model(task, context, check, progress):
         calls.append(task["id"])
-        raise AssertionError("A summary must use the existing local note reader, not a model")
+        return '{"action":"answer","text":"Synthetic report"}'
 
     monkeypatch.setattr("native_worker.respond", model)
-    created = a.post("/api/tasks", json={"prompt": "Report", "kind": "summary",
+    created = a.post("/api/tasks", json={"prompt": "Report", "kind": "assistant",
                                         "context_ids": [source.json()["id"]], "idempotency_key": str(uuid4())})
     assert created.status_code == 200, created.text
     task = created.json()
@@ -50,7 +52,7 @@ def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, t
     result = detail.json()
     identity = result["artifact_id"]
     assert identity and result["state"] == "completed"
-    assert "Artifact source" in result["result"] and "Synthetic source material" in result["result"]
+    assert result["result"] == "Synthetic report"
     content = a.get("/api/files/" + identity + "/content")
     assert content.status_code == 200 and content.content == result["result"].encode()
     assert b.get("/api/tasks/" + task["id"]).status_code == 404
@@ -58,7 +60,7 @@ def test_result_is_real_scoped_artifact_and_symlink_cannot_escape(monkeypatch, t
     execute(task["id"])
     replay = a.get("/api/tasks/" + task["id"]).json()
     assert replay["artifact_id"] == identity and replay["result"] == result["result"] and replay["revision"] == result["revision"]
-    assert not calls
+    assert [str(call) for call in calls] == [task["id"]]  # The replay does not ask the model again.
     assert a.get("/api/files").json() == []
     assert a.get("/api/files/" + identity).json()["purpose"] == "task_result"
     with connection() as db:

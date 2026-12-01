@@ -963,7 +963,6 @@ def main():
     sub.add_parser("backup-init")
     task = sub.add_parser("task")
     task.add_argument("prompt")
-    task.add_argument("--kind", choices=["assistant", "summary", "backup_check"], default="assistant")
     task.add_argument("--idempotency-key", required=True)
     status = sub.add_parser("status")
     status.add_argument("id")
@@ -1051,7 +1050,6 @@ def main():
                     "/bridge/tasks",
                     {
                         "prompt": args.prompt,
-                        "kind": args.kind,
                         "idempotency_key": args.idempotency_key,
                     },
                 )

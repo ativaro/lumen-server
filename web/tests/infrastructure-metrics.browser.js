@@ -83,7 +83,7 @@ async (page, screenshot) => {
   assert(needText.includes("Lumen schlägt eine Schwelle vor: Zertifikat unter 14 Tage · Dringend"), "The proposed Schwelle stands there: " + needText);
   assert(needText.includes("Kontingent belegt wieder innerhalb der Schwelle") && !needText.includes("Kontingent belegt über der Schwelle"), "A settling breach is back within: " + needText);
   await everyTheme("braucht-dich", false);
-  // „Steht an“: a Messwert that reads a date ends on its day, as the Morgenüberblick says it.
+  // „Steht an“: a Messwert that reads a date ends on its day, as the news tool reports it.
   const coming = view.locator(".infra-rows").nth(1);
   const comingText = await coming.innerText();
   assert(comingText.includes("Zertifikat") && comingText.includes("Messwert") && /in 1[23] Tagen/.test(comingText) && !comingText.includes("Platte belegt"), "The certificate comes up: " + comingText);

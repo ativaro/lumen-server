@@ -31,7 +31,7 @@ async def mcp_check():
                 assert config["device_id"] in str(status)
                 result = await session.call_tool(
                     "lumen_server_submit",
-                    {"prompt": "MCP Test", "kind": "summary", "idempotency_key": str(uuid.uuid4())},
+                    {"prompt": "MCP Test", "idempotency_key": str(uuid.uuid4())},
                 )
                 assert not result.is_error, result
     print("PASS: real MCP SDK initialization, tool discovery, identity and durable task submission.")

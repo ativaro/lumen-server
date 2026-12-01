@@ -106,51 +106,9 @@ limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller'
 own failed runs only, the reason as the app shows it (`error`) and
 `provider_refused`, never the provider's words.
 
-Vorhaben, an denen Lumen arbeitet (`rust/src/initiatives.rs`, Migrationen 226, 234 und 244, skill
-`lumen-initiative`): `lumen_initiative_propose` stores a proposal for an initiative of a project
-(new or existing, always in a project) with goal, deadline, last day, plan, what Lumen may do and
-an estimate; the conversation shows it as a card and only the person's Yes to the hash it showed
-creates the state (`initiative_work`) and one routine (`routines.template='initiative'`). That
-routine wakes at the Vorhaben's own wake (`lumen_initiative_wait`), when a mail of its senders
-arrives, after the person answered a decision or a step of its plan (`lumen_act`), and at its last
-day, where it ends as expired with a notice and no model run. Its senders (`initiative_work.senders`,
-Migration 234: addresses or domains, at most 20) come from the card (`senders`), from
-`lumen_initiative_wait` and from the recipients of a mail it prepares; the person changes them under
-„Was Lumen weckt“ (`PUT /api/initiatives/{id}`). The Wachdienst's look (`day_watch::look`) matches the
-messages the mail sync stored against them (never the person's own addresses) and wakes the
-Vorhaben; there is no second mail fetch, so while the Wachdienst is off, mail wakes nothing. A run
-sees the senders' mail since its previous run under `mail` of `lumen_initiative_read`. A wake waits
-for the end of the quiet time, except right after the person's answer; the last day never waits.
-At most `daily_limit` model runs a day (default 4, 1–8, in the zone of Lumen Notification); over it
-the wake waits until 07:00 the next day and the history shows „Tagesgrenze erreicht“ once
-(`initiative_work.wakes`, the newest 50 mail wakes and holds). A run has
-only `initiatives::TOOLS`: its own tools, reading tools and the preparations `lumen_inbox_draft` and
-`lumen_inbox_calendar_propose`, which `lumen_initiative_decision` turns into a `decision` notice with
-the exact preview; the existing Inbox approval carries out exactly the stored draft or event, without
-a model run, and wakes the Vorhaben. A plan change (`lumen_initiative_plan_propose`) applies only on
-Yes; a step is done (`lumen_initiative_step_done`) only with the receipt of its call and a later
-reading receipt from the same Vorhaben. Each run counts in the KI-Budget. Like every prepared routine (Morgenüberblick, Wachdienst) it gets no memory recall into its context: whatever it reads, it reads with a tool, so it is a receipt in the history. The history is the tool
-receipts of its runs and its decided proposals; project members see plan and state, only the person
-Lumen works for sees the history.
-
-Bilanz und Lernen (Schritt 4): after each end (reached through `lumen_initiative_finish`, expired at
-the last day, ended by the person) the routine starts exactly one more run, under the same holds as
-its work (quiet time unless the person ended it, daily limit, KI-Budget). That run has only
-`lumen_initiative_read` (now with `figures`: what the history counts up to the end – mails on their
-way after a Yes, own steps and appointments carried out, unclear results, steps taken back, Yes, No
-and unanswered decisions, runs on how many of its days, measured tokens, open plan steps),
-`lumen_initiative_balance` (3–6 sentences by the model, stored with the figures in
-`initiative_work.balance`), `lumen_memory_list`/`lumen_memory_read` and `lumen_memory_propose` for at
-most three lessons. A lesson is an ordinary memory proposal of that run, kept a week for the
-person's answer: „Übernehmen“ applies it as a confirmed memory (visible and deletable in the
-Gedächtnis), „Nicht merken“ revokes it, and without an answer nothing is learned. Later Vorhaben read
-lessons only with `lumen_memory_list` (a receipt in their history). If the Bilanz run ends without a
-Bilanz, the owner asks once more (`POST /api/initiatives/{id}/balance`). Only the owner sees Bilanz
-and lessons; „Als Notiz ablegen“ makes a note of it in Notes.
-
 `lumen_news_since` (`rust/src/news.rs`) tells what changed for the caller since a moment and
 what is due on a day, one area per call (`mail`, `calendar`, `tasks`, `notes`, `projects`,
-`household`, `infrastructure`, `runs`, `watch` = Wachdienst notices held back without push,
+`household`, `infrastructure`, `runs`,
 `done` = tasks ticked off and Lumen's own steps (`acts`) since the moment, `decisions` = open
 questions and decisions in Lumen Notification); `day` (`today`, `tomorrow`) chooses the day of
 `calendar` and `tasks`. Without `area` it returns the moment, the time zone and a
@@ -162,35 +120,12 @@ closed since the moment (with the title of their Abschlussbericht), the runs tha
 Messwerte beyond their Schwelle, Lumen's plans (`waits_for_yes`), Messwerte whose value differs from
 the last one before the moment (`lumen_changed` says whether a plan of Lumen ran on that system
 meanwhile: the existing data show no other author) and what comes up in 60 days. Personal conversations and routines only. The moment defaults to
-the last completed Morgen- or Abendüberblick, otherwise 24 hours ago, at most 31 days back.
+24 hours ago, at most 31 days back.
 
-The Morgenüberblick and the Abendüberblick are the prepared routines
-`template='morning_overview'` and `template='evening_overview'` (one of each per person, a
-schedule, no sources or delegated services; switched on under Heute → Mein Tag, under Heute →
-Lumen bleibt dran or as a template under Routinen). Their runs get only `lumen_news_since` (and the
-bounded wait), answer in sentences under the one skill `lumen-overview` (the run's system text
-names which overview it writes), count as one automatic model run each in the budget and send
-their notice every time, also when the text equals the last one. The Abendüberblick lies before the
-one quiet time: saving or switching on a time inside it is refused, and a run that would start
-inside it (a later quiet time, a run held by the budget) is left out that evening. „Vorlesen“ under
-Heute → Mein Tag sends the shown text to the local voice (`POST /api/media/speak`) only on the
-person's click; each part plays as soon as the voice has it, and the finished WAV takes over with
-the browser's controls.
-
-The Wachdienst (`rust/src/day_watch.rs`) is the prepared routine `template='day_watch'` (one per
-person, every 15 minutes, switched on only under Heute → Lumen bleibt dran; the Routinen page leaves
-it out). It keeps the one quiet time of Lumen Notification. A look counts, without a model, what is new
-since the last look read to its end (mail, calendar changes, tasks due today, house events, findings,
-own failed runs; `day_watch_looks`); only news starts one model run, which counts in the model
-budget. The run gets `lumen_news_since`, `lumen_inbox_read`, `lumen_inbox_calendar_propose`,
-`lumen_inbox_calendar_edit` and `lumen_infrastructure_wish` (a mail that asks for something about the
-person's IT becomes a Wunsch in the Infrastructure app; see docs/infrastructure.md, „Wünsche“), decides under
-the skill `lumen-day-watch` (the one place of the rule)
-and returns notices (`hint` → kind `message`, `suggestion`) with reasons. A notice names a calendar
-proposal only when this run prepared it; „Ja, so machen“ is the existing proposal approval.
-`push_budget` notices a day push (when proactive push is on); the rest wait silently for the next
-Morgen- or Abendüberblick (area `watch`). „Nicht mehr“ (`/api/day-watch/notices/{id}/rule`) creates a memory
-proposal on the notice's run; confirmed rules reach the next run's system text.
+There are no prepared routines (decision of 01.12.2026, `docs/lumen-agent/zielbild.md`): a routine is
+its text and its start, and its run goes the one way of every routine. An overview of the day is
+such a routine whose text asks for it; the skill `lumen-overview` is an ordinary skill the model
+loads when it fits.
 
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete

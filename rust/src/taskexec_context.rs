@@ -65,27 +65,6 @@ pub(crate) async fn sources(
     Ok(rows)
 }
 
-/// The newest AI-allowed notes every reader of the result may see; used when nothing was selected.
-pub(crate) async fn recent_notes(
-    tx: &mut RequestTransaction,
-    destination: &Owner,
-) -> Result<Vec<Value>, ApiError> {
-    let role: Option<String> =
-        sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
-            .bind(destination.sql())
-            .fetch_one(tx.connection())
-            .await?;
-    if role.is_none() {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Dieses Gespräch ist nicht mehr freigegeben.",
-        ));
-    }
-    let ids: Vec<Uuid> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS data_owner), allowed AS (SELECT source.data_owner FROM source WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(source.data_owner) allowed WHERE allowed.user_id=recipient.user_id))) SELECT id FROM documents WHERE kind='note' AND ai_allowed AND NOT deleted AND data_owner IN (SELECT data_owner FROM allowed) ORDER BY updated DESC LIMIT 30")
-        .bind(destination.sql()).fetch_all(tx.connection()).await?;
-    sources(tx, &ids, destination).await
-}
-
 /// One source section of the context, bounded to the remaining budget.
 pub(crate) fn section(row: &Value) -> String {
     let reader = if row["kind"] == "note" {

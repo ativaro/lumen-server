@@ -129,13 +129,15 @@ def test_disabled_item_routine_metadata_is_reused_without_enabling():
     assert owner.get('/api/tasks/'+old['id']).json()['result'] == old['result']
 
 
-def test_plain_and_real_standard_routine_reruns_remain_supported():
+def test_plain_and_real_standard_routine_reruns_remain_supported(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # The model is mocked: a routine run answers with its check.
+    monkeypatch.setattr('native_worker.respond', lambda *args: '{"summary":"Nichts Neues.","findings":[]}')
     owner, user = account()
     plain = owner.post('/api/tasks', json=dict(prompt='Plain', idempotency_key=str(uuid4()))).json()
     plain = owner.post('/api/tasks/'+plain['id']+'/cancel').json()
     restart(owner, plain).raise_for_status()
     no_quiet(owner)
-    routine = owner.post('/api/routines', json=dict(name='Ordinary routine', kind='summary', trigger='interval', interval_minutes=60)).json()
+    routine = owner.post('/api/routines', json=dict(name='Ordinary routine', kind='assistant', trigger='interval', interval_minutes=60)).json()
     owner.patch('/api/routines/'+routine['id'], json=dict(revision=routine['revision'], enabled=True)).raise_for_status()
     tick(datetime.now(timezone.utc)+timedelta(minutes=61))
     with connection() as db:

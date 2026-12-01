@@ -351,19 +351,9 @@ pub(crate) async fn manual(tx: &mut RequestTransaction, task: &Value) -> Result<
         {
             return Err(denied());
         }
-        let mut areas = vec![];
         if row["service_refs"] != json!([]) {
-            areas.push("services")
-        }
-        match row["kind"].as_str() {
-            Some("backup_check") => areas.push("backup"),
-            Some("household_check") => areas.push("household"),
-            _ => {}
-        }
-        for area in areas {
-            sqlx::query("SELECT lumen_lock_code_area($1,$2)")
+            sqlx::query("SELECT lumen_lock_code_area($1,'services')")
                 .bind(device)
-                .bind(area)
                 .execute(tx.connection())
                 .await
                 .map_err(|e| task_read::policy(e, task_read::DENIED))?;

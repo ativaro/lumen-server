@@ -16,7 +16,7 @@ def body(**changes):
     return {"prompt": "Eine synthetische Aufgabe", "idempotency_key": str(uuid4()), **changes}
 
 
-@pytest.mark.parametrize("kind", ["assistant", "summary", "backup_check", "text_transform"])
+@pytest.mark.parametrize("kind", ["assistant", "text_transform"])
 def test_native_basic_task_and_original_receipt(rust_server, kind):
     owner, user = account()
     request = body(kind=kind)
@@ -34,6 +34,13 @@ def test_native_basic_task_and_original_receipt(rust_server, kind):
     assert rust_server.post("/api/tasks", headers=auth(owner), json=changed).status_code == 409
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM outbox WHERE task_id=%s", (task["id"],)).fetchone()["n"] == 1
+
+
+@pytest.mark.parametrize("kind", ["summary", "backup_check", "household_check"])
+def test_the_removed_fixed_kinds_are_no_task_kinds(rust_server, kind):
+    owner, _ = account()
+    response = rust_server.post("/api/tasks", headers=auth(owner), json=body(kind=kind))
+    assert response.status_code == 422, response.text
 
 
 def test_native_concurrent_retries_create_one_task_and_one_event(rust_server):

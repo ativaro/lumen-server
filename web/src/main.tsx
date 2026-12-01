@@ -292,10 +292,8 @@ function App() {
   const [photoContentRevision, setPhotoContentRevision] = useState(0);
   const [photoReadyUser, setPhotoReadyUser] = useState("");
   const photoReady = useRef("");
-  const [taskKind, setTaskKind] = useState("assistant");
   const [plannedProjectTask, setPlannedProjectTask] = useState<{id?:string;project:import("./project-collections").Project} | null>(null);
   const [taskLimit, setTaskLimit] = useState(50);
-  const [routineKind, setRoutineKind] = useState<string | undefined>();
   useLanguage();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
@@ -365,7 +363,6 @@ function App() {
     setSelected(null);
     setPrompt("");
     setTaskLimit(50);
-    setTaskKind("assistant");
   }, [profile?.user.id]);
   async function refreshSelection(rows:Task[], signal?:AbortSignal) {
     const previous=selectedRef.current;
@@ -624,7 +621,6 @@ function App() {
       ?.removeAttribute("open");
     setConversationVersion(++conversationVersionRef.current);
     setBusy(false);
-    setRoutineKind(undefined);
     setPlannedProjectTask(null);
     setPage(next);
     setJump(null);
@@ -709,7 +705,7 @@ function App() {
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='routine'){go('routines');}
-            else if(origin.kind==='day_watch'||origin.kind==='act'){go('home');}
+            else if(origin.kind==='act'){go('home');}
             else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_id==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
@@ -868,7 +864,6 @@ function App() {
               onDirty={setUnsaved}
               focusObservation={jump?.kind==="observation"?jump.id:undefined}
               plan={text=>void discussNotification({prompt:text,parent_id:null,origin:{}},true)}
-              discuss={discussNotification}
               openProject={id=>{if(go("projects")){setJump({id,kind:"project"});const url=new URL(location.href);url.searchParams.set("watch","1");history.replaceState(null,"",url)}}}
 
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}
@@ -971,10 +966,7 @@ function App() {
               key={profile.user.id}
               tasks={tasks}
               selected={selected}
-              select={(task) => {
-                setSelected(task);
-                setTaskKind("assistant");
-              }}
+              select={setSelected}
               refresh={refresh}
               writable={selected ? selected.can_write === true : canCreate}
               userId={profile.user.id}
@@ -984,7 +976,6 @@ function App() {
                 setSelected(null);
                 setPrompt("");
                 setAttachments([]);
-                setTaskKind("assistant");
                 requestAnimationFrame(() =>
                   document
                     .querySelector<HTMLTextAreaElement>(
@@ -999,25 +990,6 @@ function App() {
                   : undefined
               }
             >
-              {!selected && (
-                <label>
-                  {tr("Auftragsart")}
-                  <select
-                    value={taskKind}
-                    onChange={(e) => setTaskKind(e.target.value)}
-                  >
-                    <option value="assistant">{tr("Auftrag an Lumen")}</option>
-                    <option value="summary">
-                      {tr("Notizbericht erstellen")}
-                    </option>
-                    {canCreate && (
-                      <option value="backup_check">
-                        {tr("Sicherungen prüfen")}
-                      </option>
-                    )}
-                  </select>
-                </label>
-              )}
               <Composer
 
                 initialPersona={
@@ -1042,7 +1014,7 @@ function App() {
                 )}
                 submit={(choice) =>
                   submit(
-                    selected ? "assistant" : taskKind,
+                    "assistant",
                     selected?.kind === "assistant" &&
                       selected.state === "completed"
                       ? selected.id
@@ -1147,10 +1119,6 @@ function App() {
               canCreate={canCreate}
               canReadFiles={!profile.user.device_kind || profile.user.capabilities?.includes("drive") === true}
               onDirty={setUnsaved}
-              routines={() => {
-                setRoutineKind("household_check");
-                setPage("routines");
-              }}
             />
           )}
           {["conversations", "reader", "translate"].includes(page) && <div key={"translation:" + profile.user.id} hidden={page !== "translate"}>
@@ -1216,7 +1184,6 @@ function App() {
               onDirty={setUnsaved}
               canCreate={canCreate}
               action={action}
-              initialKind={routineKind}
             />
           )}
           {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }}/>}

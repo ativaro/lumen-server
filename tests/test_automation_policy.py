@@ -14,7 +14,7 @@ from accounts import no_quiet
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
-def test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running():
+def test_shared_model_budget_reserves_due_work_for_the_priority_review():
     from native_worker import routine_tick as tick
     client,user,_,_,_,watch=setup_watch()
     other,_=account()
@@ -35,21 +35,15 @@ def test_shared_model_budget_reserves_due_work_and_leaves_plain_jobs_running():
     assert b['remaining']==0 and b['priority_remaining']==1
     no_quiet(client)
     regular=client.post('/api/routines',json=dict(name='Regular',kind='assistant')).json()
-    summary=client.post('/api/routines',json=dict(name='Plain reminder',kind='summary')).json()
-    for r in (regular,summary):
-        client.patch('/api/routines/'+r['id'],json=dict(enabled=True,revision=r['revision'])).raise_for_status()
+    client.patch('/api/routines/'+regular['id'],json=dict(enabled=True,revision=regular['revision'])).raise_for_status()
     with connection() as db:
-        db.execute("UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])",([r['id'] for r in (regular,summary,watch)],))
+        db.execute("UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])",([r['id'] for r in (regular,watch)],))
         db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s",(watch['id'],))
     tick()
     finish_routine_jobs(watch["id"])
     with connection() as db:
         assert not db.execute('SELECT id FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()
-        deterministic=db.execute('SELECT id FROM tasks WHERE routine_id=%s',(summary['id'],)).fetchone()
-        assert deterministic
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s AND watch_review_at IS NOT NULL',(watch['id'],)).fetchone()['n']==1
-    execute(deterministic['id'])
-    assert client.get('/api/tasks/'+str(deterministic['id'])).json()['state']=='completed'
     assert client.get('/api/automation-budget').json()['priority_remaining']==0
     raised=client.put('/api/automation-budget',json=dict(revision=1,daily_limit=16))
     assert raised.json()['remaining']==6

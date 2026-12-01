@@ -90,7 +90,7 @@ def test_native_control_keeps_exact_mobile_routine_revision(rust_server, changed
     owner, user, phone, device = paired_mobile()
     created = phone.post(
         "/api/routines",
-        json=dict(name="Synthetic routine", kind="summary", prompt="Summarize synthetic input"),
+        json=dict(name="Synthetic routine", kind="assistant", prompt="Summarize synthetic input"),
     )
     assert created.status_code == 200, created.text
     routine = created.json()

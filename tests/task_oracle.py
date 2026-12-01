@@ -28,9 +28,6 @@ class TaskRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     kind: Literal[
         "assistant",
-        "summary",
-        "backup_check",
-        "household_check",
         "text_transform",
         "transcription",
         "photo_process",

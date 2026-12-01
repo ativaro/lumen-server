@@ -141,6 +141,7 @@ def test_external_events_share_the_burst_pause_and_the_saved_start_and_are_taken
     from gateway_app import app
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    monkeypatch.setattr("native_worker.respond", lambda *args: '{"summary":"Haus gemeldet.","findings":[{"key":"haus:8","title":"Haus meldet etwas","detail":"Tür offen","due":null}]}')
     a, _ = account()
     routine, path, token = _external(a)
     remote = TestClient(app)

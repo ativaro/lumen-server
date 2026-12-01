@@ -40,7 +40,7 @@ impl Default for Delivery {
     }
 }
 impl Delivery {
-    /// The quiet hours and zone: the one quiet time, which the Wachdienst keeps too.
+    /// The quiet hours and zone: the one quiet time.
     pub(crate) fn quiet(&self) -> (i8, i8, &str) {
         (self.quiet_from, self.quiet_until, &self.timezone)
     }

@@ -63,53 +63,8 @@ pub(crate) fn parse(text: &str) -> Result<Evaluation, Failure> {
     Ok(value)
 }
 
-/// `household_check`: the household entries whose reminder window has opened, as one finding
-/// each. Trusted records are bounded at 500; the model's ten-finding schema is unaffected.
-pub(crate) async fn household(
-    tx: &mut RequestTransaction,
-    task: &Value,
-    owner: &Owner,
-) -> Result<Evaluation, ApiError> {
-    let routine: Option<Uuid> = task["routine_id"].as_str().and_then(|id| id.parse().ok());
-    let zone: Option<String> = sqlx::query_scalar("SELECT timezone FROM routines WHERE id=$1")
-        .bind(routine)
-        .fetch_optional(tx.connection())
-        .await?;
-    let zone = jiff::tz::TimeZone::get(zone.as_deref().unwrap_or("UTC"))
-        .map_err(|_| crate::api::invalid())?;
-    let today = Timestamp::now().to_zoned_datetime(zone.clone()).date();
-    let rows = household_due(tx, today, &owner.sql()).await?;
-    let summary = rows
-        .iter()
-        .map(|(_, title, due)| format!("{due} · {title}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let summary = if summary.is_empty() {
-        "Keine anstehenden Fristen.".to_owned()
-    } else if summary.chars().count() > 15900 {
-        format!("{}\n…", summary.chars().take(15900).collect::<String>())
-    } else {
-        summary
-    };
-    let mut findings = Vec::with_capacity(rows.len());
-    for (id, title, due) in rows {
-        let day: jiff::civil::Date = due.parse().map_err(|_| crate::api::invalid())?;
-        let midnight = day
-            .to_zoned_datetime(zone.clone())
-            .map_err(|_| crate::api::invalid())?
-            .timestamp();
-        findings.push(Finding {
-            key: format!("household:{id}"),
-            title,
-            detail: due,
-            due: Some(midnight.to_string()),
-        });
-    }
-    Ok(Evaluation { summary, findings })
-}
-
 /// Household entries whose reminder window is open on `today`, of the owners everyone reading
-/// `destination` may see; also `lumen_news_since`.
+/// `destination` may see (`lumen_news_since`).
 pub(crate) async fn household_due(
     tx: &mut RequestTransaction,
     today: jiff::civil::Date,
@@ -253,9 +208,6 @@ pub(crate) async fn finish(
     result: &str,
     owner: &Owner,
 ) -> Result<(), ApiError> {
-    if routine["template"] == crate::day_watch::TEMPLATE {
-        return crate::day_watch::finish(tx, task, routine, result, owner).await;
-    }
     let invalid = crate::api::invalid;
     let id: Uuid = routine["id"]
         .as_str()
@@ -270,10 +222,7 @@ pub(crate) async fn finish(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let now = Timestamp::now();
-    // Each Morgen- and Abendüberblick is that day's notice, even when it says the same as before.
-    let changed = routine["last_fingerprint"] != fingerprint.as_str()
-        || crate::taskexec_engine::overview(routine["template"].as_str().unwrap_or_default())
-            .is_some();
+    let changed = routine["last_fingerprint"] != fingerprint.as_str();
     let mut notify = match evaluation {
         Some(evaluation) => !record(tx, id, owner, evaluation, now).await?.is_empty(),
         None => changed,
@@ -326,7 +275,6 @@ pub(crate) async fn finish(
     let visible = crate::notification_delivery::after_quiet(tx, now)
         .await?
         .unwrap_or(now);
-    let initiative = routine["template"] == "initiative";
     let mut prefs = notification_delivery::settings(tx).await?;
     let notice = notification_delivery::publish_in(
         tx,
@@ -334,14 +282,9 @@ pub(crate) async fn finish(
             task_id: Some(task_id),
             title: &title,
             body: &body,
-            // A Vorhaben reports what it did; its notice opens the Vorhaben in its project.
-            kind: if initiative { "result" } else { "suggestion" },
+            kind: "suggestion",
             key: &format!("routine:{id}"),
-            origin: if initiative {
-                json!({"kind":"project","id":routine["project_id"],"initiative":routine["project_item_id"]})
-            } else {
-                json!({})
-            },
+            origin: json!({}),
             attention: true,
             proactive: true,
             visible,

@@ -10,12 +10,11 @@ import { RoutineEditor } from "./routine-editor";
 
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
-  id: string; name: string; kind: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
+  id: string; name: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
   timezone: string; source_ids: string[]; service_refs: { id: string }[];
   enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean;
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
-  template?: string; notice?: { id: number; title: string; body: string; updated: string } | null;
 };
 
 /** What an event did, in the words of the status lines. */
@@ -52,8 +51,8 @@ type View = typeof views[number][0];
 const inView = (routine: Routine, view: View) =>
   view === "all" || (view === "paused" ? !routine.enabled : view === "event" ? isEvent(routine) : !isEvent(routine));
 
-export function Routines({ canCreate, action, initialKind, openCode, ask, onDirty }: {
-  canCreate: boolean; action: Action; initialKind?: string; openCode?: (id: string) => void; ask?: (text: string) => void; onDirty: (dirty: boolean) => void;
+export function Routines({ canCreate, action, openCode, ask, onDirty }: {
+  canCreate: boolean; action: Action; openCode?: (id: string) => void; ask?: (text: string) => void; onDirty: (dirty: boolean) => void;
 }) {
   const [rows, setRows] = useState<Routine[]>([]);
   const [codeRows, setCodeRows] = useState<Entry[]>([]);
@@ -72,14 +71,13 @@ export function Routines({ canCreate, action, initialKind, openCode, ask, onDirt
   }
   useEffect(() => { if (openCode) void action(() => loadCode(0)); }, []);
   const [view, setView] = useState<View>("all");
-  const [page, setPage] = useState<{ kind: "list" } | { kind: "edit"; id?: string } | { kind: "detail"; id: string }>(
-    initialKind ? { kind: "edit" } : { kind: "list" });
+  const [page, setPage] = useState<{ kind: "list" } | { kind: "edit"; id?: string } | { kind: "detail"; id: string }>({ kind: "list" });
   const load = async () => setRows(await api<Routine[]>("/routines"));
   useEffect(() => { void action(load); }, []);
   useEffect(() => () => onDirty(false), [onDirty]);
 
   if (page.kind === "edit")
-    return <RoutineEditor action={action} routine={rows.find(row => row.id === page.id)} initialKind={initialKind} ask={ask} onDirty={onDirty}
+    return <RoutineEditor action={action} routine={rows.find(row => row.id === page.id)} ask={ask} onDirty={onDirty}
       onClose={id => { onDirty(false); void action(load); setPage(id ? { kind: "detail", id } : { kind: "list" }); }} />;
   const shown = rows.find(row => page.kind === "detail" && row.id === page.id);
   if (shown)

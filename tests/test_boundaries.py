@@ -24,7 +24,7 @@ def test_role_revocation_stops_queued_work():
     a, u = account()
     b, v = account()
     shared = share(u,v,'editor')
-    task = jobs.submit(jobs.NewTask(data_owner=shared,prompt='test',kind='summary',idempotency_key=str(uuid4())),v)
+    task = jobs.submit(jobs.NewTask(data_owner=shared,prompt='test',kind='assistant',idempotency_key=str(uuid4())),v)
     with connection() as db:
         db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(shared.project_id,v['id']))
     execute(str(task['id']))
@@ -32,14 +32,3 @@ def test_role_revocation_stops_queued_work():
         row = db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
     assert row['state'] == 'failed' and not row['result']
     assert b.get('/api/tasks/' + str(task['id'])).status_code == 404
-
-
-def test_private_backup_reports_cannot_be_published_into_shared_projects(isolated_database):
-    # A backup report inherits its destination from the conversation; a project conversation is not private.
-    from test_project_chat import setup, start
-    client, _, project, _ = setup()
-    parent = start(client, project).json()['task']
-    report = client.post('/api/tasks', json=dict(kind='backup_check', prompt='Report', parent_id=parent['id'],
-                                                 idempotency_key=str(uuid4())))
-    assert report.status_code == 403, report.text
-

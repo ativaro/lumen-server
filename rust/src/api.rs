@@ -733,20 +733,6 @@ pub fn router(database: Database) -> Router {
             "/api/infrastructure-outposts/{id}/done",
             axum::routing::post(crate::infrastructure_outposts::done),
         )
-        .route(
-            "/api/day-watch",
-            get(crate::day_watch::read)
-                .put(crate::day_watch::change)
-                .head(not_allowed),
-        )
-        .route(
-            "/api/day-watch/notices/{id}/rule",
-            axum::routing::post(crate::day_watch::rule),
-        )
-        .route(
-            "/api/day-watch/notices/{id}/helpful",
-            axum::routing::put(crate::day_watch::helpful),
-        )
         .route("/api/acts", get(crate::acts::list))
         .route(
             "/api/acts/levels",
@@ -990,32 +976,6 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/proposals/{id}",
             axum::routing::delete(crate::proposal_api::revoke),
-        )
-        .route(
-            "/api/tasks/{id}/initiative-proposals",
-            get(crate::initiatives::proposals).head(not_allowed),
-        )
-        .route(
-            "/api/initiative-proposals/{id}",
-            axum::routing::post(crate::initiatives::decide),
-        )
-        .route(
-            "/api/project-collections/{id}/initiatives",
-            get(crate::initiatives::list).head(not_allowed),
-        )
-        .route(
-            "/api/initiatives/{id}",
-            get(crate::initiatives::detail)
-                .put(crate::initiatives::change)
-                .head(not_allowed),
-        )
-        .route(
-            "/api/initiatives/{id}/end",
-            axum::routing::post(crate::initiatives::stop),
-        )
-        .route(
-            "/api/initiatives/{id}/balance",
-            axum::routing::post(crate::initiatives::rewrite),
         )
         .route(
             "/api/proposals/{id}/approve",

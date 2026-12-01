@@ -18,7 +18,7 @@ def test_device_rights_are_independent_and_revoked_live():
     body = dict(
 
         prompt="Test report",
-        kind="summary",
+        kind="assistant",
         idempotency_key=str(uuid4()),
     )
     assert native.post("/bridge/tasks", json=body).status_code == 403

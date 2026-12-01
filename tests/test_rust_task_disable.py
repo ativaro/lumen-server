@@ -7,8 +7,8 @@ from test_rust_task_create import body
 
 def example():
     owner,user=account()
-    routine=owner.post('/api/routines',json={'name':'Stop this schedule','kind':'summary','prompt':'Synthetic summary'}).json()
-    tasks=[owner.post('/api/tasks',json=body(kind='summary')).json() for _ in range(3)]
+    routine=owner.post('/api/routines',json={'name':'Stop this schedule','kind':'assistant','prompt':'Synthetic summary'}).json()
+    tasks=[owner.post('/api/tasks',json=body(kind='assistant')).json() for _ in range(3)]
     with connection() as db:
         for task,state in zip(tasks,['completed','running','waiting_device']):
             db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,state=%s WHERE id=%s',(routine['id'],routine['revision'],state,task['id']))

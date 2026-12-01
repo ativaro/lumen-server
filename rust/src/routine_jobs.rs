@@ -454,12 +454,6 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
         tx.commit().await?;
         return Ok(0);
     }
-    // A Vorhaben wakes at its own times and ends at its last day.
-    if row["template"] == crate::initiatives::TEMPLATE {
-        let queued = crate::initiatives::due(&mut tx, &row, now).await?;
-        tx.commit().await?;
-        return Ok(queued);
-    }
     let next = crate::routine_clock::next(&row, now)?;
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id)
@@ -472,17 +466,6 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
             .bind(wake.to_string())
             .execute(tx.connection())
             .await?;
-        tx.commit().await?;
-        return Ok(0);
-    }
-    // The Abendüberblick belongs before the quiet time. Inside it (a later quiet time, a run held
-    // by the budget) that evening's overview is left out, not told the next morning: the next
-    // Morgenüberblick reads from the last overview.
-    if row["template"] == "evening_overview"
-        && crate::notification_delivery::after_quiet(&mut tx, now)
-            .await?
-            .is_some()
-    {
         tx.commit().await?;
         return Ok(0);
     }
@@ -579,16 +562,7 @@ async fn ordinary(
             return Ok(false);
         }
     };
-    // The Wachdienst first counts what is new without a model; only news starts a run.
-    let watch = if row["template"] == crate::day_watch::TEMPLATE {
-        match crate::day_watch::look(tx, row, now).await? {
-            Some(found) => Some(found),
-            None => return Ok(false),
-        }
-    } else {
-        None
-    };
-    if watch.is_none() && row["kind"] == "assistant" && !policy::admitted(tx, row, now).await? {
+    if !policy::admitted(tx, row, now).await? {
         return Ok(false);
     }
     sqlx::query("UPDATE routines SET last_event=$2,project_error=CASE WHEN project_error=$3 THEN '' ELSE project_error END WHERE id=$1")
@@ -602,14 +576,7 @@ async fn ordinary(
         latest.to_string()
     };
     let key = format!("{id}:{occurrence}");
-    let input = watch
-        .map(|(_, since)| crate::day_watch::request(since))
-        .unwrap_or_default();
-    let task = publish(tx, row, &key, &origin, &input).await?;
-    if let Some((look, _)) = watch {
-        crate::day_watch::started(tx, look, task).await?;
-    }
-    Ok(task.is_some())
+    Ok(publish(tx, row, &key, &origin, "").await?.is_some())
 }
 
 /// One automatic run of a stored routine in the account's ordinary queue; `None` for a known key.
@@ -707,7 +674,7 @@ pub(crate) async fn external(
     }
     // An outside event carries no Lumen chain; the burst pause and the budget bound a loop through the house.
     let origin = policy::origin(&[], actor, id).map_err(|_| invalid())?;
-    if row["kind"] == "assistant" && !policy::admitted(tx, &row, now).await? {
+    if !policy::admitted(tx, &row, now).await? {
         return Ok(External::Deferred("budget", EVENT_BUDGET));
     }
     sqlx::query("UPDATE routines SET project_error='' WHERE id=$1 AND project_error=$2")

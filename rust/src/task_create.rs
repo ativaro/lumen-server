@@ -80,15 +80,12 @@ impl Intent {
             || !matches!(
                 self.kind.as_str(),
                 "assistant"
-                    | "summary"
-                    | "backup_check"
                     | "text_transform"
                     | "photo_process"
                     | "photo_analyze"
                     | "photo_edit"
                     | "photo_ocr"
                     | "photo_import"
-                    | "household_check"
                     | "transcription"
                     | "speech"
                     | "radio_script"
@@ -140,17 +137,6 @@ impl Intent {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Audioquelle nur bei Spracherkennung verwenden.",
-            ));
-        }
-        if self.kind == "household_check"
-            && (!self.context_ids.is_empty()
-                || !self.attachments.is_empty()
-                || !self.service_ids.is_empty()
-                || self.target != "server")
-        {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "Fristenchecks verwenden nur deine Haushaltseinträge.",
             ));
         }
         if self.audio() && self.target != "server" {
@@ -399,12 +385,6 @@ async fn submit_to(
     if let Some(parent) = intent.parent_id {
         // Serialize writers before acquiring a parent read lock that will be upgraded below.
         task_read::result_area(tx, parent, origin, "tasks").await?;
-    }
-    if intent.kind == "backup_check" && (owner.0 != actor || owner.1.is_some()) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Sicherungsberichte sind nur für das eigene Konto verfügbar.",
-        ));
     }
     if let Some(id) = replay(tx, intent, &owner).await? {
         task_read::result_area(tx, id, origin, "tasks").await?;
@@ -713,10 +693,7 @@ pub(crate) async fn routine(
     key: &str,
     origin: &str,
 ) -> Result<Uuid, ApiError> {
-    if !matches!(
-        row["kind"].as_str(),
-        Some("assistant" | "summary" | "backup_check" | "household_check")
-    ) {
+    if row["kind"] != "assistant" {
         return Err(invalid());
     }
     let services = row["service_refs"]
@@ -1313,23 +1290,6 @@ async fn admit(
     media: bool,
 ) -> Result<Response, ApiError> {
     let mut tx = request_admission(db, headers, paired, media).await?;
-    // A device's deadline check reads the household entries, so it needs that grant too.
-    if intent.kind == "household_check"
-        && matches!(
-            tx.session.device,
-            Device::Paired(_) | Device::Desktop { .. }
-        )
-        && !tx
-            .session
-            .capabilities
-            .iter()
-            .any(|area| area == "household")
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Diese Gerätefähigkeit ist nicht freigegeben.",
-        ));
-    }
     if matches!(tx.session.device, Device::Mobile(_))
         && ((intent.kind != "assistant"
             && intent.kind != "text_transform"

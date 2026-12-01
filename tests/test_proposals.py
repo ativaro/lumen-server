@@ -11,7 +11,7 @@ def proposal(owner, user, document=None):
         "/api/tasks",
         json=dict(
             prompt="Test",
-            kind="summary",
+            kind="assistant",
             idempotency_key=str(uuid4()),
         ),
     ).json()
@@ -100,7 +100,7 @@ def test_code_routine_run_cannot_author_proposals(case, rust_server):
     from code_fixtures import credential
     from test_rust_api import auth
     client, user, _ = credential(case, "mobile", ["code", "tasks"])
-    row = case[0].post("/api/routines", json={"name": "Review", "kind": "summary", "prompt": "Review material"}).json()
+    row = case[0].post("/api/routines", json={"name": "Review", "kind": "assistant", "prompt": "Review material"}).json()
     run = rust_server.post("/api/routines/" + row["id"] + "/runs", headers=auth(client),
                            json={"revision": row["revision"], "idempotency_key": str(uuid4())})
     assert run.status_code == 200, run.text

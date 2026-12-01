@@ -33,13 +33,11 @@ def test_native_routine_create_edit_and_revision_conflict(rust_server):
 
 
 @pytest.mark.parametrize("changes", [
-    {"name": ""}, {"name": "x" * 101}, {"kind": "unknown"}, {"prompt": "x" * 20001},
+    {"name": ""}, {"name": "x" * 101}, {"kind": "unknown"}, {"kind": "summary"}, {"kind": "household_check"}, {"prompt": "x" * 20001},
     {"trigger": "unknown"}, {"interval_minutes": 14}, {"interval_minutes": 525601},
     {"quiet_start": 22}, {"timezone": "No/Such_Zone"},
     {"cron": "invalid"}, {"cron": "0 0 * * * *"}, {"cron": "* * * * *", "trigger": "schedule"},
     {"source_ids": [str(uuid4()) for _ in range(21)]}, {"unknown": "value"},
-    {"kind": "household_check", "source_ids": [str(uuid4())]},
-    {"kind": "summary", "service_ids": [str(uuid4())]},
 ])
 def test_native_invalid_routine_has_no_side_effect(rust_server, changes):
     owner, user = account()
@@ -93,8 +91,6 @@ def test_native_mobile_routine_needs_selected_source_area(rust_server):
     revision = owner.get(access).json()["revision"]
     owner.put(access, json={"areas": ["tasks"], "revision": revision}).raise_for_status()
     result = rust_server.post("/api/routines", headers=auth(mobile), json=body(source_ids=[note["id"]]))
-    assert result.status_code == 403, result.text
-    result = rust_server.post("/api/routines", headers=auth(mobile), json=body(kind="household_check"))
     assert result.status_code == 403, result.text
     revision = owner.get(access).json()["revision"]
     owner.put(access, json={"areas": ["tasks", "notes"], "revision": revision}).raise_for_status()

@@ -26,15 +26,12 @@ struct Routine {
     timezone: String,
     service_ids: Vec<Uuid>,
     source_ids: Vec<Uuid>,
-    /// The prepared routine it came from: '' or `morning_overview` / `evening_overview` (one of
-    /// each per person, at a time).
-    template: String,
 }
 impl Default for Routine {
     fn default() -> Self {
         Self {
             name: String::new(),
-            kind: "summary".into(),
+            kind: "assistant".into(),
             prompt: String::new(),
             trigger: "interval".into(),
             interval_minutes: 1440,
@@ -42,7 +39,6 @@ impl Default for Routine {
             timezone: "Europe/Zurich".into(),
             service_ids: vec![],
             source_ids: vec![],
-            template: String::new(),
         }
     }
 }
@@ -52,10 +48,7 @@ impl Routine {
         if body.name.is_empty()
             || body.name.chars().count() > 100
             || body.prompt.chars().count() > 20000
-            || !matches!(
-                body.kind.as_str(),
-                "summary" | "backup_check" | "assistant" | "household_check"
-            )
+            || body.kind != "assistant"
             || !matches!(
                 body.trigger.as_str(),
                 "interval" | "schedule" | "document.changed" | "file.created" | "external"
@@ -65,9 +58,6 @@ impl Routine {
             || body.timezone.chars().count() > 80
             || body.source_ids.len() > 20
             || body.service_ids.len() > 5
-            || body.kind == "household_check" && !body.source_ids.is_empty()
-            || body.kind != "assistant" && !body.service_ids.is_empty()
-            || !body.template_fits()
         {
             return Err(invalid());
         }
@@ -90,38 +80,12 @@ impl Routine {
         }
         Ok(body)
     }
-    /// A prepared routine keeps its shape: the Morgen- and the Abendüberblick are scheduled
-    /// assistant routines that read with their own tool, without chosen sources or delegated
-    /// services.
-    fn template_fits(&self) -> bool {
-        match self.template.as_str() {
-            "" => true,
-            "morning_overview" | "evening_overview" => {
-                self.kind == "assistant"
-                    && self.trigger == "schedule"
-                    && self.service_ids.is_empty()
-                    && self.source_ids.is_empty()
-            }
-            _ => false,
-        }
-    }
     fn value(&self) -> Result<Value, ApiError> {
         serde_json::to_value(self).map_err(|_| invalid())
     }
 }
 
 /// A validated routine schedule, without any stored routine or source access.
-/// The Lumen tools a prepared routine reads (or, for the Wachdienst, prepares a change awaiting the
-/// person's yes) with, although it has no tools of its own.
-pub(crate) fn template_tools(template: &str) -> &'static [&'static str] {
-    match template {
-        "morning_overview" | "evening_overview" => &["lumen_news_since"],
-        crate::day_watch::TEMPLATE => &crate::day_watch::TOOLS,
-        crate::initiatives::TEMPLATE => &crate::initiatives::TOOLS,
-        _ => &[],
-    }
-}
-
 pub(crate) fn schedule(value: Value, now: Timestamp) -> Result<Value, ApiError> {
     Routine::parse(value, now)?.value()
 }
@@ -156,16 +120,6 @@ async fn sources(
     body: &Routine,
     owner: &str,
 ) -> Result<Value, ApiError> {
-    if body.kind == "backup_check" && owner != crate::file_upload::Owner(tx.session.id, None).sql()
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Sicherungsberichte sind nur für das eigene Konto verfügbar.",
-        ));
-    }
-    if body.kind == "household_check" {
-        source_area(tx, "household").await?;
-    }
     let mut ids = body.source_ids.clone();
     ids.sort_unstable();
     ids.dedup();
@@ -276,12 +230,6 @@ pub(crate) async fn writable(
     let row:Option<(SqlJson<Value>,String,String)>=sqlx::query_as("SELECT to_jsonb(r),data_owner::text,lumen_data_role(data_owner) FROM routines r WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let (row, owner, role) = row.ok_or_else(missing)?;
-    if row.0["template"] == crate::day_watch::TEMPLATE {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Den Wachdienst schaltest du unter Heute → Lumen bleibt dran.",
-        ));
-    }
     if !matches!(role.as_str(), "manager" | "editor") {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -291,33 +239,10 @@ pub(crate) async fn writable(
     Ok((row.0, owner))
 }
 
-/// The Abendüberblick comes before the person's one quiet time: at a time inside it, it would never
-/// be told that evening (`routine_jobs` leaves such a run out).
-async fn before_quiet(
-    tx: &mut RequestTransaction,
-    cron: &str,
-    timezone: &str,
-) -> Result<(), ApiError> {
-    let zone = jiff::tz::TimeZone::get(timezone).map_err(|_| invalid())?;
-    let first = crate::routine_clock::cron(cron)?
-        .find_next_occurrence(&Timestamp::now().to_zoned_datetime(zone), false)
-        .map_err(|_| invalid())?;
-    if crate::notification_delivery::after_quiet(tx, first.timestamp())
-        .await?
-        .is_some()
-    {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Der Abendüberblick liegt in deiner Ruhezeit. Wähle eine Uhrzeit davor.",
-        ));
-    }
-    Ok(())
-}
-
 async fn save_value(
     tx: &mut RequestTransaction,
     id: Option<Uuid>,
-    mut body: Routine,
+    body: Routine,
     revision: Option<i64>,
     creation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
@@ -334,11 +259,6 @@ async fn save_value(
             || old["watch_project"] == true
         {
             return Err(changed());
-        }
-        // The prepared routine an edit started from stays what it is.
-        body.template = old["template"].as_str().unwrap_or_default().to_owned();
-        if !body.template_fits() {
-            return Err(invalid());
         }
         owner
     } else {
@@ -377,35 +297,14 @@ async fn save_value(
             return Ok(row);
         }
     }
-    if id.is_none() && !body.template.is_empty() {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template=$1)",
-        )
-        .bind(&body.template)
-        .fetch_one(tx.connection())
-        .await?;
-        if exists {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                if body.template == "evening_overview" {
-                    "Du hast schon einen Abendüberblick. Du findest ihn unter Heute und unter Routinen."
-                } else {
-                    "Du hast schon einen Morgenüberblick. Du findest ihn unter Heute und unter Routinen."
-                },
-            ));
-        }
-    }
-    if body.template == "evening_overview" {
-        before_quiet(tx, &body.cron, &body.timezone).await?;
-    }
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner AND template=$13 RETURNING to_jsonb(routines)",
+            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,template) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -422,7 +321,6 @@ async fn save_value(
         .bind(&body.timezone)
         .bind(SqlJson(json!(body.source_ids)))
         .bind(SqlJson(refs))
-        .bind(&body.template)
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
@@ -512,7 +410,7 @@ async fn preview_value(tx: &mut RequestTransaction, body: Routine) -> Result<Val
         dates.push(crate::calendar_recurrence::iso(now, jiff::tz::Offset::UTC));
     }
     Ok(
-        json!({"next_runs":dates,"kind":body.kind,"writes":false,"service_refs":refs,"daily_budget":if body.kind=="assistant"{budget["limit"].clone()}else{Value::Null},"max_parallel":1,"location":"server"}),
+        json!({"next_runs":dates,"kind":body.kind,"writes":false,"service_refs":refs,"daily_budget":budget["limit"],"max_parallel":1,"location":"server"}),
     )
 }
 
@@ -526,7 +424,6 @@ struct Enabled {
 fn source_config(row: &Value) -> Result<Routine, ApiError> {
     let refs = row["service_refs"].as_array().ok_or_else(invalid)?;
     Ok(Routine {
-        kind: row["kind"].as_str().ok_or_else(invalid)?.into(),
         source_ids: serde_json::from_value(row["source_ids"].clone()).map_err(|_| invalid())?,
         service_ids: refs
             .iter()
@@ -600,16 +497,6 @@ pub(crate) async fn manual_run(
             StatusCode::CONFLICT,
             "Dienstfreigaben wurden geändert.",
         ));
-    }
-    let principal = crate::code_content::Principal {
-        device: Some(device),
-        bound: true,
-    };
-    if config.kind == "backup_check" {
-        principal.area(&mut tx, "backup").await?;
-    }
-    if config.kind == "household_check" {
-        principal.area(&mut tx, "household").await?;
     }
     let key = format!(
         "cr:{}:{}:{}",
@@ -694,14 +581,6 @@ async fn enable_value(
             ));
         }
     }
-    if body.enabled && row["template"] == "evening_overview" {
-        before_quiet(
-            tx,
-            row["cron"].as_str().unwrap_or_default(),
-            row["timezone"].as_str().unwrap_or_default(),
-        )
-        .await?;
-    }
     let next = crate::routine_clock::next(&row, Timestamp::now())?;
     if body.enabled && row["code_plan"]["clock"]["kind"] == "once" && next.is_none() {
         return Err(ApiError(
@@ -756,7 +635,7 @@ fn public(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1),'notice',(SELECT jsonb_build_object('id',n.id,'title',n.title,'body',n.body,'updated',n.updated) FROM notifications n WHERE r.template<>'' AND n.user_id=lumen_uid() AND n.source_key='routine:'||r.id AND NOT n.archived)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project AND template<>'day_watch' ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()

@@ -8,7 +8,6 @@ import { ConversationMessages, ConversationHistory } from "./conversations";
 import { MemorySources } from "./memory-sources";
 import { ToolActivity } from "./tool-activity";
 import { TaskChanges } from "./proposals";
-import { InitiativeProposals } from "./initiatives";
 import { SaveToFiles } from "./save-to-files";
 import "./conversations.css";
 import { BrowserControl } from "./browser-control";
@@ -141,7 +140,6 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           </ConversationMessages>}
           {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{selected.prompt}</p></details>}
           {!projectOnly&&<TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>}
-          {!projectOnly&&<InitiativeProposals key={"initiative-" + selected.id} taskId={selected.id} writable={writable}/>}
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>
           </div>

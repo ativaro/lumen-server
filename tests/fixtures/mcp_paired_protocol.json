@@ -457,7 +457,7 @@
          "type": "integer"
         },
         "kind": {
-         "default": "summary",
+         "default": "assistant",
          "title": "Kind",
          "type": "string"
         },
@@ -534,7 +534,7 @@
          "type": "integer"
         },
         "kind": {
-         "default": "summary",
+         "default": "assistant",
          "title": "Kind",
          "type": "string"
         },
@@ -647,7 +647,7 @@
          "type": "integer"
         },
         "kind": {
-         "default": "summary",
+         "default": "assistant",
          "title": "Kind",
          "type": "string"
         },

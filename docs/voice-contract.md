@@ -58,20 +58,6 @@ Referenzen: [llama.cpp TTS](https://github.com/ggml-org/llama.cpp/blob/b11433/to
 [Qwen-Modellkarte](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base),
 [gepinntes GGUF](https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/tree/ca27d74bc954b73dadab5b71ca265d87fc861a7c).
 
-## Vorlesen unter Heute
-
-Unter Heute → Mein Tag hat der Morgen- und der Abendüberblick „Vorlesen“. Erst der Klick
-fragt `GET /api/voice/status` und schickt den angezeigten Text an `POST /api/media/speak`
-(Sprache der Oberfläche). Jeder Abschnitt spielt, sobald er berechnet ist, in der
-Reihenfolge des Textes; der Block nennt den Abschnitt („Lumen berechnet Abschnitt 2 von
-9 …“, „Lumen liest Abschnitt 2 von 9 vor“) und sagt vor dem ersten Ton, dass das dauern
-kann. Die Stimme rechnet langsamer, als sie spricht: zwischen den Abschnitten entstehen
-Pausen. Ist der Auftrag fertig, übernimmt die WAV-Fassung an derselben Stelle im Player
-des Browsers mit seinen Bedienelementen. „Abbrechen“ bricht den Auftrag ab. Nach
-15 Minuten ohne Fortschritt verweist der Block auf Aufträge. Ohne installierte Stimme
-sagt der Block, wo die Serververwaltung sie einrichtet. Nichts spielt von selbst ab,
-auch kein neuer Überblick.
-
 ## Gespräch im Suchfeld
 
 Der Mikrofonknopf bietet „Diktieren“ als Standard und „Gespräch“ als bewusste

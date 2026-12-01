@@ -1,8 +1,12 @@
 # Lumen handelt: Stufen und Schritte
 
-Lumens eigene Läufe – der Wachdienst („Lumen bleibt dran“) und die Läufe eines Vorhabens – dürfen
-in den Bereichen der Person kleine Schritte tun. Was ein Schritt darf, legt die Person je Bereich
-fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
+Ein Lauf ohne Zuschauer darf in den Bereichen der Person kleine Schritte tun. Was ein Schritt darf,
+legt die Person je Bereich fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
+
+Stand 01.12.2026: Kein Lauf nimmt zurzeit Schritte vor (`acts::acting`). Die beiden Sonder-Lauf-Arten,
+die es durften, sind entfernt. Stufen, Beleg, Zurücknehmen und Haus bleiben
+unverändert stehen und werden mit dem einen Lauf-Weg an alle Läufe ohne Zuschauer gehängt
+(`docs/lumen-agent/zielbild.md`).
 
 ## Stufen
 
@@ -14,9 +18,7 @@ fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
 
 Bereiche: Haus, Mail, Kalender, Aufgaben, Notizen, Dateien. Ohne eigene Zeile gilt überall „mit
 Ja ändern“; nichts wird ohne Zutun der Person lockerer. Der Kalender kennt kein „ohne Rückfrage“:
-Termine bleiben Vorschläge. Ist der Wachdienst aus (der Schalter von „Lumen bleibt dran“), läuft
-nirgends ein Schritt ohne Rückfrage; die gespeicherten Stufen bleiben. Lumens eigene Läufe starten in der einen
-Ruhezeit nicht (`automation_policy::quiet`), also nimmt Lumen dort auch keinen Schritt von sich aus.
+Termine bleiben Vorschläge.
 
 Was ein Schritt sein kann (`lumen_act`), ist fest: eine Notiz in der Sammlung „Von Lumen“, eine
 Erinnerung, das Sortieren einer Mail (Labels, Favorit, Nachfassen, Zurückstellen, Warten auf
@@ -25,11 +27,6 @@ Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie. Die be
 Vorbereitungen eines Laufs (Termin- und Mailentwurf) folgen der Stufe ihres Bereichs: bei „nur
 lesen“ fehlen sie.
 
-Im Vorhaben trägt jeder Planschritt eine der drei Stufen; die Karte, zu der die Person Ja sagt,
-zeigt sie. Ein Schritt im Lauf eines Vorhabens nennt seinen Planschritt (`plan_step`), und es gilt
-die strengere Stufe von Planschritt und Bereich. Ohne Planschritt wartet er auf ein Ja. Ein Ja
-oder Nein der Person zu einem solchen Schritt weckt das Vorhaben sofort, auch in der Ruhezeit.
-
 ## Beleg und Zurücknehmen
 
 Jeder Schritt ist eine Zeile in `acts`, geschrieben, bevor sich etwas ändert. Ein Schritt ohne
@@ -37,9 +34,9 @@ Weg zurück läuft nie ohne Rückfrage. Zurücknehmen prüft, dass sich das Ziel
 hat (Revision der Notiz, Mail oder Datei); sonst bleibt der neuere Stand, und die Person erfährt
 warum. Eine unklare Antwort bleibt unklar und wird nie wiederholt.
 
-Jeder Schritt hat genau eine Meldung unter Heute (`source_key` `act:<id>`, Herkunft `act`): ein
-Vorschlag mit Ja und Nein, „Selbst erledigt“ mit Zurücknehmen, danach „Zurückgenommen“ oder ein
-Problem.
+Jeder Schritt hat genau eine Meldung (`source_key` `act:<id>`, Herkunft `act`) und steht unter
+Heute → Lumen bleibt dran → Schritte: ein Vorschlag mit Ja und Nein, „Selbst erledigt“ mit
+Zurücknehmen, danach „Zurückgenommen“ oder ein Problem.
 
 ## Haus
 

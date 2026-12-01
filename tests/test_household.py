@@ -10,7 +10,7 @@ from database import connection
 from database import DataOwner
 from test_account_sync import share
 from paired_mcp import token_user
-from paired_mcp import caller, lumen_household_entries, lumen_household_save, lumen_server_submit
+from paired_mcp import caller, lumen_household_entries, lumen_household_save
 
 
 def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):
@@ -47,8 +47,6 @@ def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):
             lumen_household_entries()
         with pytest.raises(HTTPException):
             lumen_household_save({**saved, "notes": "No right"})
-        with pytest.raises(HTTPException):
-            lumen_server_submit("Check deadlines", "denied-deadlines", kind="household_check")
         assert (
             owner.put(
                 "/api/devices/" + device["id"] + "/permissions",

@@ -24,7 +24,7 @@ def creation(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, user = account()
     return client, principal(client), '/api/tasks', {
-        'kind': 'summary', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
+        'kind': 'assistant', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
     }
 
 
@@ -86,7 +86,8 @@ def test_creation_keeps_the_shared_queue_limit(creation, monkeypatch):
 def mobile_creation(request, monkeypatch, tmp_path):
     """Mobile creation routes; the Photos producers are served natively since R09."""
     if request.param == 'task':
-        return request.getfixturevalue('creation')
+        client, actor, path, body = request.getfixturevalue('creation')
+        return client, actor, path, {**body, 'kind': 'text_transform'}  # A mobile session may not create it.
     installed_photo_tools(monkeypatch, tmp_path)
     if request.param == 'import':
         inputs = request.getfixturevalue('source')
@@ -166,10 +167,6 @@ REFUSED = 'Dieser Auftrag ist für mobile Geräte nicht freigegeben.'
 
 
 @pytest.mark.parametrize('case', [
-    ('summary', {}, 403, REFUSED),
-    ('summary', {'parent_id': '<missing>'}, 404, 'Auftrag nicht gefunden.'),
-    ('backup_check', {}, 403, REFUSED),
-    ('household_check', {}, 403, REFUSED),
     ('photo_import', {'photo_import_id': '<manifest>'}, 403, REFUSED),
     ('photo_import', {'photo_import_id': '<missing>'}, 404, 'Import nicht gefunden.'),
     ('assistant', {'target': '<missing>'}, 403, REFUSED),

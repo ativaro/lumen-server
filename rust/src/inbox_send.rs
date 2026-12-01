@@ -151,8 +151,6 @@ pub(crate) async fn approve(
     let result:SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,scheduled_at=$3::text::timestamptz,revision=revision+1,approved_revision=revision+1,account_revision=$4,approved_device=$5,approved_device_revision=$6 WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
         .bind(id).bind(if body.send_at.is_some(){"scheduled"}else{"queued"}).bind(when.to_string()).bind(revision).bind(device).bind(device_revision).fetch_one(tx.connection()).await?;
     let value = inbox_drafts::public(result.0, true)?;
-    // A Vorhaben waiting for this decision looks again once the mail had time to go out.
-    crate::initiatives::answered(&mut tx, id, true).await?;
     tx.commit().await?;
     Ok(Json(value))
 }

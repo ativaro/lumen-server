@@ -1,5 +1,6 @@
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
+import json
 from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from gateway_app import app
@@ -54,8 +55,11 @@ def test_pair_scopes_revocation_and_memories():
 
 
 def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
+    answer = json.dumps(dict(summary="Ein offener Punkt.", findings=[dict(key="digest:1", title="Vertrag kündigen", detail="Bis Monatsende", due=None)]))
+
     def respond(task, context, check, progress):
-        raise AssertionError("A summary must use the local note reader, not a model.")
+        check()
+        return answer
 
     monkeypatch.setattr("native_worker.respond", respond)
     a, user = account()
@@ -64,7 +68,8 @@ def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
         "/api/routines",
         json={
             "name": "Digest",
-            "kind": "summary",
+            "kind": "assistant",
+            "prompt": "Prüfe, was offen ist.",
         },
     )
     assert created.status_code == 200, created.text

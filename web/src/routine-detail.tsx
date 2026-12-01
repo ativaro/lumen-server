@@ -167,7 +167,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
                 <div><dd>{today.filter(ran).length}</dd><dt>{tr("ausgeführt")}</dt></div>
                 <div><dd>{today.filter(row => !ran(row)).length}</dd><dt>{tr("abgelehnt")}</dt></div>
               </dl>}
-              {budget && routine.kind === "assistant" && <p className="muted">{tr("Noch")} {budget.remaining} {tr("von")} {budget.limit} {tr("automatischen KI-Läufen frei.")}</p>}
+              {budget && <p className="muted">{tr("Noch")} {budget.remaining} {tr("von")} {budget.limit} {tr("automatischen KI-Läufen frei.")}</p>}
             </section>
           )}
 

@@ -16,7 +16,7 @@ def restart(native, owner, task, request=None):
 
 def test_native_rerun_is_one_new_job_with_unchanged_original(rust_server):
     owner,user=account()
-    task=owner.post('/api/tasks',json=body(kind='summary')).json()
+    task=owner.post('/api/tasks',json=body(kind='assistant')).json()
     assert restart(rust_server,owner,task).status_code==409
     task=owner.post('/api/tasks/'+task['id']+'/cancel').json()
     request=str(uuid4())
@@ -66,8 +66,8 @@ def test_native_rerun_revalidates_reference_and_revision(rust_server):
 def test_native_manual_routine_rerun_uses_current_routine_without_enabling_it(rust_server):
     owner,user=account()
     no_quiet(owner)
-    routine=owner.post('/api/routines',json={'name':'Manual','kind':'summary','prompt':'Original task'}).json()
-    task=owner.post('/api/tasks',json=body(kind='summary')).json()
+    routine=owner.post('/api/routines',json={'name':'Manual','kind':'assistant','prompt':'Original task'}).json()
+    task=owner.post('/api/tasks',json=body(kind='assistant')).json()
     with connection() as db:
         db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s WHERE id=%s',(routine['id'],routine['revision'],task['id']))
     task=owner.post('/api/tasks/'+task['id']+'/cancel').json()

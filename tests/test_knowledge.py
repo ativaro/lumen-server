@@ -86,7 +86,7 @@ def test_ai_permission_blocks_sources_and_revocation_preserves_explicit_copies(m
     assert owner.post(preview, json=ref).status_code == 403
     assert submit(context_ids=[note["id"]]).status_code == 403
     assert submit(attachments=[ref]).status_code == 403
-    proposal_task = submit(kind="summary").json()
+    proposal_task = submit(kind="assistant").json()
     assert (
         owner.post(
             "/api/tasks/" + proposal_task["id"] + "/proposals",
@@ -109,14 +109,6 @@ def test_ai_permission_blocks_sources_and_revocation_preserves_explicit_copies(m
     references = submit(attachments=[ref]).json()
     legacy = submit(context_ids=[note["id"]]).json()
     copied = submit(attachments=[{**ref, "mode": "copy"}]).json()
-    summary = submit(kind="summary").json()
-    execute(summary["id"])
-    result = owner.get("/api/tasks/" + summary["id"]).json()
-    assert (
-        result["state"] == "completed"
-        and "APPROVED_TEXT" in result["result"]
-        and "PRIVATE_SECRET" not in result["result"]
-    )
     device = owner.post("/api/devices", json={"name": "Execute"}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     desktop = submit(target=device["id"], context_ids=[note["id"]]).json()

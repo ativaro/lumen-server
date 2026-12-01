@@ -32,7 +32,7 @@ def configured(request, monkeypatch, tmp_path):
     return request.getfixturevalue("rust_server")
 
 
-@pytest.mark.parametrize("kind", ["transcription", "speech", "radio_script", "meeting_summary", "household_check"])
+@pytest.mark.parametrize("kind", ["transcription", "speech", "radio_script", "meeting_summary"])
 def test_native_typed_task_matches_original_receipt(configured, kind):
     owner, user = account()
     extra = {"speech_language": "de"} if kind in ("transcription", "speech") else {}
@@ -96,7 +96,7 @@ def test_native_audio_mobile_requires_current_audio_and_file_grants(configured):
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 1
 
 
-@pytest.mark.parametrize("changes", [{"kind":"speech", "speech_language":"auto"}, {"kind":"speech", "speech_language":"de", "prompt":" "}, {"kind":"speech", "speech_language":"de", "prompt":"a"*18001}, {"kind":"speech", "speech_language":"de", "parent_id":str(uuid4())}, {"kind":"transcription"}, {"kind":"household_check", "context_ids":[str(uuid4())]}, {"kind":"meeting_summary", "target":str(uuid4())}])
+@pytest.mark.parametrize("changes", [{"kind":"speech", "speech_language":"auto"}, {"kind":"speech", "speech_language":"de", "prompt":" "}, {"kind":"speech", "speech_language":"de", "prompt":"a"*18001}, {"kind":"speech", "speech_language":"de", "parent_id":str(uuid4())}, {"kind":"transcription"}, {"kind":"meeting_summary", "target":str(uuid4())}])
 def test_native_typed_task_invalid_combinations_do_not_queue(configured, changes):
     owner, user = account()
     response = configured.post("/api/tasks", headers=auth(owner), json=body(**changes))

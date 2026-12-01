@@ -9,7 +9,7 @@ from test_rust_api import rust_server as rust_server, auth
 def test_bodyless_approval_and_undo_keep_csrf_and_exact_revision(rust_server):
     owner, _ = account()
     document = owner.post('/api/documents', json=dict(title='Original',body='Keep',ai_allowed=True)).json()
-    task = owner.post('/api/tasks', json=dict(kind='summary',prompt='Test',idempotency_key=str(uuid4()))).json()
+    task = owner.post('/api/tasks', json=dict(kind='assistant',prompt='Test',idempotency_key=str(uuid4()))).json()
     response = rust_server.post('/api/tasks/'+task['id']+'/proposals', headers=auth(owner),
                                json=dict(document_id=document['id'],document_revision=1,title='Edited',body='Changed'))
     assert response.status_code == 200, response.text
@@ -28,7 +28,7 @@ def test_bodyless_approval_and_undo_keep_csrf_and_exact_revision(rust_server):
 
 def test_repeated_concurrent_approval_is_exactly_once(rust_server):
     owner,_=account()
-    task=owner.post('/api/tasks',json=dict(kind='summary',prompt='Race',idempotency_key=str(uuid4()))).json()
+    task=owner.post('/api/tasks',json=dict(kind='assistant',prompt='Race',idempotency_key=str(uuid4()))).json()
     headers=auth(owner)
     for index in range(10):
         proposed=rust_server.post('/api/tasks/'+task['id']+'/proposals',headers=headers,

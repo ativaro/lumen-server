@@ -507,14 +507,6 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_about" => ("tasks", false, &["tasks"]),
         "lumen_news_since" => ("tasks", true, &["tasks"]),
-        "lumen_initiative_propose"
-        | "lumen_initiative_read"
-        | "lumen_initiative_plan_propose"
-        | "lumen_initiative_step_done"
-        | "lumen_initiative_wait"
-        | "lumen_initiative_finish"
-        | "lumen_initiative_decision"
-        | "lumen_initiative_balance" => ("projects", true, &["projects"]),
         "lumen_act" => ("tasks", true, &["tasks"]),
         "lumen_house_read" => ("services", true, &["services"]),
         "lumen_backups_status" => ("backup", true, &[]),
@@ -645,22 +637,19 @@ async fn task_authority(
 ) -> Result<(), ApiError> {
     let (capability, private, mobile_areas) = specification(tool)?;
     if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
-        // A routine without its own tools uses only what its prepared routine uses, and only there.
-        let template: Option<String> = sqlx::query_scalar(
-            "SELECT template FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
+        // A routine without its own tools uses none of Lumen's.
+        if !row.try_get::<bool, _>("tools_enabled")? {
+            return Err(Error::Scope.into());
+        }
+        let open: Option<bool> = sqlx::query_scalar(
+            "SELECT true FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
         )
         .bind(routine)
         .bind(row.try_get::<bool, _>("manual_run")?)
         .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
         .fetch_optional(&mut **tx)
         .await?;
-        let prepared = template
-            .as_deref()
-            .is_some_and(|t| crate::routines::template_tools(t).contains(&tool));
-        if !row.try_get::<bool, _>("tools_enabled")? && !prepared {
-            return Err(Error::Scope.into());
-        }
-        if template.is_none() {
+        if open.is_none() {
             return Err(INACTIVE);
         }
     }

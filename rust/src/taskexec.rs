@@ -158,26 +158,6 @@ impl Body {
             .map(|task| task.clone())
             .unwrap_or_default()
     }
-    /// The prepared routine this run belongs to: '' for none, `morning_overview`,
-    /// `evening_overview`, `day_watch` or `initiative`.
-    async fn template(&self) -> Result<String, Failure> {
-        let Some(routine) = self.row()["routine_id"]
-            .as_str()
-            .and_then(|id| id.parse::<Uuid>().ok())
-        else {
-            return Ok(String::new());
-        };
-        let mut tx = self.actor().await?;
-        let template: String =
-            sqlx::query_scalar("SELECT coalesce((SELECT template FROM routines WHERE id=$1),'')")
-                .bind(routine)
-                .fetch_one(tx.connection())
-                .await
-                .map_err(|e| hidden(e.into()))?;
-        tx.commit().await.map_err(|e| hidden(e.into()))?;
-        Ok(template)
-    }
-
     async fn actor(&self) -> Result<RequestTransaction, Failure> {
         Ok(self.db.mcp_actor(self.actor).await?)
     }
@@ -324,13 +304,10 @@ impl Body {
     }
 
     /// Selected sources, attachments and quoted turns of this execution.
-    async fn context(&self) -> Result<(String, Vec<Value>), Failure> {
+    async fn context(&self) -> Result<String, Failure> {
         let mut task = self.row();
         let assistant = task["kind"] == "assistant";
         let connected = self.connected(&task).await?;
-        // A prepared routine (Vorhaben, Morgenüberblick, Wachdienst) reads with its own tools: what
-        // it sees from memory is a receipt in its history, never silent context.
-        let prepared = assistant && !self.template().await?.is_empty();
         let mut tx = self.actor().await?;
         let mut previous = vec![];
         let mut selection = None;
@@ -353,11 +330,6 @@ impl Body {
         let mut rows = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
-        if task["kind"] == "summary" && ids.is_empty() {
-            rows = context::recent_notes(&mut tx, &self.owner)
-                .await
-                .map_err(hidden)?;
-        }
         // A run with tools reads memories and referenced sources itself, at their current state.
         let mut project = if assistant {
             crate::project_chat::lookup(&mut tx, self.id)
@@ -378,7 +350,7 @@ impl Body {
         } else {
             None
         };
-        let tooled = connected || prepared || project.is_some();
+        let tooled = connected || project.is_some();
         if assistant && !tooled && self.watch().is_none() {
             let recalled = crate::memory_sources::recall(&mut tx, &task)
                 .await
@@ -460,7 +432,7 @@ impl Body {
                 "\n\nSource context refreshed at turn {boundary}. Earlier conversation text is excluded from automatic context; earlier claims are not current evidence. Use the current authorized sources. If the current request lacks the earlier goal, ask the user for that goal instead of guessing it. Historical executions are never replayed by this source change. Earlier turn/call details require a successful current conversation-reader permission check."
             );
         }
-        Ok((text, rows))
+        Ok(text)
     }
 
     /// One earlier turn of the current conversation, readable under its own and current grants.
@@ -489,36 +461,8 @@ impl Body {
     async fn result(self: &Arc<Self>) -> Result<String, Failure> {
         let task = self.row();
         let kind = task["kind"].as_str().unwrap_or("");
-        if kind == "backup_check" {
-            let mut tx = self.actor().await?;
-            let private: bool = sqlx::query_scalar("SELECT ($1::text::lumen_data_owner).user_id=lumen_uid() AND ($1::text::lumen_data_owner).project_id IS NULL AND lumen_data_role($1::text::lumen_data_owner)='manager'")
-                .bind(self.owner.sql()).fetch_one(tx.connection()).await?;
-            if !private {
-                return Err(Failure::Other);
-            }
-        }
-        let (text, rows) = self.context().await?;
+        let text = self.context().await?;
         match kind {
-            "summary" => {
-                let notes: Vec<String> = rows
-                    .iter()
-                    .map(|row| {
-                        format!(
-                            "• {}\n{}",
-                            row["title"].as_str().unwrap_or(""),
-                            head(row["body"].as_str().unwrap_or(""), 800)
-                        )
-                    })
-                    .collect();
-                Ok(format!(
-                    "Notizübersicht\n\n{}",
-                    if notes.is_empty() {
-                        "In diesem Bereich sind keine Notizen für Lumen freigegeben.".to_owned()
-                    } else {
-                        notes.join("\n\n")
-                    }
-                ))
-            }
             "transcription" => {
                 crate::taskexec_audio::transcribe(&self.db, &task, self.actor, &self.owner, &**self)
                     .await
@@ -529,42 +473,6 @@ impl Body {
                     *kept = Some(audio);
                 }
                 Ok("Vertonung abgeschlossen. Die Audiodatei ist bereit.".to_owned())
-            }
-            "household_check" => {
-                let mut tx = self.actor().await?;
-                let evaluation = crate::taskexec_routine::household(&mut tx, &task, &self.owner)
-                    .await
-                    .map_err(hidden)?;
-                tx.commit().await?;
-                let summary = evaluation.summary.clone();
-                if let Ok(mut kept) = self.evaluation.lock() {
-                    *kept = Some(evaluation);
-                }
-                Ok(summary)
-            }
-            "backup_check" => {
-                let mut tx = self.db.worker_transaction().await?;
-                // Python `str(datetime)` of a UTC timestamp.
-                let reports: Vec<(String, Option<String>)> = sqlx::query_as("SELECT name,to_char(last_backup AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')||CASE WHEN extract(microseconds FROM last_backup)::bigint%1000000<>0 THEN '.'||to_char(last_backup AT TIME ZONE 'UTC','US') ELSE '' END||'+00:00' FROM devices WHERE user_id=$1 AND revoked=false")
-                    .bind(self.actor).fetch_all(&mut *tx).await?;
-                let lines: Vec<String> = reports
-                    .into_iter()
-                    .map(|(name, last)| {
-                        format!(
-                            "{name}: {}",
-                            last.as_deref()
-                                .unwrap_or("Noch keine erfolgreiche Sicherung gemeldet.")
-                        )
-                    })
-                    .collect();
-                Ok(format!(
-                    "Sicherungsübersicht\n\n{}",
-                    if lines.is_empty() {
-                        "Noch kein Gerät gekoppelt.".to_owned()
-                    } else {
-                        lines.join("\n")
-                    }
-                ))
             }
             _ => {
                 let output_contract = if task["project_chat"] == true {
@@ -600,32 +508,8 @@ impl Body {
                     ..Default::default()
                 };
                 let routine = !task["routine_id"].is_null();
-                // A prepared routine answers under its skill, not as findings: the Morgen- and the
-                // Abendüberblick in sentences, the Wachdienst with the notices it chose.
-                let template = if routine && kind == "assistant" {
-                    self.template().await?
-                } else {
-                    String::new()
-                };
                 let mut run = run;
-                run.routine =
-                    routine && kind == "assistant" && !self.project_run && template.is_empty();
-                run.overview = crate::taskexec_engine::overview(&template);
-                if template == crate::day_watch::TEMPLATE {
-                    let mut tx = self.actor().await?;
-                    let system = crate::day_watch::system(&mut tx).await.map_err(hidden)?;
-                    tx.commit().await?;
-                    run.day_watch = Some(system);
-                    run.structured_schema = Some(&*crate::day_watch::SCHEMA);
-                }
-                // A Vorhaben works with its tools under its skill and reports in sentences; its own
-                // small steps follow the levels the person set.
-                if template == crate::initiatives::TEMPLATE {
-                    let mut tx = self.actor().await?;
-                    let acts = crate::acts::instructions(&mut tx).await.map_err(hidden)?;
-                    tx.commit().await?;
-                    run.initiative = Some(acts);
-                }
+                run.routine = routine && kind == "assistant" && !self.project_run;
                 // An observation evaluates the view its owner captured, nothing else.
                 let watch = self.watch();
                 run.watch = watch.is_some();
@@ -641,7 +525,7 @@ impl Body {
                     }
                     None => text,
                 };
-                let tools = self.connected(&task).await? || !template.is_empty() && !opted_out();
+                let tools = self.connected(&task).await?;
                 let delegated = task["service_refs"]
                     .as_array()
                     .is_some_and(|refs| !refs.is_empty());
@@ -764,7 +648,7 @@ impl Body {
                         answer = engine::respond(&self.db, &again, &context, &Silent(self)).await?;
                     }
                 }
-                if !(routine && kind == "assistant") || self.project_run || !template.is_empty() {
+                if !(routine && kind == "assistant") || self.project_run {
                     return Ok(answer);
                 }
                 if watch.is_some() {
@@ -845,7 +729,6 @@ impl Body {
             device,
             mobile,
             delegated_only: !task["routine_id"].is_null() && task["tools_enabled"] != true,
-            template: self.template().await?,
             infrastructure: {
                 let mut tx = self.actor().await?;
                 let run = crate::infrastructure::run(&mut tx, self.id)
@@ -998,11 +881,6 @@ impl Body {
         if changed.is_none() {
             tx.commit().await?;
             return Ok(false);
-        }
-        if let Some(routine) = &routine {
-            crate::initiatives::closed(&mut tx, routine, self.id)
-                .await
-                .map_err(hidden)?;
         }
         // A completed check of the Infrastructure app tells the owner per system what it found.
         crate::infrastructure_settings::checked(&mut tx, self.id)
@@ -1353,9 +1231,6 @@ fn native(task: &Value) -> bool {
         Some(
             "assistant"
                 | "text_transform"
-                | "summary"
-                | "backup_check"
-                | "household_check"
                 | "radio_script"
                 | "meeting_summary"
                 | "transcription"

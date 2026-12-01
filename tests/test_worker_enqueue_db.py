@@ -21,7 +21,7 @@ def queued_task(isolated_database, drive_tools):
     client, _ = account()
     response = client.post(
         "/api/tasks",
-        json={"kind": "summary", "prompt": "Synthetic queue contract", "idempotency_key": str(uuid4())},
+        json={"kind": "assistant", "prompt": "Synthetic queue contract", "idempotency_key": str(uuid4())},
     )
     assert response.status_code == 200, response.text
     return {"task_id": response.json()["id"], "generation": 1}
@@ -84,7 +84,9 @@ def test_dispatch_adopts_legacy_todo_without_replay(queued_task):
         (queued_task["task_id"], {"task_id": queued_task["task_id"]})]
 
 
-def test_old_generation_does_not_block_or_execute_new_generation(queued_task):
+def test_old_generation_does_not_block_or_execute_new_generation(queued_task, monkeypatch):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The structured decision route: the model is mocked.
+    monkeypatch.setattr("native_worker.respond", lambda *args: '{"action":"answer","text":"Antwort"}')
     with connection() as db:
         native_worker.defer(db, "lumen.execute", queued_task, queueing_lock=queued_task["task_id"])
         db.execute("UPDATE tasks SET generation=2 WHERE id=%s", (queued_task["task_id"],))

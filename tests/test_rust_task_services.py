@@ -22,4 +22,4 @@ def test_native_task_uses_only_persistent_owned_service_grants(rust_server,monke
 def test_native_task_rejects_temporary_service_and_wrong_kind(rust_server,monkeypatch):
     owner,_,service=setup_service(monkeypatch,always=False)
     assert rust_server.post("/api/tasks",headers=auth(owner),json=body(service_ids=[service["id"]])).status_code==403
-    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(kind="summary",service_ids=[service["id"]])).status_code==400
+    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(kind="text_transform",service_ids=[service["id"]])).status_code==400

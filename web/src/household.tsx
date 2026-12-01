@@ -38,12 +38,10 @@ export function Household({
   canCreate,
   canReadFiles,
   onDirty,
-  routines,
 }: {
   canCreate: boolean;
   canReadFiles: boolean;
   onDirty: (dirty: boolean) => void;
-  routines: () => void;
 }) {
   const [rows, setRows] = useState<Entry[]>([]),
     [files, setFiles] = useState<FileRef[]>([]);
@@ -164,13 +162,6 @@ export function Household({
           >
             <Plus size={17} />
             {tr("Neuer Eintrag")}
-          </button>
-          <button
-            disabled={busy || dirty || !canCreate}
-            onClick={routines}
-          >
-            <CalendarClock size={17} />
-            {tr("Erinnerung einrichten")}
           </button>
         </div>
         <label className="household-archive">

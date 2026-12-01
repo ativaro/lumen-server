@@ -79,9 +79,6 @@ pub(crate) struct Tools {
     pub policy: String,
     /// A routine without its own tools gets only the delegated services and the bounded wait.
     pub delegated_only: bool,
-    /// The prepared routine of this run ('' for none): besides the delegated services it uses
-    /// exactly that routine's tools (`routines::template_tools`).
-    pub template: String,
     /// An observation run and the guard of the view it evaluates: only the preparations its
     /// topic permits exist, and each one is bound to that view.
     pub watch: Option<(crate::taskexec_watch::Watch, String)>,
@@ -423,15 +420,6 @@ impl Tools {
 
     /// Whether this run may see and call the tool right now. The tool's own receipt-bound
     /// authorisation repeats the device and audience checks when it runs.
-    /// The phase of a run of a Vorhaben (`initiatives::permits`): checked before a call runs, never
-    /// again after it, since the call itself (its finish) may end the Vorhaben.
-    async fn phase(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
-        if self.template == crate::initiatives::TEMPLATE {
-            crate::initiatives::permits(tx, self.task, name).await?;
-        }
-        Ok(())
-    }
-
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
         if let Some(code) = &self.code {
@@ -467,18 +455,11 @@ impl Tools {
                 "Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.",
             ));
         }
-        if self.template != crate::initiatives::TEMPLATE && crate::initiatives::OWN.contains(&name)
-        {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Dieses Werkzeug gibt es nur in einem Lauf eines Vorhabens.",
-            ));
-        }
-        let acting = crate::acts::ACTING.contains(&self.template.as_str());
+        let acting = crate::acts::acting();
         if crate::acts::TOOLS.contains(&name) && !acting {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "Schritte nimmt Lumen nur in seinen eigenen Läufen vor: im Wachdienst und in Vorhaben.",
+                "Schritte nimmt Lumen zurzeit in keinem Lauf vor.",
             ));
         }
         if acting && !crate::acts::offered(tx, name).await? {
@@ -487,10 +468,7 @@ impl Tools {
                 "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.",
             ));
         }
-        if self.delegated_only
-            && name != "lumen_wait"
-            && !crate::routines::template_tools(&self.template).contains(&name)
-        {
+        if self.delegated_only && name != "lumen_wait" {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "Diese Routine erhält nur ausdrücklich delegierte Dienstwerkzeuge.",
@@ -608,8 +586,7 @@ impl Tools {
             sqlx::query("SAVEPOINT tool")
                 .execute(tx.connection())
                 .await?;
-            let allowed = self.permitted(&mut tx, name).await.is_ok()
-                && self.phase(&mut tx, name).await.is_ok();
+            let allowed = self.permitted(&mut tx, name).await.is_ok();
             sqlx::query(if allowed {
                 "RELEASE SAVEPOINT tool"
             } else {
@@ -681,7 +658,6 @@ impl Tools {
         }
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
-        self.phase(&mut tx, name).await?;
         // Every run alike: after foreign content only seen addresses and short searches go out.
         crate::outflow::guard(&mut tx, self.task, name, arguments).await?;
         tx.commit().await?;
@@ -1068,7 +1044,6 @@ impl Tools {
         let spec = tool_contract::get(name).map_err(|_| ENDED)?;
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await.map_err(|_| ENDED)?;
-        self.phase(&mut tx, name).await.map_err(|_| ENDED)?;
         tx.commit().await?;
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.

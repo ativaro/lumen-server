@@ -7,7 +7,6 @@ import { eventOutcomes, type Action, type Routine } from "./routines";
 type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; routine_ids?: string[] };
 type Choice = { id: string; title: string; origin?: string };
 
-const kinds = [["assistant", "Lumen fragen"], ["summary", "Notizen überblicken"], ["backup_check", "Sicherungen prüfen"], ["household_check", "Haushaltsfristen prüfen"]];
 const clocks: Record<string, [string, string]> = { morning: ["07:00", "*"], workday: ["08:00", "1-5"], evening: ["21:00", "*"], sunday: ["18:00", "0"] };
 const starts = [
   ["morning", "Jeden Morgen · 7 Uhr"], ["workday", "Werktags · 8 Uhr"], ["evening", "Jeden Abend · 21 Uhr"], ["sunday", "Sonntagabend · 18 Uhr"],
@@ -17,7 +16,7 @@ const starts = [
 const days = [["*", "Jeden Tag"], ["1-5", "Montag bis Freitag"], ["1", "Montags"], ["0", "Sonntags"]];
 const intervals = [["1440", "Täglich"], ["60", "Stündlich"], ["15", "Alle 15 Minuten"]];
 const label = (rows: string[][], id: string) => rows.find(row => row[0] === id)?.[1] ?? id;
-// Title, what it is for, start, instruction. All of them are "Lumen fragen" with a prepared instruction.
+// Title, what it is for, start, instruction: each only fills the form with a prepared instruction.
 const templates = [
   ["Wenn jemand klingelt", "Dein Haus meldet es, Lumen sagt dir Bescheid.", "external", "Wenn es an der Tür klingelt, sag mir Bescheid und nenne die Uhrzeit."],
   ["Haus verlassen", "Prüfen, ob noch etwas offen oder an ist.", "external", "Wenn ich das Haus verlasse, prüfe, ob noch Fenster offen oder Lichter an sind, und sag mir, welche."],
@@ -27,14 +26,6 @@ const templates = [
   ["Notiz geändert", "Offene Aufgaben aus der Notiz herausziehen.", "document.changed", "Ziehe offene Aufgaben aus der geänderten Notiz heraus und liste sie auf."],
   ["Eigene Aufgabe", "Leer anfangen und alles selbst festlegen.", "morning", ""],
 ];
-const reports = [
-  ["summary", "Notizen überblicken", "Listet ausgewählte Notizen mit Titel und Anfang auf.", "morning"],
-  ["backup_check", "Sicherungen prüfen", "Zeigt je Gerät, wann zuletzt gesichert wurde.", "sunday"],
-  ["household_check", "Haushaltsfristen prüfen", "Meldet Einträge, deren Erinnerungsfrist begonnen hat.", "morning"],
-];
-// The Morgen- and the Abendüberblick are prepared routines of their own: their rule is Lumen's skill, not an instruction here.
-const morning = { trigger: "schedule", at: "07:30", days: "*", custom: false, other: false, template: "morning_overview", kind: "assistant", prompt: "" };
-const evening = { ...morning, at: "19:00", template: "evening_overview" };
 const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas auffällt.", "Antworte in zwei Sätzen.", "Nenne zuerst das Wichtigste."];
 /** What the one quiet time of Lumen Notification means for a routine the person planned, in one
  * sentence: it runs (or takes events) at its time; only its notice waits. */
@@ -48,20 +39,19 @@ const startPatch = (start: string) => clocks[start]
 const toggled = (set: Set<string>, id: string, on: boolean) => { const next = new Set(set); if (on) next.add(id); else next.delete(id); return next; };
 
 /** The one way to create or change a routine: pick a template, adjust everything on one page by click, save and, for events, connect. */
-export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onClose }: {
-  action: Action; routine?: Routine; initialKind?: string; ask?: (text: string) => void; onDirty: (dirty: boolean) => void; onClose: (id?: string) => void;
+export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
+  action: Action; routine?: Routine; ask?: (text: string) => void; onDirty: (dirty: boolean) => void; onClose: (id?: string) => void;
 }) {
   const cron = String(routine?.cron || "0 9 * * *").split(" ");
   const simple = /^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*" && ["*", "1-5", "1", "0"].includes(cron[4]);
-  const [picked, setPicked] = useState(routine ? routine.name : initialKind ? " " : "");
+  const [picked, setPicked] = useState(routine ? routine.name : "");
   const [sentence, setSentence] = useState("");
   const [form, setForm] = useState({
-    name: routine?.name ?? "", kind: routine?.kind ?? initialKind ?? "summary", prompt: routine?.prompt ?? "",
+    name: routine?.name ?? "", prompt: routine?.prompt ?? "",
     trigger: routine?.trigger ?? "schedule", interval: String(routine?.interval_minutes ?? 1440),
     at: simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "09:00", days: simple ? cron[4] : "*",
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
     timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-    template: routine?.template ?? "",
   });
   const [sources, setSources] = useState(new Set(routine?.source_ids ?? []));
   const [serviceIds, setServiceIds] = useState(new Set((routine?.service_refs ?? []).map(ref => ref.id)));
@@ -105,23 +95,20 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
   }, [saved]);
 
   const external = form.trigger === "external";
-  const brief = form.template === "morning_overview" || form.template === "evening_overview";
-  const briefName = form.template === "evening_overview" ? "Abendüberblick" : "Morgenüberblick";
-  const mayGrant = form.kind === "assistant" && serviceIds.size === 0 && !brief;
+  const mayGrant = serviceIds.size === 0;
   const used = mayGrant ? connections.filter(c => chosen.has(c.id)) : [];
   const body = () => {
     const [hour, minute] = form.at.split(":").map(Number);
     return {
-      name: form.name.trim(), kind: form.kind, prompt: form.prompt.trim(), trigger: form.trigger,
+      name: form.name.trim(), prompt: form.prompt.trim(), trigger: form.trigger,
       interval_minutes: Number(form.interval), cron: form.custom ? form.cron : `${minute} ${hour} * * ${form.days}`,
       timezone: form.timezone,
-      source_ids: form.kind === "household_check" || brief ? [] : [...sources], service_ids: form.kind === "assistant" && !brief ? [...serviceIds] : [],
-      template: form.template,
+      source_ids: [...sources], service_ids: [...serviceIds],
     };
   };
   const missing = [
     form.name.trim() === "" && "ein Name",
-    form.kind === "assistant" && !brief && form.prompt.trim() === "" && "die Anweisung",
+    form.prompt.trim() === "" && "die Anweisung",
     form.trigger === "schedule" && !form.custom && !/^\d\d:\d\d$/.test(form.at) && "die Uhrzeit",
     used.length > 0 && !consent && "deine Zustimmung zur Freigabe",
   ].filter(Boolean) as string[];
@@ -132,7 +119,6 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
   const startText = form.trigger === "interval" ? tr(label(intervals, form.interval))
     : form.trigger !== "schedule" ? tr(label(starts, form.trigger))
     : form.custom ? form.cron : tr(label(days, form.days)) + ", " + form.at;
-  const fixed = form.kind !== "assistant";
   const use = (title: string, patch: Partial<typeof form>) => { set(patch); setPicked(tr(title)); };
   const slug = "lumen_" + (form.name.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "ereignis");
@@ -210,26 +196,9 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
         <div className="routine-flow-step">
           <h2>{tr("Vorlagen")}</h2>
           <div className="routine-cards">
-            <button type="button" onClick={() => use("Morgenüberblick", { ...morning, name: tr("Morgenüberblick") })}>
-              <small>{tr("Zeitplan")}</small><strong>{tr("Morgenüberblick")}</strong><span>{tr("Was heute ansteht und was seit gestern neu ist, in wenigen Sätzen.")}</span>
-            </button>
-            <button type="button" onClick={() => use("Abendüberblick", { ...evening, name: tr("Abendüberblick") })}>
-              <small>{tr("Zeitplan")}</small><strong>{tr("Abendüberblick")}</strong><span>{tr("Was heute erledigt wurde, was offen bleibt und was morgen ansteht, in wenigen Sätzen.")}</span>
-            </button>
             {templates.map(([title, text, begin, prompt]) => (
-              <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), kind: "assistant", ...startPatch(begin) })}>
+              <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), ...startPatch(begin) })}>
                 <small>{tr(prompt ? kicker(begin) : "Frei")}</small><strong>{tr(title)}</strong><span>{tr(text)}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="routine-flow-step">
-          <h2>{tr("Fertige Berichte")}</h2>
-          <p className="muted">{tr("Immer derselbe Bericht, ohne KI und ohne eigene Anweisung.")}</p>
-          <div className="routine-cards">
-            {reports.map(([kind, title, text, begin]) => (
-              <button key={kind} type="button" onClick={() => use(title, { name: tr(title), prompt: "", kind, ...startPatch(begin) })}>
-                <strong>{tr(title)}</strong><span>{tr(text)}</span>
               </button>
             ))}
           </div>
@@ -252,10 +221,9 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
             <label>{tr("Name")}
               <input value={form.name} maxLength={100} required onChange={event => set({ name: event.target.value })} placeholder={tr("Mein täglicher Überblick")} />
             </label>
-            {routine && !brief && chips("Aufgabe", kinds, form.kind, id => set({ kind: id }))}
 
             <h2>{tr("Wann soll sie starten?")}</h2>
-            {chips("Start", brief ? starts.filter(([id]) => clocks[id] || id === "other") : starts, start, id => set(id === "other" ? { trigger: form.trigger === "interval" ? "interval" : "schedule", other: true } : startPatch(id)))}
+            {chips("Start", starts, start, id => set(id === "other" ? { trigger: form.trigger === "interval" ? "interval" : "schedule", other: true } : startPatch(id)))}
             {start === "other" && (
               <div className="routine-flow-fields">
                 {chips("Art des Zeitplans", [["schedule", "Feste Uhrzeit"], ["interval", "In festem Abstand"]], form.trigger, id => set({ trigger: id, other: true }))}
@@ -294,29 +262,19 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
               </div>
               )}
 
-            {brief
-              ? <p role="note" className="routine-flow-note">{tr(form.template === "evening_overview"
-                ? "Lumen liest dafür, was seit dem letzten Überblick erledigt wurde und offen ist, was morgen ansteht und was deine Entscheidung braucht. Es ändert nichts und zählt als ein Modellauftrag im KI-Budget. Die Uhrzeit liegt vor deiner Ruhezeit."
-                : "Lumen liest dafür, was seit dem letzten Überblick neu ist und was heute ansteht: Mails, Termine, Aufgaben, Notizen, Projekte, Haus, Infrastruktur und gescheiterte Aufträge. Es ändert nichts und zählt als ein Modellauftrag im KI-Budget.")}</p>
-              : fixed
-              ? <p role="note" className="routine-flow-note">{tr("Fertiger Bericht:")} {tr(reports.find(([kind]) => kind === form.kind)![2])} {tr("Er braucht keine Anweisung und benutzt keine KI.")}</p>
-              : (
-                <>
-                  <h2 id="routine-flow-prompt">{tr("Was soll Lumen tun?")}</h2>
-                  <textarea aria-labelledby="routine-flow-prompt" value={form.prompt} maxLength={20000} rows={4} onChange={event => set({ prompt: event.target.value })}
-                    placeholder={tr("Was soll Lumen prüfen oder erledigen?")} />
-                  <div className="routine-chips" role="group" aria-label={tr("Sätze anhängen")}>
-                    <small className="muted">{tr("Per Klick anhängen:")}</small>
-                    {blocks.map(block => {
-                      const text = tr(block), on = form.prompt.includes(text);
-                      return <button key={block} type="button" aria-pressed={on}
-                        onClick={() => set({ prompt: on ? form.prompt.replace(text, "").replace(/ {2,}/g, " ").trim() : (form.prompt.trim() + " " + text).trim() })}>{text}</button>;
-                    })}
-                  </div>
-                  <h2>{tr("Was darf sie dabei benutzen?")}</h2>
-                </>
-              )}
-            {form.kind !== "household_check" && !brief && notes.length > 0 && (
+            <h2 id="routine-flow-prompt">{tr("Was soll Lumen tun?")}</h2>
+            <textarea aria-labelledby="routine-flow-prompt" value={form.prompt} maxLength={20000} rows={4} onChange={event => set({ prompt: event.target.value })}
+              placeholder={tr("Was soll Lumen prüfen oder erledigen?")} />
+            <div className="routine-chips" role="group" aria-label={tr("Sätze anhängen")}>
+              <small className="muted">{tr("Per Klick anhängen:")}</small>
+              {blocks.map(block => {
+                const text = tr(block), on = form.prompt.includes(text);
+                return <button key={block} type="button" aria-pressed={on}
+                  onClick={() => set({ prompt: on ? form.prompt.replace(text, "").replace(/ {2,}/g, " ").trim() : (form.prompt.trim() + " " + text).trim() })}>{text}</button>;
+              })}
+            </div>
+            <h2>{tr("Was darf sie dabei benutzen?")}</h2>
+            {notes.length > 0 && (
               <fieldset>
                 <legend>{tr("Notizen, die Lumen dabei lesen darf")}</legend>
                 <div className="routine-flow-list">
@@ -327,31 +285,28 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
                     </label>
                   ))}
                 </div>
-                <small className="muted">{tr("Ohne Auswahl berücksichtigt der Notizbericht die für Lumen freigegebenen Notizen. Sicherungsprüfungen bleiben auf deinen privaten Bereich beschränkt.")}</small>
               </fieldset>
             )}
-            {form.kind === "assistant" && !brief && (
-              <fieldset>
-                <legend>{tr("Dienste, die sie ohne offenes Gespräch benutzen darf")}</legend>
-                {mayGrant && connections.map(c => (
-                  <label className="routine-flow-choice" key={c.id}>
-                    <input type="checkbox" checked={chosen.has(c.id)} disabled={!c.enabled && !chosen.has(c.id)} onChange={event => { setChosen(toggled(chosen, c.id, event.target.checked)); onDirty(true); }} />
-                    <span><strong>{c.title}</strong><small>{c.origin}{c.enabled ? "" : " · " + tr("deaktiviert")}</small></span>
-                  </label>
-                ))}
-                {mayGrant && !connections.length && <p role="status" className="muted">{tr("Noch kein Dienst verbunden. Eine Remote-MCP-Verbindung legst du unter Einstellungen → Dienstzugänge an.")}</p>}
-                {!mayGrant && <p role="status" className="muted">{tr("Mit festen Dienstquellen kann eine Routine keine Hintergrundfreigabe erhalten.")}</p>}
-                {mayGrant && used.length === 0 && <p role="status" className="muted">{tr("Ohne Dienst kann Lumen nur berichten, aber nichts im Haus schalten.")}</p>}
-                {used.length > 0 && (
-                  <label className="routine-flow-choice">
-                    <input type="checkbox" required checked={consent} onChange={event => setConsent(event.target.checked)} />
-                    <span>{tr("Ich erlaube den ausgewählten Routinen alle Werkzeuge dieses Dienstes im Hintergrund, auch Änderungen ohne offenen Chat.")}</span>
-                  </label>
-                )}
-                {used.length > 0 && <small className="muted">{tr("Das Speichern der Freigabe beendet den Dienstzugriff gerade laufender Aufträge.")}</small>}
-              </fieldset>
-            )}
-            {form.kind === "assistant" && !brief && services.length > 0 && (
+            <fieldset>
+              <legend>{tr("Dienste, die sie ohne offenes Gespräch benutzen darf")}</legend>
+              {mayGrant && connections.map(c => (
+                <label className="routine-flow-choice" key={c.id}>
+                  <input type="checkbox" checked={chosen.has(c.id)} disabled={!c.enabled && !chosen.has(c.id)} onChange={event => { setChosen(toggled(chosen, c.id, event.target.checked)); onDirty(true); }} />
+                  <span><strong>{c.title}</strong><small>{c.origin}{c.enabled ? "" : " · " + tr("deaktiviert")}</small></span>
+                </label>
+              ))}
+              {mayGrant && !connections.length && <p role="status" className="muted">{tr("Noch kein Dienst verbunden. Eine Remote-MCP-Verbindung legst du unter Einstellungen → Dienstzugänge an.")}</p>}
+              {!mayGrant && <p role="status" className="muted">{tr("Mit festen Dienstquellen kann eine Routine keine Hintergrundfreigabe erhalten.")}</p>}
+              {mayGrant && used.length === 0 && <p role="status" className="muted">{tr("Ohne Dienst kann Lumen nur berichten, aber nichts im Haus schalten.")}</p>}
+              {used.length > 0 && (
+                <label className="routine-flow-choice">
+                  <input type="checkbox" required checked={consent} onChange={event => setConsent(event.target.checked)} />
+                  <span>{tr("Ich erlaube den ausgewählten Routinen alle Werkzeuge dieses Dienstes im Hintergrund, auch Änderungen ohne offenen Chat.")}</span>
+                </label>
+              )}
+              {used.length > 0 && <small className="muted">{tr("Das Speichern der Freigabe beendet den Dienstzugriff gerade laufender Aufträge.")}</small>}
+            </fieldset>
+            {services.length > 0 && (
               <fieldset>
                 <legend>{tr("Dienstquellen für KI-Prüfungen")}</legend>
                 <div className="routine-flow-list">
@@ -438,8 +393,8 @@ export function RoutineEditor({ action, routine, initialKind, ask, onDirty, onCl
         <p className="eyebrow">{tr("SO LÄUFT ES AB")}</p>
         <dl>
           <dt>{tr("Start")}</dt><dd>{startText}</dd>
-          <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{fixed ? tr(label(kinds, form.kind)) : brief ? tr(briefName) : form.prompt}</span></dd>
-          <dt>{tr("Darf benutzen")}</dt><dd>{fixed ? tr("Nichts, fertiger Bericht ohne KI") : brief ? tr("Nur lesen, was neu ist") : used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
+          <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{form.prompt}</span></dd>
+          <dt>{tr("Darf benutzen")}</dt><dd>{used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
           <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet, external)}</dd>
           <dt>{tr("Stand")}</dt><dd>{tr(!saved ? "Noch nicht gespeichert" : !saved.enabled ? "Gespeichert, pausiert" : saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : external ? (arrived ? "Aktiv, Ereignis angekommen" : "Aktiv, wartet auf ein Ereignis") : "Aktiv")}</dd>
         </dl>

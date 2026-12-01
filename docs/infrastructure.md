@@ -93,7 +93,7 @@ klappen auf Wunsch auf.
 Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
 Zug, keinen SSH-Schlüssel aus dem Vault und keine Prognose. Die Oberfläche zeigt dafür nichts an.
-Was seit dem letzten Morgen lief, steht im Morgenüberblick (Abschnitt „Im Morgenüberblick“).
+Was seit einem Zeitpunkt lief, liefert `lumen_news_since` (Abschnitt „In `lumen_news_since`“).
 
 ## Drei Zustände, Systemseite und Einstellungen
 
@@ -1393,14 +1393,14 @@ der Ruhezeit (`infrastructure-incident-wake:<id>`), und die Zeitleiste sagt es. 
 Einstellung bleibt jede Mitteilung, auch „Dringend“, an die Ruhezeit gebunden. Restgrenze: Ein
 Fenster ist von/bis in vollen Stunden; am Tag der Zeitumstellung kann es eine Stunde abweichen.
 
-## Im Morgenüberblick
+## In `lumen_news_since`
 
 Seit Block 2d (30.11.2026) gibt es für die Infrastruktur keinen eigenen Bericht: Wer Systeme
-eingetragen hat, bekommt sie im vorhandenen **Morgenüberblick** unter Heute → Mein Tag (eine Routine
-je Person, Regel im Skill `lumen-overview`, den auch der Abendüberblick nutzt). Der Text kommt vom Modell; der Server liefert
-nur Daten, mit dem Werkzeug `lumen_news_since` im Bereich `infrastructure` (`rust/src/news.rs`). Wer
-kein System hat, sieht den Bereich nicht. Der Abendüberblick liest ihn ebenso. Der Bereich enthält seit dem letzten
-Morgen- oder Abendüberblick:
+eingetragen hat, bekommt sie im allgemeinen Werkzeug `lumen_news_since` (Regel im Skill
+`lumen-overview`), im Gespräch wie in jeder Routine, deren Auftragstext danach fragt. Der Text kommt
+vom Modell; der Server liefert nur Daten, im Bereich `infrastructure` (`rust/src/news.rs`). Wer kein
+System hat, sieht den Bereich nicht. Der Bereich enthält seit dem gefragten Zeitpunkt (ohne Angabe
+24 Stunden):
 
 - **Was lief:** beendete Läufe (Prüfung oder Frage, System oder bei mehreren `systems`, Ergebnis, ob eine Überschreitung, ein
   Ereignis, das Schließen eines Störfalls, ein Zeitplan oder die Person sie gestartet hat);
@@ -1408,11 +1408,11 @@ Morgen- oder Abendüberblick:
   und Dringlichkeit;
 - **Pläne** von Lumen mit Stand (wartet auf dein Ja, verfallen, ausgeführt, abgelehnt) und ob einer
   ohne Rückfrage lief; ein Ja gibt es nur in der App;
-- **Geänderte Messwerte**: Zahlen und Zustände, deren Wert von dem vor dem letzten Morgen- oder
-  Abendüberblick abweicht, mit `lumen_changed`, ob dazwischen ein Plan von Lumen an diesem System lief. Fremde
+- **Geänderte Messwerte**: Zahlen und Zustände, deren Wert von dem vor dem gefragten Zeitpunkt
+  abweicht, mit `lumen_changed`, ob dazwischen ein Plan von Lumen an diesem System lief. Fremde
   Änderungen an den Punkten eines Solls stehen als Befunde darunter (Abschnitt „Soll und Abweichung“);
 - **Störfälle**, die offen sind (mit Dringlichkeit, Systemen und dem letzten Eintrag der Zeitleiste),
-  und die seit dem letzten Morgen- oder Abendüberblick geschlossen wurden, mit dem Titel des Abschlussberichts in
+  und die seit dem gefragten Zeitpunkt geschlossen wurden, mit dem Titel des Abschlussberichts in
   Notes;
 - **offene Befunde** „Wichtig“ und „Hinweis“ wie unter „Braucht dich“;
 - **Was ansteht** in 60 Tagen: Messwerte mit Datum (Tage bis zum Ende, Stunden seit der letzten
@@ -1502,8 +1502,7 @@ Oberfläche nennt ihre Adresse. Ob eine gelesene Version in den betroffenen lieg
 Ein **Wunsch** (`infrastructure_wishes.rs`, Migration `241_infrastructure_wishes.sql`) ist eine Bitte an
 die IT des Besitzers aus einer Mail oder einem Gespräch mit Lumen: „Kannst du für Mira einen Zugang
 anlegen?“, „Der Drucker im Werk Nord geht nicht“. Ob eine Mail oder ein Satz ein Wunsch ist, erkennt
-das Modell, ohne Schlagwortregeln: im Lauf des Wachdiensts, der neue Mails ansieht (Skill
-`lumen-day-watch`), und in jedem gewöhnlichen Gespräch. Es hält ihn mit `lumen_infrastructure_wish`
+das Modell, ohne Schlagwortregeln, in einem gewöhnlichen Gespräch. Es hält ihn mit `lumen_infrastructure_wish`
 fest: `mail` (die Kennung der Mail, wie die Inbox-Werkzeuge sie nennen) oder im Gespräch `from` (wer
 gefragt hat, wie die Person es sagt; ohne `from` fragt die Person selbst), `quote` (der Wortlaut,
 kurz), `what` (die Aufgabe in den Worten der Person) und, nur wo es klar passt, `system` und `guide`.
@@ -1598,7 +1597,7 @@ Störfalls schreibt „An dich, Ali Demir …“. Wird die Mitteilung der Person
 folgen die Kopien (`lumen_infrastructure_mirror`). Ein Klick auf die Kopie öffnet den geteilten Bestand.
 
 Restgrenzen: Läufe und Fragen in einem geteilten Bestand gehören der Person des Bestands und zählen
-in ihr Budget; das eigene Gespräch mit Lumen und der eigene Morgenüberblick reichen nicht in einen
+in ihr Budget; das eigene Gespräch mit Lumen und die eigenen Routinen reichen nicht in einen
 geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
 die App zeigt ihren Inhalt. „Weckt dich“ (Block 2e) weckt nur die Person des Bestands; wer
 mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine Vertretung mit
@@ -1759,7 +1758,7 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | --- | --- |
 | `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Stabilität und Performance je mit Stufe und Grund), `complete`. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Ein Befund zu einem Punkt eines bestätigten Solls trägt `desired` (Name, Nummer, gelesenes Ist); `advisory` hält eine Herstellermeldung zur gelesenen Version eines Systems fest. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_wish` | Hält einen Wunsch aus einer Mail (`mail`) oder dem Gespräch (`from`) fest: Wortlaut, Aufgabe, wahlweise System und Aufgabe der App. Den Absender einer Mail nimmt der Server aus der Mail. Erlaubt nichts. Im Gespräch und im Wachdienst, nicht im Lauf der App. |
+| `lumen_infrastructure_wish` | Hält einen Wunsch aus einer Mail (`mail`) oder dem Gespräch (`from`) fest: Wortlaut, Aufgabe, wahlweise System und Aufgabe der App. Den Absender einer Mail nimmt der Server aus der Mail. Erlaubt nichts. Im Gespräch, nicht im Lauf der App. |
 | `lumen_infrastructure_desired` | Schlägt ein Soll für eine Art von System (`kind`) oder eine Gruppe (`group`) vor: Name, 1 bis 20 Punkte, Grund. Gilt erst, wenn der Besitzer es bestätigt. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Bei einem System mit Lesezugang jede lesende Zeile ohne Aufgabe, über den Lesezugang. Nur im Infrastruktur-Auftrag. |
@@ -1905,7 +1904,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 ## Prüfung
 
 - Block 2f, Stufe 2, `tests/test_infrastructure_wishes.py::test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_looks_known_is_marked`:
-  Der Wachdienst hält drei Mails als Wünsche fest, der Absender kommt aus der Mail (eine andere Angabe
+  Drei Mails werden als Wünsche festgehalten, der Absender kommt aus der Mail (eine andere Angabe
   wird abgelehnt), bekannt, ähnlich und unbekannt; fremdes Konto sieht nichts; „Weiter“ für einen
   ähnlichen oder unbekannten Absender 409, für einen bekannten ein Lauf der App mit dem Wunsch als
   Daten und ohne Vorschlag; „Ablehnen“; im Gespräch weitergegeben (bekannt am Namen), von der Person

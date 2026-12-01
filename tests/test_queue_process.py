@@ -2,6 +2,7 @@
 
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -39,9 +40,13 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
     response = a.post("/api/tasks", json=body)
     assert response.status_code == 200, response.text
     task = response.json()
+    task_id = str(task["id"])
     calls = []
 
     def respond(task, context, check, progress):
+        if str(task["id"]) != task_id:
+            # Every other run is answered at once: a person's report, and the periodic routine's check.
+            return json.dumps(dict(summary="Synthetic report.", findings=[])) if task["routine_id"] else "Synthetic report."
         calls.append(str(task["id"]))
         Event().wait()  # This model never answers; the worker is killed during the run.
 
@@ -62,7 +67,7 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
             "/api/tasks",
             json=dict(
                 prompt="Other person's report",
-                kind="summary",
+                kind="assistant",
                 idempotency_key=str(uuid4()),
             ),
         )
@@ -88,7 +93,7 @@ def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_
             "/api/routines",
             json=dict(
                 name="Periodic test",
-                kind="summary",
+                kind="assistant",
                 trigger="interval",
                 interval_minutes=15,
             ),

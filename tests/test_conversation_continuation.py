@@ -70,7 +70,7 @@ def test_active_parent_still_rejects_continuation(isolated_database,active):
 
 
 def test_terminal_nonassistant_parent_is_not_a_conversation(isolated_database):
-    client,_=account();parent=client.post('/api/tasks',json=dict(kind='summary',prompt='Summary',idempotency_key=str(uuid4()))).json()
+    client,_=account();parent=client.post('/api/tasks',json=dict(kind='text_transform',prompt='Summary',idempotency_key=str(uuid4()))).json()
     with connection() as db:db.execute("UPDATE tasks SET state='failed' WHERE id=%s",(parent['id'],))
     assert client.post('/api/tasks',json=dict(prompt='Not a conversation',parent_id=parent['id'],idempotency_key=str(uuid4()))).status_code==409
 

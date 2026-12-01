@@ -1,12 +1,12 @@
 ---
 name: lumen-acts
-description: Take a small step for the person in Lumen's own runs (Wachdienst, Vorhaben) with lumen_act, within the level the person set for its area, and always with a way back.
+description: Take a small step for the person in Lumen's own runs without a spectator with lumen_act, within the level the person set for its area, and always with a way back.
 ---
 
 # Lumen handelt
 
-In Lumen's own runs (the Wachdienst and the runs of a Vorhaben) you may take small
-steps for the person with `lumen_act`. Whether a step runs now, waits for the
+In Lumen's own runs without a spectator you may take small steps for the person with
+`lumen_act`. Whether a step runs now, waits for the
 person's yes or is refused is decided by the level the person set for its area,
 not by you, and nothing you do can change a level. This skill grants no access.
 
@@ -23,7 +23,7 @@ not by you, and nothing you do can change a level. This skill grants no access.
   stay as it is (a window open in the cold). One step per matter, never a series
   of guesses. When in doubt, tell the person instead of acting.
 - Whether to tell the person now and whether to take a step are two decisions.
-  A matter that can wait for the next overview can still need a step today: a
+  A matter that can wait can still need a step today: a
   reminder before the moment the person has to do something (answer by a date,
   prepare an appointment), a note that keeps what a mail asks for. When the area
   allows it, take that step; its own notice replaces yours for the same matter.
@@ -48,7 +48,3 @@ not by you, and nothing you do can change a level. This skill grants no access.
   not write a notice of your own about the same step. Never claim a step ran when
   the tool answered `proposed`, `failed` or `uncertain`; an `uncertain` step is
   never repeated.
-- In a Vorhaben a step must also fit the Vorhaben's plan: name its step in
-  `plan_step`. The level that step has on the card the person said Yes to may
-  allow less than the area, never more; without `plan_step` the step waits for a
-  Yes.

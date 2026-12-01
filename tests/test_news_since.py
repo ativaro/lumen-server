@@ -1,6 +1,6 @@
-"""Morgenüberblick: `lumen_news_since` (`rust/src/news.rs`) reads, per area, what its source holds
-for the caller only, from a correct moment; the prepared routine runs at its time over the
-ordinary routine path with only that tool, under its skill, counts in the budget and always tells."""
+"""`lumen_news_since` (`rust/src/news.rs`): per area, what its source holds for the caller only,
+from a correct moment (24 hours ago unless asked otherwise), in the zone of Lumen Notification;
+what got done, what waits for a decision and what comes tomorrow. Read-only, own data only."""
 import json
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4, uuid5
@@ -9,17 +9,14 @@ import pytest
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-import native_worker
+from accounts import quiet_time
 from database import connection
 from native_worker import running_task, tool
 from test_account_sync import share
 from test_auth import account
-from test_devices_routines import tick
 from test_inbox import setup
-from test_native_tools import rpc
 from test_project_checklist import edit, task as project_task
 from test_projects import collection
-from accounts import no_quiet
 
 TODAY = datetime.now(timezone.utc).date()
 
@@ -71,6 +68,16 @@ def plan(db, user, system_id, guide, expires, state="pending", started=None):
     db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,expires,started) "
                "VALUES(%s,%s,%s,%s,%s,'',%s,'systemctl restart smbd','systemctl restart smbd','Der Dienst antwortet nicht.',%s,%s,%s)",
                (uuid4(), user["id"], system_id, run["id"], uuid4(), guide, state, expires, started))
+
+
+def act(db, user, title, state, asked):
+    db.execute("INSERT INTO acts(id,user_id,kind,area,title,why,step,asked,state,decided) VALUES(%s,%s,'note','notes',%s,%s,%s,%s,%s,now())",
+               (uuid4(), user["id"], title, Jsonb(["Mail von 11:31"]), Jsonb({"title": title}), asked, state))
+
+
+def notice(db, user, title, kind, resolved=False):
+    db.execute("INSERT INTO notifications(user_id,data_owner,title,kind,resolved) VALUES(%s,%s,%s,%s,%s)",
+               (user["id"], user["data_owner"], title, kind, resolved))
 
 
 def test_each_area_holds_what_its_source_holds_for_the_caller_only(monkeypatch, tmp_path, isolated_database):
@@ -157,7 +164,7 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
     client, user = account()
     stranger_client, stranger = account()
     task = running_task(user)
-    # Without a system the Morgenüberblick has nothing of the Infrastruktur app.
+    # Without a system the news has nothing of the Infrastruktur app.
     assert "infrastructure" not in news(task)["areas"]
     now = datetime.now(timezone.utc)
     reports = {prefix: owner.post("/api/documents", json=dict(kind="note", title=prefix + "Abschlussbericht: Platte voll", body="Bericht", ai_allowed=True)).json()["id"]
@@ -165,7 +172,7 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
     with connection() as db:
         for person, prefix in ((user, ""), (stranger, "fremd-")):
             nas, fw = system(db, person, prefix + "nas-01"), system(db, person, prefix + "fw-01")
-            # Störfälle: one open, one closed since the last overview with its report in Notes, one closed long before.
+            # Störfälle: one open, one closed since the moment with its report in Notes, one closed long before.
             report = infra_run(db, person, nas, kind="ask", idempotency_key=f"infrastructure-incident-report:{uuid4()}")
             for title, closed, note in ((prefix + "Mailserver nimmt keine Mails an", None, None), (prefix + "Platte voll", now - timedelta(hours=1), reports[prefix]),
                                         (prefix + "Alter Störfall", now - timedelta(hours=30), None)):
@@ -227,33 +234,64 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
     assert "fremd" not in json.dumps(infra).lower()
 
 
-def test_morgenueberblick_is_the_one_word_for_the_morning_text():
-    """What Lumen writes in the morning has one name; the former „Morgenbericht“ stands nowhere in the product."""
-    root = native_worker.ROOT
-    found = [str(path.relative_to(root)) for folder in ("server", "rust/src", "web/src", "web/tests", "docs", "desktop")
-             for path in (root / folder).rglob("*") if path.is_file() and path.suffix in {".md", ".json", ".rs", ".ts", ".tsx", ".js", ".py", ".sql", ".html", ".css"}
-             and "morgenbericht" in path.read_text(errors="ignore").lower()]
-    assert found == []
+def test_done_decisions_and_tomorrow_hold_what_the_caller_has_only(isolated_database):
+    client, user = account()
+    stranger_client, stranger = account()
+    tomorrow = (TODAY + timedelta(days=1)).isoformat()
+    for owner, prefix in ((client, ""), (stranger_client, "Fremd ")):
+        project = collection(owner, prefix + "Umzug")["id"]
+        done = project_task(owner, project, prefix + "Kartons bestellt")
+        edit(owner, project, done, done=True).raise_for_status()
+        due = project_task(owner, project, prefix + "Schlüssel abholen")
+        edit(owner, project, due, due=tomorrow).raise_for_status()
+        late = project_task(owner, project, prefix + "Nachsendeauftrag")
+        edit(owner, project, late, due=TODAY.isoformat()).raise_for_status()
+        calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title=prefix + "Privat")).json()["id"]
+        for title, day in ((prefix + "Zahnarzt", tomorrow), (prefix + "Heute", TODAY.isoformat())):
+            event = dict(id=str(uuid4()), title=title, start=f"{day}T09:30:00Z", end=f"{day}T10:30:00Z")
+            assert owner.post(f"/api/calendar/local/{calendar}/events", json=event).status_code == 200
+    with connection() as db:
+        for person, prefix in ((user, ""), (stranger, "Fremd ")):
+            act(db, person, prefix + "Notiz Zählertausch angelegt", "done", False)
+            act(db, person, prefix + "Erinnerung Steuer angelegt", "done", True)
+            act(db, person, prefix + "Label Rechnung gesetzt", "undone", False)
+            act(db, person, prefix + "Vorschlag offen", "proposed", True)
+            notice(db, person, prefix + "Termin eintragen?", "decision")
+            notice(db, person, prefix + "Welche Adresse?", "question")
+            notice(db, person, prefix + "Schon entschieden", "decision", resolved=True)
+            notice(db, person, prefix + "Nur ein Ergebnis", "result")
+    task = running_task(user)
+    overview = news(task)
+    assert overview["areas"]["done"] == {"count": 4} and overview["areas"]["decisions"] == {"count": 2}
+    done = news(task, area="done")["done"]["items"]
+    lumen = {row["title"]: (row["asked"], row["taken_back"]) for row in done if row["kind"] == "lumen"}
+    assert lumen == {"Notiz Zählertausch angelegt": (False, False), "Erinnerung Steuer angelegt": (True, False), "Label Rechnung gesetzt": (False, True)}
+    assert [row["title"] for row in done if row["kind"] == "task"] == ["Kartons bestellt"]
+    waiting = news(task, area="decisions")["decisions"]["items"]
+    assert [(row["kind"], row["title"]) for row in waiting] == [("decision", "Termin eintragen?"), ("question", "Welche Adresse?")]
+    later = news(task, area="calendar", day="tomorrow")
+    assert later["day"] == tomorrow and [row["title"] for row in later["calendar"]["items"]] == ["Zahnarzt"]
+    assert [row["title"] for row in news(task, area="calendar")["calendar"]["items"]] == ["Heute"]
+    open_ = {row["title"]: (row["due"], row["overdue"]) for row in news(task, area="tasks", day="tomorrow")["tasks"]["items"]}
+    assert open_ == {"Nachsendeauftrag": (TODAY.isoformat(), False), "Schlüssel abholen": (tomorrow, False)}
+    assert [row["title"] for row in news(task, area="tasks")["tasks"]["items"]] == ["Nachsendeauftrag"]
+    text = json.dumps([news(task, area=name, day="tomorrow") for name in overview["areas"]])
+    assert "Fremd" not in text
+    with pytest.raises(HTTPException):
+        news(task, area="calendar", day="yesterday")
 
 
-def test_moment_defaults_to_the_last_overview_and_an_empty_day_is_empty(isolated_database):
+def test_moment_defaults_to_24_hours_and_the_zone_to_the_one_of_lumen_notification(isolated_database):
     client, user = account()
     task = running_task(user)
     empty = news(task)
     assert all(entry["count"] == 0 for entry in empty["areas"].values()), empty
     since = datetime.fromisoformat(empty["since"].replace("Z", "+00:00"))
     assert timedelta(hours=23, minutes=59) < datetime.now(timezone.utc) - since < timedelta(hours=24, minutes=1)
-    no_quiet(client)
-    routine = client.post("/api/routines", json=dict(name="Morgenüberblick", kind="assistant", trigger="schedule", cron="30 7 * * *",
-                                                     timezone="Europe/Zurich", template="morning_overview")).json()
-    earlier = datetime.now(timezone.utc) - timedelta(hours=5)
-    with connection() as db:
-        last = running_task(user, routine_id=routine["id"], routine_revision=routine["revision"], kind="assistant")
-        db.execute("UPDATE tasks SET state='completed',created=%s WHERE id=%s", (earlier, last["id"]))
-    stated = news(running_task(user))
-    assert datetime.fromisoformat(stated["since"].replace("Z", "+00:00")) == earlier.replace(microsecond=earlier.microsecond)
-    zurich = tool(running_task(user), "lumen_news_since", {})
-    assert zurich["timezone"] == "Europe/Zurich"
+    moment = (datetime.now(timezone.utc) - timedelta(hours=5)).replace(microsecond=0)
+    assert datetime.fromisoformat(news(task, since=moment.isoformat())["since"].replace("Z", "+00:00")) == moment
+    quiet_time(user, 22, 7, "Europe/Zurich")
+    assert tool(running_task(user), "lumen_news_since", {})["timezone"] == "Europe/Zurich"
     for wrong in ((datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), (datetime.now(timezone.utc) - timedelta(days=32)).isoformat()):
         with pytest.raises(HTTPException):
             news(task, since=wrong)
@@ -265,63 +303,3 @@ def test_a_shared_conversation_reads_no_news(isolated_database):
     shared = running_task(user, data_owner=share(user, member, "editor"))
     with pytest.raises(HTTPException):
         news(shared)
-
-
-def test_one_morning_overview_runs_at_its_time_with_only_its_tool_and_always_tells(monkeypatch, isolated_database, rust_server):
-    client, user = account()
-    no_quiet(user)
-    body = dict(name="Morgenüberblick", kind="assistant", prompt="", trigger="schedule", cron="30 7 * * *", timezone="UTC", template="morning_overview")
-    created = client.post("/api/routines", json=body)
-    assert created.status_code == 200, created.text
-    routine = created.json()
-    assert routine["template"] == "morning_overview"
-    assert client.post("/api/routines", json=body).status_code == 409
-    assert client.post("/api/routines", json={**body, "trigger": "interval"}).status_code == 422
-    assert client.post("/api/routines", json={**body, "template": "evening"}).status_code == 422
-    # An edit keeps the prepared routine, whatever the editor sends.
-    edited = client.put("/api/routines/" + routine["id"], json={**body, "cron": "0 6 * * *", "template": "", "revision": routine["revision"]})
-    assert edited.status_code == 200 and edited.json()["template"] == "morning_overview", edited.text
-    routine = edited.json()
-    client.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": routine["revision"]}).raise_for_status()
-    before = client.get("/api/automation-budget").json()["remaining"]
-    seen = []
-    # A note matching the routine's prompt reaches the run only through its tool, never as silent context.
-    client.post("/api/documents", json=dict(kind="note", title="Morgenüberblick Notiz", body="STILLER-KONTEXT-MORGEN", ai_allowed=True)).raise_for_status()
-
-    def run(task, context, check):
-        check()
-        native = task["_native"]
-        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
-        answer = rpc(native, "tools/call", dict(name="lumen_news_since", arguments={}), 2).json()["result"]
-        refused = rpc(native, "tools/call", dict(name="lumen_notes_search", arguments={"query": "x"}), 3).json()
-        seen.append(dict(names=names, answer=answer, refused=refused, system=task["_system"], context=context))
-        return "Heute steht nichts an, und seit gestern ist nichts Neues gekommen."
-
-    monkeypatch.setattr(native_worker, "run", run)
-    for later in (0, 20):
-        with connection() as db:
-            db.execute("UPDATE routines SET next_run=now()+make_interval(mins => %s) WHERE id=%s", (later - 1, routine["id"]))
-        tick(datetime.now(timezone.utc) + timedelta(minutes=later))
-        with connection() as db:
-            queued = db.execute("SELECT id,generation FROM tasks WHERE routine_id=%s AND state='queued'", (routine["id"],)).fetchone()
-        assert queued, "The clock did not queue the Morgenüberblick"
-        assert native_worker.step(f"execute:{queued['id']}:{queued['generation']}") == {"ran": "native"}
-        with connection() as db:
-            done = db.execute("SELECT state,result,dismissed,error FROM tasks WHERE id=%s", (queued["id"],)).fetchone()
-            notice = db.execute("SELECT title,body,read,task_id FROM notifications WHERE user_id=%s AND source_key=%s", (user["id"], "routine:" + routine["id"])).fetchone()
-        assert done["state"] == "completed" and not done["dismissed"], done
-        # The same words as yesterday are still that morning's notice.
-        assert notice == dict(title="Morgenüberblick", body="Heute steht nichts an, und seit gestern ist nichts Neues gekommen.", read=False, task_id=queued["id"])
-        with connection() as db:
-            db.execute("UPDATE notifications SET read=true WHERE user_id=%s", (user["id"],))
-    first = seen[0]
-    assert all("STILLER-KONTEXT-MORGEN" not in row["context"] for row in seen)
-    assert "lumen_news_since" in first["names"] and "lumen_notes_search" not in first["names"]
-    assert not first["answer"].get("isError"), first["answer"]
-    assert "areas" in json.dumps(first["answer"]) and "mail" in json.dumps(first["answer"]), first["answer"]
-    assert first["refused"].get("error") or first["refused"]["result"].get("isError"), first["refused"]
-    skill = (native_worker.ROOT / "server/skills/lumen-overview/SKILL.md").read_text().split("---\n", 2)[2].strip()
-    assert skill in first["system"] and "scheduled proactive check" not in first["system"]
-    assert client.get("/api/automation-budget").json()["remaining"] == before - 2
-    listed = next(row for row in client.get("/api/routines").json() if row["id"] == routine["id"])
-    assert listed["notice"]["body"].startswith("Heute steht nichts an")

@@ -137,21 +137,6 @@ def test_pause_request_settles_after_the_body(monkeypatch, isolated_database, ru
     assert run(submit(client))["state"] == "paused"
 
 
-def test_summary_and_backup_overview_need_no_model(monkeypatch, isolated_database, rust_server):
-    client, user = account()
-
-    def never(*args):
-        raise AssertionError("A model was called")
-
-    monkeypatch.setattr(native_worker, "respond", never)
-    note(client, "Einkauf", "Milch", ai_allowed=True)
-    note(client, "Privat", "Geheim", ai_allowed=False)
-    task = run(submit(client, "Übersicht", kind="summary"))
-    assert task["state"] == "completed" and task["result"] == "Notizübersicht\n\n• Einkauf\nMilch"
-    task = run(submit(client, "Sicherungen", kind="backup_check"))
-    assert task["state"] == "completed" and task["result"] == "Sicherungsübersicht\n\nNoch kein Gerät gekoppelt."
-
-
 def test_learning_only_and_device_tasks_are_not_claimed(isolated_database, rust_server, monkeypatch):
     client, user = account()
     monkeypatch.setattr(native_worker, "respond", lambda *args: pytest.fail("A task of another body reached the model"))

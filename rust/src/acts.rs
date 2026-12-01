@@ -1,9 +1,10 @@
-//! Lumen handelt: per area what Lumen may change on its own in its own runs (Wachdienst, Vorhaben)
-//! – nur lesen, mit Ja ändern, ohne Rückfrage – and the steps it takes there. Every step is an
-//! `acts` row written before anything changes: the receipt. A step without asking needs a way back,
-//! and „Zurücknehmen“ restores the old state while nothing changed it since. Sending, buying and
+//! Lumen handelt: per area what Lumen may change on its own in a run without a spectator – nur
+//! lesen, mit Ja ändern, ohne Rückfrage – and the steps it takes there. Every step is an `acts`
+//! row written before anything changes: the receipt. A step without asking needs a way back, and
+//! „Zurücknehmen“ restores the old state while nothing changed it since. Sending, buying and
 //! deleting are no kind of step, so no level can allow them. Content from outside (mail, web
 //! pages, events) reaches these runs only as data; no tool changes a level, only the person does.
+//! No run takes steps at present (`acting`): the guardrail waits for the one run path.
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
@@ -19,8 +20,12 @@ use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-/// The templates of Lumen's own runs that take steps: the Wachdienst and a Vorhaben.
-pub(crate) const ACTING: [&str; 2] = ["day_watch", "initiative"];
+/// Whether a run may take steps. No run does: the special runs that did are removed. The one run
+/// path answers this for every run without a spectator; levels, receipts and the way back stay as
+/// they are for it.
+pub(crate) fn acting() -> bool {
+    false
+}
 /// The tools that exist only in such a run.
 pub(crate) const TOOLS: [&str; 2] = ["lumen_act", "lumen_house_read"];
 /// The areas with a level, in the order the page shows them.
@@ -28,6 +33,10 @@ pub(crate) const AREAS: [&str; 6] = ["household", "mail", "calendar", "tasks", "
 /// Lumen's own notes go to this collection, never into one of the person's.
 pub(crate) const COLLECTION: &str = "Von Lumen";
 /// The one place of the rules for the model, part of every acting run's instructions.
+#[expect(
+    dead_code,
+    reason = "no run acts until the one run path offers lumen_act"
+)]
 const SKILL: &str = include_str!("../../server/skills/lumen-acts/SKILL.md");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,16 +84,6 @@ fn highest(area: &str) -> Level {
     }
 }
 
-/// What may run now: the stored level, at most „mit Ja ändern“ while the switch of „Lumen bleibt
-/// dran“ (the Wachdienst) is off.
-pub(crate) fn effective(stored: Level, switch: bool) -> Level {
-    if switch {
-        stored
-    } else {
-        stored.min(Level::Confirm)
-    }
-}
-
 /// The stored levels of the caller; an account without its own row reads „mit Ja ändern“.
 async fn stored(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('household',coalesce(l.household,'confirm'),'mail',coalesce(l.mail,'confirm'),'calendar',coalesce(l.calendar,'confirm'),'tasks',coalesce(l.tasks,'confirm'),'notes',coalesce(l.notes,'confirm'),'files',coalesce(l.files,'confirm'),'house_service',l.house_service,'revision',coalesce(l.revision,0)) FROM (SELECT 1) one LEFT JOIN action_levels l ON l.user_id=lumen_uid()")
@@ -92,30 +91,23 @@ async fn stored(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     Ok(row.0)
 }
 
-/// The switch of „Lumen bleibt dran“: the person's Wachdienst is on.
-async fn switch(tx: &mut RequestTransaction) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM routines WHERE user_id=lumen_uid() AND template='day_watch' AND enabled)",
-    )
-    .fetch_one(tx.connection())
-    .await?)
-}
-
 /// The level that holds for one area right now.
 pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Level, ApiError> {
     let row = stored(tx).await?;
-    let value = row[area]
+    row[area]
         .as_str()
         .and_then(Level::parse)
-        .ok_or_else(invalid)?;
-    Ok(effective(value, switch(tx).await?))
+        .ok_or_else(invalid)
 }
 
 /// What an acting run reads about taking steps: the skill and the levels that hold now. The
 /// levels are told so the model does not try in vain; the server holds them either way.
+#[expect(
+    dead_code,
+    reason = "no run acts until the one run path offers lumen_act"
+)]
 pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, ApiError> {
     let row = stored(tx).await?;
-    let on = switch(tx).await?;
     let house = serving_house(tx).await?;
     let levels = AREAS
         .iter()
@@ -124,7 +116,7 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
                 .as_str()
                 .and_then(Level::parse)
                 .unwrap_or(Level::Confirm);
-            format!("{area}: {}", effective(level, on).name())
+            format!("{area}: {}", level.name())
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -136,17 +128,6 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
             "the connection „{t}“"
         ))
     ))
-}
-
-/// Whether a run of this task is one of Lumen's own runs that may take steps.
-pub(crate) async fn acting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    let template: Option<String> = sqlx::query_scalar(
-        "SELECT r.template FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1",
-    )
-    .bind(task)
-    .fetch_optional(tx.connection())
-    .await?;
-    Ok(template.is_some_and(|t| ACTING.contains(&t.as_str())))
 }
 
 /// The existing preparations of such a run follow the level of their area too: a calendar entry
@@ -193,7 +174,7 @@ pub(crate) async fn offered(tx: &mut RequestTransaction, tool: &str) -> Result<b
 fn begin_error() -> ApiError {
     ApiError(
         StatusCode::FORBIDDEN,
-        "Schritte nimmt Lumen nur in seinen eigenen Läufen vor: im Wachdienst und in Vorhaben.",
+        "Schritte nimmt Lumen zurzeit in keinem Lauf vor.",
     )
 }
 
@@ -205,11 +186,10 @@ async fn begin(
     Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
 }
 
-/// The levels for „Lumen bleibt dran“: each area, the house connection and the connections that
-/// can be the house.
+/// The levels for „Lumen handelt“: each area, the house connection and the connections that can
+/// be the house.
 pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let row = stored(tx).await?;
-    let on = switch(tx).await?;
     let houses = crate::mcp_connections::metadata(tx)
         .await?
         .into_iter()
@@ -227,7 +207,6 @@ pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, A
         "house_service": house,
         "houses": houses,
         "revision": row["revision"],
-        "switch": on,
     }))
 }
 
@@ -355,34 +334,6 @@ struct Input {
     #[serde(default)]
     why: Vec<String>,
     step: Value,
-    /// In a Vorhaben run: the plan step (from 1) the step belongs to.
-    #[serde(default)]
-    plan_step: Option<usize>,
-}
-
-/// In a Vorhaben run, the level of the plan step the call names caps the area's level: the card
-/// the person said Yes to shows it. No or an unknown plan step counts as „mit Ja ändern“. `None`
-/// outside a Vorhaben.
-async fn planned(
-    tx: &mut RequestTransaction,
-    task: Uuid,
-    step: Option<usize>,
-) -> Result<Option<Level>, ApiError> {
-    let plan: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT w.plan FROM tasks t JOIN initiative_work w ON w.routine_id=t.routine_id WHERE t.id=$1",
-    )
-    .bind(task)
-    .fetch_optional(tx.connection())
-    .await?;
-    Ok(plan.map(|plan| capped(&plan.0, step)))
-}
-
-fn capped(plan: &Value, step: Option<usize>) -> Level {
-    step.and_then(|n| n.checked_sub(1))
-        .and_then(|i| plan.get(i))
-        .and_then(|s| s["level"].as_str())
-        .and_then(Level::parse)
-        .unwrap_or(Level::Confirm)
 }
 
 fn fits(text: &str, max: usize) -> bool {
@@ -452,7 +403,7 @@ pub(crate) async fn execute(
     operation: Uuid,
 ) -> Result<Value, ApiError> {
     let task = call.task_id().ok_or_else(begin_error)?;
-    if !acting(&mut call.request, task).await? {
+    if !acting() {
         return Err(begin_error());
     }
     let input: Input = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -460,19 +411,11 @@ pub(crate) async fn execute(
     if let Some(known) = act(&mut call.request, operation, false).await? {
         return Ok(told(&known));
     }
-    let held = level(&mut call.request, area).await?;
-    let level = match planned(&mut call.request, task, input.plan_step).await? {
-        Some(cap) => held.min(cap),
-        None => held,
-    };
+    let level = level(&mut call.request, area).await?;
     if level == Level::Read {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            if held == Level::Read {
-                "In diesem Bereich steht „nur lesen“: Lumen meldet, ändert aber nichts."
-            } else {
-                "Dieser Schritt des Vorhabens steht auf „nur lesen“: Lumen ändert dabei nichts."
-            },
+            "In diesem Bereich steht „nur lesen“: Lumen meldet, ändert aber nichts.",
         ));
     }
     let mut stored_step = input.step.clone();
@@ -775,10 +718,6 @@ pub(crate) async fn decide(
         )
         .await?;
         seen(&db, &headers, id).await?;
-        // The answer wakes a Vorhaben whose run proposed the step, once the step ran.
-        let mut tx = begin(&db, &headers, &method).await?;
-        crate::initiatives::act_answered(&mut tx, &row).await?;
-        tx.commit().await?;
         return Ok(Json(public(value)));
     } else {
         sqlx::query("UPDATE acts SET state='executing' WHERE id=$1")
@@ -788,7 +727,6 @@ pub(crate) async fn decide(
         perform(&db, &mut tx, id).await?
     };
     read(&mut tx, id).await?;
-    crate::initiatives::act_answered(&mut tx, &row).await?;
     tx.commit().await?;
     Ok(Json(public(result)))
 }
@@ -923,14 +861,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_switch_caps_without_asking_at_confirm() {
-        assert_eq!(effective(Level::Unasked, true), Level::Unasked);
-        assert_eq!(effective(Level::Unasked, false), Level::Confirm);
-        assert_eq!(effective(Level::Read, false), Level::Read);
-        assert_eq!(effective(Level::Confirm, true), Level::Confirm);
-    }
-
-    #[test]
     fn a_null_house_clears_it_and_an_absent_one_keeps_it() {
         let change = |body: Value| {
             serde_json::from_value::<Change>(body)
@@ -942,18 +872,6 @@ mod tests {
             Some(Value::Null)
         );
         assert_eq!(change(json!({"revision":1})), None);
-    }
-
-    #[test]
-    fn a_vorhaben_step_is_capped_by_its_plan_step_and_unknown_asks() {
-        let plan = json!([{"level":"read"},{"level":"confirm"},{"level":"unasked"}]);
-        assert_eq!(capped(&plan, Some(1)), Level::Read);
-        assert_eq!(capped(&plan, Some(2)), Level::Confirm);
-        assert_eq!(capped(&plan, Some(3)), Level::Unasked);
-        for unknown in [None, Some(0), Some(4)] {
-            assert_eq!(capped(&plan, unknown), Level::Confirm);
-        }
-        assert_eq!(Level::Unasked.min(capped(&plan, Some(2))), Level::Confirm);
     }
 
     #[test]
@@ -993,7 +911,6 @@ mod tests {
             title: "Notiz anlegen".into(),
             why: vec!["Mail von 11:31".into()],
             step,
-            plan_step: None,
         };
         assert!(
             checked(&input(

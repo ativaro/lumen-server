@@ -13,7 +13,7 @@ from test_rust_mcp_watch import peer as peer
 @pytest.mark.parametrize("channel", ["mobile", "desktop"])
 def test_native_manual_routine_is_idempotent_and_bound(case, rust_server, channel):
     client, user, _ = credential(case, channel, ["code", "tasks"])
-    row = case[0].post("/api/routines", json={"name": "Review", "kind": "summary", "prompt": "Review selected material"}).json()
+    row = case[0].post("/api/routines", json={"name": "Review", "kind": "assistant", "prompt": "Review selected material"}).json()
     path = "/api/routines/" + row["id"] + "/runs"
     args = {"revision": row["revision"], "idempotency_key": str(uuid4())}
     result = rust_server.post(path, headers=auth(client), json=args)
@@ -27,9 +27,9 @@ def test_native_manual_routine_is_idempotent_and_bound(case, rust_server, channe
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE routine_id=%s", (row["id"],)).fetchone()["n"] == 1
 
 
-def setup(case, channel="mobile", kind="summary", areas=None, **options):
+def setup(case, channel="mobile", areas=None, **options):
     client, user, _ = credential(case, channel, areas or ["code", "tasks"])
-    row = case[0].post("/api/routines", json={"name": "Check", "kind": kind, "prompt": "Read current material", **options}).json()
+    row = case[0].post("/api/routines", json={"name": "Check", "kind": "assistant", "prompt": "Read current material", **options}).json()
     return client, user, row, "/api/routines/" + row["id"] + "/runs", {"revision": row["revision"], "idempotency_key": str(uuid4())}
 
 
@@ -48,7 +48,7 @@ def test_native_manual_parallel_requests_have_one_task_and_event(case, rust_serv
 def test_native_manual_key_cannot_be_reused_for_a_different_routine(case, rust_server):
     client, _, row, path, args = setup(case)
     rust_server.post(path, headers=auth(client), json=args).raise_for_status()
-    other = case[0].post("/api/routines", json={"name": "Another", "kind": "summary"}).json()
+    other = case[0].post("/api/routines", json={"name": "Another", "kind": "assistant"}).json()
     assert rust_server.post("/api/routines/" + other["id"] + "/runs", headers=auth(client), json=args).status_code == 409
     with connection() as db:
         db.execute("UPDATE routines SET revision=revision+1 WHERE id=%s", (row["id"],))
@@ -79,20 +79,10 @@ def test_native_manual_sources_require_live_consent(case, rust_server, channel, 
     assert rust_server.post(path, headers=auth(client), json=args).status_code == 403
 
 
-@pytest.mark.parametrize("kind,area", [("backup_check", "backup"), ("household_check", "household")])
-def test_native_manual_special_sources_need_separate_grant(case, rust_server, kind, area):
-    client, user, _, path, args = setup(case, kind=kind)
-    denied = rust_server.post(path, headers=auth(client), json=args)
-    assert denied.status_code == 403, denied.text
-    grant_native(case[0], user["device_id"], ["code", "tasks", area])
-    allowed = rust_server.post(path, headers=auth(client), json=args)
-    assert allowed.status_code == 200, allowed.text
-
-
 def test_native_manual_requires_device_and_does_not_expand_generic_creation(case, rust_server):
     client, _, _, path, args = setup(case, "desktop")
     assert rust_server.post(path, headers=auth(case[0]), json=args).status_code == 403
-    generic = rust_server.post("/api/tasks", headers=auth(client), json={"kind": "summary", "prompt": "Not a routine", "idempotency_key": "cr:" + str(uuid4())})
+    generic = rust_server.post("/api/tasks", headers=auth(client), json={"kind": "assistant", "prompt": "Not a routine", "idempotency_key": "cr:" + str(uuid4())})
     assert generic.status_code == 403, generic.text
 
 

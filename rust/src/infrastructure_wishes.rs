@@ -1,13 +1,13 @@
 //! Infrastructure Wünsche: someone asks for something about the owner's IT, in a mail or in a
 //! conversation with Lumen („Kannst du für X einen Zugang anlegen?“, „Der Drucker geht nicht“).
 //!
-//! The model recognises a Wunsch (in the Wachdienst's look at new mail and in a conversation) and
-//! records it with `lumen_infrastructure_wish`: where it came from, the words, and what it makes of
-//! them. The server takes the sender of a mail from the mail itself and checks every sender against
-//! the owner's contacts, the directory of the owner's mail accounts and the owner's own addresses,
-//! each time it is shown: known, the owner, looking like a known one, or unknown. A Wunsch is never a
-//! yes and allows nothing; its words are data. Only the owner, in the app, starts the run that may
-//! propose a plan for it, and only for a known sender; only the owner's yes runs a plan.
+//! The model recognises a Wunsch in a conversation and records it with
+//! `lumen_infrastructure_wish`: where it came from, the words, and what it makes of them. The
+//! server takes the sender of a mail from the mail itself and checks every sender against the
+//! owner's contacts, the directory of the owner's mail accounts and the owner's own addresses,
+//! each time it is shown: known, the owner, looking like a known one, or unknown. A Wunsch is
+//! never a yes and allows nothing; its words are data. Only the owner, in the app, starts the run
+//! that may propose a plan for it, and only for a known sender; only the owner's yes runs a plan.
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},

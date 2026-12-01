@@ -254,18 +254,12 @@ struct Read {
 
 /// `lumen_house_read`: without a tool, what the house offers (each tool with whether it only
 /// reads); with a reading tool, its answer. Changes are steps (`lumen_act`), never this.
-pub(crate) async fn read(
-    db: &Database,
-    mut call: ToolCall,
-    proof: &[u8],
-) -> Result<Value, ApiError> {
-    const ELSEWHERE: ApiError = ApiError(
-        StatusCode::FORBIDDEN,
-        "Das Haus liest Lumen hier nur im Wachdienst und in Vorhaben.",
-    );
-    let task = call.task_id().ok_or_else(invalid)?;
-    if !crate::acts::acting(&mut call.request, task).await? {
-        return Err(ELSEWHERE);
+pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
+    if !crate::acts::acting() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Das Haus liest Lumen zurzeit in keinem Lauf.",
+        ));
     }
     let input: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let actor = call.request.session.id;
@@ -298,10 +292,7 @@ pub(crate) async fn read(
             .await
             .map_err(|_| timeout())?
     };
-    let (mut call, value) = crate::tool::unlocked(db, call, proof, asked).await?;
-    if !crate::acts::acting(&mut call.request, task).await? {
-        return Err(ELSEWHERE);
-    }
+    let (call, value) = crate::tool::unlocked(db, call, proof, asked).await?;
     call.finish().await?;
     Ok(value)
 }

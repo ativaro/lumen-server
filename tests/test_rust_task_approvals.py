@@ -71,7 +71,7 @@ def test_native_decision_remembers_then_forgets_with_retained_text_erased(rust_s
     memory = answer.json()
     assert memory["kind"] == "memory" and memory["confirmed"]
     task = owner.post(
-        "/api/tasks", json={"kind": "summary", "prompt": "Forget", "idempotency_key": str(uuid4())}
+        "/api/tasks", json={"kind": "assistant", "prompt": "Forget", "idempotency_key": str(uuid4())}
     ).json()
     forgetting = owner.post(
         "/api/tasks/" + task["id"] + "/proposals",

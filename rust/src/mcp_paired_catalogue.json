@@ -383,7 +383,7 @@
      "type": "string"
     },
     "kind": {
-     "default": "summary",
+     "default": "assistant",
      "title": "Kind",
      "type": "string"
     },
@@ -468,7 +468,7 @@
      "type": "string"
     },
     "kind": {
-     "default": "summary",
+     "default": "assistant",
      "title": "Kind",
      "type": "string"
     },
@@ -573,7 +573,7 @@
      "type": "string"
     },
     "kind": {
-     "default": "summary",
+     "default": "assistant",
      "title": "Kind",
      "type": "string"
     },

@@ -100,7 +100,7 @@ def test_background_jobs_do_not_spend_interactive_budgets(monkeypatch):
     monkeypatch.setenv("LUMEN_USER_TASKS_PER_HOUR", "1")
     tick()
     assert len(attempts()) == 1
-    body = {"kind": "summary", "prompt": "A real user question", "idempotency_key": str(uuid4())}
+    body = {"kind": "assistant", "prompt": "A real user question", "idempotency_key": str(uuid4())}
     assert client.post("/api/tasks", json=body).status_code == 200
     assert client.post("/api/tasks", json={**body, "idempotency_key": str(uuid4())}).status_code == 429
     assert client.post("/api/tasks", json={**body, "photo_background": True}).status_code == 422
@@ -113,7 +113,7 @@ def test_automatic_and_interactive_queues_do_not_block_each_other(monkeypatch):
     photo = upload(client, private_owner(user))
     tick()
     automatic = attempts(photo)[0]
-    ordinary = client.post("/api/tasks", json={"kind": "summary", "prompt": "User task", "idempotency_key": str(uuid4())}).json()
+    ordinary = client.post("/api/tasks", json={"kind": "assistant", "prompt": "User task", "idempotency_key": str(uuid4())}).json()
     with connection() as db:
         native_worker.apply_schema(db)
     native_worker.dispatch()
