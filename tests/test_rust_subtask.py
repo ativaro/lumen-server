@@ -23,9 +23,11 @@ from test_rust_api import rust_server as rust_server
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 CONTRACT = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())["tools"]
-# Was nur der Lauf mit dem Auftrag der Person darf: Gedächtnis schreiben, die Person erreichen, selbst Arbeit anstoßen.
-PARENT_ONLY = {"lumen_memory_forget", "lumen_memory_propose", "lumen_notification_remind", "lumen_notification_send",
-               "lumen_notification_state", "lumen_project_task_remind", "lumen_subtask", "lumen_wake"}
+# Was nur der Lauf mit dem Auftrag der Person darf: was in einem Lauf, dem niemand zuschaut, noch etwas bewirkt (ein Schritt, ein Vorschlag,
+# ein Entwurf, ein Plan, eine Karte oder Erinnerung für die Person, Gedächtnis, Wecken) oder Arbeit, einen Auftrag oder einen Lauf anstößt.
+PARENT_ONLY = {name for name, spec in CONTRACT.items() if spec["parent_only"]}
+# Was die Daten der Person direkt ändert: Das bekommt kein Lauf, dem niemand zuschaut (`acts::offered`), also auch kein Teil.
+CHANGES = {name for name, spec in CONTRACT.items() if spec["writes"] and not spec["parent_only"]}
 
 
 def names(task):
@@ -35,29 +37,45 @@ def names(task):
 def part_of(user, main, **fields):
     """A stored running subtask of `main`: its own conversation, the generation its main waits in."""
     return native_worker.running_task(user, delegated_by=main["id"], delegated_generation=main["generation"],
-                                      watched=main["watched"], tools_enabled=True, **fields)
+                                      watched=False, tools_enabled=True, **fields)
 
 
 def test_every_tool_says_whether_a_subtask_may_use_it():
     assert all(isinstance(spec["parent_only"], bool) for spec in CONTRACT.values())
-    assert {name for name, spec in CONTRACT.items() if spec["parent_only"]} == PARENT_ONLY
+    # A subtask reads and thinks: what writes is parent-only, or is a direct change that no unwatched run is offered; what reads is free.
+    assert all(spec["writes"] for name, spec in CONTRACT.items() if spec["parent_only"])
+    assert all(CONTRACT[name]["effect"] == "changes" and not CONTRACT[name].get("records_in") for name in CHANGES)
+    # What reaches the person, remembers, wakes or starts another run, an order or a job is named by the property itself.
+    assert {"lumen_act", "lumen_service_propose", "lumen_inbox_draft", "lumen_notes_propose_edit", "lumen_routine_prepare", "lumen_vault_request",
+            "lumen_code_start", "lumen_code_control", "lumen_project_task_action", "lumen_media_script", "lumen_media_speak",
+            "lumen_media_transcribe", "lumen_desktop_check", "lumen_desktop_diagnose", "lumen_desktop_wake", "lumen_notes_create",
+            "lumen_memory_propose", "lumen_notification_send", "lumen_wake", "lumen_subtask"} <= PARENT_ONLY
+    assert not {"lumen_notes_search", "lumen_inbox_read", "lumen_web_read", "lumen_web_search", "lumen_files_read"} & PARENT_ONLY
 
 
-def test_a_subtask_is_not_offered_and_refused_what_only_the_run_with_the_request_may_use():
+def test_a_subtask_is_offered_no_tool_that_writes_and_refused_what_only_the_run_with_the_request_may_use():
     client, user = account()
     # The memory tools exist only where the person switched memory on.
     settings = client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences", json=dict(settings, enabled=True)).raise_for_status()
     main = running(client, user)
     part = part_of(user, main)
-    assert PARENT_ONLY <= names(main)
-    # Everything else is the same catalogue: the rights of the person, not the kind of run.
-    assert names(main) - PARENT_ONLY == names(part)
-    assert "lumen_notes_search" in names(part)
+    assert main["watched"] is True and part["watched"] is False
+    assert {"lumen_wake", "lumen_subtask", "lumen_inbox_draft"} <= names(main) and "lumen_act" not in names(main)
+    offered = names(part)
+    # It reads and thinks: the same rights to read as its run, and no tool that writes, whatever the run watched.
+    assert {"lumen_notes_search", "lumen_inbox_search", "lumen_web_read", "lumen_wait"} <= offered
+    assert not {name for name in offered if CONTRACT[name]["writes"]} and not PARENT_ONLY & offered and not CHANGES & offered
+    assert names(main) - PARENT_ONLY - CHANGES == offered
+    # Refused at the call as well: what only its run may do, and a direct change as in every run nobody watches.
     for name in sorted(PARENT_ONLY):
         with pytest.raises(HTTPException) as refused:
             tool_dispatch.execute(part, name, {})
         assert refused.value.status_code == 403 and "Teilauftrag" in refused.value.detail, name
+    for name in ("lumen_drive_create_folder", "lumen_inbox_task_create", "lumen_project_create"):
+        with pytest.raises(HTTPException) as refused:
+            tool_dispatch.execute(part, name, {})
+        assert refused.value.status_code == 403 and "niemand zuschaut" in refused.value.detail, name
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM assistant_tool_calls WHERE task_id=%s AND state='completed'", (part["id"],)).fetchone()["n"] == 0
 
@@ -173,24 +191,30 @@ def test_what_one_of_the_family_read_closes_the_channels_of_both(private_in_the_
     client, user = account()
     main = native_worker.running_task(user, watched=False)
     part = part_of(user, main)
-    assert "lumen_vault_request" in names(main) and "lumen_vault_request" in names(part)
+    assert "lumen_vault_request" in names(main)
     receipt(main if private_in_the_run else part, "lumen_calendars_list", MAIL)
     receipt(part if private_in_the_run else main, "lumen_web_read", MAIL)
+    # The run asks nobody for access any more; the subtask reaches nobody and an address nobody named does not go out of it either.
+    assert "lumen_vault_request" not in names(main)
+    status, text = refused(main, "lumen_vault_request", {})
+    assert status == 403 and "Privates" in text and "Zugangsdaten" in text
     for task in (main, part):
-        assert "lumen_vault_request" not in names(task)
-        status, text = refused(task, "lumen_vault_request", {})
-        assert status == 403 and "Privates" in text and "Zugangsdaten" in text
+        status, text = refused(task, "lumen_web_read", {"url": "https://other.example/"})
+        assert status == 403 and WORLD in text
 
 
 def test_a_source_handed_to_the_run_counts_for_its_subtask():
     """A source handed along by the start is private and foreign content at once: before any call of the subtask."""
     client, user = account()
     plain = native_worker.running_task(user, watched=False)
-    assert "lumen_vault_request" in names(part_of(user, plain))
+    assert "lumen_vault_request" in names(plain)
+    assert refused(part_of(user, plain), "lumen_web_read", {"url": "http://example.test/plain"})[1].startswith("Die öffentliche HTTPS-Seite")
     note = client.post("/api/documents", json=dict(kind="note", title="Quelle", body="Vorab geladen", ai_allowed=True)).json()
     main = native_worker.running_task(user, watched=False, context_ids=Jsonb([note["id"]]),
                                       attachments=Jsonb([dict(kind="note", id=note["id"], revision=note["revision"], mode="reference")]))
-    assert "lumen_vault_request" not in names(main) and "lumen_vault_request" not in names(part_of(user, main))
+    assert "lumen_vault_request" not in names(main)
+    status, text = refused(part_of(user, main), "lumen_web_read", {"url": "https://other.example/"})
+    assert status == 403 and WORLD in text
 
 
 ORDER = {"titel": "Zählerstände prüfen", "auftrag": "Lies die drei Notizen zu den Zählern und nenne den höchsten Stand mit Datum."}
@@ -226,15 +250,15 @@ def test_a_subtask_is_an_ordinary_task_of_its_own_that_knows_only_its_order():
     assert part["attachments"] == [] and part["context_ids"] == [] and part["service_refs"] == []
 
 
-def test_a_subtask_is_asked_by_nobody_and_watched_only_as_its_run_is():
+def test_a_subtask_is_asked_by_nobody_and_never_watched():
     client, user = account()
     watched, unwatched = running(client, user), native_worker.running_task(user, watched=False, tools_enabled=True)
-    assert watched["watched"] is True
+    assert watched["watched"] is True and unwatched["watched"] is False
     for main in (watched, unwatched):
         invoke(main, "lumen_subtask", ORDER)
         (part,) = parts(main)
-        assert part["asked"] is False and part["watched"] is main["watched"]
-        assert (part["initiator_id"] is not None) == main["watched"]
+        # Nobody asked for it and nobody sees its steps: whether the person watches its run changes nothing.
+        assert part["asked"] is False and part["watched"] is False and part["initiator_id"] is None
 
 
 def test_a_repeated_call_gives_the_same_subtask_and_a_second_one_waits_for_the_first():
@@ -392,7 +416,8 @@ def test_a_run_hands_work_on_waits_for_it_and_gets_only_the_answer_back(monkeypa
 
     def part_script(task, context, check):
         inside["turns"] = json.dumps(value(call(task["_native"], "lumen_conversation_read", {}, 2)))
-        value(call(task["_native"], "lumen_notes_create", {"title": "Merkzettel des Teils", "body": "Zwischenstand"}, 3))
+        # It reads and thinks: the note it would like to leave is not for it to write (nobody watches it), its run does that.
+        inside["note"] = call(task["_native"], "lumen_notes_create", {"title": "Merkzettel des Teils", "body": "Zwischenstand"}, 3)
         return ANSWER
 
     client, user, main, seen = handed(monkeypatch, tmp_path, part_script)
@@ -415,6 +440,9 @@ def test_a_run_hands_work_on_waits_for_it_and_gets_only_the_answer_back(monkeypa
     (_, part_prompt, part_context), = seen["part"]
     assert "Zählerstände prüfen" in part_prompt and ORDER["auftrag"] in part_prompt
     assert not {"Zebra", "Steuererklärung"} & set(re.findall(r"\w+", part_prompt + part_context + inside["turns"]))
+    assert inside["note"]["isError"]
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Merkzettel des Teils'").fetchone()["n"] == 0
     # It finished: the person's lists do not show it (nobody asked, nothing waits on her), and the run is queued again.
     assert str(part) not in {row["id"] for row in client.get("/api/tasks?limit=100").json()}
     assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
@@ -431,30 +459,20 @@ def test_a_run_hands_work_on_waits_for_it_and_gets_only_the_answer_back(monkeypa
     assert [row["name"] for row in receipts(main)] == ["lumen_subtask"]
 
 
-def test_a_subtask_that_fails_or_reaches_its_limit_is_a_result_and_the_run_decides(monkeypatch, tmp_path, isolated_database, rust_server):
-    from test_taskexec_tools import WRITES, write
-
+def test_a_subtask_that_fails_is_a_result_and_the_run_decides(monkeypatch, tmp_path, isolated_database, rust_server):
     def part_script(task, context, check):
-        for number in range(40):
-            write(task["_native"], number)
-        check()
-        write(task["_native"], 40)
-        check()  # as every engine does before it returns an answer: the limit that ended the connection ends the run
-        return "Never published"
+        raise RuntimeError("Die Quelle war nicht erreichbar.")
 
     client, user, main, seen = handed(monkeypatch, tmp_path, part_script)
     part = only_part(main)
     native_worker.execute(part)
     failed = settle(part)
-    # The one limit rule of every run holds for it; what it wrote stays.
-    assert failed["state"] == "failed" and failed["error"] == WRITES and failed["result"] in ("", None)
-    with connection(user["id"]) as db:
-        assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 40
+    assert failed["state"] == "failed" and failed["error"] == "Die Quelle war nicht erreichbar." and failed["result"] in ("", None)
     assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
     proceed(main, 2)
     assert settle(main)["state"] == "completed"
     prompt_ = seen["main"][1][1]
-    assert "failed, without an answer" in prompt_ and WRITES in prompt_ and "Never published" not in prompt_
+    assert "failed, without an answer" in prompt_ and "Die Quelle war nicht erreichbar." in prompt_
 
 
 def test_stopping_the_run_ends_its_subtask_and_stopping_the_subtask_is_a_result(monkeypatch, tmp_path, isolated_database, rust_server):

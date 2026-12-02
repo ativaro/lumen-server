@@ -45,9 +45,8 @@ INSERTS = {
 STARTS = {
     # task_create.rs: a message (submit, also the reply to a notice), a repeat, an Inbox handoff and chat, a Code
     # turn and Code authoring: the person starts and sees them (6); `mark` writes `asked` from it (1). A routine and the
-    # audio tool's child task are the server's own (2). A subtask a run hands work to is the third way, counted apart
-    # (`Start::Part`, below): not asked, watched exactly as its run is.
-    "task_create.rs": (7, 2),
+    # audio tool's child task and a subtask a run hands work to are the server's own (3): not asked, never watched.
+    "task_create.rs": (7, 3),
     "translate.rs": (1, 0),               # the translation she asks for
     "code_block_runs.rs": (3, 0),         # the draft of an automation she describes
     "code_flow.rs": (0, 1),               # the step of an automation that asks the model (`block:`): its trigger starts it
@@ -88,8 +87,6 @@ def test_every_way_a_task_begins_is_classified():
     assert counted(r"(?i)\bINTO\s+tasks\b(?!\s*\()") == {}, "an insert without a column list"
     person, clock = counted(r"Start::Person\b"), counted(r"Start::Clock\b")
     assert {name: (person.get(name, 0), clock.get(name, 0)) for name in set(person) | set(clock)} == STARTS
-    # A subtask is Lumen's own start, watched only as its run is: `Start::Part` is read where `Start` is, and its one writer is `part`.
-    assert counted(r"Start::Part\b") == {"task_create.rs": 3}
     # A repeat of what she asked for and nobody watched stays unwatched: the two places that repeat, and `mark`.
     assert counted(r"Start::Unwatched\b") == {"task_create.rs": 1, "task_rerun.rs": 1, "project_runs.rs": 1}
     # Every way a task begins says who begins it, or is a job of hers that keeps the default.
@@ -108,15 +105,17 @@ def task(identity):
         return db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
 
 
-def test_a_subtask_is_lumens_own_start_and_watched_exactly_as_its_run_is():
-    """`Start::Part { watched }`: written by `mark` like every start, from the one `Start` its creator names (`task_create::part`)."""
+def test_a_subtask_is_lumens_own_start_and_never_watched_whether_its_run_is_or_not():
+    """A subtask reads and thinks, its run acts: `task_create::part` begins it with Lumen's own start (`Start::Clock`), so `mark` writes it as
+    not asked and not watched, and nobody is its initiator."""
     client, user = account()
     for watched in (True, False):
         main = native_worker.running_task(user, watched=watched, tools_enabled=True)
+        assert main["watched"] is watched
         tool_dispatch.invoke(main, "lumen_subtask", {"titel": "Prüfen", "auftrag": "Prüfe etwas."})
         with connection() as db:
             part = db.execute("SELECT asked,watched,initiator_id,device_key_missing FROM tasks WHERE delegated_by=%s", (main["id"],)).fetchone()
-        assert part["asked"] is False and part["watched"] is watched and (part["initiator_id"] == user["id"]) is watched and part["device_key_missing"] is False
+        assert part["asked"] is False and part["watched"] is False and part["initiator_id"] is None and part["device_key_missing"] is False
 
 
 def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_the_one_route():

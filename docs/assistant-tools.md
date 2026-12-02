@@ -19,7 +19,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Tasks | Inspect recent titles, status and timestamps |
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
 | Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation, without a per-Wecken approval; budget (at most half for all wakes), quiet time, spacing, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#von-lumen-gesetzte-wecken-01122026)) |
-| Subtasks | `lumen_subtask` hands a bounded piece of work to a subtask: an ordinary task of the same person with its own conversation and session, the same tools, rights and the one limit rule of every run. The run waits for it like for a Yes and continues in its own session with only the subtask's answer text. A subtask remembers nothing, does not contact the person, cannot wake and cannot hand work on (`parent_only` in the contract, below). One at a time (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026)) |
+| Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads and thinks, its run acts: nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. The run waits for it like for a Yes and continues in its own session with only the subtask's answer text. One at a time (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026)) |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Devices | Discover allowed desktops, request services/update-availability checks, retrieve progress/results, Wake-on-LAN through an already configured relay |
 | Backups/Vault | Backup/check/restore timestamps, encrypted version metadata and published entry labels; secret use requires the separate explicit Vault consent below |
@@ -31,11 +31,18 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
 
-`parent_only` is the property of a tool that a subtask may not use it: it writes memory (`lumen_memory_propose`,
-`lumen_memory_forget`), reaches the person (`lumen_notification_send`, `lumen_notification_remind`,
-`lumen_notification_state`, `lumen_project_task_remind`) or starts work of its own (`lumen_wake`, `lumen_subtask`). Every
-tool of the contract states it as a boolean; `tool_contract::parent_only` is the one reader, `subtask::allowed` (called from
-`Tools::permitted`) the one place that meets it with the task. There is no list of tools per kind of run.
+`parent_only` is the property of a tool that a subtask may not use. A subtask is never watched (`tasks.watched` is false,
+whether the person watches its run or not), so the rule of every unwatched run already takes the tools that change the
+person's data directly away from it (`acts::offered`, `effect` `changes`). `parent_only` keeps from it what still has an
+effect in a run nobody watches: a step (`lumen_act`), every proposal, draft and plan for the person (`effect` `proposes`),
+records and set-ups (`records`, `sets_up`), memory, notices and reminders, a wake, and everything that starts another run,
+an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`); also the one note tool that
+the Infrastructure app allows an unwatched run (`lumen_notes_create`). The contract test pins both halves: a tool that
+writes is `parent_only` or has `effect` `changes` and no `records_in`; a reading tool is never `parent_only`. Every tool
+of the contract states it as a boolean; `tool_contract::parent_only` is the one reader, `subtask::allowed` (called from
+`Tools::permitted`) the one place that meets it with the task. There is no list of tools per kind of run. Remote services
+(Remote-MCP, Vault-MCP, a browser session) do not pass through the contract: in an unwatched run only calls declared
+reading go through (`mcp_tasks`), which holds for a subtask like for any such run.
 
 The exact current catalogue is `GET /api/assistant/tools`.
 Builtin capabilities, effect flags, descriptions and input schemas are declared

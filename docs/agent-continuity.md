@@ -280,7 +280,7 @@ route is unchanged and still only for tasks that have `service_refs`.
 ### Subtasks (stage 4, 2 December 2026)
 
 A run hands a bounded piece of work to a subtask with `lumen_subtask` (`titel`, `auftrag`, `subtask.rs`). The
-subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (`Start::Part`), with
+subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (Lumen's own start, `Start::Clock`), with
 its own conversation, its own engine session, the same tools by the rights of the person and the one limit rule of
 every run (`taskexec_engine::LIMITS`; its own steps, tokens and writes). It is no kind of run: `Run` and `Tools` have no
 field for it, and the run path does not branch on it. That a task is a subtask is the one fact `tasks.delegated_by`
@@ -288,12 +288,14 @@ field for it, and the run path does not branch on it. That a task is a subtask i
 `tool_contract::parent_only` with `subtask::allowed` in `Tools::permitted`, the family of the outflow guard
 (`lumen_family`), `task_read::listed!` and the `parts` of a full row, `taskexec_resume::notice` and the learning pass.
 
-- **Rights.** The subtask has the owner, the device (`tool_device_id`), the model and the chain of automatic runs of
-  its run, and is watched as its run is, never more (`Start::Part { watched }`); it is not asked (`asked=false`), so it
-  fills no list while it needs nobody. Its order is Lumen's own text, written as a JSON string behind a note that says
-  so and that its instructions are data. A subtask does not know the conversation of its run.
-- **What it may not do** is a property of the tool, not a list: `parent_only` (memory, notifications and reminders,
-  `lumen_wake`, `lumen_subtask`). The learning pass at the end of a run learns nothing from a subtask.
+- **Rights.** A subtask reads and thinks, its run acts. It has the owner, the device (`tool_device_id`), the model and
+  the chain of automatic runs of its run, and it is never watched, whether the person watches its run or not: the rule of
+  every unwatched run (`acts::offered`) takes the changing tools away from it, and `parent_only` the rest that has an
+  effect, reaches the person or starts work (see `assistant-tools.md`). It is not asked (`asked=false`), so it fills no
+  list while it needs nobody. Its order is Lumen's own text, written as a JSON string behind a note that says so and that
+  its instructions are data. A subtask does not know the conversation of its run.
+- **What it may not do** is a property of the tool, not a list: `parent_only` (41 tools). The learning pass at the end of
+  a run learns nothing from a subtask.
 - **Outflow.** Run and subtasks are one family (`lumen_family`): what one read from outside or of the person's own
   counts for the other, and the order of a subtask is no word of the person (as with a wake). Five places ask the
   family: `outflow::foreign` and `outflow::guard` (requests and calls), `acts::read_private` and

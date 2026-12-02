@@ -78,8 +78,12 @@ pub(crate) fn shared(name: &str) -> bool {
 }
 
 /// Whether only the run that has the person's request may use the tool, never a subtask it handed work to
-/// (`subtask`): the tool writes memory, reaches the person, or starts work of its own (`lumen_wake`,
-/// `lumen_subtask`). A property of the tool, every tool states it, and this is the one place that reads it.
+/// (`subtask`). A subtask reads and thinks; its run acts. A subtask is never watched, so a tool that changes the
+/// person's data directly is not offered to it anyway (`acts::offered`: `effect` is `changes`). What this property
+/// keeps from it is what still has an effect in a run nobody watches: a step (`lumen_act`), a proposal, a draft or a
+/// plan for the person, a record or a set-up, a reminder or a notice, memory, a wake, and everything that starts
+/// another run, an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`). A
+/// property of the tool, every tool states it, and this is the one place that reads it.
 pub(crate) fn parent_only(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["parent_only"] == true)
 }
@@ -185,23 +189,71 @@ mod policy_tests {
         for (name, spec) in super::all() {
             assert!(spec["parent_only"].is_boolean(), "{name}");
         }
+        // A subtask is never watched: a tool that changes the person's data directly (`effect` is `changes`) is not
+        // offered to it by the one rule of every unwatched run (`acts::offered`), and nothing else that writes
+        // stays free to it. The one exception of that rule, a note of the Infrastructure app, is parent-only too.
+        for (name, spec) in super::all() {
+            if spec["writes"] == true && !super::parent_only(name) {
+                assert!(
+                    spec["effect"] == "changes" && spec["records_in"].is_null(),
+                    "{name}"
+                );
+            }
+            if spec["writes"] != true {
+                assert!(!super::parent_only(name), "{name}: a reading tool stays");
+            }
+        }
         let mut only: Vec<&str> = super::all()
             .keys()
             .map(String::as_str)
             .filter(|name| super::parent_only(name))
             .collect();
         only.sort_unstable();
-        // What writes memory, reaches the person or starts work of its own stays with the run that has her request.
+        // What has an effect in an unwatched run, reaches the person or starts work of its own stays with the run
+        // that has her request.
         assert_eq!(
             only,
             [
+                "lumen_act",
+                "lumen_calendar_propose",
+                "lumen_code_activation",
+                "lumen_code_control",
+                "lumen_code_prepare",
+                "lumen_code_start",
+                "lumen_desktop_check",
+                "lumen_desktop_diagnose",
+                "lumen_desktop_wake",
+                "lumen_inbox_calendar_edit",
+                "lumen_inbox_calendar_propose",
+                "lumen_inbox_draft",
+                "lumen_inbox_rule_prepare",
+                "lumen_infrastructure_desired",
+                "lumen_infrastructure_incident",
+                "lumen_infrastructure_inventory",
+                "lumen_infrastructure_measure",
+                "lumen_infrastructure_plan",
+                "lumen_infrastructure_propose",
+                "lumen_infrastructure_record",
+                "lumen_infrastructure_wish",
+                "lumen_media_script",
+                "lumen_media_speak",
+                "lumen_media_transcribe",
                 "lumen_memory_forget",
                 "lumen_memory_propose",
+                "lumen_notes_create",
+                "lumen_notes_propose_connections",
+                "lumen_notes_propose_edit",
                 "lumen_notification_remind",
                 "lumen_notification_send",
                 "lumen_notification_state",
+                "lumen_project_task_action",
                 "lumen_project_task_remind",
+                "lumen_routine_prepare",
+                "lumen_service_propose",
                 "lumen_subtask",
+                "lumen_vault_http_request",
+                "lumen_vault_mcp_propose",
+                "lumen_vault_request",
                 "lumen_wake"
             ]
         );

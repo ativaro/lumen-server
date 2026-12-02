@@ -350,11 +350,6 @@ pub(crate) enum Start {
     /// it is hers and stays listed, and it stays unwatched, whoever presses „Wiederholen“ and where.
     Unwatched,
     Clock,
-    /// A subtask its run handed work to (`lumen_subtask`): Lumen's own start, so not asked, and watched only as its
-    /// run is, never more.
-    Part {
-        watched: bool,
-    },
 }
 
 /// What `mark` writes for a task: whether the person watches it and who started it, or nothing.
@@ -369,10 +364,7 @@ fn classify(
     member: Option<Uuid>,
     session: Uuid,
 ) -> Option<(bool, Uuid)> {
-    let watched = match start {
-        Start::Part { watched } => watched,
-        start => matches!(start, Start::Person) && seated,
-    };
+    let watched = matches!(start, Start::Person) && seated;
     match (member, watched) {
         (Some(member), watched) => Some((watched, member)),
         (None, true) => Some((true, session)),
@@ -620,14 +612,13 @@ async fn submit_to(
 
 /// A subtask: an ordinary task of the same person that the run `main` (in its `generation`) hands a bounded piece of
 /// work to. It has a conversation of its own, so it knows nothing of its run's but `prompt`, and the one limit rule
-/// of every run. It inherits what its run has and nothing more: the owner, the device the run was started on, the
-/// chain of automatic runs (the loop guard of what an automation may set up) and whether the person watches it
-/// (`watched`, `Start::Part`). It is not asked: the person's lists do not show it unless it needs her.
-#[allow(clippy::too_many_arguments)]
+/// of every run. It inherits what its run has and nothing more: the owner, the device the run was started on and the
+/// chain of automatic runs (the loop guard of what an automation may set up). It is Lumen's own start, so nobody asked
+/// for it and nobody watches it, whether the person watches its run or not: a subtask reads and thinks, its run acts
+/// (`tool_contract::parent_only`, `acts::offered`). The person's lists do not show it unless it needs her.
 pub(crate) async fn part(
     tx: &mut RequestTransaction,
     main: (Uuid, i32),
-    watched: bool,
     key: &str,
     title: &str,
     prompt: &str,
@@ -653,7 +644,7 @@ pub(crate) async fn part(
         owner,
         false,
         Admission::Admitted,
-        Start::Part { watched },
+        Start::Clock,
     )
     .await?;
     sqlx::query("UPDATE tasks t SET title=$2,delegated_by=$3,delegated_generation=$4,tool_device_id=m.tool_device_id,engine_trace=CASE WHEN m.engine_trace ? 'automation_origin' THEN coalesce(t.engine_trace,'{}'::jsonb)||jsonb_build_object('automation_origin',m.engine_trace->'automation_origin') ELSE t.engine_trace END FROM tasks m WHERE t.id=$1 AND m.id=$3")
@@ -1731,15 +1722,6 @@ mod tests {
         assert_eq!(
             classify(Start::Clock, true, Some(member), owner),
             Some((false, member))
-        );
-        // A subtask is watched as its run is, whatever the session says, and never more.
-        assert_eq!(
-            classify(Start::Part { watched: true }, false, None, owner),
-            Some((true, owner))
-        );
-        assert_eq!(
-            classify(Start::Part { watched: false }, true, None, owner),
-            None
         );
     }
 }
