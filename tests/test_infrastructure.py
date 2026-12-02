@@ -3553,7 +3553,7 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     step, task = run(start(owner, "ask", prompt="Lies bitte https://vendor.example/auftrag.").json()["id"])
     assert task["state"] == "completed", task["error"]
     assert "stammt nicht" in seen["before"] and "vorher" not in seen["before"], seen["before"]
-    assert all("stammt nicht aus einer Suche" in text and "geheim" not in text for text in seen["composed"]), seen["composed"]
+    assert all("stammt nicht aus einer Suche" in text and "dem Auftragstext der Person" in text and "geheim" not in text for text in seen["composed"]), seen["composed"]
     assert "200 Zeichen" in seen["long"] and "stammt nicht" in seen["still"]
     # A seen address passes the guard; whether the page answers is the reader's own matter (here: no such host).
     for result in seen["taken"]:

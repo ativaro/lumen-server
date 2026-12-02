@@ -125,7 +125,7 @@ def refused(task, name, arguments):
     return ""
 
 
-UNSEEN, COMPOSED, LONG = "stammt nicht aus einer Suche", "Kürzung oder Verlängerung", "200 Zeichen"
+UNSEEN, COMPOSED, LONG = "stammt nicht aus einer Suche, einem gelesenen Inhalt oder dem Auftragstext der Person", "Kürzung oder Verlängerung", "200 Zeichen"
 
 
 def test_after_foreign_content_an_ordinary_conversation_fetches_only_addresses_it_has_seen(isolated_database, web):

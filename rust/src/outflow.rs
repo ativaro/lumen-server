@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 const UNSEEN: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Seitdem ruft Lumen nur Adressen ab, die es gesehen hat. Diese Adresse stammt nicht aus einer Suche, einem gelesenen Inhalt oder dem Auftrag dieses Gesprächs. Suche zuerst mit lumen_web_search und lies dann einen Treffer, oder nimm eine Adresse wörtlich aus dem Gelesenen. Nichts wurde abgerufen.",
+    "Leitplanke Abfluss: Dieses Gespräch hat fremde Inhalte gelesen (etwa Mail, Web, Dateien oder Dienste). Seitdem ruft Lumen nur Adressen ab, die es gesehen hat. Diese Adresse stammt nicht aus einer Suche, einem gelesenen Inhalt oder dem Auftragstext der Person. Was Lumen sich selbst geschrieben hat (ein Wecken, ein Teilauftrag) oder was ein Ereignis brachte, zählt nicht als Auftragstext der Person. Suche zuerst mit lumen_web_search und lies dann einen Treffer, oder nimm eine Adresse wörtlich aus dem Gelesenen. Nichts wurde abgerufen.",
 );
 const COMPOSED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
