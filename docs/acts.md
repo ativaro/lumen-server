@@ -129,13 +129,10 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
 
 **Grenze, ehrlich:** Die Trennung hält ein Programm ab, dem nur der Gerätezugang gegeben wurde (der
 MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann keinen Auftrag als Gespräch der Person senden und
-kein „Ja“ für sie abgeben, weder an der Brücke noch über eine App-Sitzung, die es sich selbst ausstellt. Es schreibt
-aber weiter, was die Gerätefähigkeiten erlauben: Seine direkten MCP-Werkzeugaufrufe außerhalb eines Auftrags
-(`access/tool.rs`, `reader_tool`, `watched: true`) gelten als zugeschaut und schreiben nach der Gerätefreigabe, nicht
-nach dem Schlüssel (Entwürfe, Vorschläge, Kontakte, Projektaufgaben, Erinnerungen und anderes; die Liste steht dort).
-Wer einem Programm eine Fähigkeit gibt, gibt ihm diese Wege. Vorschläge, Entwürfe und Kalenderänderungen, die es so
-anlegt, wirken erst nach dem „Ja“ der Person, und das braucht den Schlüssel; anderes schreibt es unmittelbar, soweit
-die Gerätefähigkeit es erlaubt. Sie hält kein
+kein „Ja“ für sie abgeben, weder an der Brücke noch über eine App-Sitzung, die es sich selbst ausstellt. Auch seine
+direkten MCP-Werkzeugaufrufe außerhalb eines Auftrags zählen seit dem 02.12.2026 nicht mehr als zugeschaut
+(`access/tool.rs`, `reader_tool`; [unten](#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)): Was sofort
+ändert, wird verweigert, Lesen und Vorbereiten bleiben. Sie hält kein
 Programm ab, das als derselbe Benutzer auf dem Rechner läuft und die Dateien des Benutzers lesen darf: Der
 Schlüssel liegt in `~/.config/lumen-server/seat.json` (0600), und die lokale Engine hat keine
 Dateisystem-Sandbox. Wer die Datei lesen kann, kann als Person auftreten, ebenso ein Programm, das Eingaben ins
@@ -143,6 +140,62 @@ Gesprächsfenster senden darf. Das ist dieselbe Vertrauensgrenze wie beim Gerät
 über `pair --file` oder den Export (`POST /api/devices`) bekommt keinen Schlüssel: Dort bestätigt niemand im
 Browser. Ihr Gespräch und ihre App-Sitzungen arbeiten, gelten aber als „schaut nicht zu“.
 
+## Der gekoppelte MCP-Zugang außerhalb eines Auftrags (02.12.2026)
+
+Ein Werkzeugaufruf über `/mcp/` mit dem Gerätezugang gehört zu keinem Auftrag (`access::Database::reader_tool`; auch
+`lumen_server_read`, `lumen_service_call` und `lumen_server_translate` laufen dort hindurch). Bis zum 01.12.2026 zählte er als zugeschaut
+(„ein Aufruf ohne Auftrag ist ihrer“), obwohl der Gerätezugang jedes Programm auf dem Rechner halten kann: die lokale
+Engine, jeder MCP-Client. Darum liefen dort die Pforte `acts::offered`, die Schritte mit `lumen_act` und alles, was
+„niemand schaut zu“ voraussetzt, nicht, und Werkzeuge, die etwas ändern, wirkten sofort, nur durch die Gerätefähigkeiten
+begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugang zählt als „niemand schaut zu“.
+
+- **Wer zugeschaut gilt:** `reader_tool` setzt `watched` nach der Art des Geräts, wie `task_create::mark`: Ein Handy
+  (`Device::Mobile`) ist die eigene Anmeldung der Person und bleibt ihr; der Gerätezugang eines gekoppelten Rechners
+  (`Device::Paired`) nie. Der Gerätezugang hat keinen Schlüssel der Person, der etwas anderes beweisen könnte, und
+  keiner Browser-Sitzung begegnet dieser Weg: Sie ändert über die eigenen Routen der Oberfläche, nicht über Werkzeugaufrufe
+  ohne Auftrag. App-Sitzungen des Desktops (`Device::Desktop`) rufen hier nichts auf.
+- **Dieselbe Pforte:** Die Entscheidung trifft `acts::offered` nach `effect` und `area` des Werkzeugs, ohne zweite Regel. Ohne Auftrag fehlen ihr
+  nur die Dinge, die ein Lauf hat: Was ein Lauf gelesen hat (`exposed`: ein Aufruf ohne Auftrag hat nichts gelesen), der
+  Grund „ohne Schlüssel“ (`device_key_missing`) und der Infrastruktur-Lauf. Lesen bleibt. Eine Vorbereitung (`proposes`)
+  bleibt, solange ihr Bereich mehr als „nur lesen“ ist. Was sofort ändert (`changes`) wird verweigert. Was nur
+  dieser Zugang hat und der Vertrag nicht kennt, steht mit `effect` und `area` in `tool_contract::device`.
+- **Der Text** (`acts::OUTSIDE_TASK`) sagt, dass über den Gerätezugang niemand zuschaut, dass nichts geändert wurde und
+  nennt die zwei Wege: die Person lässt es in einem Gespräch auf dem Lumen Server tun, oder das Programm gibt die
+  Bitte mit `lumen_server_submit` als Serverauftrag an den Server. Dieser Auftrag läuft ebenfalls ohne Zuschauer: Dort
+  ist eine Änderung ein Schritt mit `lumen_act` und folgt der Stufe ihres Bereichs. Der MCP-Endpunkt hält sonst jeden
+  Fehler undurchsichtig („Error executing tool …“); diesen Text und den „nur lesen“ einer Vorbereitung gibt er
+  weiter (`acts::refusal`), denn das Modell braucht den Weg.
+- **Dienste:** `lumen_service_call` liest weiter (GET). Eine ändernde Operation legt nicht mehr die Browser-Freigabe an,
+  sondern wird mit demselben Text verweigert, wie `lumen_service_propose` in einem Lauf ohne Zuschauer nicht angeboten
+  wird (`service_calls::propose_as`).
+- **Benachrichtigung:** `lumen_notification_send` bleibt (`records`), gilt aber wie die eines Laufs ohne Zuschauer als
+  von sich aus gesprochen: Die Wahl der Person für solche Meldungen gilt, und sie wartet auf ihre Ruhezeit
+  (`notification_tool::send`).
+- **Was nicht gilt:** Die Abfluss-Leitplanke (`outflow::guard`) und `acts::exposed` lesen die Belege eines Laufs. Ein
+  Aufruf ohne Auftrag hat keinen: Sie greifen hier nicht, und das Programm hat die Daten ohnehin selbst in der Hand,
+  die es über diesen Zugang liest. `lumen_act`, `lumen_house_read`, die Werkzeuge der Dienste eines Auftrags und die
+  der Infrastruktur-App gibt es an diesem Zugang nicht.
+
+| Werkzeug (MCP-Name) | vorher | jetzt |
+|---|---|---|
+| 43 Lesewerkzeuge: `lumen_server_status`, `lumen_server_sync`, `lumen_notifications_list`, `lumen_server_task`, `lumen_server_routines`, `lumen_server_routine_preview`, `lumen_server_routine_history`, `lumen_server_projects`, `lumen_server_project`, `lumen_server_project_resources`, `lumen_server_project_tasks`, `lumen_server_project_task`, `lumen_server_project_task_actions`, `lumen_server_project_task_result`, `lumen_reader_marks`, `lumen_service_catalogue`, alle `lumen_inbox_*` und `lumen_calendar*` zum Lesen (Konten, Ordner, Etiketten, Nachrichten, Anhänge, Suche, Verlauf, Kontakte, Empfänger, Kalender, Termine, Verfügbarkeit), `lumen_media_library`, `lumen_household_entries`, `lumen_desktop_request_status`, `lumen_server_tools`, `lumen_server_read`, `lumen_server_code_list`, `lumen_server_code_read`, `lumen_server_code_preview` | liest | unverändert |
+| `lumen_server_submit`, `lumen_server_translate` | legt einen Auftrag an | unverändert; der Auftrag ist „schaut nicht zu“ (`task_create::mark`, nie mit dem Gerätezugang allein) |
+| `lumen_server_cancel`, `lumen_server_complete` | Auftrag des Geräts beenden oder melden | unverändert (gehen über die Brücke `/bridge/tasks/…` mit dem Gerätezugang, nicht über Aufträge der Person) |
+| `lumen_server_open_artifact`, `lumen_desktop_open_app`, `lumen_desktop_system_status` | Anfrage an den gekoppelten Desktop | unverändert: Der Desktop fragt vor Ort nach |
+| `lumen_notification_send` | wirkte sofort | bleibt (`records`), aber „von sich aus“: Ruhezeit und Wahl für solche Meldungen |
+| `lumen_server_propose_change`, `lumen_server_routine_create` (pausiert), `lumen_server_code_prepare` (pausiert), `lumen_inbox_draft`, `lumen_inbox_rule_prepare` (pausiert), `lumen_inbox_calendar_propose`, `lumen_inbox_calendar_edit`, `lumen_calendar_propose` | legte an, wartet auf ihr Ja | bleibt, solange die Stufe des Bereichs (Notizen, Aufgaben, Mail, Kalender) nicht „nur lesen“ ist; sonst „In diesem Bereich steht nur lesen“ |
+| `lumen_notification_state`, `lumen_notification_remind` | wirkte sofort | verweigert (`changes`, Bereich Aufgaben) |
+| `lumen_server_project_create`, `_update`, `_link`, `_unlink`, `lumen_server_project_task_create`, `_update`, `_remind`, `_archive`, `_start` | wirkte sofort | verweigert (`changes`, Bereich Aufgaben) |
+| `lumen_inbox_organize`, `lumen_inbox_contact_save`, `lumen_inbox_contact_archive` | wirkte sofort | verweigert (`changes`, Bereich Mail) |
+| `lumen_server_routine_edit`, `lumen_server_routine_enable` | ersetzte, gab frei | verweigert (`changes`: ersetzt, was besteht, und gibt frei, was dann von selbst läuft) |
+| `lumen_server_code_start`, `lumen_server_code_control`, `lumen_server_code_activation` | startete, steuerte, aktivierte | verweigert (`changes`, Bereich Aufgaben) |
+| `lumen_household_save` | wirkte sofort | verweigert (`changes`) |
+| `lumen_media_transcribe`, `lumen_media_script`, `lumen_speak` | legte Ergebnisdateien an | verweigert (`changes`, Bereich Dateien, wie `lumen_media_*` in einem Lauf) |
+| `lumen_service_call` | GET las; eine ändernde Operation legte die Browser-Freigabe an | GET liest weiter; eine ändernde Operation wird verweigert, wie `lumen_service_propose` ohne Zuschauer nicht angeboten wird |
+
+Ein Handy (`Device::Mobile`) mit lebender Sitzung bleibt bei „zugeschaut“: Dort ändert sich nichts (nur `lumen_server_propose_change` geht über die Sitzung des Geräts an der Brücke und gilt immer als ohne Zuschauer). Die Desktop-Anwendung
+selbst ruft diesen Zugang nicht auf (ihre Synchronisierung, Aufträge und Aktionen gehen über `/bridge/…`); ihn benutzen die
+lokale Engine mit dem Eintrag `lumen-server` und jedes Programm, dem `mcp-config` die Datei `opencode-mcp.json` gab.
 `tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
 Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:
 Werkzeuge des geteilten Bestands (`needs: infrastructure`, `members`) und `shared`, nichts Persönliches des

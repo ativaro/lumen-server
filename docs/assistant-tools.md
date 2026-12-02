@@ -183,7 +183,8 @@ run (`Tools` in `rust/src/tool_dispatch.rs`, stage `werkzeugkatalog-20261201`):
 2. **Whether the person watches** (`tasks.watched`, written once when the task is created,
    [Lumen handelt](acts.md)): she started it herself in a signed-in session and sees it run. Every other
    way a task begins (a routine, a schedule, an event, a webhook, a threshold, a paired device without a
-   person, such as a program holding the device token) leaves it unwatched; the conversation of the
+   person, such as a program holding the device token) leaves it unwatched, and so does a tool call that a
+   program makes through the device token outside any task (`/mcp/`); the conversation of the
    desktop application, and the tasks of an app session of it, are watched only through its own second key
    of the device, which the task route and the ticket of an app session take ([Lumen handelt](acts.md)); the
    table of all ways is `tests/test_run_origins.py`. `tasks.initiator_id`
@@ -248,6 +249,11 @@ a model argument or stored result. Task-list discovery also works directly for
 a paired client without a running task. They can call its read-only
 subset with `lumen_server_read`. Mutating requests use the durable assistant task
 path and its activity history; MCP cannot impersonate another user or select another account.
+A tool call through this access belongs to no task and nobody watches it (since 02.12.2026,
+`access::Database::reader_tool`, [Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)):
+`acts::offered` judges it as it judges a run nobody watches, so a tool that changes at once is refused
+with the way out (a conversation on the Server, or `lumen_server_submit`), a preparation stays while
+its area is not „nur lesen“, and reading stays. The table of all 83 tools is in `docs/acts.md`.
 
 `lumen_server_open_artifact` and the HTTP file-opening request share the native
 single-file handler. It checks the original result reader, personal ownership,
@@ -429,7 +435,9 @@ Not covered, by decision or still open:
   the person watches, except on a connection entered as an Infrastructure system, which only reads
   in every run ([infrastructure.md](infrastructure.md)); in a run nobody watches only calls declared
   read-only run. Remote MCP calls and the reads of paired devices
-  (`mcp_paired.rs`, `device_read`) do not run through `Tools::run` and are not under this guard.
+  (`mcp_paired.rs`, `device_read`) do not run through `Tools::run` and are not under this guard: a call
+  outside a task has no receipts the guard could read, and the program that makes it holds what it reads
+  itself. What such a call may change is decided by `acts::offered` (see above).
 - A search of up to 200 characters still reaches the search provider. A link inside foreign
   content may be opened: it was seen, not put together.
 - Encrypted receipts of remote MCP answers are not searched for addresses: a link in one does not

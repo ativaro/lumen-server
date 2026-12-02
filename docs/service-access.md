@@ -53,7 +53,10 @@ Schreibanfragen erscheinen unter „Anfragen und Freigaben“ mit Ziel und Inhal
 HTTP 202 bedeutet nur „vom Dienst angenommen“, nicht den Abschluss der externen Arbeit.
 Geräte-MCP benötigt zusätzlich die neue Fähigkeit `services`; ältere Geräte
 bekommen sie nicht automatisch. `lumen_service_catalogue` und `lumen_service_call`
-enthalten keine Authentifizierungsargumente und können keine Schreibfreigabe erteilen.
+enthalten keine Authentifizierungsargumente und können keine Schreibfreigabe erteilen. Über den Gerätezugang
+schaut niemand zu (jedes Programm auf dem Rechner kann ihn halten): `lumen_service_call` liest weiter, eine ändernde
+Operation legt auch keine Browser-Freigabe mehr an, sondern wird mit dem Weg zum Server verweigert
+([Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)).
 
 Der dedizierte Fernet-Schlüssel liegt mit Modus 0600 unter `/service-keys/key`
 im eigenen Compose-Volume. Die Engine-Sandbox erhält darauf keinen Dateizugriff.
