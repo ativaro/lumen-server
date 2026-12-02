@@ -1180,10 +1180,12 @@ impl Tools {
         Ok(result)
     }
 
-    /// Whether a request of this run waits for the person's answer; if so, the run waits too.
+    /// Whether a request of this run waits for the person's answer, or a subtask was handed work in this generation;
+    /// if so, the run waits too.
     async fn asking(&self) -> Result<bool, ApiError> {
         let mut tx = self.actor().await?;
-        let asking = crate::service_jobs::waiting(&mut tx, self.task).await?;
+        let asking = crate::service_jobs::waiting(&mut tx, self.task).await?
+            || crate::subtask::waiting(&mut tx, self.task).await?;
         tx.commit().await?;
         if asking {
             self.waiting.store(true, Ordering::Release);

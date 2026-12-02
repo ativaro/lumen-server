@@ -82,6 +82,62 @@ fn prompt(title: &str, order: &str) -> Result<String, ApiError> {
 /// How much of a subtask's answer comes back to its run: the one limit of what a tool answers.
 pub(crate) const RESULT: usize = crate::tool_dispatch::RESULT_LIMIT;
 
+/// A subtask was handed work in this run's generation: the run starts nothing new, ends its exchange at the next step
+/// boundary and waits for it like for a Yes (`tool_dispatch::Tools::asking`). Whatever state the subtask is in
+/// already: the answer reaches the run only in its next generation (`tick`, `taskexec_resume::notice`), so a subtask
+/// that ended in the meantime changes nothing about the wait.
+pub(crate) async fn waiting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks p JOIN tasks m ON m.id=p.delegated_by WHERE m.id=$1 AND p.delegated_generation=m.generation)")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// A run begins a generation (after a restart of the worker that left a subtask open, the run is queued again in the
+/// next generation): its open subtasks move with it, so that the clock continues the run in this generation when they
+/// have ended, and the run begins by waiting (`taskexec::Body::asking`). `false` for a run without an open subtask: it
+/// goes on, and `taskexec_resume::notice` tells it what the ended ones answered.
+pub(crate) async fn adopt(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<bool, ApiError> {
+    sqlx::query("UPDATE tasks SET delegated_generation=$2 WHERE delegated_by=$1 AND delegated_generation<>$2 AND state NOT IN ('completed','failed','cancelled','interrupted')")
+        .bind(task)
+        .bind(generation)
+        .execute(tx.connection())
+        .await?;
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE delegated_by=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// The clock's step: `(subtasks stopped, runs continued)`. A subtask ends with the run that handed it work, however that
+/// ended (the person stopped it, it failed, it was interrupted): nothing is left running for nobody. A run that waits for
+/// its subtask is queued in its next generation once none of its subtasks is open any more, whatever they ended with;
+/// it learns that as a result and decides itself what comes next. The server chains nothing and plans nothing.
+pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let stopped: Vec<(Uuid, String)> = sqlx::query_as("UPDATE tasks p SET state='cancelled',revision=p.revision+1,updated=now() FROM tasks m WHERE m.id=p.delegated_by AND m.state IN ('completed','failed','cancelled','interrupted') AND p.state NOT IN ('completed','failed','cancelled','interrupted') RETURNING p.id,p.data_owner::text")
+        .fetch_all(&mut *tx)
+        .await?;
+    let resumed: Vec<(Uuid, String)> = sqlx::query_as("UPDATE tasks m SET state='queued',generation=m.generation+1,revision=m.revision+1,lease_until=NULL,updated=now() WHERE m.state='waiting_approval' AND EXISTS(SELECT 1 FROM tasks p WHERE p.delegated_by=m.id AND p.delegated_generation=m.generation) AND NOT EXISTS(SELECT 1 FROM tasks p WHERE p.delegated_by=m.id AND p.state NOT IN ('completed','failed','cancelled','interrupted')) AND NOT EXISTS(SELECT 1 FROM service_calls c WHERE c.task_id=m.id AND c.state IN ('pending','executing')) RETURNING m.id,m.data_owner::text")
+        .fetch_all(&mut *tx)
+        .await?;
+    for (id, _) in &resumed {
+        sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (id, owner) in stopped.iter().chain(&resumed) {
+        crate::worker::clock::task_changed(&mut tx, owner, *id).await?;
+    }
+    tx.commit().await?;
+    Ok((stopped.len(), resumed.len()))
+}
+
 /// `lumen_subtask`: hand a bounded piece of work to a subtask. The call only creates it; its run waits for it like for
 /// a Yes (`waiting`) and continues in its own session when the subtask has ended (`tick`, `notice`).
 pub(crate) async fn tool(

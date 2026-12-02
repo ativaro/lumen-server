@@ -6,6 +6,7 @@ Teil nicht darf, steht als Eigenschaft im Vertrag (`parent_only`); die Leitplank
 und Teil als eine Familie."""
 import json
 from pathlib import Path
+import re
 from uuid import UUID, uuid4
 
 import pytest
@@ -332,3 +333,219 @@ def test_a_subtask_teaches_the_memory_nothing(monkeypatch):
         else:
             # The same pass, for an ordinary conversation, runs the model: the test would pass for nothing otherwise.
             assert task["id"] in calls
+
+
+# ---- waiting, continuing, stopping: the run waits like for a Yes, the clock continues it when its subtask has ended ----
+ANSWER = "Der höchste Stand ist 4711 vom 02.12."
+
+
+def handed(monkeypatch, tmp_path, part_script=None, order=ORDER):
+    """A run of the worker that hands work on and ends its exchange to wait; its subtask is scripted by `part_script`."""
+    from test_run_continuity import folder, keep
+    from test_taskexec import submit
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    main = submit(client, "Stichwort Zebra: bereite die Steuererklärung vor.", tools=True)
+    keep(folder(tmp_path, user, main))
+    seen = {"main": [], "part": []}
+
+    def script(task, context, check, progress):
+        from test_taskexec_tools import call, value
+        if task["delegated_by"]:
+            seen["part"].append((task["generation"], task["prompt"], context))
+            return (part_script or (lambda *_: ANSWER))(task, context, check)
+        seen["main"].append((task["generation"], task["prompt"], context))
+        if task["generation"] == 1:
+            seen["started"] = value(call(task["_native"], "lumen_subtask", order, 2))
+            seen["second"] = call(task["_native"], "lumen_notes_search", {"query": "x"}, 3)
+            return "Never published"
+        return "Das Gesamtergebnis"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(main)
+    return client, user, main, seen
+
+
+def settle(identity):
+    with connection() as db:
+        return db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
+
+
+def only_part(main):
+    with connection() as db:
+        (part,) = db.execute("SELECT id FROM tasks WHERE delegated_by=%s", (main,)).fetchall()
+    return part["id"]
+
+
+def proceed(main, generation):
+    """The clock continued the run: its session is the one the seam does not make, then the worker runs it."""
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (main,))
+    native_worker.execute(main, generation=generation)
+
+
+def test_a_run_hands_work_on_waits_for_it_and_gets_only_the_answer_back(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_taskexec_tools import call, receipts, value
+
+    inside = {}
+
+    def part_script(task, context, check):
+        inside["turns"] = json.dumps(value(call(task["_native"], "lumen_conversation_read", {}, 2)))
+        value(call(task["_native"], "lumen_notes_create", {"title": "Merkzettel des Teils", "body": "Zwischenstand"}, 3))
+        return ANSWER
+
+    client, user, main, seen = handed(monkeypatch, tmp_path, part_script)
+    waiting = settle(main)
+    assert waiting["state"] == "waiting_approval" and waiting["lease_until"] is None and waiting["generation"] == 1, waiting["error"]
+    part = only_part(main)
+    assert seen["started"]["id"] == str(part) and seen["second"]["isError"] and "waits for the person" in seen["second"]["content"][0]["text"]
+    # Nothing is asked of the person by this wait: no notice of a request for a Yes.
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE task_id=%s", (main,)).fetchone()["n"] == 0
+    assert [row["name"] for row in receipts(main)] == ["lumen_subtask"] and settle(part)["state"] == "queued"
+    # The subtask is on the queue like any task; the clock leaves the run waiting while it is open.
+    assert native_worker.dispatch() == 1
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0} and settle(main)["state"] == "waiting_approval"
+
+    native_worker.execute(part)
+    done = settle(part)
+    assert done["state"] == "completed" and done["result"] == ANSWER, done["error"]
+    # Its own context: it saw its order and nothing of the conversation of its run.
+    (_, part_prompt, part_context), = seen["part"]
+    assert "Zählerstände prüfen" in part_prompt and ORDER["auftrag"] in part_prompt
+    assert not {"Zebra", "Steuererklärung"} & set(re.findall(r"\w+", part_prompt + part_context + inside["turns"]))
+    # It finished: the person's lists do not show it (nobody asked, nothing waits on her), and the run is queued again.
+    assert str(part) not in {row["id"] for row in client.get("/api/tasks?limit=100").json()}
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    assert native_worker.dispatch() == 1
+    queued = settle(main)
+    assert (queued["state"], queued["generation"]) == ("queued", 2)
+    proceed(main, 2)
+    ended = settle(main)
+    assert ended["state"] == "completed" and ended["result"] == "Das Gesamtergebnis", ended["error"]
+    generation, prompt_, context = seen["main"][1]
+    # Only the answer text comes back, as data, with the title; nothing else of the subtask's work.
+    assert generation == 2 and json.dumps(ANSWER, ensure_ascii=False) in prompt_ and "Zählerstände prüfen" in prompt_ and str(part) in prompt_
+    assert "Zwischenstand" not in prompt_ and "Merkzettel" not in prompt_ and "waiting for the subtask" in prompt_ and context == ""
+    assert [row["name"] for row in receipts(main)] == ["lumen_subtask"]
+
+
+def test_a_subtask_that_fails_or_reaches_its_limit_is_a_result_and_the_run_decides(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_taskexec_tools import WRITES, write
+
+    def part_script(task, context, check):
+        for number in range(40):
+            write(task["_native"], number)
+        check()
+        write(task["_native"], 40)
+        check()  # as every engine does before it returns an answer: the limit that ended the connection ends the run
+        return "Never published"
+
+    client, user, main, seen = handed(monkeypatch, tmp_path, part_script)
+    part = only_part(main)
+    native_worker.execute(part)
+    failed = settle(part)
+    # The one limit rule of every run holds for it; what it wrote stays.
+    assert failed["state"] == "failed" and failed["error"] == WRITES and failed["result"] in ("", None)
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 40
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    proceed(main, 2)
+    assert settle(main)["state"] == "completed"
+    prompt_ = seen["main"][1][1]
+    assert "failed, without an answer" in prompt_ and WRITES in prompt_ and "Never published" not in prompt_
+
+
+def test_stopping_the_run_ends_its_subtask_and_stopping_the_subtask_is_a_result(monkeypatch, tmp_path, isolated_database, rust_server):
+    client, user, main, seen = handed(monkeypatch, tmp_path)
+    part = only_part(main)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s", (part,))
+    client.post(f"/api/tasks/{main}/cancel").raise_for_status()
+    assert settle(main)["state"] == "cancelled" and settle(part)["state"] == "running"
+    assert native_worker.step("subtasks") == {"stopped": 1, "continued": 0}
+    assert settle(part)["state"] == "cancelled" and settle(main)["state"] == "cancelled"
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+
+    # The person stops the subtask itself: its run continues and is told.
+    client, user, main, seen = handed(monkeypatch, tmp_path)
+    part = only_part(main)
+    client.post(f"/api/tasks/{part}/cancel").raise_for_status()
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    proceed(main, 2)
+    assert settle(main)["state"] == "completed" and "was stopped without an answer" in seen["main"][1][1]
+
+
+def test_a_worker_that_dies_while_the_subtask_runs_loses_neither_run_and_nothing_is_made_twice(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_run_continuity import folder, keep, started
+    from test_taskexec_tools import receipts
+
+    client, user, main, seen = handed(monkeypatch, tmp_path)
+    part = only_part(main)
+    keep(folder(tmp_path, user, part))
+    started(part)
+    native_worker.recover_expired()
+    # The subtask continues in its own session, as any run; the run that waits for it is not touched.
+    again = settle(part)
+    assert (again["state"], again["generation"], again["engine_trace"]["resume"]["count"]) == ("queued", 2, 1)
+    assert settle(main)["state"] == "waiting_approval" and native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    native_worker.execute(part, generation=2)
+    assert settle(part)["state"] == "completed" and "server restarted" in seen["part"][-1][1]
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    proceed(main, 2)
+    assert settle(main)["state"] == "completed" and json.dumps(ANSWER, ensure_ascii=False) in seen["main"][1][1]
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE delegated_by=%s", (main,)).fetchone()["n"] == 1
+    assert [row["name"] for row in receipts(main)] == ["lumen_subtask"]
+
+
+def test_a_worker_that_dies_before_the_run_could_wait_has_it_begin_by_waiting(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_run_continuity import folder, keep, started
+    from test_taskexec_tools import receipts
+
+    client, user, main, seen = handed(monkeypatch, tmp_path)
+    part = only_part(main)
+    started(main)  # the run had handed the work on and was not yet waiting when the worker died
+    native_worker.recover_expired()
+    assert (settle(main)["state"], settle(main)["generation"]) == ("queued", 2)
+    native_worker.execute(main, generation=2)
+    # Nothing is asked of the model, no second subtask: the run waits, and its subtask moved with it.
+    waiting = settle(main)
+    assert (waiting["state"], waiting["generation"]) == ("waiting_approval", 2) and len(seen["main"]) == 1
+    assert settle(part)["delegated_generation"] == 2
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    native_worker.execute(part)
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    proceed(main, 3)
+    assert settle(main)["state"] == "completed" and json.dumps(ANSWER, ensure_ascii=False) in seen["main"][1][1]
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE delegated_by=%s", (main,)).fetchone()["n"] == 1
+    assert [row["name"] for row in receipts(main)] == ["lumen_subtask"]
+
+
+def test_a_run_that_restarts_after_its_subtask_ended_is_told_the_answer(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_run_continuity import started
+
+    client, user, main, seen = handed(monkeypatch, tmp_path)
+    native_worker.execute(only_part(main))
+    started(main)
+    native_worker.recover_expired()
+    proceed(main, 2)
+    assert settle(main)["state"] == "completed"
+    prompt_ = seen["main"][1][1]
+    assert "server restarted" in prompt_ and json.dumps(ANSWER, ensure_ascii=False) in prompt_
+
+
+def test_a_call_whose_outcome_is_unclear_is_never_made_again():
+    client, user = account()
+    main = running(client, user)
+    invoke(main, "lumen_subtask", ORDER)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
+        # The worker died inside a call: its receipt was begun and never closed.
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments)
+            SELECT %s,id,data_owner,actor_id,'lumen_subtask',%s FROM tasks WHERE id=%s""", (uuid4(), Jsonb(ORDER), main["id"]))
+    reply = tool_dispatch.call(main, "lumen_subtask", dict(ORDER, auftrag="Noch einmal."), "rpc-9")
+    assert reply["isError"] and "stopped this tool connection" in reply["content"][0]["text"]
+    assert len(parts(main)) == 1

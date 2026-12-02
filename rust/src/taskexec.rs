@@ -714,9 +714,10 @@ impl Body {
         ))
     }
 
-    /// A request of this task still waits for the person (the worker died before the run could
-    /// wait): the run begins by waiting, and the request moves to this generation so that the
-    /// person can still decide it. Nothing is asked of the model, no engine is started.
+    /// A request of this task still waits for the person, or a subtask of it is still open (the worker died before the
+    /// run could wait): the run begins by waiting, and the request or the subtask moves to this generation so that
+    /// the person can still decide it and the clock still continues the run. Nothing is asked of the model, no
+    /// engine is started.
     async fn asking(&self) -> Result<bool, Failure> {
         let mut tx = self.actor().await?;
         let asking = crate::service_jobs::waiting(&mut tx, self.id)
@@ -729,8 +730,11 @@ impl Body {
                 .execute(tx.connection())
                 .await?;
         }
+        let parted = crate::subtask::adopt(&mut tx, self.id, self.generation)
+            .await
+            .map_err(hidden)?;
         tx.commit().await?;
-        Ok(asking)
+        Ok(asking || parted)
     }
 
     async fn tooled(self: &Arc<Self>, run: Run<'_>, text: &str) -> Result<String, Failure> {
@@ -971,7 +975,8 @@ impl Body {
         Ok(true)
     }
 
-    /// Pause for the user's approval of a proposed service operation and say so once.
+    /// Pause for what the run waits for: the user's approval of a proposed service operation (said once), or a
+    /// subtask. A wait without a request of the person announces nothing: nothing is asked of her.
     async fn wait(&self) -> Result<(), Failure> {
         let mut tx = self.actor().await?;
         // The person answers next: what a restart did to the run before is behind it.
@@ -981,54 +986,52 @@ impl Body {
             // What the run waits for: its open requests, the one that lapses first named.
             let open: Vec<(Uuid, String, String, String)> = sqlx::query_as("SELECT c.id,c.operation,s.title,to_char(c.expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' ORDER BY c.expires,c.created,c.id")
                 .bind(self.id).fetch_all(tx.connection()).await?;
-            let origin = match open.last() {
-                Some((call, ..)) => json!({"kind":"service_call","id":call}),
-                None => json!({"kind":"task","id":self.id}),
-            };
-            let prefs = crate::notification_delivery::settings(&mut tx)
+            if let (Some((call, ..)), Some((_, operation, service, until))) =
+                (open.last(), open.first())
+            {
+                let origin = json!({"kind":"service_call","id":call});
+                let prefs = crate::notification_delivery::settings(&mut tx)
+                    .await
+                    .map_err(hidden)?;
+                let until = until
+                    .parse::<jiff::Timestamp>()
+                    .ok()
+                    .map(|until| {
+                        let zone = jiff::tz::TimeZone::get(prefs.zone())
+                            .unwrap_or(jiff::tz::TimeZone::UTC);
+                        until
+                            .to_zoned_datetime(zone)
+                            .datetime()
+                            .strftime("%d.%m.%Y, %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let more = match open.len() {
+                    1 => String::new(),
+                    count => format!(" und {} weitere", count - 1),
+                };
+                let body = format!(
+                    "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
+                );
+                crate::notification_delivery::publish_in(
+                    &mut tx,
+                    crate::notification_delivery::Notice {
+                        task_id: Some(self.id),
+                        title: "Eine Dienstanfrage wartet auf deine Freigabe",
+                        body: &body,
+                        kind: "decision",
+                        key: &format!("task-approval:{}", self.id),
+                        origin,
+                        attention: true,
+                        proactive: false,
+                        visible: jiff::Timestamp::now(),
+                    },
+                    &prefs,
+                    &self.owner,
+                )
                 .await
                 .map_err(hidden)?;
-            let body = match open.first() {
-                Some((_, operation, service, until)) => {
-                    let until = until
-                        .parse::<jiff::Timestamp>()
-                        .ok()
-                        .map(|until| {
-                            let zone = jiff::tz::TimeZone::get(prefs.zone())
-                                .unwrap_or(jiff::tz::TimeZone::UTC);
-                            until
-                                .to_zoned_datetime(zone)
-                                .datetime()
-                                .strftime("%d.%m.%Y, %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_default();
-                    let more = match open.len() {
-                        1 => String::new(),
-                        count => format!(" und {} weitere", count - 1),
-                    };
-                    format!("Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.")
-                }
-                None => "Prüfe die angefragte Aktion. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.".to_owned(),
-            };
-            crate::notification_delivery::publish_in(
-                &mut tx,
-                crate::notification_delivery::Notice {
-                    task_id: Some(self.id),
-                    title: "Eine Dienstanfrage wartet auf deine Freigabe",
-                    body: &body,
-                    kind: "decision",
-                    key: &format!("task-approval:{}", self.id),
-                    origin,
-                    attention: true,
-                    proactive: false,
-                    visible: jiff::Timestamp::now(),
-                },
-                &prefs,
-                &self.owner,
-            )
-            .await
-            .map_err(hidden)?;
+            }
             crate::drive_edit::event(&mut tx, &self.owner, "task.changed", json!({"id":self.id}))
                 .await
                 .map_err(hidden)?;

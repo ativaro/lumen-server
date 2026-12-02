@@ -563,6 +563,7 @@ async fn pending(shared: &Shared) {
     if let Some(rows) = report("recover", recover(db).await) {
         cleanup(shared, rows).await;
     }
+    report("subtasks", crate::subtask::tick(db).await);
     report("housekeeping", housekeeping(db).await);
 }
 
@@ -695,6 +696,10 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         "housekeeping" => {
             housekeeping(db).await.map_err(failed)?;
             json!({"step": step})
+        }
+        "subtasks" => {
+            let (stopped, continued) = crate::subtask::tick(db).await.map_err(failed)?;
+            json!({"stopped": stopped, "continued": continued})
         }
         "devices" => json!({"scheduled": super::devices::tick(db).await.map_err(failed)?}),
         // taskexec: one `lumen.inbox.process` body run.
