@@ -209,3 +209,34 @@ def test_delivery_deadline_and_claimed_receipt(rust_server):
     assert row["expired"] and row["outcome"]=="unreachable" and "Nicht ausgeführt" in row["message"]
     assert all(item["id"]!=row["id"] for item in rust_server.get("/bridge/actions",headers=bearer).json())
     assert not rust_server.post("/bridge/actions/"+row["id"],headers=bearer,json={"state":"claimed","revision":1}).is_success
+
+
+def test_second_desktop_requires_permission_to_control_the_target(rust_server):
+    owner, target_pc, _, task = setup_run()
+    result = propose(task, target_pc)
+    waiting(task)
+    path = url(task, result, "/bridge")
+    for permissions, expected in [(["tasks", "approvals"], 403),
+                                  (["tasks", "approvals", "device_control"], 200)]:
+        other_pc, _ = device(owner, permissions)
+        answer = rust_server.post(path, headers={"Authorization": "Bearer " + other_pc["seat_token"]},
+                                  json={"allow": True})
+        assert answer.status_code == expected, answer.text
+        assert len(actions(target_pc, "restart-jobs")) == int(expected == 200)
+
+
+def test_delegate_can_approve_only_the_granted_operation(rust_server):
+    owner, _ = account()
+    delegate, user = account()
+    pc, _ = target(owner)
+    owner.put("/api/devices/" + pc["id"] + "/managers",
+              json={"email": user["email"], "operations": ["restart-jobs"]}).raise_for_status()
+    task = running_task(user)
+    with pytest.raises(HTTPException):
+        propose(task, pc, "restart-watch")
+    result = propose(task, pc)
+    waiting(task)
+    answer = rust_server.post(url(task, result), headers=auth(delegate), json={"allow": True})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["state"] == "queued"
+    assert len(actions(pc, "restart-jobs")) == 1 and not actions(pc, "restart-watch")
