@@ -320,6 +320,11 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   either (`lumen_awaited`: another run waits for its result), since what the person wrote there would stand outside the
   family that read what its order rests on; the conversation of a woken turn is the person's and goes on as before. A run
   that falls out of its family through repeating or continuing cannot happen: neither way creates a task.
+  A run of a routine that an external event started has two texts in one prompt: the text of the routine, which the
+  person wrote, and below it what the event brought, which the sender wrote. `routine_jobs::publish` stores where the
+  first ends (`engine_trace.event_from`, written with the prompt; older rows have none), and the outflow guard counts
+  only that part as "named by the person" (`outflow::guard`, the one place that decides it). The run is guarded from its
+  first step (the row of the event in `routine_events`), so an address the event brought is neither named nor seen.
 - **Limits and budget.** The one limit rule (`taskexec_engine::LIMITS`) holds for a run and its subtasks together,
   with no number of their own: a run records its steps and tokens at every step (`engine_trace.spent`, counted by the
   function that counts them for the rule), `lumen_spent` adds up what the others of the family used, and the run

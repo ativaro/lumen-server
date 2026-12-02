@@ -6,8 +6,8 @@
 //! sends a search of at most 200 characters. So what was read cannot travel out in a path or a
 //! query. Before anything foreign was read, nothing changes.
 //!
-//! An address is seen if the person's requests name it or a tool with `from_outside` showed it to
-//! the model: its beginning, or a part read on with `lumen_conversation_read`. What Lumen stores
+//! An address is seen if the person's requests name it (the text of a routine that an event started
+//! is hers, what the event brought is not) or a tool with `from_outside` showed it to the model: its beginning, or a part read on with `lumen_conversation_read`. What Lumen stores
 //! itself (notes, files, projects, findings) can hold an address Lumen wrote, so it shows nothing.
 use crate::{access::RequestTransaction, api::ApiError, tool_contract, tool_dispatch};
 use axum::http::StatusCode;
@@ -487,8 +487,10 @@ pub(crate) async fn guard(
         return Ok(());
     }
     // The text of a woken turn (its wake text and what an event brought) and of a subtask (the order its run wrote)
-    // is Lumen's or from outside, not the person's words (`lumen_wrote_text`).
-    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t)")
+    // is Lumen's or from outside, not the person's words (`lumen_wrote_text`). Of a run of a routine that an event started
+    // only the text of the routine is hers: what the event brought stands below it, from `engine_trace.event_from` on
+    // (`routine_jobs::publish`), and the sender wrote that.
+    let requests: Vec<String> = sqlx::query_scalar("SELECT CASE WHEN jsonb_exists(t.engine_trace,'event_from') THEN left(coalesce(t.prompt,''),(t.engine_trace->>'event_from')::int) ELSE coalesce(t.prompt,'') END FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t)")
         .bind(task)
         .fetch_all(tx.connection())
         .await?;

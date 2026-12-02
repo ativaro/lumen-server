@@ -363,7 +363,9 @@ pub(crate) async fn publish(
     }
     let id = policy::id(row, "id")?;
     let task = Uuid::new_v4();
-    let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,coalesce(nullif(r.prompt,''),r.name)||$4,r.kind,$2,$2,r.id,r.revision,r.source_ids,$1,r.service_refs FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
+    // What an event brought stands below the text of the routine in the prompt, and `engine_trace.event_from` says where the text of the
+    // routine, which the person wrote, ends: the outflow guard counts only that as hers (`outflow::guard`).
+    let inserted:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs,engine_trace) SELECT $1,r.data_owner,r.user_id,r.name,coalesce(nullif(r.prompt,''),r.name)||$4,r.kind,$2,$2,r.id,r.revision,r.source_ids,$1,r.service_refs,CASE WHEN $4<>'' THEN jsonb_build_object('event_from',char_length(coalesce(nullif(r.prompt,''),r.name))) END FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
         .bind(task).bind(key).bind(id).bind(input).fetch_optional(tx.connection()).await?;
     if inserted.is_some() {
         crate::task_create::mark(tx, task, crate::task_create::Start::Clock).await?;
