@@ -115,6 +115,11 @@ hold for every run with tools; no kind of run has a path of its own.
   `Body::result` returns at once, whatever the kind of run, so that no format is repaired and
   no result parsed and no further model round runs while the run waits. A long wait costs no engine,
   no lease and no standstill time.
+- Computer maintenance uses the same run and wait state. The person reviews the stored computer,
+  owner, operation and, for an update, the checked revision. A single Yes rechecks the grant and
+  computer and queues at most one action. A No or seven days without a decision releases the
+  wait without authorizing the action. Pickup expires after 90 seconds; later attempts need a
+  fresh decision. Queueing alone does not confirm execution.
 - The call that left the request is answered as usual; its result is the last tool result
   before the wait. The person's answer cannot be that tool result: the call would have to
   stay open while the engine runs on, and a listener callback lasts at most 180 s with one

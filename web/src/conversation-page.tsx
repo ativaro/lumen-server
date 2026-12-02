@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
-import { api, stateLabel, type Task } from "./api";
+import { api, stateLabel, waitsForPart, type Task } from "./api";
 import { tr } from "./i18n";
 import { PageTitle, Empty } from "./ui";
 import { ConversationMessages, ConversationHistory } from "./conversations";
@@ -64,6 +64,8 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     if (view && end) view.scrollTop += end.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom + 20;
     measure();
   }
+  const waiting = selected?.state === "waiting_approval";
+  const needsDecision = waiting && !waitsForPart(selected);
   useEffect(() => {
     setError("");
     setStopping(false);
@@ -85,7 +87,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     observer.observe(content.current);
     observer.observe(view);
     return () => observer.disconnect();
-  }, [selected?.id]);
+  }, [selected?.id, needsDecision]);
   const active = !!selected && !["completed", "failed", "cancelled", "interrupted"].includes(selected.state);
   async function stop() {
     if (!selected || !active || stopping || !writable) return;
@@ -98,6 +100,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     catch (e) { if (selectedId.current === id) setError((e as Error).message); }
     finally { if (selectedId.current === id) setStopping(false); }
   }
+  const changes = selected && !projectOnly && <TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>;
   return <>
     {!resultView&&<PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
       {selected&&!projectOnly&&<BrowserControl kind="conversation" context={selected.conversation_id||selected.id} disabled={!writable}/>}
@@ -107,7 +110,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     {resultView&&<div className="lpo-controls"><button aria-expanded={steps} aria-controls="conversation-steps" onClick={()=>setSteps(s=>!s)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button></div>}
     <div className={"conversation-layout" + (steps ? "" : " steps-hidden")+(resultView?" lpo-result-layout":"")}>
       <section className="conversation-main" aria-label={tr("Gespräch")}>
-        <div className={selected?.state === "waiting_approval" ? "conversation-scroll awaiting-decision" : "conversation-scroll"}>
+        <div className={needsDecision ? "conversation-scroll awaiting-decision" : "conversation-scroll"}>
         <div className="conversation-transcript" ref={transcript} tabIndex={0} aria-label={tr("Gesprächsverlauf")}
           onScroll={measure} onWheel={reading} onTouchStart={reading}
           onPointerDown={reading} onKeyDown={e => {
@@ -117,6 +120,11 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         {selected ? <>
           {!resultView&&<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
           <div className="conversation-current-turn" ref={turn}>
+          {needsDecision && <>
+            <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>
+            <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>
+            {changes}
+          </>}
           {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result}>
           <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
             {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
@@ -140,8 +148,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           </details>}
           </ConversationMessages>}
           {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{selected.prompt}</p></details>}
-          {selected.state === "waiting_approval" && <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>}
-          {!projectOnly&&<TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>}
+          {!needsDecision && changes}
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>
           </div>
@@ -157,7 +164,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
       <aside id="conversation-steps" className="conversation-context" aria-label={tr("Arbeitsschritte")} hidden={!steps}>
         <div className="conversation-step-heading"><h2>{tr("Arbeitsschritte")}</h2><button aria-label={tr("Schließen")} onClick={() => setSteps(false)}><X size={17}/></button></div>
         {steps && (selected ? <>
-          <p className="conversation-progress" role="status"><LumenHalo active={active}/>{tr(stateLabel(selected))}</p>
+          <p className="conversation-progress" role="status"><LumenHalo active={active && !waiting}/>{tr(stateLabel(selected))}</p>
           <ToolActivity key={"tools-" + selected.id} task={selected} expanded openPart={async id => { try { diagnose(await api<Task>("/tasks/" + id)); } catch (e) { setError((e as Error).message); } }}/>
           {!projectOnly&&<button className="text-button" onClick={() => diagnose(selected)}>{tr("Ausführung prüfen")}</button>}
         </> : <p>{tr("Noch keine Arbeitsschritte.")}</p>)}

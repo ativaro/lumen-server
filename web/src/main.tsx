@@ -919,6 +919,7 @@ function App() {
                 setPrompt={setPrompt}
                 busy={busy}
                 active={active}
+                waiting={selected?.state === "waiting_approval"}
                 stopping={stopping}
                 stop={stop}
                 label={tr("Nachricht senden")}
@@ -1226,6 +1227,7 @@ function Composer({
   setPrompt,
   busy,
   active = false,
+  waiting = false,
   stopping = false,
   stop,
   submit,
@@ -1240,10 +1242,12 @@ function Composer({
   setPrompt: (v: string) => void;
   busy: boolean;
   active?: boolean;
+  waiting?: boolean;
   stopping?: boolean;
   stop?: () => Promise<void>;
   submit: (choice: string) => void;
 }) {
+  const stopLabel = tr(waiting ? "Auftrag abbrechen" : "Antwort stoppen");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [personaChoice, setPersonaChoice] = useState(initialPersona);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -1266,7 +1270,7 @@ function Composer({
           if (!busy && !voiceBusy && !active && prompt.trim()) submit(personaChoice);
         }}
       >
-        <LumenHalo active={active}/>
+        <LumenHalo active={active && !waiting}/>
         <textarea
           ref={input}
           aria-label={tr("Nachricht an Lumen")}
@@ -1311,14 +1315,14 @@ function Composer({
           type={active ? "button" : "submit"}
           onClick={active ? () => void stop?.() : undefined}
           disabled={active ? stopping : busy || voiceBusy || !prompt.trim()}
-          aria-label={active ? tr("Antwort stoppen") : label || tr("Nachricht senden")}
+          aria-label={active ? stopLabel : label || tr("Nachricht senden")}
         >
           {active ? <Square size={18}/> : busy ? (
             <LoaderCircle className="spin" size={22} />
           ) : (
             <ArrowUp size={21} />
           )}
-          {label && <span className="composer-send-label">{active ? tr("Antwort stoppen") : label}</span>}
+          {label && <span className="composer-send-label">{active ? stopLabel : label}</span>}
         </button>
       </form>
       <PersonaChoice

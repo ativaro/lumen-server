@@ -81,7 +81,7 @@ export function ProjectConversation({task,changed,close,dirty,project,createdTas
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>
         <textarea id="project-followup" value={prompt} rows={3} maxLength={12000} disabled={busy} onChange={e=>setPrompt(e.target.value)}
           placeholder={tr('Was möchtest du über dein Projekt wissen?')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/>
-        <button type={active?'button':'submit'} disabled={active?stopping:busy||!prompt.trim()} onClick={active?()=>void stop():undefined}>{active?<Square size={16}/>:<ArrowUp size={16}/ >}{tr(active?'Antwort stoppen':busy?'Frage wird gesendet …':'Frage senden')}</button>
+        <button type={active?'button':'submit'} disabled={active?stopping:busy||!prompt.trim()} onClick={active?()=>void stop():undefined}>{active?<Square size={16}/>:<ArrowUp size={16}/ >}{tr(active?(task.state==='waiting_approval'?'Auftrag abbrechen':'Antwort stoppen'):busy?'Frage wird gesendet …':'Frage senden')}</button>
       </form>
       }
     </ConversationPage>

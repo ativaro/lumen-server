@@ -509,7 +509,7 @@ export function Services({
         </form>
       )}
       {!!calls.length && (
-        <details>
+        <details id="service-requests" open={location.hash === "#service-requests" || undefined}>
           <summary>{tr("Anfragen und Freigaben")}</summary>
           <p>
             {tr(

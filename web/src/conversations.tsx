@@ -19,9 +19,9 @@ export function ConversationMessages({ task, children, result }: { task: Task; c
       {time}
     </div>
     <div className="conversation-message-row conversation-message-row--assistant">
-      <div className="conversation-speaker"><LumenHalo active={active}/><strong>Lumen</strong>{time}</div>
+      <div className="conversation-speaker"><LumenHalo active={active && task.state !== "waiting_approval"}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
-        {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
+        {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active && task.state !== "waiting_approval" ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
         <ProviderNote task={task}/>
       </div>

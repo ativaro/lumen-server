@@ -59,7 +59,7 @@ function statusDetail(task: Task) {
     case "waiting_approval":
       return waitsForPart(task)
         ? "Dieser Lauf wartet auf einen Teilauftrag und macht danach selbst weiter."
-        : "Dieser Auftrag wartet auf deine Entscheidung. Nach sieben Tagen ohne Antwort verfällt die Anfrage.";
+        : "Dieser Auftrag wartet auf deine Entscheidung. Nach sieben Tagen ohne Antwort gilt sie als abgelehnt.";
     case "paused":
       return "Die Ausführung ist angehalten.";
     case "pause_requested":

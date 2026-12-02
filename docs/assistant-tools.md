@@ -12,6 +12,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 
 | Area | Tools and behavior |
 | --- | --- |
+| Computer maintenance | In a watched personal conversation, `lumen_desktop_check` can request an update check. Read the verified revision using `lumen_desktop_result`. `lumen_desktop_manage` proposes that exact update or a restart of the job or watch service for a named computer. Only the person can approve it. Queueing allows pickup; read the device result to confirm execution. Unwatched and program tasks cannot request maintenance. |
 | Notes | Search/browse and read explicitly AI-approved notes; propose a revision-checked edit for review |
 | Memory | Browse confirmed memories; propose a new memory for explicit approval |
 | Drive | Search names/metadata with authenticated links, inspect versions, read current permitted PDF/Office/text files by ID; explicit attachments retain selected versions/snapshots |

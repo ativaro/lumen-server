@@ -34,6 +34,16 @@
 .conversation-title { flex-shrink: 0; margin: 0; padding: 14px 20px; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-bottom: 1px solid var(--line); }
 .conversation-scroll { position: relative; display: flex; flex: 1; min-height: 0; }
 .conversation-current-turn { overflow-anchor: none; min-height: var(--turn-height, 0px); }
+.decision-status { margin: 0 0 8px; color: var(--muted); }
+.approval-card { margin: 0 0 16px; padding: 16px; overflow-wrap: anywhere; }
+.approval-card h3 { margin: 0 0 12px; }
+.approval-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0 0 14px; }
+.approval-card dt, .approval-card summary { color: var(--muted); }
+.approval-card dd { margin: 0; }
+.approval-card code { white-space: normal; overflow-wrap: anywhere; }
+.approval-card summary { cursor: pointer; width: fit-content; }
+.approval-card .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.approval-card button { min-height: 44px; }
 .conversation-latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); border-radius: 24px; box-shadow: 0 4px 16px #0002; background: var(--surface); }
 .conversation-scroll.awaiting-decision { flex-direction: column; }
 .conversation-scroll.awaiting-decision .conversation-latest { position: static; align-self: center; flex: none; transform: none; margin: 4px 0; }
@@ -103,6 +113,11 @@
 @media (max-width: 1200px) {
 }
 @media (max-width: 760px) {
+  .conversation-page-host:has(.awaiting-decision) .page-title h1 {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  }
+  .conversation-main:has(.awaiting-decision) .composer-send-label { display: none; }
+
   .conversations-active .content { padding: 12px; }
   .conversations-active .page-title { flex-direction: row; gap: 8px; margin-bottom: 12px; }
   .conversations-active .page-title .eyebrow { display: none; }

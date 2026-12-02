@@ -53,7 +53,7 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Gerätezugang allein, auch durch eine damit ausgestellte App-Sitzung, antwortet der Server mit 403 und dem Text
   „Eine Bestätigung gilt nur mit dem Schlüssel der Person …“ samt Weg zum Neuverbinden, auch wenn die Person die
   Fähigkeit für das Gerät freigegeben hat. Das gilt für
-  - die Brücke: `POST /bridge/tasks/{id}/approvals/proposal|call/{id}` (Vorschlag und Dienstaufruf eines Auftrags),
+  - die Brücke: `POST /bridge/tasks/{id}/approvals/{proposal|call|tool}/{id}` (Vorschlag, Dienstaufruf oder einmalige Werkzeugfreigabe eines Auftrags),
   - die Fenster der Desktop-Anwendung (`Device::Desktop`): Vorschläge der Code-App (`POST /api/proposals/{id}/approve`,
     `DELETE /api/proposals/{id}`, `POST /api/proposals/{id}/undo`), das Freigeben eines Mailentwurfs zum Versand
     (`POST /api/inbox/drafts/{id}/approve`) und das Genehmigen einer Kalenderänderung

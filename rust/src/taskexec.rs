@@ -1019,7 +1019,7 @@ impl Body {
                     "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
                 );
                 if kind == "tool_approval" {
-                    body.push_str(" Öffne zur Prüfung den Auftrag im Lumen-Browser.");
+                    body.push_str(" Öffne Lumen im Browser und prüfe dort den Auftrag.");
                 }
                 crate::notification_delivery::publish_in(
                     &mut tx,
