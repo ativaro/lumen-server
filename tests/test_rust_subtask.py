@@ -861,3 +861,56 @@ def test_a_subtask_has_what_its_run_has_left_and_the_run_counts_what_its_subtask
     run = settle(main)
     assert run["state"] == "failed" and "5 Millionen Token" in run["error"], run["error"]
     assert spent(main) == (1, 1_200_000)
+
+
+# ---- the run does not wait for ever: whatever a subtask ends with, its run goes on; and what stops the run stops what waits for it ----
+def waits_for(user, state):
+    """A run that waits for its subtask, and the subtask in `state`: the rows the clock decides on."""
+    main = native_worker.running_task(user, tools_enabled=True)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (main["id"],))
+    main = row(main["id"])
+    part = part_of(user, main)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state=%s,lease_until=NULL WHERE id=%s", (state, part["id"]))
+    return main, row(part["id"])
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled", "interrupted"])
+def test_whatever_a_subtask_ends_with_its_run_is_queued_again(state):
+    client, user = account()
+    main, part = waits_for(user, state)
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    queued = row(main["id"])
+    assert (queued["state"], queued["generation"]) == ("queued", main["generation"] + 1) and row(part["id"])["state"] == state
+    # Nothing is done twice: the clock finds nothing more to do.
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+
+
+def test_a_subtask_the_person_removed_from_her_list_still_lets_its_run_go_on():
+    client, user = account()
+    main, part = waits_for(user, "failed")
+    with connection() as db:
+        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (part["id"],))
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "paused", "pause_requested", "waiting_approval", "waiting_device"])
+def test_a_run_waits_for_a_subtask_that_is_not_over_and_goes_on_when_the_person_stops_it(state):
+    client, user = account()
+    main, part = waits_for(user, state)
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0} and row(main["id"])["state"] == "waiting_approval"
+    # It is hers to decide (she may have paused it): when she stops it, its run is told and goes on.
+    client.post(f"/api/tasks/{part['id']}/cancel").raise_for_status()
+    assert row(part["id"])["state"] == "cancelled"
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "paused", "waiting_approval"])
+def test_stopping_the_run_stops_a_subtask_in_whatever_it_waits_or_does(state):
+    client, user = account()
+    main, part = waits_for(user, state)
+    client.post(f"/api/tasks/{main['id']}/cancel").raise_for_status()
+    assert row(main["id"])["state"] == "cancelled"
+    assert native_worker.step("subtasks") == {"stopped": 1, "continued": 0}
+    assert row(part["id"])["state"] == "cancelled" and row(main["id"])["state"] == "cancelled"
