@@ -125,12 +125,12 @@ async fn create(
 }
 pub(crate) async fn paired(
     db: &Database,
-    headers: &HeaderMap,
+    caller: crate::access::McpIdentity,
     value: Value,
 ) -> Result<Value, ApiError> {
     let args: File = serde_json::from_value(value).map_err(|_| invalid())?;
-    let tx = db
-        .begin_device(headers, "artifacts")
+    let tx = caller
+        .begin(db, Some("artifacts"))
         .await
         .map_err(authority)?;
     if !tx.session.capabilities.iter().any(|v| v == "desktop") {

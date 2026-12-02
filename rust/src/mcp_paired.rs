@@ -26,9 +26,7 @@ const ENVELOPE: &str = "params._meta must be an object carrying the required 'io
 
 pub(crate) struct Caller {
     status: Value,
-    bearer: String,
-    user: Uuid,
-    device: Uuid,
+    identity: crate::access::McpIdentity,
 }
 
 fn text(status: StatusCode, message: &'static str) -> Response {
@@ -70,7 +68,7 @@ async fn authenticate(db: &Database, headers: &HeaderMap) -> Result<Caller, Box<
     } else {
         Err(crate::access::Error::MissingDeviceToken.into())
     };
-    let status = result.map_err(|e| Box::new(e.into_response()))?;
+    let (identity, status) = result.map_err(|e| Box::new(e.into_response()))?;
     let capabilities = status["capabilities"]
         .as_array()
         .cloned()
@@ -84,16 +82,7 @@ async fn authenticate(db: &Database, headers: &HeaderMap) -> Result<Caller, Box<
             .into_response(),
         ));
     }
-    let id = |key: &str| status[key].as_str().and_then(|v| Uuid::parse_str(v).ok());
-    match (id("id"), id("device_id")) {
-        (Some(user), Some(device)) => Ok(Caller {
-            user,
-            device,
-            bearer: token.to_owned(),
-            status,
-        }),
-        _ => Err(Box::new(invalid().into_response())),
-    }
+    Ok(Caller { status, identity })
 }
 
 fn allowed(value: &str, allowed: &[String]) -> bool {
@@ -359,6 +348,9 @@ async fn rpc(db: &Database, caller: &Caller, method: &str, params: Value) -> Res
             }))
         }
         "ping" => Ok(json!({})),
+        "tools/list" if caller.identity.program => Ok(
+            json!({"tools": TOOLS.iter().filter(|t| crate::paired_tasks::Method::offered_to_program(t)).collect::<Vec<_>>() }),
+        ),
         "tools/list" => Ok(json!({ "tools": *TOOLS })),
         "resources/list" => Ok(json!({"resources":[]})),
         "resources/templates/list" => Ok(json!({"resourceTemplates":[]})),
@@ -387,6 +379,9 @@ async fn call(db: &Database, caller: &Caller, name: &str, arguments: Map<String,
     let Some(tool) = TOOLS.iter().find(|t| t["name"] == name) else {
         return failure(format!("Unknown tool: {name}"));
     };
+    if caller.identity.program && !crate::paired_tasks::Method::offered_to_program(tool) {
+        return failure("Nur die Person kann den Auftrag in Lumen abbrechen. Gerätearbeit schließt der zuständige Gerätedienst ab.".to_owned());
+    }
     let arguments = match validate(&tool["inputSchema"], arguments) {
         Ok(arguments) => arguments,
         Err(field) => {
@@ -673,10 +668,9 @@ async fn reader(
     arguments: Value,
     operation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
-    db.paired_mcp_require(caller.user, caller.device, capability)
-        .await?;
+    caller.identity.require(db, capability).await?;
     let mut invocation =
-        json!({"device":caller.device.to_string(),"name":name,"arguments":arguments});
+        json!({"device":caller.identity.device.to_string(),"name":name,"arguments":arguments});
     if let Some(operation) = operation {
         invocation["operation_id"] = json!(operation.to_string());
     }
@@ -722,14 +716,7 @@ async fn device_tx(
     caller: &Caller,
     capability: &str,
 ) -> Result<crate::access::RequestTransaction, ApiError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::AUTHORIZATION,
-        format!("Bearer {}", caller.bearer)
-            .parse()
-            .map_err(|_| invalid())?,
-    );
-    Ok(db.begin_device(&headers, capability).await?)
+    Ok(caller.identity.begin(db, Some(capability)).await?)
 }
 
 /// Persistent task handlers authenticated with the caller's current bearer.
@@ -739,16 +726,19 @@ async fn paired_task(
     method: &str,
     arguments: Value,
 ) -> Result<Value, ApiError> {
-    let invocation = json!({"parent":std::process::id(),"bearer":caller.bearer,"method":method,"arguments":arguments});
-    if py_len(&invocation, true) > 256 * 1024 {
+    if py_len(&arguments, true) > 256 * 1024 {
         return Err(too_large());
     }
-    let input: crate::paired_tasks::Input =
-        serde_json::from_value(invocation).map_err(|_| invalid())?;
+    let method = serde_json::from_value(json!(method)).map_err(|_| invalid())?;
     bounded(
         40,
         2 * 1024 * 1024,
-        Box::pin(crate::paired_tasks::execute(db, input)),
+        Box::pin(crate::paired_tasks::execute(
+            db,
+            caller.identity,
+            method,
+            arguments,
+        )),
     )
     .await
 }
@@ -1113,13 +1103,11 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                 .map(reference)
                 .collect::<Result<Vec<_>, _>>()?;
             if attachments.iter().any(|r| r["kind"] == "file") {
-                db.paired_mcp_require(caller.user, caller.device, "artifacts")
-                    .await?;
+                caller.identity.require(db, "artifacts").await?;
             }
             let services = uuids(&a.list("service_ids"))?;
             if services.as_array().is_some_and(|s| !s.is_empty()) {
-                db.paired_mcp_require(caller.user, caller.device, "services")
-                    .await?;
+                caller.identity.require(db, "services").await?;
             }
             let body = json!({"service_ids":services,"prompt":a.get("prompt"),"idempotency_key":a.get("idempotency_key"),
                 "kind":a.get("kind"),"context_ids":uuids(&a.list("context_ids"))?,"attachments":attachments});
@@ -1144,28 +1132,25 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             paired_task(caller, db, "open_artifact", arguments).await
         }
         "lumen_server_translate" => {
-            db.paired_mcp_require(caller.user, caller.device, "tasks")
-                .await?;
+            caller.identity.require(db, "tasks").await?;
             let body = a.pick(&["text", "mode", "language", "style", "idempotency_key"]);
-            let invocation =
-                json!({"device":caller.device.to_string(),"body":body,"parent":std::process::id()});
+            let invocation = json!({"device":caller.identity.device.to_string(),"body":body,"parent":std::process::id()});
             if py_len(&invocation, true) > 256 * 1024 {
                 return Err(too_large());
             }
             bounded(
                 20,
                 1024 * 1024,
-                Box::pin(crate::translate::paired(db, caller.device, body)),
+                Box::pin(crate::translate::paired(db, caller.identity.device, body)),
             )
             .await
         }
         "lumen_service_catalogue" => {
-            db.paired_mcp_require(caller.user, caller.device, "services")
-                .await?;
+            caller.identity.require(db, "services").await?;
             bounded(40, 1024 * 1024, async {
                 let mut call = db
                     .reader_tool(
-                        caller.device,
+                        caller.identity.device,
                         "lumen_service_catalogue".into(),
                         json!({}),
                         false,
@@ -1178,8 +1163,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             .await
         }
         "lumen_service_call" => {
-            db.paired_mcp_require(caller.user, caller.device, "services")
-                .await?;
+            caller.identity.require(db, "services").await?;
             let request = json!({"service_id":a.uuid("service_id")?.to_string(),
                 "call":{"id":a.uuid("request_id")?.to_string(),"operation":a.get("operation"),
                     "body":match a.get("body") { Value::Null => json!({}), body => body }}});
@@ -1195,7 +1179,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                 let slot = crate::notes::work_slot().await?;
                 crate::service_calls::propose_as(
                     db.clone(),
-                    crate::service_calls::Caller::Mcp(caller.device),
+                    crate::service_calls::Caller::Mcp(caller.identity.device),
                     service,
                     call,
                     slot,
@@ -1246,13 +1230,6 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
         }
         // devices2: desktop requests and the sync snapshot of this paired desktop.
         "lumen_server_sync" => {
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {}", caller.bearer)
-                    .parse()
-                    .map_err(|_| invalid())?,
-            );
             let query = match a.get("after") {
                 Value::Null => String::new(),
                 value => format!("?after={}", uuid(&value)?),
@@ -1260,8 +1237,12 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             let uri = format!("/bridge/sync{query}")
                 .parse()
                 .map_err(|_| invalid())?;
-            let axum::Json(value) =
-                crate::devices_bridge::sync(State(db.clone()), headers, uri).await?;
+            let axum::Json(value) = crate::devices_bridge::sync_snapshot(
+                caller.identity.begin(db, None).await?,
+                caller.identity.device,
+                uri,
+            )
+            .await?;
             Ok(value)
         }
         "lumen_desktop_open_app" | "lumen_desktop_system_status" => {
@@ -1271,14 +1252,12 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             } else {
                 "system_snapshot"
             };
-            db.paired_mcp_require(caller.user, caller.device, "desktop")
-                .await?;
-            let mut tx = db.mcp_actor(caller.user).await?;
+            let mut tx = caller.identity.begin(db, Some("desktop")).await?;
             let row = crate::device_actions::enqueue(
                 tx.registry().await?,
-                caller.device,
+                caller.identity.device,
                 app,
-                caller.user,
+                caller.identity.user,
                 None,
             )
             .await?;
@@ -1287,12 +1266,10 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
         }
         "lumen_desktop_request_status" => {
             let id = a.uuid("request_id")?;
-            db.paired_mcp_require(caller.user, caller.device, "desktop")
-                .await?;
-            let mut tx = db.mcp_actor(caller.user).await?;
+            let mut tx = caller.identity.begin(db, Some("desktop")).await?;
             let row = crate::device_actions::status_of(&mut tx, id).await?;
             tx.commit().await?;
-            if row["device_id"] != caller.device.to_string() {
+            if row["device_id"] != caller.identity.device.to_string() {
                 return Err(ApiError(
                     StatusCode::NOT_FOUND,
                     "Desktop-Anfrage nicht gefunden.",
@@ -1361,8 +1338,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
         // r24: Audio Studio producers; the device's Audio grant binds the job as before.
         "lumen_media_library" => reader(db, caller, "artifacts", name, json!({}), None).await,
         "lumen_media_transcribe" => {
-            db.paired_mcp_require(caller.user, caller.device, "tasks")
-                .await?;
+            caller.identity.require(db, "tasks").await?;
             reader(
                 db,
                 caller,
@@ -1378,8 +1354,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                 .as_array()
                 .is_some_and(|refs| refs.iter().any(|reference| reference["kind"] == "file"))
             {
-                db.paired_mcp_require(caller.user, caller.device, "artifacts")
-                    .await?;
+                caller.identity.require(db, "artifacts").await?;
             }
             // Unset optional fields arrive as null; the producer knows only present ones.
             let args = Value::Object(a.0.into_iter().filter(|(_, v)| !v.is_null()).collect());
@@ -1393,9 +1368,9 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             if name == "lumen_inbox_search" {
                 a.uuid("account_id")?;
             }
-            db.paired_mcp_require(caller.user, caller.device, "inbox")
-                .await?;
-            crate::tool_dispatch::device_read(caller.device, name, Value::Object(a.0)).await
+            caller.identity.require(db, "inbox").await?;
+            crate::tool_dispatch::device_read(caller.identity.device, name, Value::Object(a.0))
+                .await
         }
         "lumen_inbox_folders" | "lumen_inbox_messages" | "lumen_inbox_message" => {
             use crate::mail_folders::{Principal, Read, request_as};
@@ -1441,15 +1416,8 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                     })
                 }
             };
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {}", caller.bearer)
-                    .parse()
-                    .map_err(|_| invalid())?,
-            );
             let (mut tx, _, mut result) =
-                request_as(db, Principal::Paired(&headers), account, operation).await?;
+                request_as(db, Principal::Paired(caller.identity), account, operation).await?;
             match name {
                 "lumen_inbox_messages" => {
                     let messages = result["messages"].as_array_mut().ok_or_else(invalid)?;
@@ -1469,8 +1437,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             Ok(result)
         }
         "lumen_server_tools" | "lumen_server_read" => {
-            db.paired_mcp_require(caller.user, caller.device, "tasks")
-                .await?;
+            caller.identity.require(db, "tasks").await?;
             let mut tx = device_tx(db, caller, "tasks").await?;
             let memory = crate::memory_preferences::load(&mut tx).await?["enabled"] == true;
             let capabilities = tx.session.capabilities.clone();
@@ -1518,7 +1485,8 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                 Value::Null => json!({}),
                 arguments => arguments,
             };
-            let result = crate::tool_dispatch::device_read(caller.device, &tool, arguments).await?;
+            let result =
+                crate::tool_dispatch::device_read(caller.identity.device, &tool, arguments).await?;
             Ok(json!({"result": result}))
         }
         _ => Err(ApiError(StatusCode::NOT_FOUND, "Unbekanntes Werkzeug.")),

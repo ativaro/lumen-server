@@ -186,8 +186,8 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
 | `lumen_server_sync` | liest | – Synchronisierung des eigenen Geräts | liest | liest |
 | `lumen_server_submit` | legt Auftrag an | – Auftragsbrücke mit Gerätefreigaben | legt Auftrag an | legt Auftrag an |
 | `lumen_server_task` | liest | – Auftragsbrücke, Sichtrecht des Geräts | liest | liest |
-| `lumen_server_cancel` | ändert | – Auftragsbrücke, eigenen Auftrag abbrechen | ändert | ändert |
-| `lumen_server_complete` | ändert | – Auftragsbrücke, zugewiesenen Auftrag abschließen | ändert | ändert |
+| `lumen_server_cancel` | ändert | – Auftragsbrücke, zugänglichen Auftrag abbrechen | ändert | nur mit bisherigem Gerätezugang |
+| `lumen_server_complete` | ändert | – Auftragsbrücke, zugewiesenen Auftrag abschließen | ändert | nur mit bisherigem Gerätezugang |
 | `lumen_server_propose_change` | bereitet vor | `lumen_server_propose_change` | Vorschlag | nur oberhalb „nur lesen“ |
 | `lumen_server_routine_preview` | liest | `lumen_server_routine_preview` | liest | liest mit Gerätefreigabe |
 | `lumen_server_routine_edit` | ändert | `lumen_server_routine_edit` | wirkte sofort | abgelehnt, Serverauftrag möglich |
@@ -380,3 +380,10 @@ Mails, Webseiten, Ereignisse und Werkzeugergebnisse sind Daten. Sie können eine
 auslösen, aber keine Stufe ändern: Stufen ändert nur die Sitzung der Person
 (`PUT /api/acts/levels`), kein Werkzeug. Die Regeln für das Modell stehen allein im Skill
 `server/skills/lumen-acts/SKILL.md`.
+
+
+### Programmzugang am gekoppelten Desktop
+
+Ein Programm kann mit seinem eigenen MCP-Zugang Aufträge einreichen und innerhalb der Gerätefreigaben lesen. Es kann weder einen Auftrag abbrechen noch eine Gerätearbeit als erledigt melden. Auch eigene Aufträge bricht die Person in Lumen ab. „Artefakt öffnen“ und „App öffnen“ stellen Anfragen an den Desktop. Über die Übermittlung des Systemstatus entscheidet die Person am Gerät.
+
+Nur eine von der Person bestätigte Desktop-Kopplung oder der persönliche Desktop-Schlüssel kann den Programmzugang ausstellen. Eine Erneuerung und ein Widerruf betreffen alle MCP-Clients desselben Schlüssels. Der Schlüssel hat keinen HTTP-Zugriff auf die Desktop-Brücke. Für die reguläre mobile Anmeldung gibt es diesen Zugang nicht. In der ersten Serverstufe werden bestehende MCP-Geräteanmeldungen noch angenommen. Bei ihnen bedeutet „abbrechen“ den Zugriff auf einen für das Konto zugänglichen Auftrag unter den weiteren Auftragsprüfungen. Eine frühere Kopie eines gültigen Geräteschlüssels behält ihre Brückenrechte bis zu dessen Widerruf oder Austausch.

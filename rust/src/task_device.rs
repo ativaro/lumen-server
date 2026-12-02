@@ -105,6 +105,17 @@ pub(crate) async fn change(
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 1024 * 1024, None, "tasks").await?;
+    let tx = db.begin_device(&headers, "tasks").await?;
+    change_in(&db, tx, id, &action, value).await
+}
+
+pub(crate) async fn change_in(
+    db: &Database,
+    mut tx: RequestTransaction,
+    id: Uuid,
+    action: &str,
+    value: Value,
+) -> Result<Json<Value>, ApiError> {
     let (generation, revision, result) = if action == "complete" {
         let input: Completion = serde_json::from_value(value).map_err(|_| invalid())?;
         if input.result.chars().count() > 200000 {
@@ -118,7 +129,6 @@ pub(crate) async fn change(
     if generation < 1 || revision < 1 {
         return Err(invalid());
     }
-    let mut tx = db.begin_device(&headers, "tasks").await?;
     crate::task_library::check(&mut tx, id).await?;
     let task = match owned(&mut tx, id).await {
         Err(error) if action == "complete" && error.0 == StatusCode::NOT_FOUND => {
@@ -141,7 +151,7 @@ pub(crate) async fn change(
     }
     let owner = crate::file_upload::Owner(tx.session.id, None);
     let valid_revision = task["revision"] == revision;
-    match action.as_str() {
+    match action {
         "paused" => {
             if !((valid_revision
                 && matches!(
@@ -189,7 +199,7 @@ pub(crate) async fn change(
             if !updated {
                 return Err(conflict());
             }
-            let artifact = crate::photo_publish::text_result(&db, &mut tx, &task, result).await?;
+            let artifact = crate::photo_publish::text_result(db, &mut tx, &task, result).await?;
             sqlx::query("UPDATE tasks SET artifact_id=$2 WHERE id=$1")
                 .bind(id)
                 .bind(artifact)

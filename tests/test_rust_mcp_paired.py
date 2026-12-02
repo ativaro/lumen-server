@@ -165,13 +165,20 @@ def test_native_tasks_retry_cancel_and_stay_private(rust_server):
     assert translated['kind'] == 'text_transform'
 
 
-def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypatch, tmp_path):
+@pytest.mark.parametrize("program", [False, True], ids=["device", "program"])
+def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypatch, tmp_path, program):
     from test_rust_inbox_messages import seed
     from rust_tool_fixture import invoke, running
     owner, user, cfg, native, rows = seed(request, monkeypatch, tmp_path)
-    device = pair(owner, ['inbox'])
+    from test_desktop_seat import keyed_device
+    device = keyed_device(owner, capabilities=['inbox'])
+    original = device["token"]
+    if program:
+        response = native.post("/api/auth/desktop/program-access", headers={"Authorization": "Bearer " + device["seat_token"]})
+        assert response.status_code == 200
+        device["token"] = response.json()["program_token"]
     identity = str(rows[0]['reference_id'])
-    marker = mcp.caller.set(token_user(device['token']))
+    marker = mcp.caller.set(token_user(original))
     try:
         accounts = blocks(call(native, device, 'lumen_inbox_accounts'))
         assert accounts == json.loads(json.dumps(mcp.lumen_inbox_accounts(), default=str)) and accounts[0]['id'] == cfg['id']
@@ -194,13 +201,19 @@ def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypa
     assert call(native, device, 'lumen_inbox_labels')['isError']
 
 
-def test_native_mail_reads_and_tool_discovery_follow_the_device_grants(imap_server, rust_server, monkeypatch, tmp_path):
+@pytest.mark.parametrize("program", [False, True], ids=["device", "program"])
+def test_native_mail_reads_and_tool_discovery_follow_the_device_grants(imap_server, rust_server, monkeypatch, tmp_path, program):
     from test_rust_mail_body import mixed
     from test_rust_mail_folders import mailbox
     mixed(imap_server)
     owner, _, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
     native = rust_server
-    device = pair(owner, ['inbox', 'tasks'])
+    from test_desktop_seat import keyed_device
+    device = keyed_device(owner, capabilities=['inbox', 'tasks'])
+    if program:
+        response = native.post("/api/auth/desktop/program-access", headers={"Authorization": "Bearer " + device["seat_token"]})
+        assert response.status_code == 200
+        device["token"] = response.json()["program_token"]
     web = '/api/inbox/accounts/' + cfg['id']
     # The paired tools return what the signed-in Inbox reads.
     folders = value(call(native, device, 'lumen_inbox_folders', {'account_id': cfg['id']}))

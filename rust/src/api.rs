@@ -219,6 +219,11 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::access::auth_mobile::approve),
         )
         .route(
+            "/api/auth/desktop/program-access",
+            axum::routing::post(crate::access::auth_pairing::program_access)
+                .delete(crate::access::auth_pairing::program_access),
+        )
+        .route(
             "/api/device-pairings",
             axum::routing::post(crate::access::auth_pairing::start),
         )
@@ -2982,7 +2987,26 @@ pub fn router(database: Database) -> Router {
             database.clone(),
             crate::code_preview::boundary,
         ))
+        .layer(middleware::from_fn(program_boundary))
         .with_state(database)
+}
+
+// This also covers the preview middleware and ticket-based pairing routes, before either can act.
+async fn program_boundary(request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with("/bridge/")
+        && request.headers().get_all("authorization").iter().any(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|v| v.split_once(' '))
+                .is_some_and(|(scheme, key)| {
+                    scheme.eq_ignore_ascii_case("bearer")
+                        && key.starts_with(crate::access::PROGRAM_PREFIX)
+                })
+        })
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 async fn boundaries(request: Request, next: Next) -> Response {

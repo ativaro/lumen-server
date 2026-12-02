@@ -135,7 +135,7 @@ pub(crate) enum Principal<'a> {
     /// A task-bound or paired tool call; every transaction proves its receipt and grant again.
     Tool(&'a [u8]),
     /// A paired device with its bearer token; every transaction proves its `inbox` grant again.
-    Paired(&'a HeaderMap),
+    Paired(crate::access::McpIdentity),
     /// A tool call whose own transaction has ended: it is proven again before every transaction,
     /// which then reads as the call's owner and holds no lock on its task.
     Call(&'a [u8]),
@@ -171,7 +171,7 @@ impl Principal<'_> {
                 crate::mail_copy::project(&mut tx, *project).await?;
                 Ok(tx)
             }
-            Self::Paired(headers) => Ok(db.begin_device(headers, "inbox").await?),
+            Self::Paired(caller) => Ok(caller.begin(db, Some("inbox")).await?),
             Self::Tool(proof) => {
                 let (mut call, _) = crate::tool::authorize(db, proof).await?;
                 // Boxed: the workflow fence may itself read mail for a saved Code step.

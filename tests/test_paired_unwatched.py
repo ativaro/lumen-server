@@ -192,7 +192,7 @@ def test_every_paired_dispatch_entry_has_a_reviewed_effect_and_route():
     # classification and a specific implementation anchor. Entries outside this group use a tool contract.
     direct = {
         "lumen_server_status": ("liest", "caller.status.clone()"),
-        "lumen_server_sync": ("liest", "devices_bridge::sync("),
+        "lumen_server_sync": ("liest", "devices_bridge::sync_snapshot("),
         "lumen_server_task": ("liest", "paired_task(caller, db, method"),
         "lumen_server_cancel": ("ändert", "paired_task(caller, db, method"),
         "lumen_server_complete": ("ändert", 'paired_task(caller, db, "complete"'),
@@ -221,7 +221,7 @@ def test_every_paired_dispatch_entry_has_a_reviewed_effect_and_route():
             continue
         if name == "lumen_server_read":
             assert effect == "liest" and route == "Zielwerkzeug aus dem Lesekatalog"
-            assert 'row["writes"] == false' in body and "device_read(caller.device, &tool," in body
+            assert 'row["writes"] == false' in body and "device_read(caller.identity.device, &tool," in body
             continue
         native = route.strip("`")
         spec = contracts[native]
@@ -231,10 +231,10 @@ def test_every_paired_dispatch_entry_has_a_reviewed_effect_and_route():
             assert native == name and "translate::paired(" in body
             assert f'.reader_tool(device, "{native}".into()' in (root / "rust/src/translate.rs").read_text()
         elif name == "lumen_service_catalogue":
-            assert f'.reader_tool( caller.device, "{native}".into()' in body
+            assert f'.reader_tool( caller.identity.device, "{native}".into()' in body
         elif name == "lumen_server_propose_change":
             assert native == name and "acts::offered(&mut tx, name, false, None)" in body
-        elif "device_read(caller.device, name," in body:
+        elif "device_read(caller.identity.device, name," in body:
             assert native == name
         else:
             match = re.search(r'\b(?:notify|tasks|projects|inbox)\(\s*("[^"]+"|name|native),'

@@ -82,6 +82,15 @@ pub(crate) async fn sync(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
+    let (tx, device) = paired(&db, &headers, None).await?;
+    sync_snapshot(tx, device, uri).await
+}
+
+pub(crate) async fn sync_snapshot(
+    mut tx: RequestTransaction,
+    device: Uuid,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
     let mut after = Uuid::nil();
     let mut expected = None;
     for (key, value) in form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
@@ -91,7 +100,6 @@ pub(crate) async fn sync(
             _ => {}
         }
     }
-    let (mut tx, device) = paired(&db, &headers, None).await?;
     let user = principal(&mut tx, device).await?;
     let id = tx.session.id;
     let owner = Owner(id, None);

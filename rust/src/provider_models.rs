@@ -58,6 +58,7 @@ enum Access {
     /// A paired bridge (`true`: the person's own key of the desktop may stand for the device token, for the
     /// check of the model of a task that its route already admitted with that key).
     Paired(bool),
+    Mcp(crate::access::McpIdentity),
     Task,
     // audio: the Audio Studio app session may check only its own media task model.
     Audio,
@@ -73,6 +74,7 @@ async fn access(
     method: &Method,
 ) -> Result<crate::access::RequestTransaction, ApiError> {
     match scope {
+        Access::Mcp(caller) => Ok(caller.begin(db, Some("tasks")).await?),
         Access::Settings => provider::browser(db, headers, method).await,
         Access::Paired(false) => Ok(db.begin_device(headers, "tasks").await?),
         Access::Paired(true) => Ok(db.begin_seat(headers, "tasks").await?),
@@ -428,7 +430,24 @@ pub(crate) async fn available(
     } else {
         Access::Task
     };
-    let probe = Probe::new(db.clone(), headers.clone(), None, access).await?;
+    contains_model(db, headers.clone(), model, access).await
+}
+
+pub(crate) async fn available_to_program(
+    db: &Database,
+    caller: crate::access::McpIdentity,
+    model: &str,
+) -> Result<bool, ApiError> {
+    contains_model(db, HeaderMap::new(), model, Access::Mcp(caller)).await
+}
+
+async fn contains_model(
+    db: &Database,
+    headers: HeaderMap,
+    model: &str,
+    access: Access,
+) -> Result<bool, ApiError> {
+    let probe = Probe::new(db.clone(), headers, None, access).await?;
     if probe.cfg.as_object().is_none_or(|c| c.is_empty()) || provider::anonymous(&probe.cfg) {
         return Ok(false);
     }

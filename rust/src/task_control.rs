@@ -403,13 +403,22 @@ pub(crate) async fn change(
     if !["cancel", "pause", "dismiss"].contains(&action) {
         return Err(invalid());
     }
-    let mut tx = if uri.path().starts_with("/bridge/") {
+    let tx = if uri.path().starts_with("/bridge/") {
         db.begin_device(&headers, "tasks").await?
     } else {
         db.begin(&headers, &Method::POST, Scope::Profile).await?
     };
-    reader(&mut tx, db.origin(), action).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
+    change_in(&db, tx, id, action).await
+}
+
+pub(crate) async fn change_in(
+    db: &Database,
+    mut tx: RequestTransaction,
+    id: Uuid,
+    action: &str,
+) -> Result<Json<Value>, ApiError> {
+    reader(&mut tx, db.origin(), action).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("desktop-task:{id}"))
         .execute(tx.connection())
@@ -436,7 +445,7 @@ pub(crate) async fn change(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
-    original(&db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
+    original(db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
     let terminal = matches!(
         task["state"].as_str(),
         Some("completed" | "failed" | "cancelled" | "interrupted")
@@ -473,7 +482,7 @@ pub(crate) async fn change(
         crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?
     };
     reader(&mut tx, db.origin(), action).await?;
-    original(&db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
+    original(db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
     tx.commit().await?;
     Ok(Json(output))
 }

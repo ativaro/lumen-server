@@ -246,6 +246,7 @@ struct Confirmation {
     capabilities: Option<Vec<String>>,
     /// The desktop application asks for the person's own key of its conversation (`devices.seat_hash`).
     seat: bool,
+    program: bool,
 }
 
 async fn confirmation(db: &Database, request: Request) -> Result<Confirmation, ApiError> {
@@ -256,7 +257,13 @@ async fn confirmation(db: &Database, request: Request) -> Result<Confirmation, A
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(invalid()),
     };
+    let program = match body.get("program_access") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(invalid()),
+    };
     Ok(Confirmation {
+        program,
         seat,
         capabilities: capabilities(&body, true)?,
         id: uuid(&body, "id")?.ok_or_else(invalid)?,
@@ -279,7 +286,7 @@ fn offer(db: &Database, row: &PgRow, rights: &[String]) -> Result<Value, ApiErro
         "name": row.try_get::<String, _>("name")?,
         "capabilities": rights,
         "protocol": 1,
-        "pairing_features": ["capabilities_v1", "seat_v1"],
+        "pairing_features": ["capabilities_v1", "seat_v1", "program_v1"],
         "account": row.try_get::<String, _>("account")?,
         "email": row.try_get::<String, _>("email")?,
     }))
@@ -346,7 +353,7 @@ async fn issue_device(
             .bind(identity)
             .execute(&mut *db)
             .await?;
-        sqlx::query("UPDATE devices SET name=$1,token_hash=$2,backup_hash=$3,capabilities=$4,seat_hash=$6,revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1 WHERE id=$5")
+        sqlx::query("UPDATE devices SET name=$1,token_hash=$2,backup_hash=$3,capabilities=$4,seat_hash=$6,program_hash=NULL,revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1 WHERE id=$5")
             .bind(name).bind(hash(&token)).bind(hash(&backup)).bind(rights).bind(identity).bind(&seat_hash).execute(&mut *db).await?;
     } else {
         sqlx::query("INSERT INTO devices(id,user_id,name,token_hash,backup_hash,capabilities,backup_target,seat_hash) VALUES ($1,$2,$3,$4,$5,$6,(SELECT target_id FROM storage_classes WHERE name='backup'),$7)")
@@ -394,11 +401,19 @@ pub(crate) async fn approve(
         .bind(body.id)
         .execute(&mut *tx)
         .await?;
+    let program = if body.program {
+        Some(replace_program(&mut tx, device).await?)
+    } else {
+        None
+    };
     tx.commit().await?;
     let mut value = offer(&db, &row, &rights)?;
     value["device_id"] = json!(device);
     value["token"] = json!(token);
     value["backup_token"] = json!(backup);
+    if let Some(key) = program {
+        value["program_token"] = json!(key);
+    }
     if let Some(seat) = seat {
         value["seat_token"] = json!(seat);
     }
@@ -418,4 +433,41 @@ pub(crate) async fn decline(
         .await?;
     tx.commit().await?;
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
+}
+
+async fn replace_program(db: &mut PgConnection, device: Uuid) -> Result<String, ApiError> {
+    let key = format!("{}{}", super::PROGRAM_PREFIX, token(48)?);
+    sqlx::query("UPDATE devices SET program_hash=$2 WHERE id=$1 AND kind='desktop' AND NOT revoked RETURNING id")
+        .bind(device).bind(hash(&key)).fetch_one(db).await?;
+    Ok(key)
+}
+
+/// A connected desktop may obtain a separate program credential without re-pairing or changing its Drive binding.
+pub(crate) async fn program_access(
+    State(db): State<Database>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let mut tx = db.begin_bearer(&headers, None, true).await?;
+    if !tx.person_key().await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Der persönliche Schlüssel dieses Desktops ist erforderlich.",
+        ));
+    }
+    let super::Device::Paired(device) = tx.session.device else {
+        return Err(invalid());
+    };
+    let conn = tx.registry().await?;
+    let value = if method == Method::DELETE {
+        sqlx::query("UPDATE devices SET program_hash=NULL WHERE id=$1")
+            .bind(device)
+            .execute(conn)
+            .await?;
+        json!({"ok":true})
+    } else {
+        json!({"program_token": replace_program(conn,device).await?, "device_id":device})
+    };
+    tx.commit().await?;
+    Ok(reply(StatusCode::OK, value, None))
 }

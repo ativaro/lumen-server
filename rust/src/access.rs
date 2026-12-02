@@ -26,6 +26,7 @@ mod document_index;
 mod inbox_oauth;
 mod inbox_sync;
 mod mcp_paired;
+pub(crate) use mcp_paired::{McpIdentity, PROGRAM_PREFIX};
 mod photo_import;
 mod photo_locked;
 mod photo_producer;
@@ -418,6 +419,14 @@ async fn reset(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairedCredential {
+    Device,
+    DeviceOrSeat,
+    McpDevice,
+    McpProgram,
+}
+
 impl Database {
     /// Settle only the old learner's bookkeeping, even after its user/device was revoked.
     pub(crate) async fn settle_learning(
@@ -573,13 +582,43 @@ impl Database {
         if token.is_empty() || token.chars().count() > 200 {
             return Err(Error::InvalidDeviceToken);
         }
-        let hash = digest(token);
+        let credential = if seat {
+            PairedCredential::DeviceOrSeat
+        } else {
+            PairedCredential::Device
+        };
+        self.begin_paired_hash(&digest(token), capability, credential)
+            .await
+    }
+
+    async fn begin_paired_hash(
+        &self,
+        hash: &str,
+        capability: Option<&str>,
+        credential: PairedCredential,
+    ) -> Result<RequestTransaction, Error> {
+        let seat = credential == PairedCredential::DeviceOrSeat;
+        let program = credential == PairedCredential::McpProgram;
         let mut tx = self.transaction().await?;
-        let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
-            .bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let user_query = if program {
+            sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND d.kind='desktop' AND NOT d.revoked AND d.program_hash=$1) FOR SHARE OF u").bind(hash)
+        } else {
+            sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u").bind(hash).bind(seat)
+        };
+        let user = user_query
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::RevokedDeviceToken)?;
         let id: Uuid = user.try_get("id")?;
-        let device = sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated,seat_hash IS NOT NULL AS keyed FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE")
-            .bind(id).bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
+        let device_query = if program {
+            sqlx::query("SELECT id,kind,capabilities,false AS seated,false AS keyed FROM devices WHERE user_id=$1 AND NOT revoked AND kind='desktop' AND program_hash=$2 FOR UPDATE").bind(id).bind(hash)
+        } else {
+            sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated,seat_hash IS NOT NULL AS keyed FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE").bind(id).bind(hash).bind(seat)
+        };
+        let device = device_query
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::RevokedDeviceToken)?;
         let seated: bool = device
             .try_get::<Option<bool>, _>("seated")?
             .unwrap_or(false);
@@ -590,9 +629,11 @@ impl Database {
         {
             return Err(Error::DeviceCapability);
         }
-        if capability.is_some() && device.try_get::<&str, _>("kind")? == "mobile" {
-            let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id=$1 AND expires>clock_timestamp())")
-                .bind(device_id).fetch_one(&mut *tx).await?;
+        if (capability.is_some() || credential == PairedCredential::McpDevice)
+            && device.try_get::<&str, _>("kind")? == "mobile"
+        {
+            let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id=$1 AND expires>clock_timestamp() AND (NOT $2 OR (user_id=$3 AND mobile_id IS NOT NULL)))")
+                .bind(device_id).bind(credential == PairedCredential::McpDevice).bind(id).fetch_one(&mut *tx).await?;
             if !live {
                 return Err(Error::DeviceCapability);
             }
@@ -1066,10 +1107,11 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn digest(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    digest_text(&Sha256::digest(token.as_bytes()))
+}
+
+fn digest_text(proof: &[u8]) -> String {
+    proof.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(crate) fn session_hash(headers: &HeaderMap) -> Result<String, Error> {

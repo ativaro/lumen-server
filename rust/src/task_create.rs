@@ -1061,22 +1061,8 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    create_as(&db, request, true).await
-}
-
-/// A task a program sends with the device token (the paired MCP transport): the desktop application's own key
-/// is not taken here, so no program can pass for the person's conversation.
-pub(crate) async fn create_by_program(
-    db: &Database,
-    request: Request,
-) -> Result<Response, ApiError> {
-    create_as(db, request, false).await
-}
-
-async fn create_as(db: &Database, request: Request, seat: bool) -> Result<Response, ApiError> {
-    let db = db.clone();
     let paired = request.uri().path().starts_with("/bridge/");
-    let seat = seat && paired;
+    let seat = paired;
     let (headers, value, slot) = if seat {
         // The device token or the person's key of the desktop application's conversation.
         crate::notes::seat_input(&db, request, 256 * 1024, "tasks").await?
@@ -1090,17 +1076,55 @@ async fn create_as(db: &Database, request: Request, seat: bool) -> Result<Respon
         )
         .await?
     };
+    drop(slot);
+    let source = if seat {
+        Submitter::Desktop
+    } else {
+        Submitter::Session
+    };
+    admit_value(&db, &headers, value, source).await
+}
+
+/// An MCP caller is already authenticated and never supplies a personal seat.
+pub(crate) async fn create_by_program(
+    db: &Database,
+    caller: crate::access::McpIdentity,
+    value: Value,
+) -> Result<Response, ApiError> {
+    admit_value(
+        db,
+        &axum::http::HeaderMap::new(),
+        value,
+        Submitter::Mcp(caller),
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Submitter {
+    Session,
+    Desktop,
+    Media,
+    Mcp(crate::access::McpIdentity),
+}
+
+async fn admit_value(
+    db: &Database,
+    headers: &axum::http::HeaderMap,
+    value: Value,
+    source: Submitter,
+) -> Result<Response, ApiError> {
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
-    drop(slot);
-    if paired && (intent.target != "server" || intent.attachments.iter().any(|r| r.mode == "copy"))
+    if matches!(source, Submitter::Desktop | Submitter::Mcp(_))
+        && (intent.target != "server" || intent.attachments.iter().any(|r| r.mode == "copy"))
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Geräte senden ausschließlich Serveraufträge mit Quellenverweisen.",
         ));
     }
-    admit(&db, &headers, intent, paired, false, seat).await
+    admit(db, headers, intent, source).await
 }
 
 // audio: R21 Audio Studio media intents use the same admission; only `audio` app sessions are added.
@@ -1114,7 +1138,7 @@ pub(crate) async fn media(
     if !intent.audio() {
         return Err(invalid());
     }
-    admit(db, headers, intent, false, true, false).await
+    admit(db, headers, intent, Submitter::Media).await
 }
 
 /// The Audio Studio app session's device. Its media producers read selected sources as the
@@ -1471,11 +1495,10 @@ async fn admit(
     db: &Database,
     headers: &axum::http::HeaderMap,
     intent: Intent,
-    paired: bool,
-    media: bool,
-    seat: bool,
+    source: Submitter,
 ) -> Result<Response, ApiError> {
-    let mut tx = request_admission(db, headers, paired, media, seat).await?;
+    let paired = matches!(source, Submitter::Desktop | Submitter::Mcp(_));
+    let mut tx = request_admission(db, headers, source).await?;
     if matches!(tx.session.device, Device::Mobile(_))
         && ((intent.kind != "assistant"
             && intent.kind != "text_transform"
@@ -1510,13 +1533,28 @@ async fn admit(
     project_inputs(&mut tx, &intent, db.origin()).await?;
     if let Some(model) = &intent.model {
         tx.commit().await?;
-        if !crate::provider_models::available(db, headers, model, media, seat).await? {
+        let available = match source {
+            Submitter::Mcp(caller) => {
+                crate::provider_models::available_to_program(db, caller, model).await?
+            }
+            _ => {
+                crate::provider_models::available(
+                    db,
+                    headers,
+                    model,
+                    matches!(source, Submitter::Media),
+                    matches!(source, Submitter::Desktop),
+                )
+                .await?
+            }
+        };
+        if !available {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Dieses Servermodell ist nicht verfügbar.",
             ));
         }
-        tx = request_admission(db, headers, paired, media, seat).await?;
+        tx = request_admission(db, headers, source).await?;
     }
     let project = project_inputs(&mut tx, &intent, db.origin()).await?;
     let attachments = if project.is_some() {
@@ -1552,7 +1590,10 @@ async fn admit(
             crate::task_sources::prepare(
                 db,
                 tx,
-                crate::task_sources::Reopen::Session(headers),
+                match source {
+                    Submitter::Mcp(caller) => crate::task_sources::Reopen::Mcp(caller),
+                    _ => crate::task_sources::Reopen::Session(headers),
+                },
                 &intent.attachments,
                 &destination,
             ),
@@ -1570,7 +1611,7 @@ async fn admit(
         };
         // Snapshotting is read-only; release its locks before entering the common writer order.
         prepared_tx.commit().await?;
-        tx = request_admission(db, headers, paired, media, seat).await?;
+        tx = request_admission(db, headers, source).await?;
         attachments
     };
     let audio = audio_device(&mut tx).await?;
@@ -1686,20 +1727,13 @@ pub(crate) async fn admission(
 async fn request_admission(
     db: &Database,
     headers: &axum::http::HeaderMap,
-    paired: bool,
-    media: bool,
-    seat: bool,
+    source: Submitter,
 ) -> Result<RequestTransaction, ApiError> {
-    if media {
-        return audio_admission(db, headers).await;
-    }
-    if !paired {
-        return admission(db, headers).await;
-    }
-    let mut tx = if seat {
-        db.begin_seat(headers, "tasks").await?
-    } else {
-        db.begin_device(headers, "tasks").await?
+    let mut tx = match source {
+        Submitter::Media => return audio_admission(db, headers).await,
+        Submitter::Session => return admission(db, headers).await,
+        Submitter::Desktop => db.begin_seat(headers, "tasks").await?,
+        Submitter::Mcp(caller) => caller.begin(db, Some("tasks")).await?,
     };
     task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     Ok(tx)

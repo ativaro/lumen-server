@@ -26,12 +26,14 @@ from test_project_collections import create
 RUST = Path(__file__).resolve().parents[1] / "rust/src"
 
 
-def pair(owner, *, seat=True, target=None):
+def pair(owner, *, seat=True, target=None, program=False):
     """The pairing as the person starts it in her browser and the desktop confirms it with the code."""
     body = {"name": "Synthetic desktop", **({"target_device_id": target} if target else {})}
     started = owner.post("/api/device-pairings", json=body)
     assert started.status_code == 200, started.text
     ask = {"id": started.json()["id"], "code": started.json()["code"], **({"seat": seat} if seat is not None else {})}
+    if program:
+        ask["program_access"] = True
     done = TestClient(app).post("/bridge/pairings/approve", json=ask)
     assert done.status_code == 200, done.text
     return done.json()
