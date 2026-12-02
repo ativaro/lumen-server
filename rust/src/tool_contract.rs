@@ -201,6 +201,7 @@ mod policy_tests {
                 "lumen_notification_send",
                 "lumen_notification_state",
                 "lumen_project_task_remind",
+                "lumen_subtask",
                 "lumen_wake"
             ]
         );

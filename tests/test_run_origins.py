@@ -87,6 +87,8 @@ def test_every_way_a_task_begins_is_classified():
     assert counted(r"(?i)\bINTO\s+tasks\b(?!\s*\()") == {}, "an insert without a column list"
     person, clock = counted(r"Start::Person\b"), counted(r"Start::Clock\b")
     assert {name: (person.get(name, 0), clock.get(name, 0)) for name in set(person) | set(clock)} == STARTS
+    # A subtask is Lumen's own start, watched only as its run is: `Start::Part` is read where `Start` is, and its one writer is `part`.
+    assert counted(r"Start::Part\b") == {"task_create.rs": 3}
     # A repeat of what she asked for and nobody watched stays unwatched: the two places that repeat, and `mark`.
     assert counted(r"Start::Unwatched\b") == {"task_create.rs": 1, "task_rerun.rs": 1, "project_runs.rs": 1}
     # Every way a task begins says who begins it, or is a job of hers that keeps the default.

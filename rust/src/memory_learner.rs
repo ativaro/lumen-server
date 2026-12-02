@@ -123,6 +123,7 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
     if !matches!(task["kind"].as_str(), Some("assistant" | "memory_learning"))
         || !task["routine_id"].is_null()
         || task["engine_trace"]["woken"] == true
+        || !task["delegated_by"].is_null()
         || prompt
             .trim_matches(lumen_memory::unicode::whitespace)
             .is_empty()
@@ -246,6 +247,7 @@ async fn verify(tx: &mut RequestTransaction, task: &Value, proof: &Proof) -> Res
         || !matches!(task["kind"].as_str(), Some("assistant" | "memory_learning"))
         || !task["routine_id"].is_null()
         || task["engine_trace"]["woken"] == true
+        || !task["delegated_by"].is_null()
         || proof.prompt_digest != hash(task["prompt"].as_str().ok_or_else(invalid)?)
         || task["memory_learning"] != "running"
     {

@@ -393,6 +393,7 @@ pub(crate) async fn execute_with(
             crate::routines::control_tool(database, &mut call, operation).await?
         }
         "lumen_wake" => crate::wake::tool(database, &mut call, operation).await?,
+        "lumen_subtask" => crate::subtask::tool(database, &mut call, operation).await?,
         "lumen_routines_list"
         | "lumen_routine_history"
         | "lumen_server_routines"

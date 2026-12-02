@@ -578,7 +578,7 @@ fn start(input: &Input, zone: &str, now: Timestamp) -> Result<Option<Start>, Api
 
 /// Zeichen, die man nicht sieht, das Modell aber liest: Format- und Steuerzeichen (Nullbreite,
 /// Richtungssteuerung, Wortverbinder), Unicode-Tags und Steuerzeichen außer Zeilenwechsel und Tabulator.
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
         || matches!(c as u32,
             0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F

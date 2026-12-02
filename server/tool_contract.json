@@ -6701,6 +6701,45 @@
         "type": "object"
       }
     },
+    "lumen_subtask": {
+      "capability": "tasks",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "reads_foreign": false,
+      "carries_out": false,
+      "from_outside": false,
+      "from_web": false,
+      "native": true,
+      "parent_only": true,
+      "reads_private": false,
+      "effect": "sets_up",
+      "area": null,
+      "description": "Hand a bounded piece of your work to a subtask: a separate run that works on its own, with its own context and the same tools and rights you have, and answers with one text. Use it for a piece of work that the order can describe completely (reading and comparing several sources, a research, a long check) and whose raw material you do not need afterwards. The subtask knows nothing of this conversation but its order, so write the auftrag (at most 4000 characters, plain text) so that it stands on its own: every fact, name and limit it needs, and the form of answer you want. The person can read the order on the subtask's page. The subtask remembers nothing, does not contact the person, cannot wake and cannot hand work on; it is bound by the same limits as you. The call returns at once. Your turn then ends, and you continue in this conversation when the subtask has ended: you get only its answer text (at most 16000 characters, so ask for a short answer), or the reason if it failed or was stopped. Then decide yourself what comes next. One subtask at a time. titel names it for the person (at most 80 characters). Never claim a result of a subtask you did not receive.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "titel": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Titel",
+            "type": "string"
+          },
+          "auftrag": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Auftrag",
+            "type": "string"
+          }
+        },
+        "required": [
+          "titel",
+          "auftrag"
+        ],
+        "title": "lumen_subtaskInput",
+        "type": "object"
+      }
+    },
     "lumen_system_status": {
       "capability": "tasks",
       "private": false,
