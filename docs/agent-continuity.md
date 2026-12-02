@@ -339,6 +339,11 @@ field for it, and the run path does not branch on it. That a task is a subtask i
 - **Result.** The run continues in its session and `notice` tells it what the subtask answered: only the answer text of
   a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters (the one limit of what a tool answers);
   of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.
+- **State words.** A run that waits for a subtask has the state `waiting_approval` (it waits like for a Yes), and every row
+  of a task (the list, the conversations and the full row) says what it waits for: `waits_for_part`. The web names it
+  "Wartet auf einen Teilauftrag" in the list, the history of a conversation, the Infrastructure app, the notes and the
+  detail (`stateLabel`). Desktop and Mobile are other source trees: they get `state: "waiting_approval"` and
+  `waits_for_part: true`, and show „Wartet auf Freigabe“ until they read the second value.
 - **Restart of the worker.** A subtask continues in its own session like every run. A run that was not yet waiting
   begins by waiting (`subtask::adopt` moves its open subtasks into the new generation), a run whose subtask ended is told
   the answer in the notice of the restart. A subtask is created once per receipt (`subtask:<receipt>`); a call whose

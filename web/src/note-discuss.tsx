@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LockKeyhole, X } from "lucide-react";
-import { api, states, type Task } from "./api";
+import { api, stateLabel, type Task } from "./api";
 import { Answer } from "./answer";
 import { tr } from "./i18n";
 import type { Doc } from "./knowledge";
@@ -80,7 +80,7 @@ export function NoteDiscuss({doc, dirty, readOnly, canCreate, saving, save, allo
     {active && <p role="status" className="note-discuss-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
     {task.result && <Answer text={task.result}/>}
     {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
-    {!active && !task.result && !task.error && <p role="status">{tr(states[task.state] ?? task.state)}</p>}
+    {!active && !task.result && !task.error && <p role="status">{tr(stateLabel(task))}</p>}
     <TaskChanges key={task.id + task.state} taskId={task.id} writable={!readOnly} changed={changed}/>
     {active && <button className="secondary" disabled={busy} onClick={() => void run(() => api<Task>("/tasks/" + task.id + "/cancel", {}))}>{tr("Stoppen")}</button>}
   </>;

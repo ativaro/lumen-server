@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, X } from "lucide-react";
-import { api as request, states, type Task } from "./api";
+import { api as request, states, stateLabel, type Task } from "./api";
 import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote } from "./conversations";
@@ -1234,7 +1234,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
           {task.result && <Answer text={task.result}/>}
           {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
           <ProviderNote task={task}/>
-          {!active && !task.result && !task.error && <p role="status">{tr(states[task.state] ?? task.state)}</p>}
+          {!active && !task.result && !task.error && <p role="status">{tr(stateLabel(task))}</p>}
           {active && <button data-need="owner" className="secondary" disabled={busy} onClick={() => void run(async () => setTask(await api<Task>("/tasks/" + task.id + "/cancel", {})))}>{tr("Stoppen")}</button>}
         </>}
         {!active && systems.length > 0 && <form data-need="change" onSubmit={e => { e.preventDefault(); if (prompt.trim()) void start("ask", prompt); }}>

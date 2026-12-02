@@ -303,7 +303,7 @@ export function TaskCenter({
                 <span>
                   <strong>{t.title}</strong>
                   <small>
-                    {tr(states[t.state] ?? t.state)} · {tr(origin(t))}
+                    {tr(stateLabel(t))} · {tr(origin(t))}
                     {t.manual_run ? " · " + tr("Einmalig") : ""}
                   </small>
                   <small>

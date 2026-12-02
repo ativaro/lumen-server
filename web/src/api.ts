@@ -99,8 +99,10 @@ export type Task = {
   delegated_by?: string | null;
   /** Lumen wrote the text of this task (a woken turn or a subtask): it is not repeated, and a subtask is not continued. */
   lumens_text?: boolean;
-  /** The subtasks this run handed work to, in order. */
+  /** The subtasks this run handed work to, in order (the full row only). */
   parts?: { id: string; title: string; state: string }[];
+  /** The run waits for a subtask it handed work to, not for the person's Yes (every row). */
+  waits_for_part?: boolean;
   routine_id?: string | null;
   routine_name?: string | null;
   routine_enabled?: boolean | null;
@@ -142,10 +144,8 @@ export const states: Record<string, string> = {
   waiting_device: "Wartet auf Desktop",
   waiting_approval: "Wartet auf Freigabe",
 };
-const ended = new Set(["completed", "failed", "cancelled", "interrupted"]);
-/** A run that waits for a subtask it handed work to: it waits for no Yes. */
-export const waitsForPart = (task: Pick<Task, "state" | "parts">) =>
-  task.state === "waiting_approval" && !!task.parts?.some(part => !ended.has(part.state));
+/** A run that waits for a subtask it handed work to: it waits for no Yes (the server says it in every row). */
+export const waitsForPart = (task: Pick<Task, "waits_for_part">) => !!task.waits_for_part;
 /** The state of a run in words (the key of `states`, or of the wait for a subtask). */
-export const stateLabel = (task: Pick<Task, "state" | "parts">) =>
+export const stateLabel = (task: Pick<Task, "state" | "waits_for_part">) =>
   waitsForPart(task) ? "Wartet auf einen Teilauftrag" : states[task.state] ?? task.state;

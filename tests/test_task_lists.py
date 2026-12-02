@@ -193,3 +193,11 @@ def test_a_subtask_is_a_step_of_its_run_and_listed_only_where_it_needs_the_perso
         ("done", "completed"), ("stopped", "cancelled"), ("failed", "failed"), ("told", "failed"), ("interrupted", "interrupted"), ("open", "running"), ("waits", "waiting_approval"))]
     one = rust_server.get("/api/tasks/" + ids["done"], headers=auth(client)).json()
     assert one["delegated_by"] == main and one["parts"] == [] and one["asked"] is False
+    # What the run waits for is said in every row, the list and the conversations too, so that no place shows „Wartet auf Freigabe“ for it:
+    # a Yes waits for the person, a subtask for nobody. The apps that show the state read this value.
+    finished = stored(user, "finished", "1 day", state="waiting_approval")
+    stored(user, "ended", "5 hours", delegated_by=finished, delegated_generation=1, asked=False, state="completed")
+    asking = stored(user, "asking", "1 day", state="waiting_approval")
+    rows = {row["id"]: row for row in rust_server.get("/api/tasks?limit=100", headers=auth(client)).json()}
+    assert [rows[identity].get("waits_for_part") for identity in (main, finished, asking)] == [True, False, False]
+    assert [rust_server.get("/api/tasks/" + identity, headers=auth(client)).json()["waits_for_part"] for identity in (main, finished, asking)] == [True, False, False]

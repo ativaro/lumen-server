@@ -2,7 +2,7 @@ import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, states, stateLabel, Task } from "./api";
+import { api, stateLabel, Task } from "./api";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
@@ -144,7 +144,7 @@ export function RecentConversations({ open, selectedId, selectedConversationId }
       }}>
       <span><strong>{row.title}</strong><small>
         <time dateTime={row.created}>{new Date(row.created).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
-        {" · "}{tr(states[row.state] ?? row.state)}
+        {" · "}{tr(stateLabel(row))}
       </small></span>
     </button>)}
     {next && <button disabled={busy} onClick={() => { setBusy(true); setPages(n => n + 1); }}>{tr("Mehr laden")}</button>}
