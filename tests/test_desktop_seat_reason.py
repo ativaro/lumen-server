@@ -25,11 +25,17 @@ def flag(identity):
 
 def test_the_task_remembers_whether_a_missing_key_is_why_nobody_watches(isolated_database, rust_server):
     owner, user = account()
+    # A desktop that is not connected once more has no key: her conversation over the device token is typed by
+    # her, not hers for the Server.
+    old = pair(owner, seat=False)
+    plain = task(send(bearer(old["token"])).json()["id"])
+    assert plain["watched"] is False and plain["device_key_missing"] is True
     desktop = pair(owner)
     project = create(owner, "Projekt")
-    # Her conversation over the device token: typed by her, not hers for the Server.
-    plain = task(send(bearer(desktop["token"])).json()["id"])
-    assert plain["watched"] is False and plain["device_key_missing"] is True
+    # A desktop with a key sends it from her conversation: the device token alone is a program on her computer
+    # (the command line `task`). Nobody watches, and connecting once more is not the way out.
+    program = task(send(bearer(desktop["token"])).json()["id"])
+    assert program["watched"] is False and program["device_key_missing"] is False
     # With her own key: watched, nothing missing.
     mine = task(send(bearer(desktop["seat_token"])).json()["id"])
     assert mine["watched"] is True and mine["device_key_missing"] is False
@@ -67,8 +73,9 @@ def test_a_program_on_the_desktop_is_no_reason_to_reconnect(isolated_database, r
     assert asked.status_code == 200, asked.text
     over_bridge = task(asked.json()["task"]["id"])
     assert over_bridge["watched"] is False and over_bridge["device_key_missing"] is False
-    # Her conversation (the route that offers the key) without it is the one case that is flagged; with it, nothing is.
-    assert flag(send(token).json()["id"]) is True
+    # Her conversation with the key is not flagged either; the one flagged case is a desktop without a key
+    # (`test_the_task_remembers_whether_a_missing_key_is_why_nobody_watches`).
+    assert flag(send(token).json()["id"]) is False
     assert flag(send(key).json()["id"]) is False
 
 

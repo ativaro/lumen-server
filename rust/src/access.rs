@@ -548,7 +548,7 @@ impl Database {
     /// Only the route that creates a task asks for it; every other route, MCP included, takes the token alone.
     /// The key gives the rights of the device and nothing more. It marks the transaction for
     /// `task_create::mark` (`lumen.seat`, local to the transaction: `on` with the key, `off` with the device token
-    /// on such a route), which is the one place that reads it, and for the decisions of approvals
+    /// of a desktop that has no key yet), which is the one place that reads it, and for the decisions of approvals
     /// (`person_key`). An app session issued with the key (`auth_desktop::ticket`) marks its transactions `on` the
     /// same way.
     pub(crate) async fn begin_seat(
@@ -578,7 +578,7 @@ impl Database {
         let user = sqlx::query("SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked AND (d.token_hash=$1 OR ($2 AND d.kind='desktop' AND d.seat_hash=$1))) FOR SHARE OF u")
             .bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
         let id: Uuid = user.try_get("id")?;
-        let device = sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE")
+        let device = sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated,seat_hash IS NOT NULL AS keyed FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE")
             .bind(id).bind(&hash).bind(seat).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
         let seated: bool = device
             .try_get::<Option<bool>, _>("seated")?
@@ -617,10 +617,13 @@ impl Database {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
-        // `on`: the person's own key. `off`: a route that offers the key was shown the device token only, which
-        // `task_create::mark` reads as "her desktop could have shown it and did not". A route that offers no key
-        // (`begin_device`, MCP) sets nothing: nobody sat there to show it.
-        if seated || seat {
+        // `on`: the person's own key. `off`: a route that offers the key was shown the device token only by a
+        // desktop that has no key yet, which `task_create::mark` reads as "her desktop is not connected once more".
+        // A desktop that has a key sends it from her conversation; the token alone on such a route is a program on
+        // her computer (the command line `task`), and connecting once more would change nothing for it. That, and a
+        // route that offers no key (`begin_device`, MCP), sets nothing: nobody sat there to show it.
+        let keyed: bool = device.try_get("keyed")?;
+        if seated || (seat && !keyed) {
             sqlx::query("SELECT set_config('lumen.seat',$1,true)")
                 .bind(if seated { "on" } else { "off" })
                 .execute(&mut *tx)

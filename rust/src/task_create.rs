@@ -396,9 +396,9 @@ pub(crate) async fn mark(
         ) && key == Some("on"));
     let member = member.and_then(|member| member.parse::<Uuid>().ok());
     // The person typed it in her desktop application, which could have shown her key and did not: a route that
-    // offers the key and was shown the device token only (`lumen.seat` is `off`), or an app session of the desktop
-    // issued without it. Not a program on that desktop (MCP, a repeat, a project question over the bridge): those
-    // routes offer no key, so nothing was left out. The one reason a refusal can name and send her to the way out.
+    // offers the key and was shown the device token only by a desktop that has no key yet (`lumen.seat` is `off`),
+    // or an app session of the desktop issued without it. Not a program on that desktop (MCP, a repeat, a project
+    // question over the bridge, the command line `task` of a desktop that has a key): nothing was left out there. The one reason a refusal can name and send her to the way out.
     // (Only a start by a person can be watched at all: `classify` says so for a seated session.)
     let keyless = !seated
         && (key == Some("off") || matches!(tx.session.device, Device::Desktop { .. }))
