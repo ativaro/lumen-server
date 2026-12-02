@@ -45,7 +45,8 @@ INSERTS = {
 STARTS = {
     # task_create.rs: a message (submit, also the reply to a notice), a repeat, an Inbox handoff and chat, a Code
     # turn and Code authoring: the person starts and sees them (6); `mark` writes `asked` from it (1). A routine and the
-    # audio tool's child task are the server's own (2).
+    # audio tool's child task are the server's own (2). A subtask a run hands work to is the third way, counted apart
+    # (`Start::Part`, below): not asked, watched exactly as its run is.
     "task_create.rs": (7, 2),
     "translate.rs": (1, 0),               # the translation she asks for
     "code_block_runs.rs": (3, 0),         # the draft of an automation she describes
@@ -105,6 +106,17 @@ def test_every_way_a_task_begins_is_classified():
 def task(identity):
     with connection() as db:
         return db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
+
+
+def test_a_subtask_is_lumens_own_start_and_watched_exactly_as_its_run_is():
+    """`Start::Part { watched }`: written by `mark` like every start, from the one `Start` its creator names (`task_create::part`)."""
+    client, user = account()
+    for watched in (True, False):
+        main = native_worker.running_task(user, watched=watched, tools_enabled=True)
+        tool_dispatch.invoke(main, "lumen_subtask", {"titel": "Prüfen", "auftrag": "Prüfe etwas."})
+        with connection() as db:
+            part = db.execute("SELECT asked,watched,initiator_id,device_key_missing FROM tasks WHERE delegated_by=%s", (main["id"],)).fetchone()
+        assert part["asked"] is False and part["watched"] is watched and (part["initiator_id"] == user["id"]) is watched and part["device_key_missing"] is False
 
 
 def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_the_one_route():

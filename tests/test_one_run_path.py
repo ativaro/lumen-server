@@ -168,3 +168,47 @@ def test_one_limit_for_what_a_tool_answers_and_no_list_of_tools_for_it():
     assert re.findall(r"\b160?_?000\b", dispatch) == ["16_000"], HINT  # nur der Wert der einen Grenze, keine zweite Zahl
     for rule in ("fn answer(", "fn kept("):
         assert not re.search(r"\bname\b|starts_with|matches!", block(dispatch, rule, "\n}\n")), HINT
+
+
+def test_a_subtask_is_no_kind_of_run():
+    """Stufe 4, Teilaufträge: Ein Teil ist ein gewöhnlicher Auftrag auf dem einen Lauf-Weg (eine Zeile in `tasks`, eigenes Gespräch, eigene
+    Sitzung, dieselbe Grenzregel). Kein Feld dafür in `Run` oder `Tools`, keine eigene Frist, kein eigener Systemtext, keine Werkzeugliste;
+    was ein Teil nicht darf, steht als Eigenschaft im Vertrag (`parent_only`) und wird an einer Stelle gelesen; der Server legt Teile nur
+    auf den Aufruf des Modells an, kettet nichts und mischt keine Ergebnisse."""
+    engine, dispatch = production("taskexec_engine.rs"), production("tool_dispatch.rs")
+    run = block(engine, "pub(crate) struct Run<'a> {", "\n}\n")
+    tools = block(dispatch, "pub(crate) struct Tools {", "\n}\n")
+    # Weder `Run` noch `Tools` kennen den Teil (die beiden Listen der Prüfungen oben bleiben, wie sie sind).
+    assert not re.findall(r"^    pub (\w*(?:part|delegat|sub)\w*):", run + tools, re.M | re.I), HINT
+    # Wo die Zeile `tasks.delegated_by` überhaupt gelesen wird, bleibt eine kurze, benannte Liste: die Zuordnung (anlegen, Liste, Familie des Abflusses,
+    # die Teile eines Laufs im Hinweis) und was ein Teil nicht lernt. Nie in der Antwortschleife, im Systemtext, im Werkzeugkatalog oder in der Grenzregel.
+    readers = sorted(path.name for path in RUST.rglob("*.rs") if "delegated_by" in production(str(path.relative_to(RUST))))
+    assert readers == ["acts.rs", "memory_learner.rs", "outflow.rs", "subtask.rs", "task_create.rs", "task_read.rs", "taskexec_resume.rs"], HINT
+    for name in ("taskexec_engine.rs", "taskexec.rs", "tool_dispatch.rs", "engine_process.rs", "engine_response.rs", "taskexec_routine.rs", "tool_contract.rs"):
+        assert not re.search(r"delegated_(?:by|generation)", production(name)), (name, HINT)
+    # Kein eigener Systemtext, keine eigene Frist: ein Satz in der allgemeinen Zeile jedes Laufs, die eine Grenzregel.
+    assert engine.count("lumen_subtask") == 1 and "subtask" not in block(engine, "pub(crate) struct Limits {", "\n}\n"), HINT
+    part = production("subtask.rs")
+    assert not re.findall(r"const \w+: \w*(?:Duration|Limits)|Duration::|Instant::|interval '", part), HINT
+    # Keine Werkzeugliste für Teile: Der Vertrag trägt `parent_only` an jedem Werkzeug, und nur eine Stelle liest es.
+    contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
+    assert all(isinstance(spec["parent_only"], bool) for spec in contract.values()), HINT
+    assert not re.findall(r'"lumen_\w+"', part), HINT
+    code = lambda path: path.read_text().split("#[cfg(test)]")[0]  # noqa: E731  (the contract's own tests live in `policy_tests`)
+    reading = {path.name: len(re.findall(r'\["parent_only"\]', code(path))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in reading.items() if count} == {"tool_contract.rs": 1}, HINT
+    calls = {path.name: len(re.findall(r"\bparent_only\(", code(path))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in calls.items() if count} == {"tool_contract.rs": 1, "subtask.rs": 1}, HINT
+    assert len(re.findall(r"subtask::allowed\(", permitted_source())) == 1, HINT
+    # Das Werkzeug nimmt Titel und Auftragstext, keine Pläne, keine Listen von Teilen, keine Quellen (Stufe 1).
+    assert set(contract["lumen_subtask"]["inputSchema"]["properties"]) == {"titel", "auftrag"}, HINT
+    # Der Server legt einen Teil nur auf den Aufruf des Werkzeugs an, an einer Stelle; die Uhr ändert nur Zustände vorhandener Zeilen und
+    # bestimmt weder den nächsten Teil noch fasst sie Ergebnisse zusammen.
+    made = {path.name: len(re.findall(r"task_create::part\(", production(str(path.relative_to(RUST))))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in made.items() if count} == {"subtask.rs": 1}, HINT
+    assert "INSERT INTO tasks" not in part and not [word for word in ("Zusammenschau", "fn merge", "fn combine", "fn summary", "fn round", "fn advance", "next_part") if word in part], HINT
+    assert sum(1 for path in RUST.rglob("*.rs") if "subtask::tick(" in production(str(path.relative_to(RUST)))) == 1, HINT
+
+
+def permitted_source():
+    return block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")

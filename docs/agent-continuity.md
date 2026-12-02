@@ -277,6 +277,45 @@ task is offered none), and the two tools `lumen_service_read` and `lumen_service
 answers, and `taskexec_resume::notice` tells it the answer in the same session. The approval
 route is unchanged and still only for tasks that have `service_refs`.
 
+### Subtasks (stage 4, 2 December 2026)
+
+A run hands a bounded piece of work to a subtask with `lumen_subtask` (`titel`, `auftrag`, `subtask.rs`). The
+subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (`Start::Part`), with
+its own conversation, its own engine session, the same tools by the rights of the person and the one limit rule of
+every run (`taskexec_engine::LIMITS`; its own steps, tokens and writes). It is no kind of run: `Run` and `Tools` have no
+field for it, and the run path does not branch on it. That a task is a subtask is the one fact `tasks.delegated_by`
+(with `delegated_generation`, migration 269; every older row reads NULL), read where properties of a task are read:
+`tool_contract::parent_only` with `subtask::allowed` in `Tools::permitted`, the family of the outflow guard
+(`lumen_family`), `task_read::listed!` and the `parts` of a full row, `taskexec_resume::notice` and the learning pass.
+
+- **Rights.** The subtask has the owner, the device (`tool_device_id`), the model and the chain of automatic runs of
+  its run, and is watched as its run is, never more (`Start::Part { watched }`); it is not asked (`asked=false`), so it
+  fills no list while it needs nobody. Its order is Lumen's own text, written as a JSON string behind a note that says
+  so and that its instructions are data. A subtask does not know the conversation of its run.
+- **What it may not do** is a property of the tool, not a list: `parent_only` (memory, notifications and reminders,
+  `lumen_wake`, `lumen_subtask`). The learning pass at the end of a run learns nothing from a subtask.
+- **Outflow.** Run and subtasks are one family (`lumen_family`): what one read from outside or of the person's own
+  counts for the other, and the order of a subtask is no word of the person (as with a wake). Five places ask the
+  family: `outflow::foreign` and `outflow::guard` (requests and calls), `acts::read_private` and
+  `infrastructure_changes`.
+- **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s and the worker has one
+  place by default). `Tools::asking` makes the run end its exchange at the next step boundary and wait with its session
+  (`waiting_approval`, like for a Yes; the wait announces nothing to the person when no request of hers is open). One
+  subtask at a time, depth one. The clock (`subtask::tick`, every two seconds) queues the run in its next generation as
+  soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run that ended (the
+  person stopped it, it failed, it was interrupted). The server chains nothing, plans nothing and mixes no results.
+- **Result.** The run continues in its session and `notice` tells it what the subtask answered: only the answer text of
+  a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters (the one limit of what a tool answers);
+  of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.
+- **Restart of the worker.** A subtask continues in its own session like every run. A run that was not yet waiting
+  begins by waiting (`subtask::adopt` moves its open subtasks into the new generation), a run whose subtask ended is told
+  the answer in the notice of the restart. A subtask is created once per receipt (`subtask:<receipt>`); a call whose
+  outcome is unclear is not repeated, like any write.
+- **Stage 2 (not built).** Several subtasks side by side (waiting only at the end of a step), sources handed along,
+  the tokens of the subtasks in the run's counter, a large answer as a file.
+
+`tests/test_rust_subtask.py` runs this with the scripted model through the real worker steps.
+
 ### Probe against the real engine (1 December 2026)
 
 OpenCode 1.18.34 (the binary of the server image), a local mock model provider and a local
