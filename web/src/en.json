@@ -1649,7 +1649,7 @@
   "Der Server verarbeitet den Auftrag.": "The server is processing the task.",
   "Das ausgewählte Gerät muss den Auftrag noch übernehmen.": "The selected device has yet to claim this task.",
   "Der Auftrag wird auf dem verbundenen Desktop ausgeführt.": "The task is running on the connected desktop.",
-  "Eine Dienstanfrage wartet auf deine Entscheidung. Ohne Antwort gilt sie nach sieben Tagen als abgelehnt.": "A service request is waiting for your decision. Without an answer it counts as declined after seven days.",
+  "Dieser Auftrag wartet auf deine Entscheidung. Nach sieben Tagen ohne Antwort verfällt die Anfrage.": "This task is waiting for your decision. The request expires after seven days without an answer.",
   "Offen bis": "Open until",
   "Ohne Antwort gilt die Anfrage danach als abgelehnt.": "Without an answer the request then counts as declined.",
   "Die Ausführung ist angehalten.": "Execution is paused.",

@@ -107,7 +107,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     {resultView&&<div className="lpo-controls"><button aria-expanded={steps} aria-controls="conversation-steps" onClick={()=>setSteps(s=>!s)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button></div>}
     <div className={"conversation-layout" + (steps ? "" : " steps-hidden")+(resultView?" lpo-result-layout":"")}>
       <section className="conversation-main" aria-label={tr("Gespräch")}>
-        <div className="conversation-scroll">
+        <div className={selected?.state === "waiting_approval" ? "conversation-scroll awaiting-decision" : "conversation-scroll"}>
         <div className="conversation-transcript" ref={transcript} tabIndex={0} aria-label={tr("Gesprächsverlauf")}
           onScroll={measure} onWheel={reading} onTouchStart={reading}
           onPointerDown={reading} onKeyDown={e => {
