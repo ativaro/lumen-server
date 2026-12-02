@@ -439,6 +439,8 @@ impl Tools {
     /// authorisation repeats the device and audience checks when it runs.
     async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
+        // What a subtask may not do is a property of the tool (`parent_only`), not a list of tools.
+        crate::subtask::allowed(tx, self.task, name).await?;
         if let Some(code) = &self.code {
             // A Code turn has its project's capabilities, the bounded wait and, while
             // building, external browsers; planning only reads.

@@ -77,6 +77,13 @@ pub(crate) fn shared(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["shared"] == true)
 }
 
+/// Whether only the run that has the person's request may use the tool, never a subtask it handed work to
+/// (`subtask`): the tool writes memory, reaches the person, or starts work of its own (`lumen_wake`,
+/// `lumen_subtask`). A property of the tool, every tool states it, and this is the one place that reads it.
+pub(crate) fn parent_only(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["parent_only"] == true)
+}
+
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
     if policy.is_empty() {
         return Ok(true);
@@ -171,6 +178,33 @@ mod policy_tests {
             assert_eq!(super::project_allows_web("lumen_web_search", web), search);
             assert!(super::project_allows_web("lumen_project_read", web));
         }
+    }
+
+    #[test]
+    fn every_tool_says_whether_a_subtask_may_use_it() {
+        for (name, spec) in super::all() {
+            assert!(spec["parent_only"].is_boolean(), "{name}");
+        }
+        let mut only: Vec<&str> = super::all()
+            .keys()
+            .map(String::as_str)
+            .filter(|name| super::parent_only(name))
+            .collect();
+        only.sort_unstable();
+        // What writes memory, reaches the person or starts work of its own stays with the run that has her request.
+        assert_eq!(
+            only,
+            [
+                "lumen_memory_forget",
+                "lumen_memory_propose",
+                "lumen_notification_remind",
+                "lumen_notification_send",
+                "lumen_notification_state",
+                "lumen_project_task_remind",
+                "lumen_wake"
+            ]
+        );
+        assert!(!super::parent_only("lumen_nothing") && !super::parent_only("lumen_notes_search"));
     }
 
     #[test]

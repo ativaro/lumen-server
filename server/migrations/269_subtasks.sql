@@ -1,0 +1,16 @@
+-- Teilaufträge (Zielbild, Punkt 6): Ein Lauf gibt eine abgegrenzte Arbeit an einen Teilauftrag weiter (`lumen_subtask`).
+-- Der Teil ist ein gewöhnlicher Auftrag auf dem einen Lauf-Weg: eine eigene Zeile in `tasks` mit eigenem Gespräch
+-- (`conversation_id`), eigener Engine-Sitzung und derselben Grenzregel. Dass er einem anderen Lauf zugeordnet ist, steht
+-- nur hier und wird dort gelesen, wo Eigenschaften eines Auftrags ohnehin gelesen werden.
+--  delegated_by          der Lauf, der den Teil angelegt hat (der Hauptlauf; Tiefe 1: ein Teil legt keine Teile an)
+--  delegated_generation  die Generation des Hauptlaufs, in der er auf diesen Teil wartet; sie rückt mit, wenn der
+--                        Hauptlauf nach einem Neustart in einer neuen Generation weiterläuft (`subtask::adopt`)
+-- Nur neue Spalten: jede vorhandene Zeile liest sich als NULL, also als gewöhnlicher Auftrag; keine Zeile wird
+-- umgeschrieben. Der Fremdschlüssel und die Prüfung gelten für neue und geänderte Zeilen; die vorhandenen sind
+-- NULL, darum keine Prüfung der ganzen Tabelle unter Sperre (NOT VALID).
+ALTER TABLE tasks ADD COLUMN delegated_by uuid, ADD COLUMN delegated_generation integer;
+ALTER TABLE tasks ADD CONSTRAINT tasks_delegated_by_fkey FOREIGN KEY(delegated_by) REFERENCES tasks(id) NOT VALID;
+ALTER TABLE tasks ADD CONSTRAINT tasks_delegation_check
+ CHECK((delegated_by IS NULL) = (delegated_generation IS NULL) AND delegated_by IS DISTINCT FROM id) NOT VALID;
+-- Wer wartet auf welchen Teil, und welche Teile eines Laufs sind noch offen.
+CREATE INDEX tasks_delegated_by ON tasks(delegated_by) WHERE delegated_by IS NOT NULL;
