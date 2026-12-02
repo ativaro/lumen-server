@@ -331,6 +331,11 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   subtask at a time, depth one. The clock (`subtask::tick`, every two seconds) queues the run in its next generation as
   soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run that ended (the
   person stopped it, it failed, it was interrupted). The server chains nothing, plans nothing and mixes no results.
+- **Failure.** The notice "Lumen konnte den Auftrag nicht abschließen" goes to whoever waits for the result. A task
+  another run waits for (`lumen_awaited`, read as the fact `awaited` in `taskexec::stored` and added to `quiet`, which
+  already holds the background photo and the unasked mail summary) tells the person nothing, neither of its failure nor
+  with a result file: its run is told how it ended (below) and decides what she learns. The run path does not branch on
+  it.
 - **Result.** The run continues in its session and `notice` tells it what the subtask answered: only the answer text of
   a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters (the one limit of what a tool answers);
   of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.

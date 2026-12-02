@@ -827,7 +827,7 @@ impl Body {
         let task = self.row();
         let prepared = crate::project_outputs::prepare(&self.db, &task, result, self).await?;
         let result = prepared.as_ref().map(|p| p.text.as_str()).unwrap_or(result);
-        let quiet = task["photo_background"] == true || task["inbox_notice"] == true;
+        let quiet = quiet(&task);
         let (mut tx, _) = guarded_actor(&self.db, self.actor, self.id, &task)
             .await
             .map_err(hidden)?;
@@ -1216,9 +1216,16 @@ async fn artifact(
     crate::photo_publish::result_file(db, tx, task, result, kind).await
 }
 
+/// Whether a task reaches the person neither with a notice of a failure nor with a result file: a background photo, a mail
+/// summary the person did not ask for, and a task another run waits for (`awaited`): that run is told how it ended and
+/// decides what the person learns of it.
+fn quiet(task: &Value) -> bool {
+    task["photo_background"] == true || task["inbox_notice"] == true || task["awaited"] == true
+}
+
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb)),'woken',jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken')) FROM tasks t WHERE id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb)),'awaited',lumen_awaited(t)) FROM tasks t WHERE id=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|row| row.0))
 }
@@ -1270,7 +1277,7 @@ async fn failed(body: &Body, message: &str) -> Result<(), ApiError> {
     let mut tx = body.db.worker_actor(body.actor).await?;
     let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now() WHERE id=$2 AND state='running' AND generation=$3 RETURNING id")
         .bind(message).bind(body.id).bind(body.generation).fetch_optional(tx.connection()).await?;
-    let quiet = task["photo_background"] == true || task["inbox_notice"] == true;
+    let quiet = quiet(&task);
     if failed.is_some() && task["inbox_notice"] == true {
         sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
             .bind(body.id)
@@ -1378,7 +1385,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         Err(error) => return Err(error),
     };
     task["project_chat"] = row["project_chat"].clone();
-    task["woken"] = row["woken"].clone();
+    task["awaited"] = row["awaited"].clone();
     let body = Arc::new(Body {
         db: db.clone(),
         id,

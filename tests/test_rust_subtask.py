@@ -438,6 +438,8 @@ def test_a_run_hands_work_on_waits_for_it_and_gets_only_the_answer_back(monkeypa
     native_worker.execute(part)
     done = settle(part)
     assert done["state"] == "completed" and done["result"] == ANSWER, done["error"]
+    # The answer goes to its run only: no result file of the person's for a text she did not ask for.
+    assert done["artifact_id"] is None
     # Its own context: it saw its order and nothing of the conversation of its run.
     (_, part_prompt, part_context), = seen["part"]
     assert "Zählerstände prüfen" in part_prompt and ORDER["auftrag"] in part_prompt
@@ -475,6 +477,36 @@ def test_a_subtask_that_fails_is_a_result_and_the_run_decides(monkeypatch, tmp_p
     assert settle(main)["state"] == "completed"
     prompt_ = seen["main"][1][1]
     assert "failed, without an answer" in prompt_ and "Die Quelle war nicht erreichbar." in prompt_
+
+
+def test_the_failure_of_a_subtask_is_told_to_the_run_that_waits_for_it_and_not_to_the_person(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_taskexec import submit
+
+    def part_script(task, context, check):
+        raise RuntimeError("Die Quelle war nicht erreichbar.")
+
+    client, user, main, seen = handed(monkeypatch, tmp_path, part_script)
+    part = only_part(main)
+    native_worker.execute(part)
+    assert settle(part)["state"] == "failed"
+    # Nobody but its run waits for the result: no notice of the person's, no entry in her list, no way to „Erneut versuchen“ from it.
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE task_id=%s", (part,)).fetchone()["n"] == 0
+    assert str(part) not in {row["id"] for row in client.get("/api/tasks?limit=100").json()}
+    native_worker.step("subtasks")
+    proceed(main, 2)
+    assert "failed, without an answer" in seen["main"][1][1] and "Die Quelle war nicht erreichbar." in seen["main"][1][1]
+
+    # An ordinary task that fails reaches her, as before: the test would pass for nothing otherwise.
+    def broken(task, context, check, progress):
+        raise RuntimeError("Kaputt.")
+
+    monkeypatch.setattr(native_worker, "run", broken)
+    ordinary = submit(client, "Eine Frage.", tools=True)
+    native_worker.execute(ordinary)
+    with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (ordinary,)).fetchone()["state"] == "failed"
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE task_id=%s", (ordinary,)).fetchone()["n"] == 1
 
 
 def test_stopping_the_run_ends_its_subtask_and_stopping_the_subtask_is_a_result(monkeypatch, tmp_path, isolated_database, rust_server):
