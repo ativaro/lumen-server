@@ -216,6 +216,11 @@ pub(crate) async fn execute_with(
         call.finish().await?;
         return Ok((value, limit));
     }
+    if call.name == "lumen_desktop_list_folder" {
+        return crate::computer::request(database, call, operation.ok_or_else(invalid)?, input)
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name == "lumen_inbox_task_create" {
         return crate::inbox_task_tool::create(
             database,

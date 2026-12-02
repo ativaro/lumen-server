@@ -163,7 +163,7 @@ pub(crate) async fn history(
     let mut tx = owner_for(&db, &headers, &Method::GET, true).await?;
     let device = query_uuid(&uri, "device_id")?;
     let user = tx.session.id;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE user_id=$1 AND NOT dismissed AND ($2::uuid IS NULL OR device_id=$2 OR wake_target=$2) ORDER BY created DESC LIMIT 50")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE user_id=$1 AND app IS DISTINCT FROM 'computer' AND NOT dismissed AND ($2::uuid IS NULL OR device_id=$2 OR wake_target=$2) ORDER BY created DESC LIMIT 50")
         .bind(user).bind(device).fetch_all(tx.registry().await?).await?;
     tx.commit().await?;
     Ok(Json(json!(
@@ -208,12 +208,35 @@ pub(crate) async fn dismiss(
 pub(crate) async fn pending(
     State(db): State<Database>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, device) = paired(&db, &headers, &[]).await?;
+    let waiting = uri.query() == Some("wait=1");
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let (device, mut rows) = pending_now(&db, &headers).await?;
+    if let Some(device) = device {
+        while waiting && rows.is_empty() && tokio::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let mut tx = db.registry_transaction().await?;
+            let any:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM desktop_actions WHERE device_id=$1 AND state='pending' AND expires>clock_timestamp())")
+                .bind(device).fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            if any {
+                rows = pending_now(&db, &headers).await?.1;
+            }
+        }
+    }
+    Ok(Json(json!(rows)))
+}
+
+async fn pending_now(
+    db: &Database,
+    headers: &HeaderMap,
+) -> Result<(Option<Uuid>, Vec<Value>), ApiError> {
+    let (mut tx, device) = paired(db, headers, &[]).await?;
     let has = |name: &str| tx.session.capabilities.iter().any(|v| v == name);
     if !has("desktop") {
         tx.commit().await?;
-        return Ok(Json(json!([])));
+        return Ok((None, vec![]));
     }
     let flags = (
         has("artifacts"),
@@ -222,13 +245,11 @@ pub(crate) async fn pending(
         has("system_read"),
     );
     let user = tx.session.id;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'app',app) FROM desktop_actions WHERE device_id=$1 AND user_id=$2 AND state='pending' AND expires>now() AND (app IS NOT NULL OR $3) AND (app IS DISTINCT FROM 'wake' OR $4) AND (app IS DISTINCT FROM 'management' OR $5) AND (app IS DISTINCT FROM 'system_snapshot' OR $6) ORDER BY created LIMIT 5")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'app',app) FROM desktop_actions WHERE device_id=$1 AND user_id=$2 AND state='pending' AND expires>now() AND (app IS DISTINCT FROM 'computer' OR EXISTS(SELECT FROM live_computer_actions live WHERE live.id=desktop_actions.id)) AND (app IS NOT NULL OR $3) AND (app IS DISTINCT FROM 'wake' OR $4) AND (app IS DISTINCT FROM 'management' OR $5) AND (app IS DISTINCT FROM 'system_snapshot' OR $6) ORDER BY created LIMIT 5")
         .bind(device).bind(user).bind(flags.0).bind(flags.1).bind(flags.2).bind(flags.3)
         .fetch_all(tx.registry().await?).await?;
     tx.commit().await?;
-    Ok(Json(json!(
-        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
-    )))
+    Ok((Some(device), rows.into_iter().map(|r| r.0).collect()))
 }
 
 /// The locked request of this desktop with every grant it depends on rechecked.
@@ -239,6 +260,9 @@ async fn record(tx: &mut RequestTransaction, id: Uuid, device: Uuid) -> Result<V
     let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('valid',a.expires>now()) FROM desktop_actions a WHERE a.id=$1 AND a.device_id=$2 AND a.user_id=$3 FOR UPDATE OF a")
         .bind(id).bind(device).bind(user).fetch_optional(&mut *conn).await?.ok_or(MISSING)?;
     let mut row = row.0;
+    if row["app"] == "computer" {
+        crate::computer::validate(tx.registry().await?, user, id, None).await?;
+    }
     if row["app"] == "system_snapshot" {
         require(tx, &["system_read"])?;
     }
@@ -375,6 +399,18 @@ async fn finish(db: &Database, tx: &mut RequestTransaction, row: &Value) -> Resu
     Ok(())
 }
 
+/// The connector submits the names. Only the watched task may fetch them back from the server.
+fn bridge_response(mut row: Value) -> Value {
+    if row["app"] == "computer" {
+        row["result"] = Value::Null;
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("run_backend");
+            fields.remove("run_backend_start");
+        }
+    }
+    row
+}
+
 pub(crate) async fn preview(
     State(db): State<Database>,
     Path(id): Path<String>,
@@ -385,7 +421,7 @@ pub(crate) async fn preview(
     let row = action_record(&db, &mut tx, device, id).await?;
     finish(&db, &mut tx, &row).await?;
     tx.commit().await?;
-    Ok(Json(row))
+    Ok(Json(bridge_response(row)))
 }
 
 fn literal<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a str, ApiError> {
@@ -581,8 +617,14 @@ pub(crate) async fn decision(
         &body["state"],
         &["claimed", "completed", "declined", "failed"],
     )?;
-    let result = device_result(&body["result"])?;
     let row = action_record(&db, &mut tx, device, id).await?;
+    let computer = row["app"] == "computer";
+    let result = if computer {
+        crate::computer::result(&body["result"], row["run_request"]["grant"].is_null())?
+            .map(|v| (v, false))
+    } else {
+        device_result(&body["result"])?
+    };
     let bad = |text| ApiError(StatusCode::BAD_REQUEST, text);
     let management = row["app"] == "management";
     let plan = &row["management"];
@@ -600,7 +642,8 @@ pub(crate) async fn decision(
             ));
         }
     }
-    let expected = (row["app"] == "system_snapshot" || management) && state == "completed";
+    let expected =
+        (row["app"] == "system_snapshot" || management || computer) && state == "completed";
     if expected != result.is_some() {
         return Err(bad(
             "Diese Desktop-Anfrage benötigt einen passenden Systemstatus.",
@@ -629,7 +672,7 @@ pub(crate) async fn decision(
         tx.commit().await?;
         let mut replay = row;
         replay["replayed"] = json!(true);
-        return Ok(Json(replay));
+        return Ok(Json(bridge_response(replay)));
     }
     let previous = if matches!(state, "claimed" | "declined") {
         "pending"
@@ -645,7 +688,16 @@ pub(crate) async fn decision(
         .fetch_one(tx.registry().await?).await?;
     finish(&db, &mut tx, &row).await?;
     tx.commit().await?;
-    Ok(Json(updated.0))
+    Ok(Json(bridge_response(updated.0)))
+}
+
+pub(crate) async fn queue_room(conn: &mut PgConnection, device: Uuid) -> Result<(), ApiError> {
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM desktop_actions WHERE device_id=$1 AND state='pending' AND expires>now()")
+        .bind(device).fetch_one(&mut *conn).await?;
+    if waiting >= 5 {
+        return Err(FULL);
+    }
+    Ok(())
 }
 
 /// Queue one fixed app or snapshot on an own desktop; at most five pending requests.
@@ -665,11 +717,7 @@ pub(crate) async fn enqueue(
             "Systemabfragen sind in der Serververbindung deaktiviert.",
         ));
     }
-    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM desktop_actions WHERE device_id=$1 AND state='pending' AND expires>now()")
-        .bind(device).fetch_one(&mut *conn).await?;
-    if waiting >= 5 {
-        return Err(FULL);
-    }
+    queue_room(conn, device).await?;
     let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO desktop_actions(id,user_id,device_id,app,batch_id) VALUES($1,$2,$3,$4,$5) RETURNING to_jsonb(desktop_actions)")
         .bind(Uuid::new_v4()).bind(user).bind(device).bind(app).bind(batch)
         .fetch_one(&mut *conn).await?;
@@ -700,7 +748,7 @@ pub(crate) async fn launch(
 
 pub(crate) async fn status_of(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let user = tx.session.id;
-    let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE id=$1 AND user_id=$2")
+    let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE id=$1 AND user_id=$2 AND app IS DISTINCT FROM 'computer'")
         .bind(id).bind(user).fetch_optional(tx.registry().await?).await?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Desktop-Anfrage nicht gefunden."))?;
     Ok(row.0)

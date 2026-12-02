@@ -318,6 +318,8 @@ struct Inventory {
     lumen: String,
     #[serde(default)]
     status_access: Option<bool>,
+    #[serde(default)]
+    folder_listing: bool,
     supported: Vec<String>,
 }
 
@@ -346,6 +348,9 @@ pub(crate) async fn inventory(
     let mut stored = json!({"connector":body.connector,"os":body.os,"architecture":body.architecture,"lumen":body.lumen,"supported":body.supported});
     if let Some(access) = body.status_access {
         stored["status_access"] = json!(access);
+    }
+    if body.folder_listing {
+        stored["folder_listing"] = json!(true);
     }
     sqlx::query("UPDATE devices SET inventory=$1,inventory_seen=now() WHERE id=$2 AND NOT revoked")
         .bind(SqlJson(stored))

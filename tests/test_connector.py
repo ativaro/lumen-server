@@ -1,10 +1,9 @@
 import importlib.util
 import hashlib
-import io
+import sys
 from types import SimpleNamespace
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -15,10 +14,22 @@ spec = importlib.util.spec_from_file_location(
     "lumen_connect", Path(__file__).parents[1] / "desktop/lumen_connect.py"
 )
 client = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(client)
+# The SDK uses the Desktop service for I/O. Its real TLS and transfer tests run in Desktop.
+# Never import the workstation's installed binding while collecting the Server suite.
+with patch.dict(sys.modules, {"lumen_service": SimpleNamespace()}):
+    spec.loader.exec_module(client)
 
 
-def test_disconnect_waits_for_server_and_preserves_originals_and_retry(monkeypatch, tmp_path):
+@pytest.fixture
+def paired_service(monkeypatch, tmp_path):
+    path = tmp_path / "connection.json"
+    def read_pairing(query):
+        assert query == {"op": "pairing.read", "path": str(path)}
+        return {"pairing": path.read_text() if path.exists() else None}
+    monkeypatch.setattr(client, "lumen_service", SimpleNamespace(ask=read_pairing))
+
+
+def test_disconnect_waits_for_server_and_preserves_originals_and_retry(monkeypatch, tmp_path, paired_service):
     import json
     config = dict(server="https://example.invalid", device_id=str(uuid4()), token="synthetic")
     monkeypatch.setattr(client, "ROOT", tmp_path)
@@ -68,37 +79,20 @@ def test_native_link_is_bounded_and_has_no_credential_or_url_ambiguity():
             client.parse_pairing_uri(invalid)
 
 
-def test_device_credentials_are_never_forwarded_on_redirect():
-    received = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            received.append(self.path)
-            self.send_response(302)
-            self.send_header("Location", "/leaked")
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with pytest.raises(HTTPError) as error:
-            client.request(
-                {"server": f"http://127.0.0.1:{server.server_port}", "token": "synthetic-token"}, "/redirect"
-            )
-        assert error.value.code == 302 and received == ["/redirect"]
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+def test_connector_returns_redirect_error_without_requesting_its_location(monkeypatch):
+    location = "https://elsewhere.invalid/"
+    ask = Mock(return_value={"status": 302, "reason": "Found", "body": "",
+                             "headers": [["Location", location]]})
+    monkeypatch.setattr(client, "lumen_service", SimpleNamespace(ask=ask))
+    with pytest.raises(HTTPError) as error:
+        client.request({"server": "https://example.invalid", "token": "synthetic"}, "/redirect")
+    assert error.value.code == 302 and error.value.headers["Location"] == location
+    ask.assert_called_once()
+    assert ask.call_args.args[0]["path"] == "/redirect"
 
 
 def test_interrupted_artifact_copy_never_replaces_an_existing_file(monkeypatch, tmp_path):
     monkeypatch.setattr(client, "ROOT", tmp_path)
-    monkeypatch.setattr(client, "tls_context", lambda _: None)
     action = dict(
         id=str(uuid4()),
         file_id=str(uuid4()),
@@ -117,18 +111,13 @@ def test_interrupted_artifact_copy_never_replaces_an_existing_file(monkeypatch, 
         states.append(body["state"] if body else None)
         return {"revision": 2}
 
-    class Interrupted(io.BytesIO):
-        def read(self, size=-1):
-            if self.tell():
-                raise ConnectionResetError("Synthetic transfer interruption")
-            return super().read(2)
+    def interrupt(_config, route, file, limit, check):
+        assert route == "/bridge/artifacts/" + action["file_id"] and limit == action["size"]
+        Path(file).write_bytes(b"he")
+        raise ConnectionResetError("Synthetic transfer interruption")
 
     monkeypatch.setattr(client, "request", request)
-    monkeypatch.setattr(
-        client.urllib.request,
-        "build_opener",
-        lambda *args: SimpleNamespace(open=lambda *a, **k: Interrupted(b"hello")),
-    )
+    monkeypatch.setattr(client, "_receive", interrupt)
     with pytest.raises(ConnectionResetError):
         client.receive_artifact({"server": "https://example.test", "token": "synthetic"}, action)
     assert states == ["claimed", "failed"]
@@ -237,7 +226,7 @@ def test_management_uses_fixed_services_and_never_repeats_lost_completion(monkey
     assert len(executions) == 1
 
 
-def test_unattended_snapshot_requires_bound_local_and_current_remote_consent(tmp_path, monkeypatch):
+def test_unattended_snapshot_requires_bound_local_and_current_remote_consent(tmp_path, monkeypatch, paired_service):
     import json
 
     config = dict(server="https://server.example", device_id=str(uuid4()), token="test-device-key")
@@ -282,12 +271,14 @@ def test_unattended_snapshot_requires_bound_local_and_current_remote_consent(tmp
     assert not any(body and body.get("state") == "completed" for _, body in calls)
 
 
-def test_system_access_defaults_once_and_keeps_offline_opt_out(tmp_path, monkeypatch):
+def test_system_access_defaults_once_and_keeps_offline_opt_out(tmp_path, monkeypatch, paired_service):
     import json
 
     config = dict(server="https://server.example", device_id=str(uuid4()), token="test-device-key")
     path = tmp_path / "connection.json"
     monkeypatch.setattr(client, "CONFIG", path)
+    monkeypatch.setattr(client, "shared_inventory", lambda _: {})
+    monkeypatch.setattr(client, "device_inventory", lambda: {"connector": "synthetic"})
     client.save_private(path, json.dumps(config))
     calls = []
 
@@ -321,7 +312,7 @@ def test_system_access_defaults_once_and_keeps_offline_opt_out(tmp_path, monkeyp
     assert client.system_access_allowed(config)
 
 
-def test_legacy_disabled_pairing_is_not_enabled_by_upgrade(tmp_path, monkeypatch):
+def test_legacy_disabled_pairing_is_not_enabled_by_upgrade(tmp_path, monkeypatch, paired_service):
     import json
 
     config = dict(server="https://server.example", device_id=str(uuid4()), token="test-device-key",

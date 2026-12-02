@@ -894,6 +894,8 @@ def test_a_killed_worker_is_continued_by_the_next_and_the_service_writes_once(is
             db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (identity,))
         worker = start()
         wait_for(lambda: settle(identity)["state"] in ("completed", "failed", "interrupted"))
+        # Cleanup follows the durable terminal state. Let the replacement worker finish it before SIGKILL.
+        wait_for(lambda: not folder(data, user, identity).exists())
     finally:
         if worker.poll() is None:
             worker.kill()

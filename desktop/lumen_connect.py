@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Lumen's outbound-only desktop connector. Uses stdlib; restic is needed only for backups."""
+"""Lumen's outbound-only desktop connector. Its HTTPS requests to the Lumen Server go through the Lumen
+service (native/service, `bridge.*`); restic is needed only for backups."""
 
 from contextlib import closing
 import argparse
+import base64
+import errno
 import fcntl
 import getpass
 import hashlib
+import http.client
+import io
 import json
 import os
 import platform
@@ -27,8 +32,43 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, urlencode
 from uuid import UUID
 
+import lumen_service
+
 ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen-server"
 CONFIG = ROOT / "connection.json"
+
+
+def seat_path():
+    """The person's own key of the desktop conversation: a file of its own beside the pairing, never part of
+    `connection.json`, from which the engine's configuration and `mcp-config` are made. Only the service reads
+    it (`native/service/src/seat.rs`)."""
+    return CONFIG.parent / "seat.json"
+
+
+def take_seat(config):
+    """The key out of the server's pairing answer, so that `config` is what `connection.json` holds."""
+    key = config.pop("seat_token", None)
+    return key if isinstance(key, str) else None
+
+
+def save_seat(config, key):
+    """Keeps the key of this pairing in `seat.json` (0600), or removes an earlier pairing's key when the server
+    issued none (an older server, or a pairing that did not ask)."""
+    if key:
+        save_private(seat_path(), json.dumps(dict(server=config["server"], device_id=config["device_id"], seat_token=key)))
+    else:
+        forget_seat()
+
+
+def forget_seat():
+    seat_path().unlink(missing_ok=True)
+
+
+def has_seat(config):
+    """Whether this desktop holds a usable key for the server of `config`. The service answers yes or no from its
+    own folder and keeps the key; an older service answers `unknown_op`, which is no."""
+    answer = lumen_service.ask(dict(op="bridge.seat", server=config["server"]))
+    return answer.get("seat") is True
 
 
 def save_private(path, text):
@@ -42,19 +82,15 @@ def save_private(path, text):
 
 
 def read_config():
-    config = json.loads(CONFIG.read_text())
-    url = urlsplit(config["server"])
-    if (
-        url.scheme != "https"
-        or not url.hostname
-        or url.username
-        or url.password
-        or url.path
-        or url.query
-        or url.fragment
-    ):
-        raise ValueError("Nur eine reine HTTPS-Serveradresse ist zulässig.")
-    return config
+    """The pairing in CONFIG, read by the service alone (`pairing.read`: the user's own file, 0600, no link,
+    at most 64 KiB, a plain HTTPS address, device ID and token). FileNotFoundError without one, ValueError
+    when it cannot be used."""
+    answer = lumen_service.ask(dict(op="pairing.read", path=str(CONFIG.absolute())))
+    if "failed" in answer:
+        raise ValueError("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.")
+    if answer["pairing"] is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(CONFIG))
+    return json.loads(answer["pairing"])
 
 
 def disconnect(config):
@@ -71,6 +107,7 @@ def disconnect(config):
             if read_config() != config:
                 raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
             CONFIG.unlink()
+            forget_seat()
     return result
 
 
@@ -79,37 +116,128 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _connection(config):
+    return dict(server=config["server"], token=config.get("token") or "", ca_file=config.get("ca_file") or "")
+
+
+def _failure(answer, url):
+    """The exception urllib raised for the same outcome of a `bridge.*` request."""
+    if "status" in answer:
+        headers = http.client.HTTPMessage()
+        for name, value in answer["headers"]:
+            headers[name] = value
+        body = io.BytesIO(base64.b64decode(answer["body"]))
+        return urllib.error.HTTPError(url, answer["status"], answer["reason"], headers, body)
+    kind, reason, errno = answer.get("failure"), answer.get("reason", ""), answer.get("errno")
+    cause = OSError(errno, os.strerror(errno)) if errno else OSError(reason)
+    if kind == "connect":
+        return urllib.error.URLError(cause)
+    if kind == "certificate":
+        return urllib.error.URLError(ssl.SSLCertVerificationError(1, reason))
+    if kind == "tls":
+        return urllib.error.URLError(ssl.SSLError(1, reason))
+    if kind == "timeout":
+        return TimeoutError("timed out")
+    if kind == "closed":
+        return http.client.RemoteDisconnected(reason)
+    if kind == "incomplete":
+        return http.client.IncompleteRead(b"")
+    return cause if kind in ("ca", "file") else ValueError(reason)
+
+
 def tls_context(config):
-    context = ssl.create_default_context(cafile=config.get("ca_file"))
-    # Reuse only Lumen CAs the user explicitly trusted, including on this same host.
-    if not config.get("ca_file") and shutil.which("certutil"):
-        legacy = Path.home() / ".pki/nssdb"
-        database = legacy if legacy.exists() else Path.home() / ".local/share/pki/nssdb"
-        if (database / "cert9.db").exists():
-            command = ["certutil", "-d", "sql:" + str(database), "-L"]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=5)
-            for name in re.findall(r"^(Lumen Server Local CA [0-9a-f]{12})\s+C,,\s*$", result.stdout, re.M):
-                cert = subprocess.run(command + ["-n", name, "-a"], capture_output=True, text=True, timeout=5)
-                if cert.returncode == 0:
-                    context.load_verify_locations(cadata=cert.stdout)
+    """For the Qt side's own TLS connections (Drive, apps): what the service's client trusts, the CA file
+    alone, or the system's CAs and the Lumen Server CAs the user trusted in the NSS store."""
+    answer = lumen_service.ask(dict(op="bridge.trust", ca_file=config.get("ca_file") or ""), timeout=15)
+    if "pem" not in answer:
+        raise _failure(answer, config.get("server", ""))
+    if answer["only"]:
+        return ssl.create_default_context(cadata=answer["pem"])
+    context = ssl.create_default_context()
+    if answer["pem"]:
+        context.load_verify_locations(cadata=answer["pem"])
     return context
 
 
-def request(config, path, body=None, *, timeout=15):
-    headers = {"Authorization": "Bearer " + config["token"]} if config.get("token") else {}
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(
-        config["server"] + path, headers=headers, data=json.dumps(body).encode() if body is not None else None
-    )
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=tls_context(config)), NoRedirect()
-    )
-    with opener.open(req, timeout=timeout) as r:
-        data = r.read(4 * 1024 * 1024 + 1)
-        if len(data) > 4 * 1024 * 1024:
-            raise ValueError("Serverantwort ist zu groß.")
-        return json.loads(data)
+def _ask(config, path, body, timeout, seat=False):
+    """`seat`: the request is for the person's own key (the ticket of an app session, a task, a decision). It carries
+    only that and the proof of the running service; the service takes pairing and key from its own folder
+    (`native/service/src/seat.rs`) and, where it has none to lend, sends the request as any other, with the device
+    token. The proof is new at every start of the service, and `ask` starts or replaces the service: read before that,
+    it is the old one's or none, and a service that holds a key answers `seat: "stale"` and sends nothing. Then the
+    proof is read again, the service running, and the request goes once more; refused again, it goes as an ordinary
+    request. Nothing was sent before, so nothing is sent twice."""
+    def send(seated):
+        return lumen_service.ask(
+            dict(op="bridge.request", **_connection(config), path=path,
+                 body=None if body is None else json.dumps(body), timeout=timeout,
+                 **(dict(seat=True, proof=lumen_service.seat_proof()) if seated else {})),
+            # Every step within `timeout`, the whole within four times it (native/service/README.md).
+            timeout=4 * timeout + 5,
+        )
+    answer = send(seat)
+    if seat and answer.get("seat") == "stale":
+        answer = send(True)
+        if answer.get("seat") == "stale":
+            answer = send(False)
+    if answer.get("failure") == "too_large":
+        raise ValueError("Serverantwort ist zu groß.")
+    if not 200 <= answer.get("status", 0) < 300:
+        raise _failure(answer, config["server"] + path)
+    return answer
+
+
+class Answer(dict):
+    """The JSON answer of a request made with the seat key, and what the service did with it: `seat` is "used",
+    "missing" or "rejected" (see `request_seated`)."""
+    seat = None
+
+
+def request(config, path, body=None, *, timeout=15, seat=False):
+    """`body` as JSON to the server (POST, or GET without one) through the service's client, and the JSON
+    answer. Raises what urllib raised: HTTPError for a status outside 2xx (a redirect too), URLError when no
+    connection comes about, TimeoutError, and ValueError for an answer above 4 MiB. `seat`: the service sends
+    its seat key as the bearer when it holds one, so that the server counts what follows as the person's own; it
+    takes this only for the ticket of an app session, a task and a decision, and for any other path refuses. The
+    key never comes back; the answer says only what the service did (`Answer.seat`)."""
+    answer = _ask(config, path, body, timeout, seat)
+    value = json.loads(base64.b64decode(answer["body"]))
+    if seat and isinstance(value, dict):
+        value = Answer(value)
+        state = answer.get("seat")
+        # An older service knows no key and says nothing: that is "missing".
+        value.seat = state if state in ("used", "rejected") else "missing"
+    return value
+
+
+def request_seated(config, path, body, *, timeout=15):
+    """`request` for the person's own task, decision or ticket, with the answer's second part: whether the service
+    sent it with her key ("used"), without one because the desktop holds none ("missing"), or with the device
+    token because the Server refused the key with a 401 ("rejected"). Nothing but these three requests goes
+    with the key, and neither do the command line `task`, MCP and the synchronization."""
+    value = request(config, path, body, timeout=timeout, seat=True)
+    return value, getattr(value, "seat", None) or "missing"
+
+
+def request_task(config, body, *, timeout=15):
+    """The person's own task in the desktop conversation (`POST /bridge/tasks`), as `request_seated`."""
+    return request_seated(config, "/bridge/tasks", body, timeout=timeout)
+
+
+def _receive(config, path, file, limit, check, timeout=20):
+    """Streams `path` into the new file `file` through the service (`bridge.receive`); returns its size and
+    SHA-256 once it is complete and synced. An exception of `check` (run at least every 0.1 s) closes the
+    connection, and the service removes the partial file."""
+    request = dict(op="bridge.receive", **_connection(config), path=path, file=file, limit=limit, timeout=timeout)
+    with closing(lumen_service.stream(request, timeout + 5, check)) as lines:
+        for answer in lines:
+            if "received" in answer:
+                continue
+            if answer.get("failure") == "too_large":
+                raise ValueError("Die Datei wurde verändert.")
+            if not 200 <= answer.get("status", 0) < 300:
+                raise _failure(answer, config["server"] + path)
+            return answer
 
 
 def parse_pairing_uri(uri):
@@ -151,6 +279,9 @@ def pairing_request(uri, action, capabilities=None):
     config, body = parse_pairing_uri(uri)
     if action == "approve" and capabilities is not None:
         body["capabilities"] = capabilities
+    if action == "approve":
+        # The person's own key of the conversation here; an older server ignores the request and issues none.
+        body["seat"] = True
     result = request(config, "/bridge/pairings/" + action, body)
     if not isinstance(result, dict):
         raise ValueError("Ungültige Serverantwort.")
@@ -163,6 +294,11 @@ def pairing_request(uri, action, capabilities=None):
             ("device_id", "token", "backup_token") if action == "approve" else ()
         )
         if not all(isinstance(result.get(k), str) and 0 < len(result[k]) <= 1000 for k in fields):
+            raise ValueError("Unvollständige Serverantwort.")
+        key = result.get("seat_token")
+        if action == "approve" and key is not None and not (
+            isinstance(key, str) and 32 <= len(key) <= 200 and all(33 <= ord(c) <= 126 for c in key)
+        ):
             raise ValueError("Unvollständige Serverantwort.")
     return result
 
@@ -301,16 +437,31 @@ def snapshot_request(config, identity):
     )
 
 
+def folder_service(config, operation, **fields):
+    lumen_service.ensure()
+    return lumen_service.ask(dict(op=operation, server=config["server"], device=config["device_id"],
+                                  proof=lumen_service.seat_proof(), **fields))
+
+
+def shared_inventory(config):
+    try:
+        data = folder_service(config, "folders.inventory")
+        return {"folder_listing": True} if data.get("folder_listing") is True else {}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
 def report_inventory(config):
     initialize_system_access(config)
+    facts = {**device_inventory(), "status_access": system_access_allowed(config)}
+    shared = shared_inventory(config)
     try:
-        request(
-            config,
-            "/bridge/inventory",
-            {**device_inventory(), "status_access": system_access_allowed(config)},
-        )
+        request(config, "/bridge/inventory", {**facts, **shared})
     except urllib.error.HTTPError as error:
-        if error.code != 404:
+        if shared and error.code == 422:
+            # Earlier servers reject unknown inventory fields; keep sync and maintenance working.
+            request(config, "/bridge/inventory", facts)
+        elif error.code != 404:
             raise
 
 
@@ -350,12 +501,13 @@ def synchronize(config):
                         for table in ("memories", "handoffs"):
                             if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
                                 db.execute("DELETE FROM " + table)
-            if CONFIG.exists() and json.loads(CONFIG.read_text()).get("token") == config.get("token"):
+            if CONFIG.exists() and read_config().get("token") == config.get("token"):
                 # Preserve the old backup coordinates/key; a revoked connection can be paired again in the UI.
                 save_private(
                     ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json"), json.dumps(config)
                 )
                 CONFIG.unlink()
+                forget_seat()
         raise
     unified_notifications = False
     if ROOT == Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen-server":
@@ -428,41 +580,8 @@ def synchronize(config):
     return {"memories": len(data["memories"]), "pending_desktop_tasks": len(data["tasks"])}
 
 
-def shared_memories():
-    """Read the confirmed server mirror without copying it into the personal notebook."""
-    try:
-        config = read_config()
-        scope = connection_scope(config)
-        path = ROOT / "memory.sqlite3"
-        if not path.is_file():
-            return []
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
-            if db.execute("SELECT scope FROM memory_owner").fetchone() != (scope,):
-                return []
-            db.row_factory = sqlite3.Row
-            rows = [
-                dict(row)
-                for row in db.execute(
-                    "SELECT id,title,body,revision,source FROM memories WHERE source=? ORDER BY id LIMIT 500",
-                    (config["server"],),
-                )
-            ]
-        return rows if connection_scope(read_config()) == scope else []
-    except (OSError, ValueError, KeyError, sqlite3.Error):
-        return []
-
-
-def memory_stamp():
-    rows = shared_memories()
-    try:scope=connection_scope(read_config())
-    except (OSError,ValueError,KeyError):scope=''
-    return hashlib.sha256(json.dumps([scope,rows], sort_keys=True).encode()).hexdigest() if scope or rows else ""
-
-
 def receive_artifact(config, action, *, job=None):
     """Claim once and download one authenticated immutable object into a private cache."""
-    import hashlib
 
     def check():
         if job is not None:
@@ -501,39 +620,12 @@ def receive_artifact(config, action, *, job=None):
         folder = ROOT / "received"
         folder.mkdir(mode=0o700, exist_ok=True)
         target = folder / (file_id + extensions[action["mime"]])
-        opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=tls_context(config)), NoRedirect()
-        )
-        req = urllib.request.Request(
-            config["server"] + "/bridge/artifacts/" + file_id,
-            headers={"Authorization": "Bearer " + config["token"]},
-        )
-        digest = hashlib.sha256()
-        count = 0
         check()
-        fd, temporary = tempfile.mkstemp(dir=folder, prefix=".receive-")
-        with os.fdopen(fd, "wb") as out:
-            check()
-            with opener.open(req, timeout=20) as response:
-                check()
-                while True:
-                    check()
-                    chunk = response.read(128 * 1024)
-                    check()
-                    if not chunk:
-                        break
-                    count += len(chunk)
-                    if count > action["size"]:
-                        raise ValueError("Die Datei wurde verändert.")
-                    digest.update(chunk)
-                    check()
-                    out.write(chunk)
-                check()
-                out.flush()
-                check()
-                os.fsync(out.fileno())
+        # The service creates it (0600), removes it when the download fails or is cancelled.
+        temporary = str(folder / (".receive-" + secrets.token_hex(8)))
+        received = _receive(config, "/bridge/artifacts/" + file_id, temporary, action["size"], check)
         check()
-        if count != action["size"] or digest.hexdigest() != action["sha256"]:
+        if received["size"] != action["size"] or received["sha256"] != action["sha256"]:
             raise ValueError("Die Datei wurde verändert.")
         check()
         latest = request(config, "/bridge/actions/" + identity)
@@ -615,7 +707,7 @@ def wake_request(config, identity):
         if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
             raise ValueError("Wake request changed")
         send_wake_packet(latest["wake_profile"])
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+    except (ImportError, OSError, ValueError, KeyError, subprocess.SubprocessError):
         request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
         raise
     # A lost completion receipt must never replay the packet or claim success.
@@ -755,7 +847,7 @@ def management_access(config, action):
 
 def management_request(config, identity):
     action = request(config, "/bridge/actions/" + identity)
-    if action.get("app") != "management" or action.get("state") != "pending":
+    if action.get("app") not in ("management", "computer") or action.get("state") != "pending":
         raise ValueError("Invalid management request")
     claimed = request(
         config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
@@ -764,21 +856,29 @@ def management_request(config, identity):
         latest = request(config, "/bridge/actions/" + identity)
         if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
             raise ValueError("Management request changed")
-        management_access(config, latest)
-        if latest["management"]["operation"] == "services":
-
-            def report(checks, current):
-                management_access(config, latest)
-                request(
-                    config,
-                    "/bridge/actions/" + identity + "/progress",
-                    dict(revision=claimed["revision"], checks=checks, current=current),
-                )
-
-            result = check_services(report)
+        if latest.get("app") == "computer":
+            plan = latest["run_request"]
+            if plan.get("operation") != "list":
+                raise ValueError("Unknown computer operation")
+            result = folder_service(config, "folders.list", grant=plan["grant"], relative=plan["relative"], limit=plan["limit"])
+            if connection_scope(read_config()) != connection_scope(config):
+                raise ValueError("Desktop connection changed")
         else:
-            result = management_result(latest["management"])
-        management_access(config, latest)
+            management_access(config, latest)
+            if latest["management"]["operation"] == "services":
+
+                def report(checks, current):
+                    management_access(config, latest)
+                    request(
+                        config,
+                        "/bridge/actions/" + identity + "/progress",
+                        dict(revision=claimed["revision"], checks=checks, current=current),
+                    )
+
+                result = check_services(report)
+            else:
+                result = management_result(latest["management"])
+            management_access(config, latest)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
         raise
@@ -804,9 +904,9 @@ def accept_delivery(key, option, identity):
         return accepted
 
 
-def desktop_requests(config, tasks=()):
+def desktop_requests(config, tasks=(), *, wait=False):
     try:
-        requests = request(config, "/bridge/actions")
+        requests = request(config, "/bridge/actions?wait=1" if wait else "/bridge/actions")
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return
@@ -815,7 +915,7 @@ def desktop_requests(config, tasks=()):
     desired = []
     for action in requests:
         identity = str(UUID(action["id"]))
-        option = {"management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
+        option = {"computer": "--management", "management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
         desired.append((identity, option, identity))
     for task in tasks:
         if task["kind"] == "assistant":
@@ -1013,6 +1113,8 @@ def main():
             enabled="system_read" in request(cfg, "/bridge/me").get("capabilities", []),
         )
         save_private(CONFIG, json.dumps(cfg))
+        # An exported key has no conversation key of its own; one of an earlier pairing must not outlive it.
+        forget_seat()
         print("Verbunden.")
         return
     cfg = read_config()
@@ -1041,7 +1143,17 @@ def main():
                 print("Server nicht erreichbar; neuer Versuch in 30 Sekunden.", file=sys.stderr)
             except (urllib.error.URLError, OSError, ValueError):
                 print("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.", file=sys.stderr)
-            time.sleep(30)
+            # Keep the ordinary action queue responsive between full synchronizations.
+            next_sync = time.monotonic() + 30
+            while time.monotonic() < next_sync:
+                started = time.monotonic()
+                try:
+                    desktop_requests(read_config(), wait=True)
+                except (urllib.error.URLError, OSError, ValueError):
+                    time.sleep(max(0, next_sync - time.monotonic()))
+                    break
+                # Earlier servers return immediately. Bound their request rate as well.
+                time.sleep(max(0, 1 - (time.monotonic() - started)))
     elif args.command == "task":
         print(
             json.dumps(

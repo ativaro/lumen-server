@@ -37,18 +37,22 @@ def main():
     config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     lumen = data / "lumen"
     runtime = lumen / "bin/lumen-python"
-    if not runtime.is_file() or not (lumen / "files/appearance.py").is_file():
+    if not runtime.is_file() or not all(
+        (lumen / "files" / name).is_file() for name in ("appearance.py", "lumen_service.py")
+    ):
         raise SystemExit("Bitte zuerst Lumen Desktop für diesen Benutzer installieren.")
     target = lumen / "server-connector"
     target.mkdir(parents=True, exist_ok=True)
-    for name,data in payload.items():
-        (target/name).write_bytes(data)
+    for name, content in payload.items():
+        (target/name).write_bytes(content)
         (target/name).chmod(0o644)
     wrapper = lumen / "bin/lumen-server-connect"
     wrapper.write_text(
         "#!/bin/sh\nexport LUMEN_DESKTOP_FILES="
         + shlex.quote(str(lumen / "files"))
-        + "\nexec "
+        + '\nexport PYTHONPATH="$LUMEN_DESKTOP_FILES"\n'
+        + 'if [ "${1:-}" = --watch ]; then\n  exec '
+        + shlex.quote(str(runtime)) + " " + shlex.quote(str(target / "lumen_connect.py")) + ' watch\nfi\nexec '
         + shlex.quote(str(runtime))
         + " "
         + shlex.quote(str(target / "lumen_connect_gui.py"))
@@ -74,10 +78,8 @@ def main():
         "[Unit]\nDescription=Lumen Server desktop connection\nAfter=network-online.target\n"
         "ConditionPathExists=" + str(config / "lumen-server/connection.json").replace("%", "%%") + "\n\n"
         "[Service]\nType=simple\nExecStart="
-        + quote(runtime)
-        + " "
-        + quote(target / "lumen_connect.py")
-        + " watch\n"
+        + quote(wrapper)
+        + " --watch\n"
         "Restart=on-failure\nRestartSec=15\nUMask=0077\nNoNewPrivileges=true\n\n[Install]\nWantedBy=default.target\n"
     )
     if shutil.which("update-desktop-database"):

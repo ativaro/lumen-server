@@ -84,6 +84,8 @@ def accept_pairing(uri, capabilities=None):
         if client.CONFIG.exists():
             raise ValueError("Eine vorhandene Verbindung wird nicht ersetzt.")
         config = client.pairing_request(uri, "approve", capabilities)
+        # The person's own key of the conversation goes to a file of its own, never into `connection.json`.
+        seat = client.take_seat(config)
         UUID(config["device_id"])
         if not all(
             isinstance(config.get(k), str) and 32 <= len(config[k]) <= 200 for k in ("token", "backup_token")
@@ -99,6 +101,10 @@ def accept_pairing(uri, capabilities=None):
             enabled="system_read" in config.get("capabilities", []),
         )
         client.save_private(client.CONFIG, json.dumps(config))
+        try:
+            client.save_seat(config, seat)
+        except OSError:
+            pass  # Paired all the same: the conversation then sends with the device token and says so.
     sync_errors = []
     try:
         from sync_settings import prepare_connection
@@ -476,9 +482,13 @@ class ArtifactDialog(QDialog):
         return (str(path), identity(after), hashlib.sha256(data).hexdigest()), data
 
     def _receive_inputs(self, config):
-        stamp, raw = self._receive_file(client.CONFIG, 64 * 1024)
-        current = json.loads(raw)
-        if current != config:
+        # The service alone reads the pairing; the file's identity around the read shows a change meanwhile.
+        def identity():
+            info = os.lstat(client.CONFIG)
+            return (str(client.CONFIG), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+        stamp = identity()
+        current = client.read_config()
+        if current != config or identity() != stamp:
             raise ValueError("Connection changed")
         ca = self._receive_file(current["ca_file"], 1024 * 1024)[0] if current.get("ca_file") else None
         return client.connection_scope(current), stamp, ca
@@ -961,6 +971,11 @@ class ConnectionDialog(QDialog):
         except ImportError:
             pass  # Standalone connector without the native apps.
         layout.addWidget(tabs, 1)
+        self.shared_folders = None
+        if (desktop_files / "folder_grant_dialog.py").is_file():
+            self.shared_folders = QPushButton(t("Freigegebene Ordner…", "Folders Lumen can access…"))
+            self.shared_folders.clicked.connect(self.open_shared_folders)
+            layout.addWidget(self.shared_folders)
         self.system_access_button = QCheckBox(t("Automatische Systemabfragen", "Automatic system queries"))
         self.system_access_button.clicked.connect(self.change_system_access)
         layout.addWidget(self.system_access_button)
@@ -994,6 +1009,26 @@ class ConnectionDialog(QDialog):
         controls.addWidget(close)
         layout.addLayout(controls)
         self.refresh()
+
+    def open_shared_folders(self):
+        from PySide6.QtCore import QProcess
+        import lumen_service
+
+        process = QProcess(self)
+        self.shared_folders.setEnabled(False)
+
+        def finished(code):
+            self.shared_folders.setEnabled(True)
+            if code:
+                self.status.setText(t("Die Ordnerfreigaben konnten nicht geöffnet werden. Prüfe die Serververbindung.",
+                                      "Could not open folder access settings. Check the server connection."))
+            else:
+                self.refresh()
+            process.deleteLater()
+
+        process.finished.connect(lambda code, _status: finished(code))
+        process.errorOccurred.connect(lambda error: finished(1) if error == QProcess.FailedToStart else None)
+        process.start(str(lumen_service.program()), ["shared-folders"])
 
     def prepare_disconnect(self):
         if self.worker and self.worker.isRunning():
@@ -1136,9 +1171,13 @@ class ConnectionDialog(QDialog):
             self.system_access_button.setText(
                 t("Systemabfragen: zuerst verbinden", "System queries: connect first")
             )
+            if self.shared_folders:
+                self.shared_folders.setEnabled(False)
             self.system_access_button.setEnabled(False)
             self.browser_access_button.setEnabled(False)
             return
+        if self.shared_folders:
+            self.shared_folders.setEnabled(True)
         self.system_access_button.setEnabled(True)
         self.browser_access_button.setEnabled(True)
         self.browser_access_button.setChecked(self.config.get("browser_access") is True)

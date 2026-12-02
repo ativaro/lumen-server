@@ -1,15 +1,17 @@
 """The shipped connector against real authentication, permissions and PostgreSQL."""
+from contextlib import closing
 import json
+import sqlite3
 from urllib.error import HTTPError
 
 import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
 from test_auth import account
-from test_connector import client
+from test_connector import client, paired_service
 
 
-def test_personal_mirror_pairing_switch_and_revocation(isolated_database, tmp_path, monkeypatch):
+def test_personal_mirror_pairing_switch_and_revocation(isolated_database, tmp_path, monkeypatch, paired_service):
     monkeypatch.setattr(client, 'ROOT', tmp_path)
     monkeypatch.setattr(client, 'CONFIG', tmp_path/'connection.json')
     monkeypatch.setattr(client, 'desktop_requests', lambda *args: None)
@@ -33,19 +35,30 @@ def test_personal_mirror_pairing_switch_and_revocation(isolated_database, tmp_pa
         return response.json()
 
     monkeypatch.setattr(client, 'request', request)
+    mirror = tmp_path / 'memory.sqlite3'
+
+    def snapshot():
+        # The SDK writes the rows and their owner together. The native reader enforces that owner.
+        with closing(sqlite3.connect(mirror.as_uri() + '?mode=ro', uri=True)) as db:
+            owner, = db.execute('SELECT scope FROM memory_owner').fetchone()
+            return owner, db.execute('SELECT id, source FROM memories ORDER BY id').fetchall()
+
+    assert not mirror.exists()
     for owner, device, config, note in pairs:
         client.save_private(client.CONFIG, json.dumps(config))
-        assert client.shared_memories() == []
+        scope = client.connection_scope(client.read_config())
+        if mirror.exists():
+            assert snapshot()[0] != scope
         client.synchronize(config)
-        assert [n['id'] for n in client.shared_memories()] == [note['id']]
+        assert snapshot() == (scope, [(note['id'], config['server'])])
     owner, device, config, note = pairs[-1]
     owner.put('/api/devices/'+device['id']+'/permissions', json={'capabilities': []}).raise_for_status()
     client.synchronize(config)
-    assert client.shared_memories() == []
+    assert snapshot() == (scope, [])
     owner.delete('/api/devices/'+device['id']).raise_for_status()
     with pytest.raises(HTTPError) as rejected:
         client.synchronize(config)
     rejected.value.close()
     assert rejected.value.code == 401
     assert not client.CONFIG.exists()
-    assert client.shared_memories() == []
+    assert snapshot() == (scope, [])

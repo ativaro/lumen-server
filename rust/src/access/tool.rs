@@ -508,6 +508,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_devices_list"
         | "lumen_desktop_diagnose"
         | "lumen_desktop_diagnostic_result"
+        | "lumen_desktop_list_folder"
         | "lumen_desktop_check"
         | "lumen_desktop_manage"
         | "lumen_desktop_result"

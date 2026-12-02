@@ -275,6 +275,9 @@ pub(crate) async fn heartbeat(db: &Database) -> Result<(), ApiError> {
         .bind(photos).bind(code).execute(&mut *tx).await?;
     sqlx::query("UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()")
         .execute(&mut *tx).await?;
+    // A killed waiter cannot consume its one-use row. Retire it on the ordinary heartbeat.
+    sqlx::query("DELETE FROM desktop_actions a WHERE app='computer' AND NOT EXISTS(SELECT FROM live_computer_actions live WHERE live.id=a.id)")
+        .execute(&mut *tx).await?;
     // Remote Vault unlock relays: the native API owns the lifecycle, the clock only expires them.
     sqlx::query("UPDATE vault_unlock_requests SET state='expired',ciphertext=NULL WHERE expires<=clock_timestamp() AND state IN ('pending','approved')")
         .execute(&mut *tx).await?;

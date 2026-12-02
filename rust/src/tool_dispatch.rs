@@ -208,6 +208,8 @@ fn mode(name: &str) -> (&'static str, u64) {
         | "lumen_project_source_describe"
         | "lumen_code_material_read" => ("document-read", 275),
         "lumen_drive_pdf_export" => ("pdf-export", 420),
+        // The queue's ordinary five-minute claim window, plus time to return its expired status.
+        "lumen_desktop_list_folder" => ("tool", 310),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
         // One command on a system: the runtime cuts it off after 30 seconds.
@@ -1078,7 +1080,9 @@ impl Tools {
             .then(|| std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").map(|_| result.clone()))
             .flatten();
         let result = kept(result);
-        let sealed = if name == "lumen_conversation_read" {
+        let sealed = if error.is_none() && tool_contract::get(name)?["handoff_only"] == true {
+            json!({"state":"read_again","message":"Only the live handoff can use this result. Request it again."})
+        } else if name == "lumen_conversation_read" {
             json!({"_conversation_cipher":crate::file_storage::encrypt_config(python_json(&result).as_bytes())?})
         } else {
             result.clone()
@@ -1120,7 +1124,10 @@ impl Tools {
         tx.commit().await?;
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.
-        let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
+        let internal = spec["writes"] == true
+            && spec["external"] != true
+            && spec["handoff_only"] != true
+            && self.code.is_none();
         // A call to a service of another kind (a browser, say) that was carried out while the engine
         // that asked never saw its result is not made again after a continuation.
         let carried = if spec["writes"] == true && spec["external"] == true {

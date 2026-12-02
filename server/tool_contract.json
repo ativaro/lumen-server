@@ -1253,6 +1253,45 @@
         "type": "object"
       }
     },
+    "lumen_desktop_list_folder": {
+      "capability": "desktop",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "reads_foreign": true,
+      "carries_out": false,
+      "from_outside": false,
+      "from_web": false,
+      "native": true,
+      "parent_only": true,
+      "reads_private": true,
+      "effect": "changes",
+      "area": null,
+      "handoff_only": true,
+      "description": "In a watched personal conversation, list folders shared locally on your own computer. Pass the desktop id to see shared folder names and ids. Pass a grant id and optionally one relative subdirectory to request immediate entry names and types. Wait for this call to return. Each call reads the current local grants. Never infer file contents from names.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "grant": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "relative": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "lumen_desktop_list_folderInput"
+      }
+    },
     "lumen_desktop_manage": {
       "capability": "desktop",
       "private": true,

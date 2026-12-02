@@ -302,6 +302,7 @@ mod policy_tests {
                 "lumen_code_start",
                 "lumen_desktop_check",
                 "lumen_desktop_diagnose",
+                "lumen_desktop_list_folder",
                 "lumen_desktop_manage",
                 "lumen_desktop_wake",
                 "lumen_inbox_calendar_edit",
