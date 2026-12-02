@@ -9,6 +9,8 @@ In Lumen's own runs without a spectator you may take small steps for the person 
 `lumen_act`. Whether a step runs now, waits for the
 person's yes or is refused is decided by the level the person set for its area,
 not by you, and nothing you do can change a level. This skill grants no access.
+If `lumen_act` is not offered in this run (a subtask, for one), you take no steps and
+name in your result what would be done.
 
 - The levels per area (Haus, Mail, Kalender, Aufgaben, Notizen, Dateien):
   **nur lesen** – you look and tell, a step is refused; **mit Ja ändern** – the
