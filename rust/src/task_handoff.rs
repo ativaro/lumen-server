@@ -133,6 +133,11 @@ pub(crate) async fn transfer(
             "Nur eigenständige Gesprächsaufträge können übergeben werden.",
         ));
     }
+    // The text of a woken turn or of a subtask is Lumen's, not the person's: on a device it would run as hers,
+    // outside the family that read what it rests on (`lumen_wrote_text`).
+    if task_read::lumens_text(&mut tx, id).await? {
+        return Err(task_read::LUMENS_TEXT);
+    }
     if task["handoff_hops"].as_i64().is_none_or(|v| v >= 4) {
         return Err(ApiError(
             StatusCode::CONFLICT,

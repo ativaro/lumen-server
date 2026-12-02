@@ -652,6 +652,20 @@ def test_a_subtask_is_neither_repeated_nor_continued(rust_server, state):
     assert tasks_of(user) == before and family(part) == family(main) | {part["id"]} and row(part["id"])["delegated_by"] == main["id"]
 
 
+def test_a_subtask_is_not_handed_to_a_device(rust_server):
+    """On a device the text Lumen wrote would run as the person's own, outside the family (`task_handoff::transfer`)."""
+    client, user = account()
+    main = running(client, user)
+    invoke(main, "lumen_subtask", ORDER)
+    (part,) = parts(main)
+    part = ended(part, "completed")
+    device = client.post("/api/devices", json={"name": "Synthetic desktop"}).json()
+    body = dict(revision=part["revision"], target=device["id"], checkpoint="Weiter", idempotency_key=str(uuid4()))
+    refused = rust_server.post(f"/api/tasks/{part['id']}/handoff", headers=auth(client), json=body)
+    assert refused.status_code == 409 and "Lumen selbst geschrieben" in refused.json()["detail"], refused.text
+    assert row(part["id"])["target"] == "server" and row(part["id"])["delegated_by"] == main["id"]
+
+
 def test_a_woken_turn_is_not_repeated_but_its_conversation_goes_on_and_an_ordinary_task_is_repeated(rust_server):
     client, user = account()
     woken = ended(native_worker.running_task(user, engine_trace=Jsonb({"woken": True})), "completed")
@@ -710,6 +724,21 @@ def test_the_subtask_of_a_routine_run_has_no_remote_connection_the_routine_has_n
     # With the consent of the routine both have it; the subtask has what its run has and nothing else.
     service = owner.put(f"/api/services/mcp/{service['id']}/routines", json=dict(revision=service["revision"], ids=[routine["id"]], allow_tools=True)).json()
     assert relay(rust_server, service, main) == 204 and relay(rust_server, service, part) == 204
+
+
+def test_the_subtask_of_a_run_with_services_has_no_remote_connection_either(peer, rust_server):
+    """A run the person handed services to is offered no remote connection (`mcp_tasks::scope`); its subtask has no
+    services of its own and must not get the connection its run does not have: the root's `service_refs` count."""
+    from test_native_tools import running as native_running
+
+    owner, user, _, service = configured(peer)
+    main = native_running(owner, user)
+    assert relay(rust_server, service, main) == 204
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET service_refs=%s WHERE id=%s", (Jsonb([{"id": str(uuid4()), "origin": "https://example.invalid"}]), main["id"]))
+    part = part_of(user, main)
+    closed = relay(rust_server, service, main)
+    assert closed in (403, 409) and relay(rust_server, service, part) == closed
 
 
 def test_the_subtask_of_a_run_of_the_infrastructure_app_is_bound_to_its_systems(peer, rust_server):

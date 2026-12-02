@@ -304,7 +304,10 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   `needs: infrastructure`; a note of the app only inside its collection, which a subtask never writes) and the sources
   handed to the start (`acts::read_private`). Nothing needed an exception: a project conversation, a member's run in a
   shared Bestand and a Code turn are never offered `lumen_subtask`, and services handed to a task are not passed on (a
-  subtask has none, so `needs: services` tools do not exist for it).
+  subtask has none, so `needs: services` tools do not exist for it; that its run has services still closes the
+  remote connections for the subtask, read from the root in `mcp_tasks::scope`). A subtask is not handed to a
+  device either (`task_handoff::transfer`), and it hands on no work itself (`task_create::part` refuses a run
+  that is a subtask).
 - **Outflow.** Run and subtasks are one family (`lumen_family`): what one read from outside or of the person's own
   counts for the other, and the order of a subtask is no word of the person (as with a wake). Five places ask the
   family: `outflow::foreign` and `outflow::guard` (requests and calls), `acts::read_private` and

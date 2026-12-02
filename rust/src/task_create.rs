@@ -654,13 +654,18 @@ pub(crate) async fn part(
         Start::Clock,
     )
     .await?;
-    sqlx::query("UPDATE tasks t SET title=$2,delegated_by=$3,delegated_generation=$4,tool_device_id=m.tool_device_id,engine_trace=CASE WHEN m.engine_trace ? 'automation_origin' THEN coalesce(t.engine_trace,'{}'::jsonb)||jsonb_build_object('automation_origin',m.engine_trace->'automation_origin') ELSE t.engine_trace END FROM tasks m WHERE t.id=$1 AND m.id=$3")
+    sqlx::query("UPDATE tasks t SET title=$2,delegated_by=$3,delegated_generation=$4,tool_device_id=m.tool_device_id,engine_trace=CASE WHEN m.engine_trace ? 'automation_origin' THEN coalesce(t.engine_trace,'{}'::jsonb)||jsonb_build_object('automation_origin',m.engine_trace->'automation_origin') ELSE t.engine_trace END FROM tasks m WHERE t.id=$1 AND m.id=$3 AND m.delegated_by IS NULL")
         .bind(id)
         .bind(title.chars().take(100).collect::<String>())
         .bind(parent)
         .bind(generation)
         .execute(tx.connection())
-        .await?;
+        .await?
+        .rows_affected()
+        .eq(&1)
+        .then_some(())
+        // A subtask hands on no work: its root would be a subtask, with fewer bounds than the run it came from.
+        .ok_or_else(invalid)?;
     Ok(id)
 }
 

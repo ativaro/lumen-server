@@ -157,7 +157,7 @@ async fn scope(
     // run that handed it work, never a wider one (`lumen_root`).
     let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
         'id',t.id,'actor_id',t.actor_id,'data_owner',lumen_data_key(t.data_owner),'generation',t.generation,'state',t.state,'live',t.lease_until>clock_timestamp(),
-        'kind',t.kind,'target',t.target,'tools_enabled',t.tools_enabled,'service_refs',t.service_refs,'routine_id',r.routine_id,
+        'kind',t.kind,'target',t.target,'tools_enabled',t.tools_enabled,'service_refs',r.service_refs,'routine_id',r.routine_id,
         'routine_revision',r.routine_revision,'manual_run',r.manual_run,'watched',t.watched,'idempotency_key',t.idempotency_key,'tool_device_id',t.tool_device_id,
         'parent_id',t.parent_id,'rerun_of',t.rerun_of,'context_ids',t.context_ids,'attachments',t.attachments,'media_file',t.media_file,'photo_import_id',t.photo_import_id,
         'prompt',CASE WHEN t.idempotency_key LIKE 'cr:%' THEN t.prompt ELSE NULL END)
