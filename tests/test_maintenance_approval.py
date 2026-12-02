@@ -212,7 +212,8 @@ def test_delivery_deadline_and_claimed_receipt(rust_server):
 
 
 def test_second_desktop_requires_permission_to_control_the_target(rust_server):
-    owner, target_pc, _, task = setup_run()
+    owner, target_pc, bearer, task = setup_run()
+    rust_server.get("/bridge/me", headers=bearer).raise_for_status()
     result = propose(task, target_pc)
     waiting(task)
     path = url(task, result, "/bridge")
@@ -228,7 +229,8 @@ def test_second_desktop_requires_permission_to_control_the_target(rust_server):
 def test_delegate_can_approve_only_the_granted_operation(rust_server):
     owner, _ = account()
     delegate, user = account()
-    pc, _ = target(owner)
+    pc, bearer = target(owner)
+    rust_server.get("/bridge/me", headers=bearer).raise_for_status()
     owner.put("/api/devices/" + pc["id"] + "/managers",
               json={"email": user["email"], "operations": ["restart-jobs"]}).raise_for_status()
     task = running_task(user)
