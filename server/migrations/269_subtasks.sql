@@ -40,3 +40,10 @@ $$;
 CREATE FUNCTION lumen_awaited(t tasks) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT t.delegated_by IS NOT NULL
 $$;
+
+-- Was ein Lauf darf, hängt an seinem Hauptlauf: Ein Teilauftrag darf nichts, was sein Hauptlauf nicht darf. Wo Rechte oder
+-- Grenzen an der Zeile eines Auftrags hängen (die Zustimmung einer Routine, das Gespräch der Infrastruktur-App, die Quellen
+-- des Starts, das Budget, die Grenzregel), fragt man die Wurzel: den Hauptlauf eines Teils, für jeden anderen Auftrag ihn selbst.
+CREATE FUNCTION lumen_root(task uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
+ SELECT coalesce(delegated_by,id) FROM tasks WHERE id=task
+$$;

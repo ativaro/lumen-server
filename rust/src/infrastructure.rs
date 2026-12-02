@@ -648,9 +648,10 @@ async fn rows(tx: &mut RequestTransaction, query: &'static str) -> Result<Vec<Va
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-/// Whether the task belongs to a conversation that was started in the app.
+/// Whether the task belongs to a conversation that was started in the app: its own, or that of the run it was handed
+/// work by (`lumen_root`): a subtask of a run of the app is bound to the systems like its run, never wider.
 pub(crate) async fn run(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id JOIN infrastructure_tasks i ON i.task_id=c.id WHERE t.id=$1)")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) JOIN tasks c ON c.conversation_id=r.conversation_id JOIN infrastructure_tasks i ON i.task_id=c.id WHERE t.id=$1)")
         .bind(task)
         .fetch_one(tx.connection())
         .await?)

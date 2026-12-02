@@ -153,13 +153,15 @@ async fn scope(
     const PERSONAL: &str = "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.";
     const BACKGROUND: &str = "Dieser Hintergrundkontext ist nicht für MCP freigegeben.";
     let user = tx.session.id;
+    // What bounds the rights of a run (the consent of a routine) is read from its root: a subtask has the context of the
+    // run that handed it work, never a wider one (`lumen_root`).
     let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
-        'id',id,'actor_id',actor_id,'data_owner',lumen_data_key(data_owner),'generation',generation,'state',state,'live',lease_until>clock_timestamp(),
-        'kind',kind,'target',target,'tools_enabled',tools_enabled,'service_refs',service_refs,'routine_id',routine_id,
-        'routine_revision',routine_revision,'manual_run',manual_run,'watched',watched,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id,
-        'parent_id',parent_id,'rerun_of',rerun_of,'context_ids',context_ids,'attachments',attachments,'media_file',media_file,'photo_import_id',photo_import_id,
-        'prompt',CASE WHEN idempotency_key LIKE 'cr:%' THEN prompt ELSE NULL END)
-        FROM tasks WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE"#)
+        'id',t.id,'actor_id',t.actor_id,'data_owner',lumen_data_key(t.data_owner),'generation',t.generation,'state',t.state,'live',t.lease_until>clock_timestamp(),
+        'kind',t.kind,'target',t.target,'tools_enabled',t.tools_enabled,'service_refs',t.service_refs,'routine_id',r.routine_id,
+        'routine_revision',r.routine_revision,'manual_run',r.manual_run,'watched',t.watched,'idempotency_key',t.idempotency_key,'tool_device_id',t.tool_device_id,
+        'parent_id',t.parent_id,'rerun_of',t.rerun_of,'context_ids',t.context_ids,'attachments',t.attachments,'media_file',t.media_file,'photo_import_id',t.photo_import_id,
+        'prompt',CASE WHEN t.idempotency_key LIKE 'cr:%' THEN t.prompt ELSE NULL END)
+        FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.id=$1 AND t.actor_id=lumen_uid() FOR SHARE OF t"#)
         .bind(id).fetch_optional(tx.connection()).await?;
     let task = task.ok_or_else(ended)?.0;
     if task["generation"] != generation || task["state"] != "running" || task["live"] != true {

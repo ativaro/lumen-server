@@ -618,7 +618,9 @@ async fn submit_to(
 /// A subtask: an ordinary task of the same person that the run `main` (in its `generation`) hands a bounded piece of
 /// work to. It has a conversation of its own, so it knows nothing of its run's but `prompt`, and the one limit rule
 /// of every run. It inherits what its run has and nothing more: the owner, the device the run was started on and the
-/// chain of automatic runs (the loop guard of what an automation may set up). It is Lumen's own start, so nobody asked
+/// chain of automatic runs (the loop guard of what an automation may set up) are copied; what bounds the rights of a
+/// run and hangs on its row (the consent of a routine, the binding to the Infrastructure app) is read from the root of
+/// the subtask, the run that handed it work (`lumen_root`). It is Lumen's own start, so nobody asked
 /// for it and nobody watches it, whether the person watches its run or not: a subtask reads and thinks, its run acts
 /// (`tool_contract::parent_only`, `acts::offered`). The person's lists do not show it unless it needs her.
 pub(crate) async fn part(

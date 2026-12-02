@@ -184,7 +184,7 @@ def test_a_subtask_is_no_kind_of_run():
     # die Teile eines Laufs im Hinweis). Alles andere fragt die Eigenschaften, die SQL-Funktionen der Migration 269 (`lumen_wrote_text`: Lumens Text,
     # `lumen_awaited`, `lumen_root`, `lumen_family`) benennen. Nie in der Antwortschleife, im Systemtext, im Werkzeugkatalog oder in der Grenzregel.
     readers = sorted(path.name for path in RUST.rglob("*.rs") if "delegated_by" in production(str(path.relative_to(RUST))))
-    assert readers == ["acts.rs", "subtask.rs", "task_create.rs", "task_read.rs", "taskexec_resume.rs"], HINT
+    assert readers == ["subtask.rs", "task_create.rs", "task_read.rs", "taskexec_resume.rs"], HINT
     for name in ("taskexec_engine.rs", "taskexec.rs", "tool_dispatch.rs", "engine_process.rs", "engine_response.rs", "taskexec_routine.rs", "tool_contract.rs"):
         assert not re.search(r"delegated_(?:by|generation)", production(name)), (name, HINT)
     # Kein eigener Systemtext, keine eigene Frist: ein Satz in der allgemeinen Zeile jedes Laufs, die eine Grenzregel.

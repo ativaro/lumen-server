@@ -297,7 +297,7 @@ impl Database {
         // Only a key lock on the task: generation and state are key columns (tasks_run_key), so a
         // stop, a completion, a takeover or an interruption waits for this call, while the run's
         // own writes of lease, progress and trace change no key column and do not wait.
-        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,t.routine_id,t.manual_run,t.routine_revision,t.watched,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
+        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.watched,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN tasks r ON r.id=lumen_root(t.id) WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
         let mut session = Session {
@@ -612,8 +612,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
     })
 }
 
-/// What a task run must still hold to use `tool`: an open routine, its device grants and a
-/// writable (for private tools: unshared) destination. The same for every run. `row` carries the task columns.
+/// What a task run must still hold to use `tool`: an open routine (that of its root: a subtask holds what its run
+/// holds), its device grants and a writable (for private tools: unshared) destination. The same for every run. `row`
+/// carries the task columns.
 async fn task_authority(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &sqlx::postgres::PgRow,
@@ -660,7 +661,7 @@ pub(crate) async fn vault_task(
     task: Uuid,
     generation: i32,
 ) -> Result<(), ApiError> {
-    let row = sqlx::query("SELECT data_owner::text AS destination,tool_device_id,routine_id,manual_run,routine_revision FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state IN ('running','waiting_approval','completed') FOR SHARE")
+    let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
         .bind(task)
         .bind(generation)
         .fetch_optional(&mut *tx.transaction)

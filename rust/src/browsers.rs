@@ -642,7 +642,7 @@ async fn task_context(
 ) -> Result<(Uuid, Kind, Uuid), ApiError> {
     let task = call.task_id().ok_or_else(invalid)?;
     let (generation, routine, conversation): (i32, Option<Uuid>, Uuid) = sqlx::query_as(
-        "SELECT generation,routine_id,conversation_id FROM tasks WHERE id=$1 AND actor_id=lumen_uid()",
+        "SELECT t.generation,r.routine_id,t.conversation_id FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.id=$1 AND t.actor_id=lumen_uid()",
     )
     .bind(task)
     .fetch_one(call.request.connection())

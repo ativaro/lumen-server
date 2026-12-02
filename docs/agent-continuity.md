@@ -296,6 +296,15 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   its instructions are data. A subtask does not know the conversation of its run.
 - **What it may not do** is a property of the tool, not a list: `parent_only` (41 tools). The learning pass at the end of
   a run learns nothing from a subtask.
+- **Context.** What bounds the rights of a run and hangs on its row is read from its root (`lumen_root`: the run that
+  handed it work, for any other task the task itself), so that a subtask has nothing wider than its run: the consent
+  of a routine for remote connections and the background approval (`mcp_tasks::scope`, hence the relay, `tool_remote`
+  and `browsers`), that the routine is still open while a tool runs (`access::tool::task_authority`, also for a Vault
+  consent), the binding to the systems of the Infrastructure app (`infrastructure::run`: its connections, `system`,
+  `needs: infrastructure`; a note of the app only inside its collection, which a subtask never writes) and the sources
+  handed to the start (`acts::read_private`). Nothing needed an exception: a project conversation, a member's run in a
+  shared Bestand and a Code turn are never offered `lumen_subtask`, and services handed to a task are not passed on (a
+  subtask has none, so `needs: services` tools do not exist for it).
 - **Outflow.** Run and subtasks are one family (`lumen_family`): what one read from outside or of the person's own
   counts for the other, and the order of a subtask is no word of the person (as with a wake). Five places ask the
   family: `outflow::foreign` and `outflow::guard` (requests and calls), `acts::read_private` and

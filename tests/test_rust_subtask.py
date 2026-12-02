@@ -14,11 +14,13 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 import native_worker
+import service_keys
 import tool_dispatch
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, invoke, native_routines as native_routines, running
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
+from test_rust_mcp_watch import configured, peer as peer
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
@@ -637,3 +639,70 @@ def test_the_task_row_tells_the_web_that_lumen_wrote_its_text(rust_server):
     (part,) = parts(main)
     told = {name: rust_server.get(f"/api/tasks/{task['id']}", headers=auth(client)).json()["lumens_text"] for name, task in dict(main=main, part=part).items()}
     assert told == dict(main=False, part=True)
+
+
+# ---- a subtask has the context of its run, never a wider one (`lumen_root`) ----
+def ticket(task, service):
+    """The task-bound ticket the run's engine presents to the relay of a stored remote connection."""
+    value = dict(purpose="remote-mcp", user_id=str(task["actor_id"]), task_id=str(task["id"]), generation=task["generation"],
+                 connection_id=service["id"], revision=service["revision"])
+    return {"Authorization": "Bearer " + service_keys.service_cipher().encrypt(json.dumps(value).encode()).decode()}
+
+
+def relay(rust_server, service, task):
+    return rust_server.head("/api/internal/remote-mcp/" + service["id"], headers=ticket(task, service)).status_code
+
+
+def routine_run(owner, user, **fields):
+    """A run of a routine (a once-only start, so that the routine need not be on), and the routine."""
+    from test_native_tools import running as native_running
+
+    routine = owner.post("/api/routines", json=dict(name="Hintergrund", kind="assistant")).json()
+    with connection(user["id"]) as db:
+        main = db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true WHERE id=%s RETURNING *",
+                          (routine["id"], routine["revision"], native_running(owner, user)["id"])).fetchone()
+    return main, routine
+
+
+def test_the_subtask_of_a_routine_run_has_no_remote_connection_the_routine_has_no_consent_for(peer, rust_server):
+    from test_native_tools import running as native_running
+
+    owner, user, _, service = configured(peer)
+    main, routine = routine_run(owner, user)
+    part = part_of(user, main)
+    # The connection is open to an ordinary run, closed to a routine without its consent, and so to the subtask of that routine.
+    assert relay(rust_server, service, native_running(owner, user)) == 204
+    assert relay(rust_server, service, main) in (403, 409)
+    assert relay(rust_server, service, part) == relay(rust_server, service, main)
+    # With the consent of the routine both have it; the subtask has what its run has and nothing else.
+    service = owner.put(f"/api/services/mcp/{service['id']}/routines", json=dict(revision=service["revision"], ids=[routine["id"]], allow_tools=True)).json()
+    assert relay(rust_server, service, main) == 204 and relay(rust_server, service, part) == 204
+
+
+def test_the_subtask_of_a_run_of_the_infrastructure_app_is_bound_to_its_systems(peer, rust_server):
+    from test_native_tools import running as native_running
+
+    owner, user, _, service = configured(peer)
+    app = native_running(owner, user)
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (app["id"], user["id"]))
+    part = part_of(user, app)
+    # A run of the app is closed to every connection that is no entered system of it, and so is its subtask.
+    assert relay(rust_server, service, native_running(owner, user)) == 204
+    assert relay(rust_server, service, app) == 403 and relay(rust_server, service, part) == 403
+    # It reads where its run reads, with nothing that writes: not a note of the app, no plan, no record.
+    offered = names(part)
+    assert "lumen_infrastructure_run" in offered and "lumen_infrastructure_run" not in names(native_running(owner, user))
+    assert not {name for name in offered if CONTRACT[name]["writes"]}
+
+
+def test_a_subtask_of_a_routine_run_ends_where_the_routine_ends():
+    client, user = account()
+    main, routine = routine_run(client, user)
+    part = part_of(user, main)
+    assert invoke(part, "lumen_notes_search", {"query": "x"}) is not None
+    with connection(user["id"]) as db:
+        db.execute("UPDATE routines SET revision=revision+1 WHERE id=%s", (routine["id"],))
+    for task in (main, part):
+        with pytest.raises(HTTPException):
+            invoke(task, "lumen_notes_search", {"query": "x"})
