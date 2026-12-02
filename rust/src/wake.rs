@@ -479,6 +479,7 @@ struct Input {
     at: Option<String>,
     every: Option<Every>,
     on: Option<String>,
+    titel: Option<String>,
     auftrag: Option<String>,
     #[serde(default, deserialize_with = "present")]
     bis: Option<Option<String>>,
@@ -600,6 +601,16 @@ fn auftrag(text: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Der Name, den Lumen dem Wecken gibt und die Liste der Person zeigt: eine Zeile, wie der Titel eines Teilauftrags.
+fn titel(text: &str) -> Result<(), ApiError> {
+    if !crate::subtask::plain(text, crate::subtask::TITLE, false) {
+        return Err(refuse(
+            "Der Titel braucht einen einzeiligen Text von höchstens 80 Zeichen ohne unsichtbare Zeichen.",
+        ));
+    }
+    Ok(())
+}
+
 /// Höchstens so viele dieser Mitteilungen je Person und Tag, für alle gleich: Der Text darin ist von
 /// fremdem Inhalt beeinflusst, und eine Schleife aus Setzen und Ändern darf die Person nicht fluten.
 const NOTICES: i64 = 10;
@@ -645,18 +656,6 @@ async fn foreign_notice(
     )
     .await?;
     Ok(())
-}
-
-fn name(text: &str) -> String {
-    let line: String = text
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("Wecken")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(80)
-        .collect();
-    line.trim().to_owned()
 }
 
 /// Der Satz, den das Modell der Person sagen kann.
@@ -743,6 +742,11 @@ pub(crate) async fn tool(
                 .as_deref()
                 .ok_or_else(|| refuse("Zum Setzen braucht ein Wecken einen Auftrag."))?;
             auftrag(text)?;
+            let name = input
+                .titel
+                .as_deref()
+                .ok_or_else(|| refuse("Zum Setzen braucht ein Wecken einen Titel."))?;
+            titel(name)?;
             let start = start(&input, &zone, now)?
                 .ok_or_else(|| refuse("Bitte at, every oder on angeben."))?;
             if let (Some(Some(until)), Some(next)) = (until, start.next)
@@ -790,7 +794,7 @@ pub(crate) async fn tool(
             }
             let foreign = crate::outflow::foreign(&mut call.request, task).await?;
             let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,'[]'::jsonb,'lumen',$11,$12,$13::text::timestamptz,$14,$15) RETURNING to_jsonb(routines)")
-                .bind(id).bind(user).bind(&call.destination).bind(name(text)).bind(text)
+                .bind(id).bind(user).bind(&call.destination).bind(name.trim()).bind(text)
                 .bind(start.trigger).bind(start.interval_minutes).bind(&start.cron).bind(&zone)
                 .bind(start.next.map(|v| v.to_string())).bind(conversation).bind(start.once)
                 .bind(until.flatten().map(|v| v.to_string()))
@@ -813,6 +817,9 @@ pub(crate) async fn tool(
             if let Some(text) = &input.auftrag {
                 auftrag(text)?;
             }
+            if let Some(name) = &input.titel {
+                titel(name)?;
+            }
             let start = start(&input, &zone, now)?;
             let next = start
                 .as_ref()
@@ -834,7 +841,7 @@ pub(crate) async fn tool(
             let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL THEN edited ELSE now() END,last_event=CASE WHEN $4::text IS NULL THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END WHERE id=$1 RETURNING to_jsonb(routines)")
                 .bind(id)
                 .bind(input.auftrag.as_deref())
-                .bind(input.auftrag.as_deref().map(name))
+                .bind(input.titel.as_deref().map(str::trim))
                 .bind(start.as_ref().map(|s| s.trigger))
                 .bind(start.as_ref().map(|s| s.interval_minutes))
                 .bind(start.as_ref().map(|s| s.cron.as_str()))
@@ -863,13 +870,6 @@ pub(crate) async fn tool(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_first_line_names_a_wake() {
-        assert_eq!(name("\n  Wetter prüfen \nund melden"), "Wetter prüfen");
-        assert_eq!(name("   "), "Wecken");
-        assert_eq!(name(&"x".repeat(200)).chars().count(), 80);
-    }
 
     #[test]
     fn a_wake_reads_in_words() {

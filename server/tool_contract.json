@@ -7295,7 +7295,7 @@
       "reads_private": true,
       "effect": "sets_up",
       "area": null,
-      "description": "Set, change or end a Wecken: a later start of your own work in THIS conversation (\"look again tomorrow at 7\", \"every morning\", \"when a note changes\"). The person does not approve each Wecken. action=set needs auftrag (the text your woken run receives, at most 1500 characters of plain text; the run continues this conversation, so it sees it, but write the task so that it stands on its own; it is shown to the person word for word) and exactly one of: at (one moment, ISO 8601 with time zone, at most a year ahead), every ({minutes} at least 15, or {cron} with five fields in the person's time zone) or on (document.changed, file.created, external; external needs an address and key the person sets up under Routinen, Von Lumen gesetzt). bis is an optional end date after which the Wecken ends by itself. action=change replaces auftrag, the start or bis (bis null removes it) of a Wecken of this conversation; action=end ends one; id comes from the answer of set or from lumen_routines_list (origin lumen). Rules that hold for every Wecken: it counts in the automatic budget, waits for the person's quiet time, starts at most every 15 minutes per conversation, stops after twelve runs in a row without a notice or another finished change (setting or changing a Wecken does not count), and at most 20 exist at once; together the wakes use at most half of the daily budget. Setting a Wecken or changing its text after you read content that is not the person's is marked for the person and reported to them with the wording. A woken run stays quiet unless it uses lumen_notification_send. The answer says in plain words when Lumen reports again: tell the person that. Never claim a Wecken you did not set.",
+      "description": "Set, change or end a Wecken: a later start of your own work in THIS conversation (\"look again tomorrow at 7\", \"every morning\", \"when a note changes\"). The person does not approve each Wecken. action=set needs titel (the name of the Wecken in the person's list: one line, at most 80 characters, say what it watches or does), auftrag (the text your woken run receives, at most 1500 characters of plain text; the run continues this conversation, so it sees it, but write the task so that it stands on its own; it is shown to the person word for word) and exactly one of: at (one moment, ISO 8601 with time zone, at most a year ahead), every ({minutes} at least 15, or {cron} with five fields in the person's time zone) or on (document.changed, file.created, external; external needs an address and key the person sets up under Routinen, Von Lumen gesetzt). bis is an optional end date after which the Wecken ends by itself. action=change replaces titel, auftrag, the start or bis (bis null removes it) of a Wecken of this conversation; action=end ends one; id comes from the answer of set or from lumen_routines_list (origin lumen). Rules that hold for every Wecken: it counts in the automatic budget, waits for the person's quiet time, starts at most every 15 minutes per conversation, stops after twelve runs in a row without a notice or another finished change (setting or changing a Wecken does not count), and at most 20 exist at once; together the wakes use at most half of the daily budget. Setting a Wecken or changing its text after you read content that is not the person's is marked for the person and reported to them with the wording. A woken run stays quiet unless it uses lumen_notification_send. The answer says in plain words when Lumen reports again: tell the person that. Never claim a Wecken you did not set.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7311,6 +7311,12 @@
           "id": {
             "format": "uuid",
             "title": "Id",
+            "type": "string"
+          },
+          "titel": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Titel",
             "type": "string"
           },
           "auftrag": {

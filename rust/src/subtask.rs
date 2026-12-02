@@ -46,7 +46,7 @@ pub(crate) async fn allowed(
 
 /// The title names the subtask for the person; the order is plain text of its run. Both are Lumen's own words,
 /// possibly resting on something it read: they are shown to the person as written and told to the subtask as data.
-const TITLE: usize = 80;
+pub(crate) const TITLE: usize = 80;
 const ORDER: usize = 4000;
 
 #[derive(Deserialize)]
@@ -61,7 +61,7 @@ fn refuse(text: &'static str) -> ApiError {
 }
 
 /// Plain text without hidden or control characters (a line break is allowed in the order only), as long as asked.
-fn plain(text: &str, most: usize, lines: bool) -> bool {
+pub(crate) fn plain(text: &str, most: usize, lines: bool) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= most
         && !text

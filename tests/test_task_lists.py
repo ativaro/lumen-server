@@ -142,7 +142,7 @@ def test_a_routine_run_and_a_woken_run_that_ended_quietly_are_left_out_but_not_g
     # A woken run: a new turn in the conversation in which Lumen set the wake.
     no_quiet(client)
     turn = running(client, user)
-    made = invoke(turn, "lumen_wake", {"action": "set", "auftrag": "Prüfe, ob die Pakete angekommen sind.", "at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()})
+    made = invoke(turn, "lumen_wake", {"action": "set", "titel": "Pakete prüfen", "auftrag": "Prüfe, ob die Pakete angekommen sind.", "at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()})
     finish(turn["id"])
     assert tick(datetime.now(timezone.utc) + timedelta(minutes=11)) == 1
     with connection() as db:

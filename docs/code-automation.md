@@ -109,7 +109,9 @@ and the user's Git metadata; app publication excludes Git metadata.
 Ein Lauf kann sich selbst einen späteren Start setzen, ändern und beenden: das Werkzeug `lumen_wake`
 (Zielbild, Punkt 5 des einen Lauf-Wegs; Entscheidung 5). Die Person stimmt nicht jedem Wecken zu. Statt
 eines Ja gelten für jedes Wecken dieselben Leitplanken, und jedes steht in der Liste **Routinen → Von
-Lumen gesetzt**, mit dem Auftragstext im Wortlaut, dem nächsten Start, einem Link in das Gespräch und
+Lumen gesetzt**, mit dem Namen, den Lumen ihm gab (`titel`, Pflicht beim Setzen, eine Zeile, höchstens 80
+Zeichen; er steht in `routines.name`, ein älteres Wecken behält den Anfang seines Textes als Namen und
+zeigt sich wie bisher), dem Auftragstext im Wortlaut, dem nächsten Start, einem Link in das Gespräch und
 dem Knopf **Beenden**, der sofort wirkt. `lumen_routine_prepare` bleibt für „richte mir eine Routine
 ein“: Lumen schlägt vor, die Person stimmt zu.
 

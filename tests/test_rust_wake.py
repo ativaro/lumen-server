@@ -36,7 +36,7 @@ def conversation(client, user):
 
 
 def wake(turn, **arguments):
-    return invoke(turn, "lumen_wake", {"action": "set", "auftrag": "Prüfe, ob die Pakete angekommen sind.", **arguments})
+    return invoke(turn, "lumen_wake", {"action": "set", "titel": "Pakete prüfen", "auftrag": "Prüfe, ob die Pakete angekommen sind.", **arguments})
 
 
 def row(identity):
@@ -105,7 +105,7 @@ def test_a_wake_needs_one_start_a_future_time_and_a_valid_plan():
             wake(turn, **bad)
         assert refused.value.status_code in (400, 422), bad
     with pytest.raises(HTTPException):
-        invoke(turn, "lumen_wake", {"action": "set", "at": soon})
+        invoke(turn, "lumen_wake", {"action": "set", "titel": "Wecken", "at": soon})
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM routines WHERE origin='lumen'").fetchone()["n"] == 0
     # The three starts: a moment, an interval or a cron in the person's zone, one of the events.
@@ -123,8 +123,8 @@ def test_a_wake_is_set_once_per_call_and_only_in_a_personal_conversation():
     from uuid import uuid4 as new
     import tool_dispatch
     call = new()
-    first = tool_dispatch.invoke(turn, "lumen_wake", {"action": "set", "auftrag": "Einmal.", "at": stamp(30)}, call)
-    again = tool_dispatch.invoke(turn, "lumen_wake", {"action": "set", "auftrag": "Einmal.", "at": stamp(30)}, call)
+    first = tool_dispatch.invoke(turn, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Einmal.", "at": stamp(30)}, call)
+    again = tool_dispatch.invoke(turn, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Einmal.", "at": stamp(30)}, call)
     assert first["id"] == again["id"]
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM routines WHERE origin='lumen'").fetchone()["n"] == 1
@@ -137,7 +137,7 @@ def test_a_wake_is_set_once_per_call_and_only_in_a_personal_conversation():
     assert "lumen_wake" not in {item["name"] for item in tool_dispatch.catalogue(task)}
     assert "lumen_wake" in {item["name"] for item in tool_dispatch.catalogue(turn)}
     with pytest.raises(HTTPException):
-        invoke(task, "lumen_wake", {"action": "set", "auftrag": "Geteilt.", "at": stamp(30)})
+        invoke(task, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Geteilt.", "at": stamp(30)})
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM routines WHERE origin='lumen'").fetchone()["n"] == 1
 
@@ -487,10 +487,10 @@ def test_f2_ending_in_the_list_stops_a_queued_and_a_running_woken_turn(monkeypat
     finish(again["id"])
     assert tick(datetime.now(timezone.utc) + timedelta(minutes=125)) == 1
     running = run_now(tasks_of(second["id"])[0]["id"])
-    assert invoke(running, "lumen_wake", {"action": "set", "auftrag": "Neu.", "at": stamp(30)})["id"]
+    assert invoke(running, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Neu.", "at": stamp(30)})["id"]
     assert client.delete("/api/routines/" + second["id"]).status_code == 200
     with pytest.raises(HTTPException) as refused:
-        invoke(running, "lumen_wake", {"action": "set", "auftrag": "Noch eines.", "at": stamp(30)})
+        invoke(running, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Noch eines.", "at": stamp(30)})
     assert refused.value.status_code in (409, 503)
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM routines WHERE origin='lumen' AND wake_conversation=%s AND ended IS NULL",
@@ -502,7 +502,7 @@ def test_f2_ending_in_the_list_stops_a_queued_and_a_running_woken_turn(monkeypat
     assert tick(datetime.now(timezone.utc) + timedelta(minutes=190)) == 1
     own = run_now(tasks_of(last["id"])[0]["id"])
     assert invoke(own, "lumen_wake", {"action": "end", "id": last["id"]})["ended"] is True
-    assert invoke(own, "lumen_wake", {"action": "set", "auftrag": "Nachfolger.", "at": stamp(30)})["id"]
+    assert invoke(own, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Nachfolger.", "at": stamp(30)})["id"]
 
 
 def test_f3_wakes_together_use_at_most_half_of_the_daily_budget_and_leave_the_rest_to_the_routines(monkeypatch):
@@ -898,7 +898,7 @@ def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_
     from native_worker import running_task
     again = running_task(user, conversation_id=turn["conversation_id"])
     with pytest.raises(HTTPException) as small:
-        invoke(again, "lumen_wake", {"action": "set", "auftrag": "Noch eines.", "at": stamp(30)})
+        invoke(again, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Noch eines.", "at": stamp(30)})
     assert small.value.status_code in (409, 422) and "Budget" in str(small.value.detail)
     # Two a day leave one to the wakes.
     client.put("/api/automation-budget", json={"daily_limit": 2, "revision": 1}).raise_for_status()
@@ -985,3 +985,46 @@ def test_f8_events_do_not_strand_when_the_routine_still_has_a_turn_at_the_end_of
     finish(busy["id"])
     assert tick(end + timedelta(minutes=3)) == 1
     assert len([t for t in tasks_of(made["id"]) if (t["engine_trace"] or {}).get("woken")]) == 1
+
+
+# --- Prüfung vom 02.12.2026: der Name eines Weckens ----------------------------------------------------
+
+
+def test_a_wake_has_the_name_lumen_gave_it_and_an_older_one_keeps_what_it_has():
+    """`titel` names a wake for the person (the list shows it); without it a wake is not set. A change of the text leaves the
+    name as it is, a wake of before (named by the first line of its text) is not touched."""
+    import json
+    from pathlib import Path
+
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, at=stamp(10), titel="Pakete im Blick")
+    assert row(made["id"])["name"] == "Pakete im Blick"
+    listed = {r["id"]: r for r in client.get("/api/routines").json()}
+    assert (listed[made["id"]]["name"], listed[made["id"]]["prompt"]) == ("Pakete im Blick", "Prüfe, ob die Pakete angekommen sind.")
+    # Required to set; one line of at most 80 characters, no hidden character.
+    plain = {"action": "set", "auftrag": "Prüfe.", "at": stamp(10)}
+    for bad in ({}, {"titel": ""}, {"titel": "   "}, {"titel": "x" * 81}, {"titel": "Zwei\nZeilen"}, {"titel": "Ver​steckt"}):
+        with pytest.raises(HTTPException) as refused:
+            invoke(turn, "lumen_wake", {**plain, **bad})
+        assert refused.value.status_code in (400, 422), bad
+    assert wake(turn, at=stamp(10), titel="x" * 80)["id"]
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM routines WHERE origin='lumen'").fetchone()["n"] == 2
+    # A new text keeps the name; `titel` renames, under the same rule.
+    invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "auftrag": "Prüfe nur noch die Sendung 42."})
+    assert row(made["id"])["name"] == "Pakete im Blick"
+    invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "titel": "Sendung 42"})
+    assert (row(made["id"])["name"], row(made["id"])["prompt"]) == ("Sendung 42", "Prüfe nur noch die Sendung 42.")
+    with pytest.raises(HTTPException) as refused:
+        invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "titel": "x" * 81})
+    assert refused.value.status_code in (400, 422) and row(made["id"])["name"] == "Sendung 42"
+    # A wake of before has the first line of its text as its name; a change of the text leaves it.
+    older = wake(turn, at=stamp(10))
+    with connection() as db:
+        db.execute("UPDATE routines SET name='Prüfe, ob die Pakete angekommen sind.' WHERE id=%s", (older["id"],))
+    invoke(turn, "lumen_wake", {"action": "change", "id": older["id"], "auftrag": "Etwas anderes."})
+    assert row(older["id"])["name"] == "Prüfe, ob die Pakete angekommen sind."
+    # The tool says so: `titel` is in its input, at most 80 characters, and its description asks for it.
+    contract = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())["tools"]["lumen_wake"]
+    assert contract["inputSchema"]["properties"]["titel"]["maxLength"] == 80 and "titel" in contract["description"]

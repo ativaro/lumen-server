@@ -25,6 +25,9 @@ export function wakeLine(routine: Routine): string {
   return head + how + (routine.until ? " · " + tr("Bis ") + date(routine.until) : "");
 }
 
+/** The name Lumen gave the wake (`titel`), if it is one: an older wake has the first line of its text as its name, and shows as before. */
+export const wakeTitle = (wake: Routine) => wake.name && !wake.prompt.trim().startsWith(wake.name) ? wake.name : "";
+
 export function Wakes({ rows, action, reload, openConversation }: {
   rows: Routine[]; action: Action; reload: () => Promise<void>; openConversation?: (id: string) => void;
 }) {
@@ -47,6 +50,7 @@ export function Wakes({ rows, action, reload, openConversation }: {
                 <article aria-label={tr("Wecken")}>
                   <div>
                     <span>
+                      {wakeTitle(wake) && <strong>{wakeTitle(wake)}</strong>}
                       <p className="routine-wake-text">{wake.prompt}</p>
                       <small>{wakeLine(wake)}</small>
                       {wake.after_foreign && <small className="routine-wake-mark" role="status"><strong>{tr("Nach gelesenem fremdem Inhalt gesetzt")}</strong></small>}
