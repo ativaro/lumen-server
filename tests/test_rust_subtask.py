@@ -914,3 +914,33 @@ def test_stopping_the_run_stops_a_subtask_in_whatever_it_waits_or_does(state):
     assert row(main["id"])["state"] == "cancelled"
     assert native_worker.step("subtasks") == {"stopped": 1, "continued": 0}
     assert row(part["id"])["state"] == "cancelled" and row(main["id"])["state"] == "cancelled"
+
+
+# ---- the helper functions of migration 269 ----
+FUNCTIONS = ("lumen_root", "lumen_family", "lumen_wrote_text", "lumen_awaited", "lumen_spent")
+
+
+def test_the_helper_functions_belong_to_the_app_role_and_show_nothing_of_another_persons_tasks():
+    client, user = account()
+    _, other = account()
+    main = running(client, user)
+    invoke(main, "lumen_subtask", ORDER)
+    (part,) = parts(main)
+    with connection() as db:
+        found = db.execute("SELECT p.proname,p.prosecdef,p.proconfig FROM pg_proc p WHERE p.proname=ANY(%s)", (list(FUNCTIONS),)).fetchall()
+        # With the rights of the caller and a fixed search path; the row security of `tasks` holds for them.
+        assert sorted(row["proname"] for row in found) == sorted(FUNCTIONS)
+        assert all(not row["prosecdef"] and any(setting.startswith("search_path=") for setting in row["proconfig"]) for row in found)
+        # Nobody but the app role (and the owner) may call them.
+        public = db.execute("SELECT count(*) AS n FROM pg_proc p,aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.proname=ANY(%s) AND a.grantee=0",
+                            (list(FUNCTIONS),)).fetchone()["n"]
+        assert public == 0
+        assert all(db.execute("SELECT has_function_privilege('lumen_app',p.oid,'EXECUTE') AS ok FROM pg_proc p WHERE p.proname=%s", (name,)).fetchone()["ok"] for name in FUNCTIONS)
+    # Another person asking about these tasks learns nothing; the person herself sees her family.
+    with connection(other["id"]) as db:
+        assert db.execute("SELECT count(*) AS n FROM lumen_family(%s)", (main["id"],)).fetchone()["n"] == 0
+        assert db.execute("SELECT lumen_root(%s) AS root", (part["id"],)).fetchone()["root"] is None
+        assert tuple(db.execute("SELECT steps,tokens FROM lumen_spent(%s)", (main["id"],)).fetchone().values()) == (0, 0)
+    with connection(user["id"]) as db:
+        assert {row["lumen_family"] for row in db.execute("SELECT lumen_family(%s)", (part["id"],)).fetchall()} == family(main)
+        assert db.execute("SELECT lumen_root(%s) AS root", (part["id"],)).fetchone()["root"] == main["id"]
