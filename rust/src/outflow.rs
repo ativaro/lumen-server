@@ -487,8 +487,8 @@ pub(crate) async fn guard(
         return Ok(());
     }
     // The text of a woken turn (its wake text and what an event brought) and of a subtask (the order its run wrote)
-    // is Lumen's or from outside, not the person's words.
-    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken') AND t.delegated_by IS NULL")
+    // is Lumen's or from outside, not the person's words (`lumen_wrote_text`).
+    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t)")
         .bind(task)
         .fetch_all(tx.connection())
         .await?;

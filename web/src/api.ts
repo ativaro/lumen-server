@@ -97,6 +97,8 @@ export type Task = {
   rerun_of?: string | null;
   /** The run that handed this task work: it is a subtask of that run. */
   delegated_by?: string | null;
+  /** Lumen wrote the text of this task (a woken turn or a subtask): it is not repeated, and a subtask is not continued. */
+  lumens_text?: boolean;
   /** The subtasks this run handed work to, in order. */
   parts?: { id: string; title: string; state: string }[];
   routine_id?: string | null;

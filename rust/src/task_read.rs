@@ -8,6 +8,25 @@ use serde_json::Value;
 use sqlx::{Row, types::Json};
 use uuid::Uuid;
 
+/// The text of a task that Lumen wrote is no word of the person: a woken turn and a subtask (`lumen_wrote_text`, the one
+/// definition, which the SQL of the outflow guard asks as well). Such a task is not repeated and, as a subtask, not
+/// continued as a conversation: its text would stand as the person's, outside the family that read what it rests on.
+pub(crate) const LUMENS_TEXT: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Ein Auftrag, den Lumen selbst geschrieben hat (ein geweckter Zug oder ein Teilauftrag), lässt sich nicht erneut ausführen oder fortsetzen: Ein Wecken startet von selbst, wenn es fällig ist, und einen Teilauftrag stellt der Lauf, der ihn braucht.",
+);
+
+/// Whether Lumen wrote the text of the task (`lumen_wrote_text`).
+pub(crate) async fn lumens_text(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(
+        sqlx::query_scalar("SELECT lumen_wrote_text(t) FROM tasks t WHERE t.id=$1")
+            .bind(task)
+            .fetch_optional(tx.connection())
+            .await?
+            .unwrap_or(false),
+    )
+}
+
 /// The one read condition of the standard lists of tasks and conversations (`$t` names the table or its
 /// alias): a run is left out when Lumen began it on its own (`tasks.asked` is false: a clock, an event, a
 /// wake, a routine) and it completed, or when another run handed it work (`tasks.delegated_by`: a subtask is a
@@ -134,7 +153,7 @@ pub(crate) async fn selected_rows(
         ""
     };
     let query = format!(
-        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
+        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
     );
     let rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)

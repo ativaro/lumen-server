@@ -300,6 +300,14 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   counts for the other, and the order of a subtask is no word of the person (as with a wake). Five places ask the
   family: `outflow::foreign` and `outflow::guard` (requests and calls), `acts::read_private` and
   `infrastructure_changes`.
+- **Lumen's text.** `lumen_wrote_text` (migration 269) is the one property "the text of this task is Lumen's, not the
+  person's": a woken turn and a subtask. Whoever must know asks it: the outflow guard (an address "named by the
+  person"), repeating a task (`task_rerun`), the learning pass at the end of a run (`taskexec`, `memory_learner`), and the
+  web through the task row (`lumens_text`). Such a task is not repeated („Erneut versuchen“): 409,
+  `task_read::LUMENS_TEXT`, the same answer for a wake and for a subtask. The conversation of a subtask is not continued
+  either (`lumen_awaited`: another run waits for its result), since what the person wrote there would stand outside the
+  family that read what its order rests on; the conversation of a woken turn is the person's and goes on as before. A run
+  that falls out of its family through repeating or continuing cannot happen: neither way creates a task.
 - **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s and the worker has one
   place by default). `Tools::asking` makes the run end its exchange at the next step boundary and wait with its session
   (`waiting_approval`, like for a Yes; the wait announces nothing to the person when no request of hers is open). One

@@ -1048,7 +1048,7 @@ impl Body {
         }
         let finished = async {
             let mut tx = self.db.task_context(self.id).await?;
-            let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND NOT dismissed FOR SHARE")
+            let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('lumens_text',lumen_wrote_text(t)) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND NOT dismissed FOR SHARE")
                 .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
             let Some(SqlJson(row)) = row else {
                 return Ok(());
@@ -1056,8 +1056,9 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
-            // A routine's turn and a woken turn (marked on the task, the wake row may be gone) teach nothing.
-            if !row["routine_id"].is_null() || row["engine_trace"]["woken"] == true {
+            // A routine's turn and a turn whose text Lumen wrote (a woken turn, a subtask: marked on the task, the wake row
+            // may be gone) teach nothing.
+            if !row["routine_id"].is_null() || row["lumens_text"] == true {
                 return Ok(());
             }
             // A project conversation teaches the personal memory nothing.

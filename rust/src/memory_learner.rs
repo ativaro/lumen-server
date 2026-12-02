@@ -122,8 +122,7 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
     let prompt = task["prompt"].as_str().ok_or_else(invalid)?;
     if !matches!(task["kind"].as_str(), Some("assistant" | "memory_learning"))
         || !task["routine_id"].is_null()
-        || task["engine_trace"]["woken"] == true
-        || !task["delegated_by"].is_null()
+        || crate::task_read::lumens_text(&mut tx, input.task).await?
         || prompt
             .trim_matches(lumen_memory::unicode::whitespace)
             .is_empty()
@@ -234,6 +233,11 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
 }
 
 async fn verify(tx: &mut RequestTransaction, task: &Value, proof: &Proof) -> Result<(), ApiError> {
+    let task_id: Uuid = task["id"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
     if proof.sources.len() > 40
         || proof
             .sources
@@ -246,8 +250,7 @@ async fn verify(tx: &mut RequestTransaction, task: &Value, proof: &Proof) -> Res
         || proof.settings["learn"] != true
         || !matches!(task["kind"].as_str(), Some("assistant" | "memory_learning"))
         || !task["routine_id"].is_null()
-        || task["engine_trace"]["woken"] == true
-        || !task["delegated_by"].is_null()
+        || crate::task_read::lumens_text(tx, task_id).await?
         || proof.prompt_digest != hash(task["prompt"].as_str().ok_or_else(invalid)?)
         || task["memory_learning"] != "running"
     {
@@ -256,11 +259,6 @@ async fn verify(tx: &mut RequestTransaction, task: &Value, proof: &Proof) -> Res
     if crate::memory_preferences::load(tx).await? != proof.settings {
         return Err(changed());
     }
-    let task_id: Uuid = task["id"]
-        .as_str()
-        .ok_or_else(invalid)?
-        .parse()
-        .map_err(|_| invalid())?;
     if device(tx, task_id, proof.device_revision).await? != proof.device_revision {
         return Err(changed());
     }

@@ -550,8 +550,13 @@ async fn submit_to(
     let mut conversation = id;
     let mut persona = intent.persona_choice.clone().unwrap_or_default();
     if let Some(parent) = intent.parent_id {
-        let previous=sqlx::query("SELECT actor_id,conversation_id,persona_choice,kind,state FROM tasks WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE")
+        let previous=sqlx::query("SELECT actor_id,conversation_id,persona_choice,kind,state,lumen_awaited(tasks) AS awaited FROM tasks WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE")
             .bind(parent).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(MISSING)?;
+        // The conversation of a subtask is the work of the run that waits for it: what she writes there would stand
+        // outside the family that read what its order rests on (`lumen_family`). Continue in the conversation of the run.
+        if previous.try_get::<bool, _>("awaited")? {
+            return Err(task_read::LUMENS_TEXT);
+        }
         if intent.target != "server"
             || intent.kind != "assistant"
             || previous.try_get::<&str, _>("kind")? != "assistant"

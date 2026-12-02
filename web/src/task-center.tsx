@@ -203,6 +203,7 @@ export function TaskCenter({
     selected &&
     selected.kind !== "compose_pdf" &&
     writable &&
+    !selected.lumens_text &&
     (selected.actor_id === userId || !!selected.project_item_id) &&
     (terminal.has(selected.state) ||
       (selected.state === "paused" &&
@@ -348,7 +349,7 @@ export function TaskCenter({
             </p>
             <div className="task-primary-actions">
               {selected.kind === "compose_pdf" && <button onClick={() => openSource("translate")}>{tr("Lumen Compose öffnen")}</button>}
-              {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && (
+              {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && !selected.delegated_by && (
                 <button onClick={() => openConversation(selected)}>{tr("Zum Gespräch")}</button>
               )}
               {!terminal.has(selected.state) && (

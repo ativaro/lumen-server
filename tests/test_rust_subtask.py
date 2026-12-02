@@ -18,7 +18,7 @@ import tool_dispatch
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, invoke, native_routines as native_routines, running
 from test_auth import account
-from test_rust_api import rust_server as rust_server
+from test_rust_api import auth, rust_server as rust_server
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
@@ -567,3 +567,73 @@ def test_a_call_whose_outcome_is_unclear_is_never_made_again():
     reply = tool_dispatch.call(main, "lumen_subtask", dict(ORDER, auftrag="Noch einmal."), "rpc-9")
     assert reply["isError"] and "stopped this tool connection" in reply["content"][0]["text"]
     assert len(parts(main)) == 1
+
+
+# ---- the text of a subtask is Lumen's: it is neither repeated nor continued, and no way out of the family ----
+def tasks_of(user):
+    with connection() as db:
+        return db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"]
+
+
+def ended(task, state="failed"):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state=%s,error=%s,result=%s WHERE id=%s", (state, "Es ging schief.", "Antwort", task["id"]))
+    return row(task["id"])
+
+
+def rerun(client, rust_server, task):
+    return rust_server.post(f"/api/tasks/{task['id']}/rerun", headers=auth(client), json=dict(revision=task["revision"], request_id=str(uuid4())))
+
+
+def continued(client, rust_server, task):
+    return rust_server.post("/api/tasks", headers=auth(client), json=dict(kind="assistant", prompt="Und weiter?", parent_id=str(task["id"]), idempotency_key=str(uuid4())))
+
+
+def test_lumens_text_is_one_property_of_a_woken_turn_and_of_a_subtask():
+    client, user = account()
+    main = running(client, user)
+    woken = native_worker.running_task(user, engine_trace=Jsonb({"woken": True}))
+    invoke(main, "lumen_subtask", ORDER)
+    (part,) = parts(main)
+    plain = native_worker.running_task(user)
+    with connection() as db:
+        said = {name: db.execute("SELECT lumen_wrote_text(t) AS said, lumen_awaited(t) AS awaited FROM tasks t WHERE id=%s", (task["id"],)).fetchone()
+                for name, task in dict(main=main, woken=woken, part=part, plain=plain).items()}
+    assert {name: row["said"] for name, row in said.items()} == dict(main=False, woken=True, part=True, plain=False)
+    # Only a subtask is waited for by another run: a woken turn lives in the conversation of the person.
+    assert {name: row["awaited"] for name, row in said.items()} == dict(main=False, woken=False, part=True, plain=False)
+
+
+@pytest.mark.parametrize("state", ["failed", "cancelled", "interrupted", "completed"])
+def test_a_subtask_is_neither_repeated_nor_continued(rust_server, state):
+    client, user = account()
+    main = running(client, user)
+    invoke(main, "lumen_subtask", ORDER)
+    (part,) = parts(main)
+    part = ended(part, state)
+    before = tasks_of(user)
+    for refused_call in (rerun(client, rust_server, part), continued(client, rust_server, part)):
+        assert refused_call.status_code == 409 and "Lumen selbst geschrieben" in refused_call.json()["detail"], refused_call.text
+    # No way out of the family: nothing was made, and the subtask still belongs to the run that handed it work.
+    assert tasks_of(user) == before and family(part) == family(main) | {part["id"]} and row(part["id"])["delegated_by"] == main["id"]
+
+
+def test_a_woken_turn_is_not_repeated_but_its_conversation_goes_on_and_an_ordinary_task_is_repeated(rust_server):
+    client, user = account()
+    woken = ended(native_worker.running_task(user, engine_trace=Jsonb({"woken": True})), "completed")
+    assert rerun(client, rust_server, woken).status_code == 409
+    # The conversation of a woken turn is the person's own: she may answer it, as before.
+    answered = continued(client, rust_server, woken)
+    assert answered.status_code == 200, answered.text
+    # A task nobody wrote for her is no different: the test would pass for nothing if no repeat went through.
+    ordinary = ended(native_worker.running_task(user), "failed")
+    assert rerun(client, rust_server, ordinary).status_code == 200
+
+
+def test_the_task_row_tells_the_web_that_lumen_wrote_its_text(rust_server):
+    client, user = account()
+    main = running(client, user)
+    invoke(main, "lumen_subtask", ORDER)
+    (part,) = parts(main)
+    told = {name: rust_server.get(f"/api/tasks/{task['id']}", headers=auth(client)).json()["lumens_text"] for name, task in dict(main=main, part=part).items()}
+    assert told == dict(main=False, part=True)

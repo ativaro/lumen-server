@@ -26,3 +26,17 @@ CREATE FUNCTION lumen_family(task uuid) RETURNS SETOF uuid LANGUAGE sql STABLE A
  UNION
  SELECT p.id FROM tasks p JOIN tasks m ON m.id=p.delegated_by JOIN base ON m.conversation_id=base.conversation
 $$;
+
+-- Der Auftragstext stammt von Lumen, nicht von der Person: bei einem geweckten Zug (der Text des Weckens, dazu
+-- `engine_trace.woken`) und bei einem Teilauftrag (der Auftrag, den sein Hauptlauf schrieb). Eine Eigenschaft, an einer
+-- Stelle definiert; wer wissen will, ob ein Text ein Wort der Person ist, fragt sie: die Abfluss-Leitplanke, das erneute
+-- Ausführen, das Lernen am Ende eines Laufs.
+CREATE FUNCTION lumen_wrote_text(t tasks) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken') OR t.delegated_by IS NOT NULL
+$$;
+-- Ein anderer Lauf wartet auf das Ergebnis dieses Auftrags (heute: der Hauptlauf eines Teilauftrags). Sein Gespräch ist
+-- die Arbeitsfläche dieses Laufs, nicht die der Person: Es wird nicht fortgesetzt, und das Scheitern geht an den Lauf,
+-- der wartet, nicht an die Person.
+CREATE FUNCTION lumen_awaited(t tasks) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT t.delegated_by IS NOT NULL
+$$;

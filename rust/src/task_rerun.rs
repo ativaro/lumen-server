@@ -254,13 +254,10 @@ pub(crate) async fn rerun(
             "Nur eigene Aufträge können erneut ausgeführt werden.",
         ));
     }
-    // A woken turn continues its conversation and its text is Lumen's, not the person's: a copy would
-    // start a new conversation from the raw wake text. The wake starts again by itself when it is due.
-    if old["engine_trace"]["woken"] == true {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Ein geweckter Zug lässt sich nicht erneut ausführen: Das Wecken startet von selbst, wenn es fällig ist.",
-        ));
+    // The text of a woken turn or of a subtask is Lumen's, not the person's: a copy would start a new conversation from
+    // it as if she had written it, outside the family that read what it rests on (`lumen_wrote_text`).
+    if task_read::lumens_text(&mut tx, id).await? {
+        return Err(task_read::LUMENS_TEXT);
     }
     if let Some(replay) = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM tasks WHERE actor_id=lumen_uid() AND rerun_of=$1 AND idempotency_key=$2",
