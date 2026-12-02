@@ -35,12 +35,13 @@ static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 });
 
 /// Whether the run has read something that is the person's own: a completed receipt of a tool with
-/// `reads_private` in its conversation, or a source handed along by the start (a routine's chosen notes).
+/// `reads_private` in its family (`lumen_family`: its conversation and its subtasks), or a source handed along by
+/// the start (a routine's chosen notes) to it or to the run that handed work to it.
 pub(crate) async fn read_private(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id=$1 AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 AND c.state='completed' AND c.name=ANY($2))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,(SELECT delegated_by FROM tasks WHERE id=$1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t JOIN assistant_tool_calls c ON c.task_id=t.id WHERE t.id IN (SELECT lumen_family($1)) AND c.state='completed' AND c.name=ANY($2))")
         .bind(task)
         .bind(&*PRIVATE)
         .fetch_one(tx.connection())

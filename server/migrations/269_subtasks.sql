@@ -14,3 +14,15 @@ ALTER TABLE tasks ADD CONSTRAINT tasks_delegation_check
  CHECK((delegated_by IS NULL) = (delegated_generation IS NULL) AND delegated_by IS DISTINCT FROM id) NOT VALID;
 -- Wer wartet auf welchen Teil, und welche Teile eines Laufs sind noch offen.
 CREATE INDEX tasks_delegated_by ON tasks(delegated_by) WHERE delegated_by IS NOT NULL;
+
+-- Hauptlauf und Teile sind für die Leitplanken eine Familie: Was der eine gelesen hat (fremde Inhalte, Privates), gilt für
+-- den anderen, und der Auftragstext eines Teils ist kein Wort der Person. Die Familie eines Auftrags ist das ganze Gespräch
+-- seines Hauptlaufs (ein Teil hat ein eigenes Gespräch) und alle Teile von dessen Zügen. Für einen Auftrag ohne Teile ist es
+-- genau sein Gespräch wie bisher. Eine Definition; die Abfluss-Leitplanken fragen nur sie.
+CREATE FUNCTION lumen_family(task uuid) RETURNS SETOF uuid LANGUAGE sql STABLE AS $$
+ WITH base AS (SELECT coalesce(root.conversation_id,me.conversation_id) AS conversation
+               FROM tasks me LEFT JOIN tasks root ON root.id=me.delegated_by WHERE me.id=task)
+ SELECT t.id FROM tasks t JOIN base ON t.conversation_id=base.conversation
+ UNION
+ SELECT p.id FROM tasks p JOIN tasks m ON m.id=p.delegated_by JOIN base ON m.conversation_id=base.conversation
+$$;

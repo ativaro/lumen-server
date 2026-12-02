@@ -1233,7 +1233,7 @@ async fn steps_at(
         return Err(ORDER);
     }
     // A plan with lines of its own rests on what Lumen read: the state of this system in this
-    // conversation and the vendor's pages it names; it says its risk and its way back and ends
+    // conversation (and its subtasks) and the vendor's pages it names; it says its risk and its way back and ends
     // with the check afterwards.
     if steps.iter().any(|step| step["free"] == true) {
         if risk.is_empty()
@@ -1251,7 +1251,7 @@ async fn steps_at(
         if !last.is_some_and(|last| steps[last + 1..].iter().any(|step| step["kind"] == "reads")) {
             return Err(UNCHECKED);
         }
-        let read: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 AND c.name='lumen_infrastructure_run' AND c.state='completed' AND c.arguments->>'system_id'=($2::uuid)::text)")
+        let read: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN assistant_tool_calls c ON c.task_id=t.id WHERE t.id IN (SELECT lumen_family($1)) AND c.name='lumen_infrastructure_run' AND c.state='completed' AND c.arguments->>'system_id'=($2::uuid)::text)")
             .bind(task)
             .bind(system)
             .fetch_one(tx.connection())

@@ -364,15 +364,13 @@ fn names(request: &str, address: &str) -> bool {
     })
 }
 
-/// Whether the conversation of the task has read content that is not the person's: a run of the
-/// Infrastructure app (its first context names what the systems delivered), attachments or sources
-/// handed to a task of it, a run an external event started, a completed call of a tool that reads
-/// such content, or an answer of a remote service (also its error).
+/// Whether the family of the task (`lumen_family`: its conversation, and the subtasks its run handed work to or
+/// that handed work to it) has read content that is not the person's: a run of the Infrastructure app (its
+/// first context names what the systems delivered), attachments or sources handed to a task of it, a run an
+/// external event started, a completed call of a tool that reads such content, or an answer of a remote
+/// service (also its error). A subtask knows what its run read, and its run what the subtask read.
 pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    if crate::infrastructure::run(tx, task).await? {
-        return Ok(true);
-    }
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1 AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND c.name=ANY($2) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT lumen_family($1))) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND c.name=ANY($2) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
         .bind(task)
         .bind(&*FOREIGN)
         .fetch_one(tx.connection())
@@ -488,14 +486,15 @@ pub(crate) async fn guard(
     if wanted.is_empty() {
         return Ok(());
     }
-    // The text of a woken turn (its wake text and what an event brought) is Lumen's or from outside, not the person's words.
-    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id WHERE me.id=$1 AND NOT jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken')")
+    // The text of a woken turn (its wake text and what an event brought) and of a subtask (the order its run wrote)
+    // is Lumen's or from outside, not the person's words.
+    let requests: Vec<String> = sqlx::query_scalar("SELECT coalesce(t.prompt,'') FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT jsonb_exists(coalesce(t.engine_trace,'{}'::jsonb),'woken') AND t.delegated_by IS NULL")
         .bind(task)
         .fetch_all(tx.connection())
         .await?;
     // reads every answer of a tool from outside in the conversation for one address;
     // narrow it in SQL if a long conversation makes a web read slow.
-    let calls: Vec<Row> = sqlx::query_as("SELECT c.id,c.name,c.arguments,c.state='completed',CASE WHEN c.state='completed' AND (c.name=ANY($2) OR jsonb_exists(c.result,'_conversation_cipher')) THEN c.result END FROM tasks me JOIN tasks t ON t.conversation_id=me.conversation_id JOIN assistant_tool_calls c ON c.task_id=t.id WHERE me.id=$1 ORDER BY c.created,c.id")
+    let calls: Vec<Row> = sqlx::query_as("SELECT c.id,c.name,c.arguments,c.state='completed',CASE WHEN c.state='completed' AND (c.name=ANY($2) OR jsonb_exists(c.result,'_conversation_cipher')) THEN c.result END FROM tasks t JOIN assistant_tool_calls c ON c.task_id=t.id WHERE t.id IN (SELECT lumen_family($1)) ORDER BY c.created,c.id")
         .bind(task)
         .bind(&*OUTSIDE)
         .fetch_all(tx.connection())
