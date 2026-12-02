@@ -187,14 +187,7 @@ pub(crate) async fn change_delivery(
             ids.push(id);
             pending.push(!matches!(mode, Mode::Inbox));
             times.push(ready.to_string());
-            modes.push(
-                if matches!(mode, Mode::Digest) {
-                    "digest"
-                } else {
-                    "immediate"
-                }
-                .to_string(),
-            );
+            modes.push(mode.stored().to_string());
             after = id;
         }
         sqlx::query("UPDATE notifications n SET push_pending=v.pending,push_after=v.ready::timestamptz,push_mode=v.mode FROM unnest($1::bigint[],$2::bool[],$3::text[],$4::text[]) AS v(id,pending,ready,mode) WHERE n.id=v.id AND n.user_id=lumen_uid()")

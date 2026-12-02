@@ -19,6 +19,18 @@ pub(crate) enum Mode {
     Immediate,
     Digest,
 }
+impl Mode {
+    /// What `notifications.push_mode` says of a notice: how it goes to the phone, `inbox` if it does not. The one
+    /// place that decides it, for a new notice (`schedule`) and for one whose rule the person changed; the tool
+    /// `lumen_notification_send` reads it back as its `delivery_mode`.
+    pub(crate) fn stored(self) -> &'static str {
+        match self {
+            Mode::Inbox => "inbox",
+            Mode::Immediate => "immediate",
+            Mode::Digest => "digest",
+        }
+    }
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Delivery {
@@ -178,7 +190,7 @@ pub(crate) async fn schedule(
 ) -> Result<(), ApiError> {
     let (mode, ready) = due(prefs, kind, visible.max(Timestamp::now()))?;
     sqlx::query("UPDATE notifications SET push_pending=$2,push_after=$3::text::timestamptz,push_mode=$4 WHERE id=$1")
-        .bind(id).bind(!matches!(mode,Mode::Inbox)).bind(ready.to_string()).bind(if matches!(mode,Mode::Digest){"digest"}else{"immediate"}).execute(tx.connection()).await?;
+        .bind(id).bind(!matches!(mode,Mode::Inbox)).bind(ready.to_string()).bind(mode.stored()).execute(tx.connection()).await?;
     if !matches!(mode, Mode::Inbox) {
         sqlx::query("SELECT pg_notify('lumen_push','')")
             .execute(tx.connection())

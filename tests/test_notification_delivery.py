@@ -24,7 +24,9 @@ def test_delivery_requires_explicit_choice_and_stale_changes_do_not_overwrite():
     current=saved.json();current['modes']['question']='inbox'
     owner.put('/api/notifications/delivery',json=current).raise_for_status()
     with connection(user['id']) as db:
-        assert not db.execute('SELECT push_pending FROM notifications WHERE id=%s',(first,)).fetchone()['push_pending']
+        # Set back to „nur Posteingang“: nothing goes to the phone, and the notice says so (`push_mode`), not "immediate".
+        stored=db.execute('SELECT push_pending,push_mode FROM notifications WHERE id=%s',(first,)).fetchone()
+        assert (stored['push_pending'],stored['push_mode'])==(False,'inbox')
     assert other.get('/api/notifications/delivery').json()['modes']=={}
     assert owner.put('/api/notifications/delivery',json={**current,'timezone':'bad'}).status_code==422
 

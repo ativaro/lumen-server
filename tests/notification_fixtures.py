@@ -62,6 +62,6 @@ def publish(db, user_id, storage, title, body='', *, kind='message', key=None, t
     if row:
         mode, ready = due(delivery or settings(db, user_id), kind, max(datetime.now(timezone.utc), visible_after))
         db.execute('UPDATE notifications SET push_pending=%s,push_after=%s,push_mode=%s WHERE id=%s',
-                   (mode != 'inbox', ready, 'digest' if mode == 'digest' else 'immediate', identity))
+                   (mode != 'inbox', ready, mode, identity))
         event(db, storage, 'notification.created', {'id': identity})
     return identity

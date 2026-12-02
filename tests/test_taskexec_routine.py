@@ -81,9 +81,12 @@ def test_a_routine_run_is_an_ordinary_turn_and_its_answer_is_its_result(monkeypa
 def test_a_routine_run_tells_the_person_itself_and_her_setting_and_quiet_time_hold(monkeypatch, isolated_database, rust_server, quiet, push):
     client, user = account()
 
+    ways = []
+
     def script(task, context, check, progress):
         told = tell(task["_native"])
         assert told["title"] == "Vertrag kündigen"
+        ways.append((told["delivery_mode"], told["push_mode"], told["push_pending"]))
         return "Gemeldet: Vertrag kündigen."
 
     monkeypatch.setattr(native_worker, "run", script)
@@ -103,8 +106,11 @@ def test_a_routine_run_tells_the_person_itself_and_her_setting_and_quiet_time_ho
     assert stored["later"] is quiet
     # The delivery the sender acts on: a push only when the switch is on, and then not before her quiet time ends.
     assert stored["push_pending"] is bool(push)
+    # The tool says what the stored notice says, and both say what happens: the switch is no rule of her own for the kind, but it is the one that holds.
+    way = "immediate" if push else "inbox"
+    assert stored["push_mode"] == way and ways == [(way, way, bool(push))]
     if push:
-        assert stored["push_mode"] == "immediate" and stored["push_after"] >= stored["visible_after"]
+        assert stored["push_after"] >= stored["visible_after"]
         assert (stored["push_after"] > datetime.now(timezone.utc)) is quiet
 
 

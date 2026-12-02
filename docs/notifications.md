@@ -228,8 +228,12 @@ des iPhones und passende Zustellregeln; eine angelegte Meldung bestätigt keine 
 Das Werkzeug meldet `eligible_mobile_devices` ohne Gerätekennungen oder Push-Tokens
 zurück. Null bedeutet, dass aktuell kein berechtigtes Handy für Push registriert ist;
 `push_pending` ist lediglich die vorgemerkte Zustellung, keine Empfangsbestätigung.
-`delivery_mode` nennt die wirksame persönliche Zustellregel (`inbox`, `immediate`
-oder `digest`); die Einstellung wird vom Werkzeug nicht verändert.
+`delivery_mode` nennt, wie dieser Hinweis wirklich zugestellt wird (`inbox`, `immediate`
+oder `digest`), und ist dieselbe Angabe wie `push_mode` des gespeicherten Hinweises (Migration 270;
+ältere Zeilen ohne Push stehen noch als `immediate`, `push_pending` sagt dort die Wahrheit). Für einen
+Hinweis, den niemand erbeten hat (ein Lauf ohne Zuschauer), gilt, wo die Person für die Art keine
+eigene Regel gewählt hat, der Schalter „auch aufs Handy“; die Einstellung selbst verändert das
+Werkzeug nicht.
 
 Besitz und Rechte laufen über `data_owner`; Migration 145 erhält Besitzer, Daten
 und Rechte. Der native CLI-Parser führt zudem noch den alten

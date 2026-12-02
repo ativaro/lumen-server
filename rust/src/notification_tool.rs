@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},
-    notification_delivery::{self, Mode, Notice},
+    notification_delivery::{self, Notice},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,9 +89,9 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
                 .fetch_one(call.request.connection())
                 .await?;
         result["eligible_mobile_devices"] = json!(devices);
-        result["delivery_mode"] =
-            serde_json::to_value(prefs.modes.get(&args.kind).copied().unwrap_or(Mode::Inbox))
-                .map_err(|_| invalid())?;
+        // What was stored is what happens: the rule that held for this notice, also the one a notice nobody asked for
+        // takes from the switch "also to the phone" (`notification_delivery::schedule`).
+        result["delivery_mode"] = result["push_mode"].clone();
     }
     Ok(result)
 }
