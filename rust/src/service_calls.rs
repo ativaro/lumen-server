@@ -332,12 +332,16 @@ pub(crate) async fn propose_as(
     let op = operation(&cfg, &json!({"operation":body.operation}))?;
     let read = op["method"] == "GET";
     // The same for every run: where nobody watches, a change is not stored for sending but left to the
-    // person to ask for (`tasks.watched`, written when the task was created).
+    // person to ask for (`tasks.watched`, written when the task was created). Nobody watches the access
+    // of a paired computer either (`Database::reader_tool`).
     if task.as_ref().is_some_and(|task| task["watched"] != true) && !read {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts an einem Dienst und sendet nichts. Schlage die Änderung der Person in deiner Meldung vor.",
         ));
+    }
+    if matches!(tx.session.device, Device::Paired(_)) && !read {
+        return Err(ApiError(StatusCode::FORBIDDEN, crate::acts::OUTSIDE_TASK));
     }
     if read && !body.body.is_empty() {
         return Err(ApiError(

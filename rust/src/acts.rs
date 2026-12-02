@@ -56,6 +56,14 @@ pub(crate) async fn exposed(tx: &mut RequestTransaction, task: Uuid) -> Result<b
     Ok(crate::outflow::foreign(tx, task).await? && read_private(tx, task).await?)
 }
 
+/// `exposed` for a call that may belong to no run: outside any run nothing was read.
+async fn exposed_in(tx: &mut RequestTransaction, task: Option<Uuid>) -> Result<bool, ApiError> {
+    match task {
+        Some(task) => exposed(tx, task).await,
+        None => Ok(false),
+    }
+}
+
 /// What a closed channel answers the model.
 pub(crate) const CLOSED: &str = "Dieser Lauf hat Privates von dir gelesen und fremden Inhalt (Mail, Webseite, Datei, Dienstantwort). Solange niemand zuschaut, geht von hier kein frei formulierter Text mehr nach außen: kein Dienstaufruf, keine freie Befehlszeile, keine Anfrage nach Zugangsdaten, kein dauerhaftes Einrichten. Nichts wurde gesendet oder eingerichtet. Schlage es der Person in deiner Meldung vor.";
 /// The tools that exist only in a run nobody watches.
@@ -189,24 +197,42 @@ async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, Ap
 /// reason, and the way out, so that the model can tell her.
 pub(crate) const KEY_MISSING: &str = "Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist noch nicht neu verbunden, darum ändert Lumen hier nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs. Sag der Person, dass sie die Desktop-Anwendung einmal neu verbinden muss (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).";
 
+/// What a changing tool answers a call that comes through a device's access outside any task
+/// (`access::Database::reader_tool`): nobody watches it, for the device token is held by every
+/// program on that computer, so it is no more the person's than a routine's run is.
+pub(crate) const OUTSIDE_TASK: &str = "Über den Gerätezugang schaut niemand zu: Ihn kann jedes Programm auf dem Rechner halten, darum ändert Lumen hier nichts selbst. Nichts wurde geändert. Die Person kann es in einem Gespräch auf dem Lumen Server tun lassen, oder du gibst die Bitte mit lumen_server_submit als Serverauftrag an den Server; auch dort schaut niemand zu, eine Änderung ist dort ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs.";
+
+/// What a preparation answers while its area stands at „nur lesen“.
+const AREA_READS: &str =
+    "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.";
+
+/// Whether an error is a refusal of `offered` whose text is meant for the model, also where an endpoint keeps
+/// its errors opaque (`mcp_paired::call`): the way out is the whole point of it.
+pub(crate) fn refusal(error: &ApiError) -> bool {
+    error.0 == StatusCode::FORBIDDEN && matches!(error.1, OUTSIDE_TASK | AREA_READS)
+}
+
 /// Whether a run may see this tool now, by its `effect` in the tool contract; the refusal says
 /// why. A conversation the person watches is offered every tool but the steps. A run nobody
 /// watches changes nothing at once: what changes goes through `lumen_act` at the level of its
 /// area, the house only while one serves, and a preparation (a draft, a proposal, a plan, all of
-/// which wait for the person's yes) only while its area is more than „nur lesen“.
+/// which wait for the person's yes) only while its area is more than „nur lesen“. A call through
+/// a device's access has no task: it holds nothing a run has read (`exposed`), has no key to name
+/// (`device_key_missing`) and is no run of the Infrastructure app, but it is judged by this one rule.
 pub(crate) async fn offered(
     tx: &mut RequestTransaction,
     tool: &str,
     watched: bool,
-    task: Uuid,
+    task: Option<Uuid>,
 ) -> Result<(), ApiError> {
     let no = |reason: &'static str| Err(ApiError(StatusCode::FORBIDDEN, reason));
     if TOOLS.contains(&tool) {
-        if watched {
+        // A step and the house are Lumen's own in a run nobody watches: outside any run there is none.
+        let Some(task) = task.filter(|_| !watched) else {
             return no(
                 "Schritte nimmt Lumen nur in einem Lauf vor, dem niemand zuschaut. In einem Gespräch tun die Werkzeuge selbst, was die Person verlangt.",
             );
-        }
+        };
         if tool == "lumen_house_read" {
             if serving_house(tx).await?.is_none() {
                 return no(
@@ -220,24 +246,34 @@ pub(crate) async fn offered(
         }
         return Ok(());
     }
-    let spec = crate::tool_contract::get(tool)?;
+    // What only a device's access has is in `tool_contract::device`; a run knows only the contract.
+    let spec = match task {
+        Some(_) => crate::tool_contract::get(tool)?,
+        None => {
+            crate::tool_contract::get(tool).unwrap_or_else(|_| crate::tool_contract::device(tool))
+        }
+    };
     if watched || spec["writes"] != true {
         return Ok(());
     }
     // A request for access is a free text to the owner of a service: not after private and foreign content.
-    if spec["credentials"] == true && exposed(tx, task).await? {
+    if spec["credentials"] == true && exposed_in(tx, task).await? {
         return no(CLOSED);
     }
+    let infrastructure = match task {
+        Some(task) if spec["records_in"] == "infrastructure" => {
+            crate::infrastructure::run(tx, task).await?
+        }
+        _ => false,
+    };
     match (spec["effect"].as_str(), spec["area"].as_str()) {
         // Inside a run of the Infrastructure app the tool's only target is the app's own collection
         // (`note_scope`): a record of the app, not a change of the person's own material.
-        (Some("changes"), _)
-            if spec["records_in"] == "infrastructure"
-                && crate::infrastructure::run(tx, task).await? =>
-        {
-            Ok(())
-        }
+        (Some("changes"), _) if infrastructure => Ok(()),
         (Some("changes"), _) => {
+            let Some(task) = task else {
+                return no(OUTSIDE_TASK);
+            };
             let keyless: bool =
                 sqlx::query_scalar("SELECT device_key_missing FROM tasks WHERE id=$1")
                     .bind(task)
@@ -251,9 +287,7 @@ pub(crate) async fn offered(
                 "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs.",
             )
         }
-        (Some("proposes"), Some(area)) if level(tx, area).await? == Level::Read => no(
-            "In diesem Bereich steht „nur lesen“: Lumen sieht hin und meldet, ändert aber nichts.",
-        ),
+        (Some("proposes"), Some(area)) if level(tx, area).await? == Level::Read => no(AREA_READS),
         _ => Ok(()),
     }
 }

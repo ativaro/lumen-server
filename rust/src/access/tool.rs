@@ -19,7 +19,8 @@ pub(crate) struct ToolCall {
     pub destination: String,
     task: Option<Uuid>,
     generation: Option<i32>,
-    /// Whether the person watches this run (`tasks.watched`); a call outside any task is hers.
+    /// Whether the person watches this run (`tasks.watched`). A call outside any task is hers only from a
+    /// phone: the token of any other device is held by every program on that computer.
     watched: bool,
 }
 
@@ -237,7 +238,10 @@ impl Database {
         )
         .await?;
         let destination = crate::file_upload::Owner(actor, None).sql();
-        Ok(ToolCall {
+        // Her own sign-in, as `task_create::mark` has it, is a phone; the token of a paired computer
+        // (`Device::Paired`) is not: nobody watches that call, and the one rule of such a run decides.
+        let watched = matches!(session.device, Device::Mobile(_));
+        let mut call = ToolCall {
             request: RequestTransaction {
                 session,
                 transaction: tx,
@@ -248,8 +252,10 @@ impl Database {
             destination,
             task: None,
             generation: None,
-            watched: true,
-        })
+            watched,
+        };
+        crate::acts::offered(&mut call.request, &call.name, call.watched, None).await?;
+        Ok(call)
     }
 
     pub(crate) async fn tool_call(

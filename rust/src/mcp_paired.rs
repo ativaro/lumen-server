@@ -402,6 +402,10 @@ async fn call(db: &Database, caller: &Caller, name: &str, arguments: Map<String,
             content(&value, &mut blocks);
             json!({"content":blocks,"isError":false})
         }
+        // What the one rule of a run nobody watches refuses is told, with its way out; the model needs it.
+        Err(error) if crate::acts::refusal(&error) => {
+            failure(format!("Error executing tool {name}: {}", error.1))
+        }
         // Deliberately opaque: native error details stay on the server.
         Err(error) => {
             eprintln!(
@@ -1234,6 +1238,8 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             )
             .map_err(|_| invalid())?;
             let mut tx = device_tx(db, caller, "tasks").await?;
+            // A proposal waits for her yes, but its area may stand at „nur lesen“: nobody watches this call.
+            crate::acts::offered(&mut tx, name, false, None).await?;
             let value = Box::pin(crate::proposal_api::create_in(db, &mut tx, task, body)).await?;
             tx.commit().await?;
             Ok(value)

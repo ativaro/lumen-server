@@ -501,7 +501,7 @@ impl Tools {
         }
         // What the person saved for this step (automation policy) replaces the level of an area.
         if self.policy.is_empty() {
-            crate::acts::offered(tx, name, self.watched, self.task).await?;
+            crate::acts::offered(tx, name, self.watched, Some(self.task)).await?;
         }
         if !tool_contract::permits_policy(&self.policy, name)? {
             return Err(ApiError(

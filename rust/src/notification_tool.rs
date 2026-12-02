@@ -49,10 +49,11 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         )
     };
     let prefs = notification_delivery::settings(&mut call.request).await?;
-    // A run nobody watches speaks on its own: its notice is proactive, so the person's choice for
-    // those holds, and it waits for her quiet time. One she watches answers her at once.
+    // A run nobody watches speaks on its own, and so does a program on a paired computer: its notice is
+    // proactive, so the person's choice for those holds, and it waits for her quiet time. One she
+    // watches answers her at once.
     let now = jiff::Timestamp::now();
-    let alone = task.is_some() && !call.watched();
+    let alone = !call.watched();
     let visible = if alone {
         notification_delivery::after_quiet(&mut call.request, now)
             .await?

@@ -37,6 +37,30 @@ pub(crate) fn read_only(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["writes"] != true && spec["external"] != true)
 }
 
+/// What only a device's access has: tools the contract above does not know, because no run of a model
+/// is offered them, with what `acts::offered` reads of a tool (`writes`, `effect`, `area`) in the contract's
+/// own words. A tool of that access that is in neither writes nothing. A routine it prepares waits for
+/// the person to release it; one it edits or releases changes what runs by itself; a household entry
+/// is a change; a transcript, a script or a spoken text is a new file of hers; a proposal for a note or
+/// a memory waits for her yes.
+static DEVICE: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::json!({
+        "lumen_server_routine_create": {"writes": true, "effect": "proposes", "area": "tasks"},
+        "lumen_server_routine_edit": {"writes": true, "effect": "changes", "area": "tasks"},
+        "lumen_server_routine_enable": {"writes": true, "effect": "changes", "area": "tasks"},
+        "lumen_household_save": {"writes": true, "effect": "changes", "area": null},
+        "lumen_paired_media_transcribe": {"writes": true, "effect": "changes", "area": "files"},
+        "lumen_paired_media_script": {"writes": true, "effect": "changes", "area": "files"},
+        "lumen_speak": {"writes": true, "effect": "changes", "area": "files"},
+        "lumen_server_propose_change": {"writes": true, "effect": "proposes", "area": "notes"},
+    })
+});
+
+/// What a device's access says of a tool of its own (`DEVICE`); `null` for one that writes nothing.
+pub(crate) fn device(name: &str) -> &'static Value {
+    &DEVICE[name]
+}
+
 // assistant-tools: the complete builtin catalogue for native listings.
 pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
     CONTRACTS["tools"]
@@ -258,6 +282,23 @@ mod policy_tests {
             ]
         );
         assert!(!super::parent_only("lumen_nothing") && !super::parent_only("lumen_notes_search"));
+    }
+
+    #[test]
+    fn what_only_a_devices_access_has_is_no_tool_of_the_contract() {
+        let device = super::DEVICE.as_object().unwrap();
+        for (name, spec) in device {
+            assert!(
+                super::get(name).is_err(),
+                "{name} is a tool of the contract"
+            );
+            assert_eq!(spec["writes"], true, "{name}");
+            assert!(
+                matches!(spec["effect"].as_str(), Some("changes" | "proposes")),
+                "{name}"
+            );
+        }
+        assert!(super::device("lumen_calendar_events").is_null());
     }
 
     #[test]
