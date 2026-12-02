@@ -47,3 +47,13 @@ $$;
 CREATE FUNCTION lumen_root(task uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
  SELECT coalesce(delegated_by,id) FROM tasks WHERE id=task
 $$;
+
+-- Die Grenzregel (Schritte und Token, `taskexec_engine::LIMITS`) gilt für einen Lauf und die Teilaufträge, die er anlegte,
+-- zusammen: Was die anderen der Familie verbraucht haben, steht an ihrem Auftrag (`engine_trace.spent`, vom Lauf bei jedem
+-- Schritt aufgezeichnet) und zählt beim nächsten Lauf der Familie mit. Ein Auftrag ohne Teile hat keine anderen: nichts.
+CREATE FUNCTION lumen_spent(task uuid) RETURNS TABLE(steps bigint, tokens bigint) LANGUAGE sql STABLE AS $$
+ WITH root AS (SELECT lumen_root(task) AS id)
+ SELECT coalesce(sum((t.engine_trace->'spent'->>'steps')::bigint),0)::bigint,
+        coalesce(sum((t.engine_trace->'spent'->>'tokens')::bigint),0)::bigint
+ FROM tasks t, root WHERE t.id<>task AND (t.id=root.id OR t.delegated_by=root.id)
+$$;

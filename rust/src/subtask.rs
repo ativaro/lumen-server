@@ -184,6 +184,27 @@ pub(crate) async fn tool(
             "Es läuft schon ein Teilauftrag dieses Laufs. Du bekommst seine Antwort, bevor du den nächsten übergibst.",
         ));
     }
+    // A subtask of a run Lumen began by itself takes one place of the person's daily budget for such runs
+    // (`automation_policy::budget`), like the run: none left, none starts. A repeated call gives the one it made.
+    let made: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE delegated_by=$1 AND idempotency_key=$2)",
+    )
+    .bind(main.0)
+    .bind(&key)
+    .fetch_one(call.request.connection())
+    .await?;
+    if !made
+        && crate::automation_policy::counted(&mut call.request, main.0).await?
+        && crate::automation_policy::budget(&mut call.request).await?["remaining"]
+            .as_i64()
+            .unwrap_or(0)
+            < 1
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Das KI-Budget der Person für Läufe, die Lumen von sich aus beginnt, ist für heute aufgebraucht, und ein Teilauftrag zählt dazu. Mach ohne Teilauftrag weiter oder sag es der Person: Sie kann das Budget unter Routinen erhöhen.",
+        ));
+    }
     let id = task_create::part(
         &mut call.request,
         main,

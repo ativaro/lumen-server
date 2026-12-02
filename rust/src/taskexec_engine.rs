@@ -466,9 +466,42 @@ fn activity(messages: &[Value]) -> Vec<Value> {
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-/// Only engine-reported usage and tool names; no duplicate source text or credentials.
+/// What one message of the engine session costs the one rule of every run (`LIMITS`): its model steps (one message is one
+/// step; an engine that keeps several in one marks each) and its tokens, cached ones included. Nothing for a message
+/// that is not the model's.
+fn spent(message: &Value) -> Option<(usize, u64)> {
+    if message["info"]["role"] != "assistant" {
+        return None;
+    }
+    let steps = message["parts"]
+        .as_array()
+        .map_or(0, |parts| {
+            parts.iter().filter(|p| p["type"] == "step-start").count()
+        })
+        .max(1);
+    let tokens = &message["info"]["tokens"];
+    let tokens = [
+        &tokens["input"],
+        &tokens["output"],
+        &tokens["reasoning"],
+        &tokens["cache"]["read"],
+        &tokens["cache"]["write"],
+    ]
+    .iter()
+    .filter_map(|count| count.as_u64())
+    .sum();
+    Some((steps, tokens))
+}
+
+/// Only engine-reported usage and tool names; no duplicate source text or credentials. `spent` is what the run has used
+/// of the one rule so far, kept on the task so that the runs of a family (a run and its subtasks) can count it together.
 fn trace(messages: &[Value], model: &str) -> Value {
     let (mut tools, mut skills, mut usage) = (vec![], vec![], vec![]);
+    let (mut steps, mut tokens) = (0, 0u64);
+    for (more_steps, more_tokens) in messages.iter().filter_map(spent) {
+        steps += more_steps;
+        tokens += more_tokens;
+    }
     for message in messages.iter().filter(|m| m["info"]["role"] == "assistant") {
         if message["info"]["tokens"].is_object() {
             usage.push(message["info"]["tokens"].clone());
@@ -483,7 +516,7 @@ fn trace(messages: &[Value], model: &str) -> Value {
             }
         }
     }
-    json!({"mode":"native-memory","model":model,"tools":tools,"skills":skills,"usage":usage})
+    json!({"mode":"native-memory","model":model,"tools":tools,"skills":skills,"usage":usage,"spent":{"steps":steps,"tokens":tokens}})
 }
 
 struct Session<'a, G> {
@@ -558,6 +591,8 @@ pub(crate) struct Progress {
     seen: Vec<u8>,
     /// Steps and tokens of each assistant message of the engine session.
     used: HashMap<String, (usize, u64)>,
+    /// Steps and tokens the other runs of its family used already (`lumen_spent`); they count against the same rule.
+    shared: (usize, u64),
 }
 impl Progress {
     pub(crate) fn new(limits: Limits) -> Self {
@@ -566,7 +601,14 @@ impl Progress {
             moved: Instant::now(),
             seen: Vec::new(),
             used: HashMap::new(),
+            shared: (0, 0),
         }
+    }
+    /// The rule is one for a run and the subtasks it handed work to: what the others of the family used (`lumen_spent`)
+    /// is gone from it, so that many subtasks one after the other reach it together, and a subtask has what its run has
+    /// left.
+    pub(crate) fn share(&mut self, spent: (usize, u64)) {
+        self.shared = spent;
     }
     /// Model output arrived.
     pub(crate) fn moved(&mut self) {
@@ -582,34 +624,17 @@ impl Progress {
         self.seen = digest;
         self.moved();
         let rows = messages.as_array().map_or(&[][..], Vec::as_slice);
-        for message in rows.iter().filter(|m| m["info"]["role"] == "assistant") {
-            let Some(id) = message["info"]["id"].as_str() else {
+        for message in rows {
+            let (Some(id), Some(used)) = (message["info"]["id"].as_str(), spent(message)) else {
                 continue;
             };
-            // One message is one model step; an engine that keeps several in one marks each.
-            let steps = message["parts"]
-                .as_array()
-                .map_or(0, |parts| {
-                    parts.iter().filter(|p| p["type"] == "step-start").count()
-                })
-                .max(1);
-            let tokens = &message["info"]["tokens"];
-            let tokens = [
-                &tokens["input"],
-                &tokens["output"],
-                &tokens["reasoning"],
-                &tokens["cache"]["read"],
-                &tokens["cache"]["write"],
-            ]
-            .iter()
-            .filter_map(|count| count.as_u64())
-            .sum();
-            self.used.insert(id.to_owned(), (steps, tokens));
+            self.used.insert(id.to_owned(), used);
         }
-        if self.used.values().map(|used| used.0).sum::<usize>() > self.limits.steps {
+        if self.shared.0 + self.used.values().map(|used| used.0).sum::<usize>() > self.limits.steps
+        {
             return Err(STEPS);
         }
-        if self.used.values().map(|used| used.1).sum::<u64>() > self.limits.tokens {
+        if self.shared.1 + self.used.values().map(|used| used.1).sum::<u64>() > self.limits.tokens {
             return Err(TOKENS);
         }
         Ok(true)
@@ -1001,6 +1026,21 @@ fn answer(message: &Value, structured: bool) -> Result<String, Failure> {
     Ok(text)
 }
 
+/// What the other runs of this run's family (a run and the subtasks it handed work to) have used of the one rule so far:
+/// their steps and tokens as the tasks keep them (`lumen_spent`). Nothing for a run without such a family.
+async fn family(db: &Database, run: &Run<'_>) -> Result<(usize, u64), Failure> {
+    let mut tx = db.mcp_actor(run.actor).await?;
+    let (steps, tokens): (i64, i64) = sqlx::query_as("SELECT steps,tokens FROM lumen_spent($1)")
+        .bind(run.task)
+        .fetch_one(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok((
+        usize::try_from(steps).unwrap_or(usize::MAX),
+        u64::try_from(tokens).unwrap_or(u64::MAX),
+    ))
+}
+
 /// One model answer for a running task: text, or the JSON of a structured result.
 pub(crate) async fn respond(
     db: &Database,
@@ -1008,9 +1048,12 @@ pub(crate) async fn respond(
     context: &str,
     guard: &impl Guard,
 ) -> Result<String, Failure> {
+    // The one rule of every run, for the run and what its family used already.
+    let mut progress = Progress::new(LIMITS);
+    progress.share(family(db, run).await?);
     #[cfg(debug_assertions)]
     if let Some(socket) = std::env::var_os("LUMEN_TEST_ENGINE") {
-        return scripted(&socket, db, run, context, guard).await;
+        return scripted(&socket, db, run, context, guard, Some(progress)).await;
     }
     let started = Instant::now();
     let cfg = config(db, run.actor).await?;
@@ -1034,7 +1077,7 @@ pub(crate) async fn respond(
         engine: OnceLock::new(),
         id: OnceLock::new(),
         wait: Mutex::default(),
-        progress: Mutex::new(Progress::new(LIMITS)),
+        progress: Mutex::new(progress),
     };
     session.mark("config_ready");
     let result = exchange(&session).await;
@@ -1055,6 +1098,7 @@ async fn scripted(
     run: &Run<'_>,
     context: &str,
     guard: &impl Guard,
+    mut progress: Option<Progress>,
 ) -> Result<String, Failure> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let told = |result: Result<(), Failure>| match result {
@@ -1107,15 +1151,25 @@ async fn scripted(
         message = match request["op"].as_str() {
             Some("check") => told(guard.check().await),
             Some("progress") => told(guard.progress(&text).await),
+            // The session as polled: recorded, then counted against the one rule as a task's run counts it
+            // (`Session::messages`), so that a limit ends the scripted run as it ends a real one.
             Some("messages") => told(
-                record(
+                match record(
                     db,
                     run,
                     request["model"].as_str().unwrap_or(""),
                     request["messages"].as_array().map_or(&[], Vec::as_slice),
                     &shown,
                 )
-                .await,
+                .await
+                {
+                    Ok(()) => progress
+                        .as_mut()
+                        .map_or(Ok(true), |progress| progress.messages(&request["messages"]))
+                        .map(drop)
+                        .map_err(|text| Failure::Shown(text.into())),
+                    Err(failure) => Err(failure),
+                },
             ),
             // The end of one engine session as `engine_session::finish` reports it.
             Some("usage") => {
@@ -1326,7 +1380,7 @@ pub(crate) async fn describe(
             prompt: question,
             ..run
         };
-        let text = scripted(&socket, db, &asked, "", guard)
+        let text = scripted(&socket, db, &asked, "", guard, None)
             .await
             .map_err(|_| INCOMPLETE)?;
         return Ok((
@@ -1429,6 +1483,54 @@ mod tests {
         assert!(
             WRITES.contains(&format!("nach {} Schreibaufrufen", LIMITS.writes))
                 && LIMITS.writes == 40
+        );
+    }
+
+    #[test]
+    fn the_one_rule_counts_what_the_family_used_before_and_the_trace_keeps_what_a_run_used() {
+        let limits = Limits {
+            stall: Duration::from_secs(1),
+            steps: 5,
+            tokens: 100,
+            writes: 5,
+        };
+        let message = |id: &str, tokens: u64| json!({"info":{"id":id,"role":"assistant","tokens":{"input":tokens,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}},"parts":[{"type":"step-start"}]});
+        // What the others of the family used (`lumen_spent`) is gone from the rule: 60 tokens and 2 steps.
+        let mut shared = Progress::new(limits);
+        shared.share((2, 60));
+        assert_eq!(shared.messages(&json!([message("a", 40)])), Ok(true));
+        assert_eq!(
+            shared.messages(&json!([message("a", 40), message("b", 1)])),
+            Err(TOKENS)
+        );
+        let mut alone = Progress::new(limits);
+        assert_eq!(
+            alone.messages(&json!([message("a", 40), message("b", 1)])),
+            Ok(true)
+        );
+        // Steps count the same way: 2 used elsewhere, 3 here are 5, a fourth step here is too many.
+        let mut steps = Progress::new(limits);
+        steps.share((2, 0));
+        let three = json!([message("a", 0), message("b", 0), message("c", 0)]);
+        assert_eq!(steps.messages(&three), Ok(true));
+        assert_eq!(
+            steps.messages(&json!([
+                message("a", 0),
+                message("b", 0),
+                message("c", 0),
+                message("d", 0)
+            ])),
+            Err(STEPS)
+        );
+        // The trace keeps what the run used with the one rule's own count, so that the family can add it up.
+        let rows = vec![
+            json!({"info":{"id":"u","role":"user"},"parts":[]}),
+            message("a", 40),
+            message("b", 25),
+        ];
+        assert_eq!(
+            trace(&rows, "fixture/one")["spent"],
+            json!({"steps":2,"tokens":65})
         );
     }
 

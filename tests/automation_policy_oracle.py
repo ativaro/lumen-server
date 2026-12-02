@@ -31,14 +31,15 @@ def budget_status(db, user_id, *, lock=False):
                             (user_id,)).fetchone()
     maximum = max_limit()
     total = min(preference['daily_limit'] if preference else default_limit(), maximum)
-    rows = db.execute("""SELECT t.created FROM tasks t WHERE t.actor_id=%s
-        AND t.created > now()-interval '24 hours' AND NOT t.manual_run
-        AND (t.routine_id IS NOT NULL AND t.kind='assistant'
-             OR t.idempotency_key LIKE 'block:%%' AND EXISTS (
-                 SELECT 1 FROM code_block_runs b WHERE b.owner_id=t.actor_id AND NOT b.testing
-                 AND b.id=CASE WHEN split_part(t.idempotency_key,':',2) ~
+    # A subtask counts as one run of the run that handed it work (`lumen_root`).
+    rows = db.execute("""SELECT t.created FROM tasks t JOIN tasks r ON r.id=coalesce(t.delegated_by,t.id) WHERE t.actor_id=%s
+        AND t.created > now()-interval '24 hours' AND NOT r.manual_run
+        AND (r.routine_id IS NOT NULL AND r.kind='assistant'
+             OR r.idempotency_key LIKE 'block:%%' AND EXISTS (
+                 SELECT 1 FROM code_block_runs b WHERE b.owner_id=r.actor_id AND NOT b.testing
+                 AND b.id=CASE WHEN split_part(r.idempotency_key,':',2) ~
                      '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                     THEN split_part(t.idempotency_key,':',2)::uuid END
+                     THEN split_part(r.idempotency_key,':',2)::uuid END
                  AND b.value->'event'->>'background'='true'))
         ORDER BY t.created DESC LIMIT %s""", (user_id,total)).fetchall()
     resumes = rows[total-1]['created'] + timedelta(days=1) if len(rows)>=total else None

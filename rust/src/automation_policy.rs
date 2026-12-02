@@ -88,8 +88,28 @@ pub(crate) async fn burst(
         .await?;
     Ok(true)
 }
+/// What the budget counts, for the root `r` of a task (`lumen_root`): a run Lumen began by itself, a routine, a schedule
+/// or measurement of the Infrastructure app, an automation step of the background. A subtask counts as one run of
+/// the root it was handed work by.
+macro_rules! automatic {
+    () => {
+        "(r.routine_id IS NOT NULL AND r.kind='assistant' OR r.idempotency_key LIKE 'infrastructure-schedule:%' OR r.idempotency_key LIKE 'infrastructure-metric:%' OR r.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=r.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(r.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(r.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true'))"
+    };
+}
+/// Whether the budget counts this task: a run Lumen began by itself, or a subtask of one.
+pub(crate) async fn counted(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT 1 FROM tasks r WHERE r.id=lumen_root($1) AND NOT r.manual_run AND ",
+        automatic!(),
+        ")"
+    ))
+    .bind(task)
+    .fetch_one(tx.connection())
+    .await?)
+}
 /// The account's rolling budget: automatically started model runs in the last 24 hours against the
-/// person's limit. Manual runs, plain reminders and model-free routine reports take no place.
+/// person's limit, and the subtasks they handed work to (each is a model run of its own). Manual runs, plain reminders
+/// and model-free routine reports take no place.
 pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_MAX", 512)?;
     let default = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_BUDGET", 96)?;
@@ -110,7 +130,15 @@ pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiErro
         .map(|(l, r)| (i64::from(l), r))
         .unwrap_or((default, 0));
     let total = limit.min(max);
-    let rows:Vec<String>=sqlx::query_scalar("SELECT to_jsonb(t.created)#>>'{}' FROM tasks t WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT t.manual_run AND (t.routine_id IS NOT NULL AND t.kind='assistant' OR t.idempotency_key LIKE 'infrastructure-schedule:%' OR t.idempotency_key LIKE 'infrastructure-metric:%' OR t.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=t.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(t.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(t.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true')) ORDER BY t.created DESC LIMIT $2").bind(user).bind(total).fetch_all(tx.connection()).await?;
+    let rows: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT to_jsonb(t.created)#>>'{}' FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT r.manual_run AND ",
+        automatic!(),
+        " ORDER BY t.created DESC LIMIT $2"
+    ))
+    .bind(user)
+    .bind(total)
+    .fetch_all(tx.connection())
+    .await?;
     let resumes = rows
         .get((total - 1) as usize)
         .map(|v| {

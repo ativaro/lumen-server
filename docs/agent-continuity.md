@@ -317,6 +317,14 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   either (`lumen_awaited`: another run waits for its result), since what the person wrote there would stand outside the
   family that read what its order rests on; the conversation of a woken turn is the person's and goes on as before. A run
   that falls out of its family through repeating or continuing cannot happen: neither way creates a task.
+- **Limits and budget.** The one limit rule (`taskexec_engine::LIMITS`) holds for a run and its subtasks together,
+  with no number of their own: a run records its steps and tokens at every step (`engine_trace.spent`, counted by the
+  function that counts them for the rule), `lumen_spent` adds up what the others of the family used, and the run
+  starts with that taken from the rule (`Progress::share`). So many subtasks one after the other reach the token limit
+  together, a subtask has what its run has left, and a run counts what its subtasks used. The writes of the rule need
+  no sum: a subtask is offered no tool that writes. The daily budget of the runs Lumen begins by itself
+  (`automation_policy::budget`) counts a subtask as one run of the run that handed it work, and `lumen_subtask` is
+  refused when no place is left for such a run. (Tokens are not in that budget: `token_usage` only shows them.)
 - **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s and the worker has one
   place by default). `Tools::asking` makes the run end its exchange at the next step boundary and wait with its session
   (`waiting_approval`, like for a Yes; the wait announces nothing to the person when no request of hers is open). One
@@ -331,7 +339,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   the answer in the notice of the restart. A subtask is created once per receipt (`subtask:<receipt>`); a call whose
   outcome is unclear is not repeated, like any write.
 - **Stage 2 (not built).** Several subtasks side by side (waiting only at the end of a step), sources handed along,
-  the tokens of the subtasks in the run's counter, a large answer as a file.
+  a large answer as a file.
 
 `tests/test_rust_subtask.py` runs this with the scripted model through the real worker steps.
 

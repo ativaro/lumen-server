@@ -653,14 +653,15 @@ def relay(rust_server, service, task):
     return rust_server.head("/api/internal/remote-mcp/" + service["id"], headers=ticket(task, service)).status_code
 
 
-def routine_run(owner, user, **fields):
-    """A run of a routine (a once-only start, so that the routine need not be on), and the routine."""
+def routine_run(owner, user, manual=True):
+    """A run of a routine, and the routine: started by hand (it need not be on, and the budget leaves it out) or by itself."""
     from test_native_tools import running as native_running
 
     routine = owner.post("/api/routines", json=dict(name="Hintergrund", kind="assistant")).json()
     with connection(user["id"]) as db:
-        main = db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true WHERE id=%s RETURNING *",
-                          (routine["id"], routine["revision"], native_running(owner, user)["id"])).fetchone()
+        db.execute("UPDATE routines SET enabled=true WHERE id=%s", (routine["id"],))
+        main = db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=%s WHERE id=%s RETURNING *",
+                          (routine["id"], routine["revision"], manual, native_running(owner, user)["id"])).fetchone()
     return main, routine
 
 
@@ -706,3 +707,125 @@ def test_a_subtask_of_a_routine_run_ends_where_the_routine_ends():
     for task in (main, part):
         with pytest.raises(HTTPException):
             invoke(task, "lumen_notes_search", {"query": "x"})
+
+
+# ---- the budget and the one limit rule hold for the family ----
+def budget(rust_server, client):
+    return rust_server.get("/api/automation-budget", headers=auth(client)).json()["remaining"]
+
+
+def test_the_daily_budget_of_automatic_runs_counts_the_subtasks_of_such_a_run(rust_server):
+    client, user = account()
+    rust_server.put("/api/automation-budget", headers=auth(client), json=dict(revision=0, daily_limit=3)).raise_for_status()
+    main, _ = routine_run(client, user, manual=False)
+    assert budget(rust_server, client) == 2
+    call = uuid4()
+    first = tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)
+    # The subtask takes a place of its own: it is a model run Lumen began by itself.
+    assert budget(rust_server, client) == 1
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
+    last = tool_dispatch.invoke(main, "lumen_subtask", dict(ORDER, auftrag="Noch ein Teil."), uuid4())
+    assert budget(rust_server, client) == 0 and last["id"] != first["id"]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
+    with pytest.raises(HTTPException) as used_up:
+        invoke(main, "lumen_subtask", dict(ORDER, auftrag="Und noch einer."))
+    assert used_up.value.status_code == 409 and "Budget" in used_up.value.detail and len(parts(main)) == 2
+    # A run the person started is not held by the budget of the automatic ones.
+    watched = running(client, user)
+    assert invoke(watched, "lumen_subtask", ORDER)["id"] and budget(rust_server, client) == 0
+
+
+def test_a_repeated_call_is_not_refused_when_the_budget_ran_out_meanwhile(rust_server):
+    client, user = account()
+    rust_server.put("/api/automation-budget", headers=auth(client), json=dict(revision=0, daily_limit=2)).raise_for_status()
+    main, _ = routine_run(client, user, manual=False)
+    call = uuid4()
+    first = tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)
+    assert budget(rust_server, client) == 0
+    assert tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)["id"] == first["id"] and len(parts(main)) == 1
+
+
+def message(identifier, tokens):
+    return {"info": {"id": identifier, "role": "assistant", "tokens": {"input": tokens, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}},
+            "parts": [{"type": "step-start"}]}
+
+
+def chain(monkeypatch, tmp_path, own, each, count):
+    """A run that hands work on `count` times, one subtask after the other. The model session of the run used `own` tokens, each
+    subtask `each`: the scripted model reports them as the engine does (`_trace`), and the one rule counts them as it counts a real run's."""
+    from test_run_continuity import folder, keep
+    from test_taskexec import submit
+    from test_taskexec_tools import call, value
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    main = submit(client, "Arbeite in Teilen.", tools=True)
+    keep(folder(tmp_path, user, main))
+    seen = {"told": []}
+
+    def script(task, context, check, progress):
+        if task["delegated_by"]:
+            task["_trace"]([message("part", each)], "test/model")
+            return ANSWER
+        task["_trace"]([message("run", own)], "test/model")
+        seen["told"].append(task["prompt"])
+        if task["generation"] <= count:
+            value(call(task["_native"], "lumen_subtask", dict(ORDER, auftrag=f"Teil {task['generation']}."), 2))
+            return "Never published"
+        return "Fertig"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(main)
+    return client, user, main, seen
+
+
+def next_part(main, generation):
+    """The subtask of this round runs, the clock continues its run in the next generation."""
+    with connection() as db:
+        part = db.execute("SELECT id FROM tasks WHERE delegated_by=%s ORDER BY created DESC,id DESC LIMIT 1", (main,)).fetchone()["id"]
+    assert native_worker.dispatch() >= 1
+    before = spent(part)  # what the family used when this subtask began: its share of the one rule is what is left of it
+    native_worker.execute(part)
+    native_worker.step("subtasks")
+    return part, before
+
+
+def spent(identity):
+    with connection() as db:
+        row = db.execute("SELECT steps,tokens FROM lumen_spent(%s)", (identity,)).fetchone()
+    return row["steps"], row["tokens"]
+
+
+def test_subtasks_one_after_the_other_reach_the_one_limit_rule_together(monkeypatch, tmp_path, isolated_database, rust_server):
+    client, user, main, seen = chain(monkeypatch, tmp_path, own=1000, each=1_800_000, count=3)
+    parts_made, before = [], []
+    for generation in (1, 2, 3):
+        part, used = next_part(main, generation)
+        parts_made.append(part)
+        before.append(used)
+        if generation < 3:
+            proceed(main, generation + 1)
+    first, second, third = parts_made
+    # Each alone is far under the rule, the first two together too; the run counts what its subtasks used, and each subtask what was used before it.
+    assert [settle(part)["state"] for part in (first, second)] == ["completed", "completed"]
+    failed = settle(third)
+    assert failed["state"] == "failed" and "5 Millionen Token" in failed["error"], failed["error"]
+    assert spent(main) == (3, 5_400_000)
+    # Nothing but the one rule did this, on what each subtask found: no number of subtasks, no limit of their own.
+    assert before == [(1, 1000), (2, 1_801_000), (3, 3_601_000)]
+
+
+def test_a_subtask_has_what_its_run_has_left_and_the_run_counts_what_its_subtasks_used(monkeypatch, tmp_path, isolated_database, rust_server):
+    client, user, main, seen = chain(monkeypatch, tmp_path, own=4_000_000, each=1_200_000, count=1)
+    part, before = next_part(main, 1)
+    assert before == (1, 4_000_000)
+    # The run used 4 million of the 5: its subtask has one million, and stops at the message that goes over it.
+    failed = settle(part)
+    assert failed["state"] == "failed" and "5 Millionen Token" in failed["error"], failed["error"]
+    # What it used is the run's too: the run, back in its next turn, is already over the rule with its own four million.
+    proceed(main, 2)
+    run = settle(main)
+    assert run["state"] == "failed" and "5 Millionen Token" in run["error"], run["error"]
+    assert spent(main) == (1, 1_200_000)
