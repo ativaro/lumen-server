@@ -2,7 +2,7 @@ import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, states, Task } from "./api";
+import { api, states, stateLabel, Task } from "./api";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
@@ -21,11 +21,11 @@ export function ConversationMessages({ task, children, result }: { task: Task; c
     <div className="conversation-message-row conversation-message-row--assistant">
       <div className="conversation-speaker"><LumenHalo active={active}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
-        {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : states[task.state] ?? task.state)}</p>)}
+        {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
         <ProviderNote task={task}/>
       </div>
-      {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(states[task.state] ?? task.state)}</small>}
+      {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(stateLabel(task))}</small>}
       {(task.result || children) && <div className="conversation-actions">
         {task.result && <button aria-label={tr(copied ? "Kopiert" : "Antwort kopieren")} title={tr(copied ? "Kopiert" : "Antwort kopieren")} onClick={async () => {
           try { await navigator.clipboard.writeText(task.result!); setCopied(true); setError(""); }

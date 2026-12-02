@@ -12,7 +12,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { tr, locale } from "./i18n";
-import { api, states, type Task } from "./api";
+import { api, states, stateLabel, waitsForPart, type Task } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote } from "./conversations";
 import { TaskHandoff } from "./handoffs";
@@ -33,7 +33,9 @@ const waiting = new Set([
   "pause_requested",
 ]);
 function origin(task: Task) {
-  return task.routine_id || task.project_kind === "automation"
+  return task.delegated_by
+    ? "Teilauftrag"
+    : task.routine_id || task.project_kind === "automation"
     ? "Automation"
     : task.project_item_id
       ? "Projekt"
@@ -54,7 +56,9 @@ function statusDetail(task: Task) {
     case "device_running":
       return "Der Auftrag wird auf dem verbundenen Desktop ausgeführt.";
     case "waiting_approval":
-      return "Eine Dienstanfrage wartet auf deine Entscheidung. Ohne Antwort gilt sie nach sieben Tagen als abgelehnt.";
+      return waitsForPart(task)
+        ? "Dieser Lauf wartet auf einen Teilauftrag und macht danach selbst weiter."
+        : "Eine Dienstanfrage wartet auf deine Entscheidung. Ohne Antwort gilt sie nach sieben Tagen als abgelehnt.";
     case "paused":
       return "Die Ausführung ist angehalten.";
     case "pause_requested":
@@ -124,6 +128,15 @@ export function TaskCenter({
       active = false;
     };
   }, [selected?.id, selected?.updated, selected?.state]);
+  // Another task of the person, as the link of a subtask and of its run: the run's list row is its own task.
+  async function openTask(id: string) {
+    try {
+      setError("");
+      select(await api<Task>("/tasks/" + id));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
   async function control(operation: "cancel" | "rerun" | "disable-automation") {
     if (!selected || inFlight.current) return;
     if (
@@ -255,7 +268,7 @@ export function TaskCenter({
           onChange={(e) => setSource(e.target.value)}
         >
           <option value="all">{tr("Jede Herkunft")}</option>
-          {["Gespräch", "Automation", "Projekt", "Einzelauftrag"].map((s) => (
+          {["Gespräch", "Automation", "Projekt", "Teilauftrag", "Einzelauftrag"].map((s) => (
             <option key={s} value={s}>
               {tr(s)}
             </option>
@@ -316,7 +329,7 @@ export function TaskCenter({
           >
             <div className="section-title">
               <span className="eyebrow">
-                {tr(states[selected.state] ?? selected.state)}
+                {tr(stateLabel(selected))}
               </span>
               <button
                 aria-label={tr("Details schließen")}
@@ -364,7 +377,7 @@ export function TaskCenter({
                   )}
                 </button>
               )}
-              {selected.state === "waiting_approval" && writable && (
+              {selected.state === "waiting_approval" && !waitsForPart(selected) && writable && (
                 <button
                   className="primary"
                   onClick={() => openSource("settings")}
@@ -406,6 +419,16 @@ export function TaskCenter({
                 <dd>{time(selected.updated)}</dd>
               </div>
             </dl>
+            {selected.delegated_by && (
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={() => openTask(selected.delegated_by!)}
+              >
+                {tr("Zum Hauptauftrag")}
+                <ArrowUpRight size={15} />
+              </button>
+            )}
             {selected.rerun_of && (
               <button
                 className="secondary"
@@ -459,7 +482,7 @@ export function TaskCenter({
                   )}
               </div>
             )}
-            <ToolActivity key={selected.id} task={selected} />
+            <ToolActivity key={selected.id} task={selected} openPart={openTask} />
             <MemorySources key={"sources-"+selected.id} task={selected} />
             {selected.error && (
               <p role="alert" className="error">

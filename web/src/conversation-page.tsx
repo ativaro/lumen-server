@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
-import { api, states, type Task } from "./api";
+import { api, stateLabel, type Task } from "./api";
 import { tr } from "./i18n";
 import { PageTitle, Empty } from "./ui";
 import { ConversationMessages, ConversationHistory } from "./conversations";
@@ -155,8 +155,8 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
       <aside id="conversation-steps" className="conversation-context" aria-label={tr("Arbeitsschritte")} hidden={!steps}>
         <div className="conversation-step-heading"><h2>{tr("Arbeitsschritte")}</h2><button aria-label={tr("Schließen")} onClick={() => setSteps(false)}><X size={17}/></button></div>
         {steps && (selected ? <>
-          <p className="conversation-progress" role="status"><LumenHalo active={active}/>{tr(states[selected.state] ?? selected.state)}</p>
-          <ToolActivity key={"tools-" + selected.id} task={selected} expanded/>
+          <p className="conversation-progress" role="status"><LumenHalo active={active}/>{tr(stateLabel(selected))}</p>
+          <ToolActivity key={"tools-" + selected.id} task={selected} expanded openPart={async id => { try { diagnose(await api<Task>("/tasks/" + id)); } catch (e) { setError((e as Error).message); } }}/>
           {!projectOnly&&<button className="text-button" onClick={() => diagnose(selected)}>{tr("Ausführung prüfen")}</button>}
         </> : <p>{tr("Noch keine Arbeitsschritte.")}</p>)}
       </aside>

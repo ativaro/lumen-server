@@ -95,6 +95,10 @@ export type Task = {
   updated?: string;
   dismissed?: boolean;
   rerun_of?: string | null;
+  /** The run that handed this task work: it is a subtask of that run. */
+  delegated_by?: string | null;
+  /** The subtasks this run handed work to, in order. */
+  parts?: { id: string; title: string; state: string }[];
   routine_id?: string | null;
   routine_name?: string | null;
   routine_enabled?: boolean | null;
@@ -136,3 +140,10 @@ export const states: Record<string, string> = {
   waiting_device: "Wartet auf Desktop",
   waiting_approval: "Wartet auf Freigabe",
 };
+const ended = new Set(["completed", "failed", "cancelled", "interrupted"]);
+/** A run that waits for a subtask it handed work to: it waits for no Yes. */
+export const waitsForPart = (task: Pick<Task, "state" | "parts">) =>
+  task.state === "waiting_approval" && !!task.parts?.some(part => !ended.has(part.state));
+/** The state of a run in words (the key of `states`, or of the wait for a subtask). */
+export const stateLabel = (task: Pick<Task, "state" | "parts">) =>
+  waitsForPart(task) ? "Wartet auf einen Teilauftrag" : states[task.state] ?? task.state;

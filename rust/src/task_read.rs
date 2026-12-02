@@ -10,18 +10,24 @@ use uuid::Uuid;
 
 /// The one read condition of the standard lists of tasks and conversations (`$t` names the table or its
 /// alias): a run is left out when Lumen began it on its own (`tasks.asked` is false: a clock, an event, a
-/// wake, a routine), it is finished, it did not reach the person (no notice of its own) and nothing waits
-/// on her (no step, request or proposal still open). Whatever kind of run it is, it is listed as soon as one
-/// of these is not so, and a list that can show everything (`include_dismissed`) still does. What the person
-/// began herself, or a program in her name, is always listed. Not `dismissed`: that is the person's own removal.
+/// wake, a routine) and it completed, or when another run handed it work (`tasks.delegated_by`: a subtask is a
+/// step of that run) and it ended, and in both cases it did not reach the person (no notice of its own) and
+/// nothing waits on her (no step, request or proposal still open). Whatever kind of run it is, it is listed as
+/// soon as one of these is not so, and a list that can show everything (`include_dismissed`) still does. What
+/// the person began herself, or a program in her name, is always listed. Not `dismissed`: that is the person's
+/// own removal.
 macro_rules! listed {
     ($t:literal) => {
         concat!(
-            "NOT (",
+            "NOT ((",
             $t,
             ".state='completed' AND NOT ",
             $t,
-            ".asked",
+            ".asked OR ",
+            $t,
+            ".delegated_by IS NOT NULL AND ",
+            $t,
+            ".state IN ('completed','failed','cancelled','interrupted'))",
             " AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.task_id=",
             $t,
             ".id)",
@@ -121,8 +127,14 @@ pub(crate) async fn selected_rows(
             "jsonb_build_object('id',t.id,'kind',t.kind,'state',t.state,'created',t.created,'conversation_id',t.conversation_id)"
         }
     };
+    // The subtasks a run handed work to (title, state, id), on its full row: the person sees them as steps of the run.
+    let parts = if columns == Columns::Full {
+        ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id)"
+    } else {
+        ""
+    };
     let query = format!(
-        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
+        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
     );
     let rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)

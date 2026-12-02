@@ -7315,5 +7315,12 @@
   "Angenommen, startet nach der Ruhezeit": "Accepted, starts after the quiet time",
   "Nicht übernommen: zu viele wartende Ereignisse": "Not taken: too many waiting events",
   "Dieses Wecken hat Lumen selbst gesetzt. Du kannst es beenden; ändern kann es nur Lumen.": "Lumen set this wake-up itself. You can end it; only Lumen can change it.",
-  "Wecken setzen": "Set wake-up"
+  "Wecken setzen": "Set wake-up",
+  "Teilauftrag übergeben": "Hand work to a subtask",
+  "Teilaufträge": "Subtasks",
+  "Teilauftrag öffnen": "Open subtask",
+  "Teilauftrag": "Subtask",
+  "Zum Hauptauftrag": "To the main task",
+  "Wartet auf einen Teilauftrag": "Waiting for a subtask",
+  "Dieser Lauf wartet auf einen Teilauftrag und macht danach selbst weiter.": "This run waits for a subtask and then goes on by itself."
 }

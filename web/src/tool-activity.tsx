@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, CircleAlert, LoaderCircle, Wrench } from "lucide-react";
-import { api, Task } from "./api";
+import { api, states, Task } from "./api";
 import { locale, tr } from "./i18n";
 import "./tool-activity.css";
 
@@ -16,7 +16,7 @@ const names: Record<string, string> = {
   lumen_files_read: "Anhang lesen", lumen_files_versions: "Dateiversionen prüfen",
   lumen_tasks_list: "Aufträge prüfen", lumen_conversation_read: "Gesprächsverlauf lesen", lumen_project_read: "Projekt lesen",
   lumen_project_create_item: "Projektentwurf anlegen", lumen_routines_list: "Routinen prüfen",
-  lumen_routine_preview: "Zeitplan prüfen", lumen_routine_prepare: "Routine vorbereiten", lumen_wake: "Wecken setzen",
+  lumen_routine_preview: "Zeitplan prüfen", lumen_routine_prepare: "Routine vorbereiten", lumen_wake: "Wecken setzen", lumen_subtask: "Teilauftrag übergeben",
   lumen_routine_history: "Routineverlauf prüfen", lumen_system_status: "Serverstatus prüfen", lumen_about: "Über Lumen nachschlagen",
   lumen_devices_list: "Geräte prüfen", lumen_desktop_check: "Desktopprüfung anfragen",
   lumen_desktop_result: "Desktop-Ergebnis lesen", lumen_desktop_wake: "Gerät aufwecken",
@@ -39,7 +39,8 @@ export function toolLabel(name: string) {
   return remote ? `${tr("Dienstwerkzeug")}: ${remote[1].replaceAll("_", " ")}` : tr("Serverwerkzeug");
 }
 // `tools` is where the steps are read when the task is not the person's own, e.g. a run of a Bestand someone shares.
-export function ToolActivity({ task, expanded = false, tools }: { task: Task; expanded?: boolean; tools?: string }) {
+// `openPart` opens a subtask of the run where the task can be opened; without it its title and state are shown.
+export function ToolActivity({ task, expanded = false, tools, openPart }: { task: Task; expanded?: boolean; tools?: string; openPart?: (id: string) => void }) {
   const [rows, setRows] = useState<Step[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -99,6 +100,10 @@ export function ToolActivity({ task, expanded = false, tools }: { task: Task; ex
         const errors = [...new Set(steps.map(row => row.error).filter((error): error is string => !!error))];
         return <li key={name}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
           <div><strong>{toolLabel(name)}</strong><small>{statuses}</small>
+            {name === "lumen_subtask" && !!task.parts?.length && <ul className="tool-parts" aria-label={tr("Teilaufträge")}>
+              {task.parts.map(part => <li key={part.id}><span>{part.title}</span><small>{tr(states[part.state] ?? part.state)}</small>
+                {openPart && <button className="text-button" onClick={() => openPart(part.id)}>{tr("Teilauftrag öffnen")}</button>}</li>)}
+            </ul>}
             <details className="tool-evidence"><summary>{tr("Ausführungsbelege")}</summary><ul>
               {steps.map(step => <li key={step.id}>
                 <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(step.uncertain ? "Ergebnis unklar" : step.state === "completed" ? "Werkzeug abgeschlossen" : step.state === "failed" ? "Fehlgeschlagen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>

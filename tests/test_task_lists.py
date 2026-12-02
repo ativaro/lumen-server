@@ -163,3 +163,33 @@ def test_a_routine_run_and_a_woken_run_that_ended_quietly_are_left_out_but_not_g
         db.execute("""INSERT INTO acts(id,user_id,task_id,kind,area,title,step,asked,state) VALUES(gen_random_uuid(),%s,%s,'note','notes','Notiz','{}'::jsonb,true,'proposed')""",
                    (user["id"], waits))
     assert shown(client, rust_server, this, dict(told=told, waits=waits)) == dict(told=EVERYWHERE, waits=EVERYWHERE)
+
+
+def test_a_subtask_is_a_step_of_its_run_and_listed_only_where_it_needs_the_person(rust_server):
+    """A subtask (`tasks.delegated_by`) is shown in the run that handed it work. It is not a list entry of its own once it
+    ended, unless it reached her (a notice of its own); one that is still open or waits on her is listed."""
+    client, user = account()
+    this = running(client, user)
+    main = stored(user, "main", "1 day", state="waiting_approval")
+    part = lambda name, ago, **columns: stored(user, name, ago, delegated_by=main, delegated_generation=1, asked=False, **columns)  # noqa: E731
+    ids = {
+        "main": main,
+        "done": part("done", "5 hours"),
+        "stopped": part("stopped", "4 hours", state="cancelled"),
+        "failed": part("failed", "3 hours", state="failed"),
+        "told": part("told", "2 hours", state="failed"),
+        "interrupted": part("interrupted", "2 hours", state="interrupted"),
+        "open": part("open", "1 hour", state="running"),
+        "waits": part("waits", "1 hour", state="waiting_approval"),
+    }
+    with connection() as db:
+        db.execute("INSERT INTO notifications(user_id,data_owner,title,task_id) VALUES(%s,%s,'Gemeldet',%s)", (user["id"], user["data_owner"], ids["told"]))
+    lists = shown(client, rust_server, this, ids)
+    assert {name for name, where in lists.items() if where == EVERYWHERE} == {"main", "told", "open", "waits"}
+    assert all(lists[name] == ONLY_ALL for name in ("done", "stopped", "failed", "interrupted"))
+    # The run carries its subtasks as steps: title, state and id, in the order they were handed over.
+    row = rust_server.get("/api/tasks/" + main, headers=auth(client)).json()
+    assert [(item["id"], item["state"]) for item in row["parts"]] == [(ids[name], state) for name, state in (
+        ("done", "completed"), ("stopped", "cancelled"), ("failed", "failed"), ("told", "failed"), ("interrupted", "interrupted"), ("open", "running"), ("waits", "waiting_approval"))]
+    one = rust_server.get("/api/tasks/" + ids["done"], headers=auth(client)).json()
+    assert one["delegated_by"] == main and one["parts"] == [] and one["asked"] is False
