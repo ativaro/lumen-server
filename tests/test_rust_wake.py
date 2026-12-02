@@ -936,9 +936,8 @@ def test_n5_the_paired_desktop_cannot_resume_a_wake_either(monkeypatch):
     device = client.post("/api/devices", json={"name": "Routine MCP", "capabilities": ["tasks"]}).json()
     marker = mcp.caller.set(token_user(device["token"]))
     try:
-        with pytest.raises(HTTPException) as refused:
-            mcp.lumen_server_routine_enable(made["id"], row(made["id"])["revision"], True)
-        assert refused.value.status_code == 409
+        # Nobody watches this access, so releasing any routine is refused here before the tool looks at it.
+        mcp.unwatched(mcp.lumen_server_routine_enable, made["id"], row(made["id"])["revision"], True)
     finally:
         mcp.caller.reset(marker)
     assert row(made["id"])["enabled"] is False

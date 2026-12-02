@@ -58,15 +58,14 @@ def test_native_routine_mcp_uses_the_same_revision_controls():
     try:
         preview = mcp.lumen_server_routine_preview("MCP")
         assert preview["writes"] is False
+        # A routine is prepared paused and waits for her, so it stays on this access. Nobody watches it: replacing what
+        # stands and releasing it (it would then run by itself) are refused, with the way out.
         saved = mcp.lumen_server_routine_create("MCP")
         assert not saved["enabled"]
-        edited = mcp.lumen_server_routine_edit(saved["id"], 1, "Edited")
-        assert edited["revision"] == 2
-        with pytest.raises(HTTPException) as stale:
-            mcp.lumen_server_routine_enable(saved["id"], 1, True)
-        assert stale.value.status_code == 409
-        assert mcp.lumen_server_routine_enable(saved["id"], 2, True) == {"ok": True}
-        assert mcp.lumen_server_routines()[0]["enabled"]
+        mcp.unwatched(mcp.lumen_server_routine_edit, saved["id"], 1, "Edited")
+        mcp.unwatched(mcp.lumen_server_routine_enable, saved["id"], 1, True)
+        [listed] = mcp.lumen_server_routines()
+        assert (listed["name"], listed["revision"], listed["enabled"]) == ("MCP", 1, False)
         with connection() as db:
             db.execute("UPDATE devices SET capabilities=ARRAY[]::text[] WHERE id=%s", (device["id"],))
         with pytest.raises(HTTPException) as denied:

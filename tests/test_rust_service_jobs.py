@@ -264,17 +264,28 @@ def test_concurrent_mcp_and_ui_read_share_one_reservation(peer, rust_server):
     assert peer["metadata_requests"] == ["/.well-known/oauth-protected-resource"]
 
 
-def test_mcp_write_waits_for_native_confirmation_without_a_parallel_sender(peer, rust_server):
+def test_mcp_write_is_refused_and_the_browser_request_waits_for_native_confirmation_without_a_parallel_sender(peer, rust_server):
+    from fastapi import HTTPException
     from test_rust_api import auth
     owner, _, cfg = service(peer, rust_server)
     identity = str(uuid4())
-    pending, _ = mcp_request(owner, cfg["id"], identity, body={"value": 26})
-    assert pending["state"] == "pending" and not peer.get("service_writes")
+    # Nobody watches the access of a paired computer: a change at a service is refused there, as in a run nobody watches.
+    with pytest.raises(HTTPException) as refused:
+        mcp_request(owner, cfg["id"], identity, body={"value": 26})
+    assert refused.value.status_code == 403 and "Gerätezugang" in refused.value.detail and "lumen_server_submit" in refused.value.detail
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM service_calls WHERE id=%s", (identity,)).fetchone()
+    assert not peer.get("service_writes")
+    # Her own request in the browser stores it, and her yes sends it once.
+    pending = rust_server.post("/api/services/" + cfg["id"] + "/calls", headers=auth(owner),
+                               json={"id": identity, "operation": "change", "body": {"value": 26}})
+    assert pending.status_code == 200 and pending.json()["state"] == "pending" and not peer.get("service_writes")
     response = rust_server.post("/api/services/calls/" + identity + "/approve", headers=auth(owner))
     assert response.status_code == 200, response.text
     assert response.json()["state"] == "completed"
-    repeated, _ = mcp_request(owner, cfg["id"], identity, body={"value": 26})
-    assert repeated["state"] == "completed" and peer["service_writes"] == [{"value": 26}]
+    repeated = rust_server.post("/api/services/" + cfg["id"] + "/calls", headers=auth(owner),
+                                json={"id": identity, "operation": "change", "body": {"value": 26}})
+    assert repeated.json()["state"] == "completed" and peer["service_writes"] == [{"value": 26}]
 
 
 @pytest.mark.parametrize("fault", ["revoke", "capability", "inactive"])
@@ -283,7 +294,7 @@ def test_mcp_proposal_rechecks_cached_caller_before_reservation(peer, rust_serve
     import paired_mcp as mcp
     from paired_mcp import token_user
     owner, user, cfg = service(peer, rust_server)
-    _, device = mcp_request(owner, cfg["id"], str(uuid4()))
+    device = owner.post("/api/devices", json={"name": "MCP service request", "capabilities": ["services"]}).json()
     cached = token_user(device["token"])
     if fault == "revoke":
         owner.delete("/api/devices/" + device["id"]).raise_for_status()
@@ -308,15 +319,14 @@ def test_mcp_proposal_rechecks_cached_caller_before_reservation(peer, rust_serve
 def test_mcp_cannot_read_task_receipt_without_task_permission(peer, rust_server):
     from fastapi import HTTPException
     from test_rust_service_decisions import prepared
-    owner, _, cfg, task, call, _, _ = prepared(peer)
+    owner, _, cfg, task, call, _, _ = prepared(peer, read=True)
     with connection() as db:
         db.execute("UPDATE service_calls SET state='completed',result=%s WHERE id=%s", (Jsonb({"private": "Task result"}), call["id"]))
         db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task["id"],))
-    for body in ({"value": 7}, {"value": 8}):
-        with pytest.raises(HTTPException) as denied:
-            mcp_request(owner, cfg["id"], str(call["id"]), body=body)
-        assert denied.value.status_code == 403
-        assert "Task result" not in str(denied.value.detail)
+    with pytest.raises(HTTPException) as denied:
+        mcp_request(owner, cfg["id"], str(call["id"]))
+    assert denied.value.status_code == 403
+    assert "Task result" not in str(denied.value.detail)
     assert not peer.get("service_writes")
 
 

@@ -194,15 +194,22 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
     marker = mcp.caller.set(token_user(device["token"]))
     original = immutable_file(uuid4(), user["data_owner"], user, "MCP source.txt", b"not read")
     try:
-        project = mcp.lumen_server_project_create("MCP collection", str(uuid4()), "Saved notes")
+        # Nobody watches this access: a project is made and changed through her own route (or a conversation she watches),
+        # and the paired tools read it and the sources she granted.
+        mcp.unwatched(mcp.lumen_server_project_create, "MCP collection", str(uuid4()), "Saved notes")
+        assert mcp.lumen_server_projects("MCP collection")["items"] == []
+        project = create(owner, "MCP collection")
         assert mcp.lumen_server_projects("MCP collection")["items"][0]["id"] == project["id"]
         assert mcp.lumen_server_project_resources("file", "MCP source")["items"][0]["id"] == str(original["id"])
-        mcp.lumen_server_project_link(project["id"], 1, "file", str(original["id"]))
-        assert mcp.lumen_server_project(project["id"])["links"][0]["available"]
-        mcp.lumen_server_project_unlink(project["id"], 2, "file", str(original["id"]))
+        mcp.unwatched(mcp.lumen_server_project_link, project["id"], 1, "file", str(original["id"]))
         assert mcp.lumen_server_project(project["id"])["links"] == []
-        mcp.lumen_server_project_update(project["id"], 3, "Archived", "Saved notes", True)
-        assert mcp.lumen_server_project(project["id"])["project"]["archived"]
+        link = dict(kind="file", resource_id=str(original["id"]), revision=1)
+        assert owner.post(f"/api/project-collections/{project['id']}/links", json=link).status_code == 200
+        assert mcp.lumen_server_project(project["id"])["links"][0]["available"]
+        mcp.unwatched(mcp.lumen_server_project_unlink, project["id"], 2, "file", str(original["id"]))
+        mcp.unwatched(mcp.lumen_server_project_update, project["id"], 2, "Archived", "Saved notes", True)
+        loaded = mcp.lumen_server_project(project["id"])
+        assert loaded["links"][0]["available"] and not loaded["project"]["archived"]
         with pytest.raises(HTTPException) as invalid:
             mcp.lumen_server_project_resources("invalid")
         assert invalid.value.status_code == 422

@@ -66,6 +66,17 @@ def call(name, arguments, bearer=None):
     raise HTTPException(reply["status"], reply["detail"])
 
 
+def unwatched(function, *args, **kwargs):
+    """A paired tool that would change something at once: nobody watches this access (the device token is held by every
+    program on the computer), so it is refused with the way out, and nothing changed. Answers the refusal's text."""
+    try:
+        function(*args, **kwargs)
+    except HTTPException as error:
+        assert error.status_code == 403 and "Gerätezugang" in error.detail and "lumen_server_submit" in error.detail, error.detail
+        return error.detail
+    raise AssertionError("the call changed something although nobody watches")
+
+
 def _tool(name):
     order = list(CATALOGUE[name]["inputSchema"].get("properties", {}))
 

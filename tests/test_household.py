@@ -10,7 +10,7 @@ from database import connection
 from database import DataOwner
 from test_account_sync import share
 from paired_mcp import token_user
-from paired_mcp import caller, lumen_household_entries, lumen_household_save
+from paired_mcp import caller, lumen_household_entries, lumen_household_save, unwatched
 
 
 def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):
@@ -55,7 +55,9 @@ def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):
             == 200
         )
         assert lumen_household_entries(True)[0]["id"] == row["id"]
-        assert lumen_household_save({**updated, "archived": False})["revision"] == 3
+        # Nobody watches this access: saving an entry is refused with the way out, and it stays as it was.
+        unwatched(lumen_household_save, {**updated, "archived": False})
+        assert owner.get("/api/household", params={"archived": True}).json()[0]["revision"] == 2
         owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
         with pytest.raises(HTTPException):
             lumen_household_entries()

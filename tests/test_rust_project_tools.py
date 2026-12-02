@@ -66,26 +66,25 @@ def test_native_project_read_tools_recheck_current_pairing_and_scope(drive_tools
         _run('lumen_project_tasks',{'device':device['id'],'name':'lumen_project_tasks','arguments':{'project_id':project['id']}})
 
 
-def test_paired_mcp_writes_keep_operation_identity_and_current_grants(drive_tools):
+def test_paired_mcp_writes_are_refused_with_the_way_out_whatever_the_grants(drive_tools):
     from uuid import uuid4
     import pytest
     from fastapi import HTTPException
     import paired_mcp as mcp
-    from paired_mcp import token_user
+    from paired_mcp import token_user, unwatched
     from native_tool import _run
     owner,user=account()
     native,device=paired(owner,['projects'])
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
     identity=str(uuid4())
     try:
-        project=mcp.lumen_server_project_create('Native MCP',identity,'🙂'*12000)
-        assert project['id']==identity and len(project['notes'])==12000
-        assert mcp.lumen_server_project_create('Native MCP',identity,'🙂'*12000)==project
-        project=mcp.lumen_server_project_update(identity,project['revision'],'Edited MCP','Kept',False)
-        item_id=str(uuid4())
-        item=mcp.lumen_server_project_task_create(identity,'Todo',item_id)
-        assert item['id']==item_id
-        assert mcp.lumen_server_project_task_create(identity,'Todo',item_id)==item
+        # Nobody watches this access: a project is made and changed in her own route or a conversation she watches.
+        unwatched(mcp.lumen_server_project_create,'Native MCP',identity,'🙂'*12000)
+        assert owner.get('/api/project-collections/'+identity).status_code==404
+        project=owner.post('/api/project-collections',json={'id':identity,'title':'Edited MCP','notes':'Kept'}).json()
+        unwatched(mcp.lumen_server_project_update,identity,project['revision'],'Replaced','Gone',False)
+        unwatched(mcp.lumen_server_project_task_create,identity,'Todo',str(uuid4()))
+        assert owner.get('/api/project-collections/'+identity+'/tasks').json()['items']==[]
         with pytest.raises(HTTPException) as missing:
             _run('lumen_project_create',{'device':device['id'],'name':'lumen_project_create','arguments':{'title':'Missing operation'}})
         assert missing.value.status_code==403
@@ -120,9 +119,12 @@ def test_project_material_tools_and_mcp_keep_original_sources(drive_tools):
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
     try:
         assert mcp.lumen_server_project_resources('note','Linked material')['items'][0]['id']==note['id']
-        linked=mcp.lumen_server_project_link(project['id'],unlinked['revision'],'note',note['id'])
-        mcp.lumen_server_project_unlink(project['id'],linked['revision'],'note',note['id'])
+        # Nobody watches this access: linking and unlinking are refused, and the links stay as they are.
+        mcp.unwatched(mcp.lumen_server_project_link,project['id'],unlinked['revision'],'note',note['id'])
         assert owner.get('/api/project-collections/'+project['id']).json()['links']==[]
+        relinked=invoke(context,'lumen_project_link',{**args,'revision':unlinked['revision']})
+        mcp.unwatched(mcp.lumen_server_project_unlink,project['id'],relinked['revision'],'note',note['id'])
+        assert owner.get('/api/project-collections/'+project['id']).json()['links'][0]['resource_id']==note['id']
     finally:
         mcp.caller.reset(marker)
 
@@ -151,14 +153,20 @@ def test_task_mutation_tools_preserve_fields_reminders_and_archive(drive_tools):
     native,device=paired(owner,['projects'])
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
     try:
-        cancelled=mcp.lumen_server_project_task_remind(project['id'],item['id'],item['revision'],'',False,item['reminder_revision'])
-        assert cancelled['reminder'] is None
-        saved=mcp.lumen_server_project_task_update(project['id'],item['id'],item['revision'],{'done':True})
-        assert saved['done'] and saved['notes']==item['notes']
-        archived=mcp.lumen_server_project_task_archive(project['id'],item['id'],saved['revision'],True)
-        assert archived['archived'] and archived['done']
+        # Nobody watches this access: the three changes are refused and the task stays as it is; a conversation she watches does them.
+        mcp.unwatched(mcp.lumen_server_project_task_remind,project['id'],item['id'],item['revision'],'',False,item['reminder_revision'])
+        mcp.unwatched(mcp.lumen_server_project_task_update,project['id'],item['id'],item['revision'],{'done':True})
+        mcp.unwatched(mcp.lumen_server_project_task_archive,project['id'],item['id'],item['revision'],True)
+        assert mcp.lumen_server_project_task(project['id'],item['id'])['reminder'] is not None
+        assert not mcp.lumen_server_project_task(project['id'],item['id'])['done']
     finally:
         mcp.caller.reset(marker)
+    cancelled=invoke(context,'lumen_project_task_remind',{**base,'revision':item['revision'],'due':'','phone':False,'reminder_revision':item['reminder_revision']})
+    assert cancelled['reminder'] is None
+    saved=invoke(context,'lumen_project_task_update',{**base,'revision':cancelled['revision'],'changes':{'done':True}})
+    assert saved['done'] and saved['notes']==item['notes']
+    archived=invoke(context,'lumen_project_task_archive',{**base,'revision':saved['revision'],'archived':True})
+    assert archived['archived'] and archived['done']
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==1
 
@@ -184,7 +192,7 @@ def test_project_action_and_result_tools_use_native_receipts(drive_tools):
     assert owner.get(f'/api/project-collections/{project}/tasks/{item["id"]}').json()['done'] is False
 
 
-def test_paired_project_code_calls_keep_explicit_replay_and_grants(drive_tools):
+def test_paired_project_code_calls_start_nothing_and_keep_the_grants(drive_tools):
     from uuid import uuid4
     from fastapi import HTTPException
     import pytest
@@ -197,14 +205,14 @@ def test_paired_project_code_calls_keep_explicit_replay_and_grants(drive_tools):
     item=edit(owner,project,item,code_entry_id=tool['id'],code_revision=tool['revision']).json()
     native,device=paired(owner,['projects','code','tasks'])
     marker=mcp.caller.set(token_user(native.headers['Authorization'].split(' ',1)[1]))
-    operation=str(uuid4())
     try:
-        result=mcp.lumen_server_project_task_start(project,item['id'],item['revision'],operation)
-        assert result['kind']=='task'
-        assert mcp.lumen_server_project_task_start(project,item['id'],item['revision'],operation)==result
-        assert mcp.lumen_server_project_task_result(project,item['id'])['run']['id']==result['run']['id']
+        # Nobody watches this access: starting a linked tool runs it, so it is refused with the way out, and nothing is queued.
+        mcp.unwatched(mcp.lumen_server_project_task_start,project,item['id'],item['revision'],str(uuid4()))
+        with pytest.raises(HTTPException) as nothing:
+            mcp.lumen_server_project_task_result(project,item['id'])
+        assert nothing.value.status_code==404
         with connection() as db:
-            assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s',(result['run']['id'],)).fetchone()['n']==1
+            assert db.execute('SELECT count(*) n FROM project_runs WHERE item_id=%s',(item['id'],)).fetchone()['n']==0
             db.execute("UPDATE devices SET capabilities=ARRAY['projects','tasks'] WHERE id=%s",(device['id'],))
         with pytest.raises(HTTPException) as revoked:
             mcp.lumen_server_project_task_result(project,item['id'])

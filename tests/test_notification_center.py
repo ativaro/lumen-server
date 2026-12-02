@@ -109,8 +109,11 @@ def test_mcp_and_assistant_snooze_preserve_revision_privacy_and_retry_semantics(
     marker = mcp.caller.set(token_user(pair["token"]))
     task = running(web, user)
     try:
+        # Nobody watches the paired access: it reads her notices and changes none of them (a conversation she watches does).
+        shown = web.post("/api/notifications/reminders", json={"title": "mcp", "due": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), "idempotency_key": str(uuid4())}).json()
+        mcp.unwatched(mcp.lumen_notification_state, identity=shown["id"], revision=shown["state_revision"], read=True)
+        assert mcp.lumen_notifications_list()["items"][0]["id"] == shown["id"] and mcp.lumen_notifications_list()["unread"] == 0
         for name, call in (
-            ("mcp", lambda args: mcp.lumen_notification_state(**args)),
             (
                 "assistant",
                 lambda args: assistant_tools.invoke(task, "lumen_notification_state", args, receipt(task, "lumen_notification_state", args)),

@@ -7,9 +7,10 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from database import connection
 from rust_tool_fixture import drive_tools as drive_tools
 import paired_mcp as mcp
-from paired_mcp import token_user
+from paired_mcp import token_user, unwatched
 from test_auth import account
 from test_inbox_contacts import person
 
@@ -44,6 +45,13 @@ def blocks(result):
 def value(result):
     [item] = blocks(result)
     return item
+
+
+def refused(result):
+    """What the endpoint answers a call that would change something at once: nobody watches this access, and the way out is told."""
+    assert result['isError'] is True, result
+    [block] = result['content']
+    assert block['text'].startswith('Error executing tool lumen_') and 'Gerätezugang' in block['text'] and 'lumen_server_submit' in block['text'], block
 
 
 def test_catalogue_and_protocol_keep_the_recorded_wire_answers(rust_server):
@@ -111,14 +119,16 @@ def test_native_tools_share_results_grants_and_receipts_with_python(rust_server)
     try:
         assert status == json.loads(json.dumps(mcp.lumen_server_status()))
         key = str(uuid4())
-        project = value(call(rust_server, device, 'lumen_server_project_create', {'title': 'Atlas', 'idempotency_key': key}))
-        assert mcp.lumen_server_project_create('Atlas', key) == project
+        refused(call(rust_server, device, 'lumen_server_project_create', {'title': 'Atlas', 'idempotency_key': key}))
+        unwatched(mcp.lumen_server_project_create, 'Atlas', key)
+        project = owner.post('/api/project-collections', json={'id': key, 'title': 'Atlas'}).json()
         listed = value(call(rust_server, device, 'lumen_server_projects', {'offset': '0'}))
         assert listed == mcp.lumen_server_projects() and listed['items'][0]['id'] == project['id']
         preview = {'name': 'Daily', 'source_ids': None}
         native, legacy = value(call(rust_server, device, 'lumen_server_routine_preview', preview)), mcp.lumen_server_routine_preview(**preview)
         assert len(native.pop('next_runs')) == len(legacy.pop('next_runs')) == 3 and native == legacy
-        saved = value(call(rust_server, device, 'lumen_inbox_contact_save', {'contact': person()}))
+        refused(call(rust_server, device, 'lumen_inbox_contact_save', {'contact': person()}))
+        saved = owner.post('/api/inbox/contacts', json=person()).json()
         assert value(call(rust_server, device, 'lumen_inbox_contacts', {'search': 'Mara', 'after': ''})) == mcp.lumen_inbox_contacts('Mara')
         assert blocks(call(rust_server, device, 'lumen_inbox_recipients', {'query': 'Mara'})) == mcp.lumen_inbox_recipients('Mara')
         notice = {'kind': 'result', 'title': 'Done', 'body': 'Synthetic', 'idempotency_key': str(uuid4()).upper()}
@@ -157,15 +167,19 @@ def test_native_tasks_retry_cancel_and_stay_private(rust_server):
 
 def test_native_inbox_reads_match_python_and_recheck_the_grant(request, monkeypatch, tmp_path):
     from test_rust_inbox_messages import seed
-    owner, _, cfg, native, rows = seed(request, monkeypatch, tmp_path)
+    from rust_tool_fixture import invoke, running
+    owner, user, cfg, native, rows = seed(request, monkeypatch, tmp_path)
     device = pair(owner, ['inbox'])
     identity = str(rows[0]['reference_id'])
     marker = mcp.caller.set(token_user(device['token']))
     try:
         accounts = blocks(call(native, device, 'lumen_inbox_accounts'))
         assert accounts == json.loads(json.dumps(mcp.lumen_inbox_accounts(), default=str)) and accounts[0]['id'] == cfg['id']
-        organized = value(call(native, device, 'lumen_inbox_organize', {'message_id': identity,
-            'changes': {'revision': rows[0]['reference_revision'], 'labels': ['Native']}}))
+        changes = {'revision': rows[0]['reference_revision'], 'labels': ['Native']}
+        # Nobody watches this access: sorting mail is refused here, and a conversation she watches does it.
+        refused(call(native, device, 'lumen_inbox_organize', {'message_id': identity, 'changes': changes}))
+        assert call(native, device, 'lumen_inbox_labels')['isError'] is False and value(call(native, device, 'lumen_inbox_labels'))['items'] == []
+        organized = invoke(running(owner, user), 'lumen_inbox_organize', {'message_id': identity, 'changes': changes})
         assert organized['labels'] == ['Native']
         for selected in ('', cfg['id']):
             labels = value(call(native, device, 'lumen_inbox_labels', {'account_id': selected}))
@@ -250,16 +264,17 @@ def test_native_change_proposal_matches_python_for_own_and_foreign_tasks(rust_se
     assert call(rust_server, outsider, 'lumen_server_propose_change', {'task_id': tasks[0]['id'], **change})['isError']
 
 
-def test_native_household_tools_keep_grants_revisions_and_receipt_rights(rust_server):
+def test_native_household_tools_read_with_the_grant_and_change_nothing(rust_server):
     owner, _ = account()
     device = pair(owner, ['household'])
     entry = {'id': str(uuid4()), 'revision': 0, 'title': 'Strom', 'due': '2026-12-31', 'remind_days': '14'}
-    saved = value(call(rust_server, device, 'lumen_household_save', {'entry': json.dumps(entry)}))
-    assert (saved['revision'], saved['due'], saved['can_write']) == (1, '2026-12-31', True)
-    assert value(call(rust_server, device, 'lumen_household_save', {'entry': entry}))['revision'] == 1
-    assert call(rust_server, device, 'lumen_household_save', {'entry': {**entry, 'title': 'Stale'}})['isError']
-    assert call(rust_server, device, 'lumen_household_save', {'entry': {**entry, 'data_owner': 'x'}})['isError']
-    archived = value(call(rust_server, device, 'lumen_household_save', {'entry': {**saved, 'archived': True}}))
+    # Nobody watches this access: saving is refused with the way out, whatever the entry (the web route saves it).
+    refused(call(rust_server, device, 'lumen_household_save', {'entry': json.dumps(entry)}))
+    refused(call(rust_server, device, 'lumen_household_save', {'entry': entry}))
+    assert blocks(call(rust_server, device, 'lumen_household_entries', {'archived': 'true'})) == []
+    saved = owner.put('/api/household/' + entry['id'], json={'id': entry['id'], 'title': 'Strom', 'due': '2026-12-31'}).json()
+    assert (saved['revision'], saved['due']) == (1, '2026-12-31')
+    archived = owner.put('/api/household/' + entry['id'], json={**saved, 'archived': True}).json()
     assert blocks(call(rust_server, device, 'lumen_household_entries')) == []
     [listed] = blocks(call(rust_server, device, 'lumen_household_entries', {'archived': 'true'}))
     assert listed['id'] == entry['id'] and listed['revision'] == 2 and listed['linked_files'] == []
@@ -267,14 +282,10 @@ def test_native_household_tools_keep_grants_revisions_and_receipt_rights(rust_se
     marker = mcp.caller.set(token_user(device['token']))
     try:
         assert mcp.lumen_household_entries(True) == [listed]
-        # Linked receipts additionally need the artifacts grant, as before.
-        file_id = owner.post('/api/files', files={'file': ('bill.txt', b'Bill')}).json()['id']
-        receipt = {**archived, 'archived': False, 'file_ids': [file_id]}
-        assert call(rust_server, device, 'lumen_household_save', {'entry': receipt})['isError']
-        owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['household', 'artifacts']}).raise_for_status()
-        assert mcp.lumen_household_save(receipt)['file_ids'] == [file_id]
+        unwatched(mcp.lumen_household_save, {**archived, 'archived': False})
     finally:
         mcp.caller.reset(marker)
+    assert owner.get('/api/household', params={'archived': True}).json()[0]['revision'] == 2
     other = pair(account()[0], ['household'])
     assert blocks(call(rust_server, other, 'lumen_household_entries', {'archived': True})) == []
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks']}).raise_for_status()
@@ -306,15 +317,18 @@ def test_native_desktop_requests_and_sync_match_python(rust_server):
     assert call(rust_server, device, 'lumen_desktop_open_app', {'app': 'system'})['isError']
 
 
-def test_native_media_tools_keep_request_ids_and_grants(rust_server):
+def test_native_media_tools_read_with_the_grants_and_queue_nothing(rust_server):
     from test_speech import wav
 
     owner, _ = account()
     device = pair(owner, ['tasks'])
     args = {'request_id': 'radio-1', 'mode': 'radio', 'text': 'Synthetic selected text'}
-    task = value(call(rust_server, device, 'lumen_media_script', args))
-    assert task['kind'] == 'radio_script' and 'data_owner' not in task
-    assert value(call(rust_server, device, 'lumen_media_script', args))['id'] == task['id']
+    # Nobody watches this access: a script is a job with a file of hers as its result, and it is refused (as `lumen_media_*` in a run
+    # nobody watches); the way to it is a task of the server (`lumen_server_submit`) or a conversation there.
+    refused(call(rust_server, device, 'lumen_media_script', args))
+    refused(call(rust_server, device, 'lumen_speak', {'request_id': 'speak-1', 'text': 'Hallo', 'language': 'de'}))
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM tasks WHERE kind='radio_script'").fetchone()['n'] == 0
     assert call(rust_server, device, 'lumen_media_script', {**args, 'minutes': 21})['isError']
     # The library and file sources need the artifacts grant, as before.
     file = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')}).json()
@@ -325,14 +339,14 @@ def test_native_media_tools_keep_request_ids_and_grants(rust_server):
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks', 'artifacts']}).raise_for_status()
     [listed] = blocks(call(rust_server, device, 'lumen_media_library'))
     assert listed['id'] == file['id'] and 'area' not in listed
+    refused(call(rust_server, device, 'lumen_media_script', chosen))
     other = pair(account()[0], ['tasks', 'artifacts'])
     assert blocks(call(rust_server, other, 'lumen_media_library')) == []
     assert call(rust_server, other, 'lumen_media_script', chosen)['isError']
 
 
-def test_native_code_tools_share_discovery_drafts_test_and_control(rust_server):
+def test_native_code_tools_share_discovery_drafts_and_leave_starting_to_the_person(rust_server):
     from code_plans import node, plan
-    from database import connection
 
     owner, user = account()
     device = pair(owner, ['tasks', 'notes'])
@@ -340,18 +354,18 @@ def test_native_code_tools_share_discovery_drafts_test_and_control(rust_server):
     assert value(run('list'))['capabilities']['version'] == 3
     flow = json.dumps(plan({'kind': 'text', 'text': 'Only a test'}, node('save_note', 'Paired note')))
     request = str(uuid4())
+    # A draft is a preparation: it is saved paused and waits for her, so it stays here.
     item = value(run('prepare', title='Paired draft', plan=flow, request_id=request))
     assert value(run('prepare', title='Paired draft', plan=flow, request_id=request))['id'] == item['id']
     assert value(run('read', entry_id=item['id']))['url'] == '/?app=code&entry=' + item['id']
     assert value(run('preview', entry_id=item['id'], revision=item['revision']))['writes'] is False
-    started = value(run('start', entry_id=item['id'], revision=item['revision'], request_id=str(uuid4())))
-    control = lambda revision, action: run('control', entry_id=item['id'], run_id=started['id'], revision=revision, action=action)
-    paused = value(control(started['revision'], 'pause'))
-    assert paused['state'] == 'paused'
-    assert control(paused['revision'], 'approve')['isError']
-    assert value(control(paused['revision'], 'cancel'))['state'] == 'cancelled'
+    # Starting, steering and activating it run what it does: nobody watches this access, so they are refused.
+    refused(run('start', entry_id=item['id'], revision=item['revision'], request_id=str(uuid4())))
+    refused(run('control', entry_id=item['id'], run_id=str(uuid4()), revision=1, action='pause'))
+    refused(run('activation', entry_id=item['id'], revision=item['revision'], trigger_revision=1, enabled=True))
     with connection(user['id']) as db:
         assert not db.execute("SELECT 1 FROM documents WHERE title='Paired note'").fetchone()
+        assert db.execute("SELECT count(*) n FROM code_block_runs WHERE entry_id=%s", (item['id'],)).fetchone()['n'] == 0
     assert run('read', entry_id=item['id'])['isError'] is False
     stranger = pair(account()[0], ['tasks'])
     assert call(rust_server, stranger, 'lumen_server_code_read', {'entry_id': item['id']})['isError']

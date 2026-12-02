@@ -84,17 +84,16 @@ def test_contact_pagination_keeps_name_order_and_private_cursor():
     assert other.get('/api/inbox/contacts',params={'after':first['next']}).status_code==409
 
 
-def test_contact_mcp_tools_use_the_same_records(drive_tools):
+def test_contact_mcp_tools_read_the_same_records_and_change_none(drive_tools):
     import paired_mcp as mcp
     from paired_mcp import token_user
     client,user=account()
     device=client.post('/api/devices',json={'name':'Contact test','capabilities':['inbox']}).json()
     token=mcp.caller.set(token_user(device['token']))
     try:
-        item=mcp.lumen_inbox_contact_save(person())
-        assert mcp.lumen_inbox_contacts(search='Mara')['items'][0]['id']==item['id']
-        archived=mcp.lumen_inbox_contact_archive(item['id'],item['revision'])
-        assert archived['trashed']
-        restored=mcp.lumen_inbox_contact_archive(item['id'],archived['revision'],False)
-        assert not restored['trashed'] and client.get('/api/inbox/contacts/'+item['id']).json()['revision']==3
+        item=client.post('/api/inbox/contacts',json=person()).json()
+        mcp.unwatched(mcp.lumen_inbox_contact_save,person('Zoe','zoe@example.test'))
+        assert mcp.lumen_inbox_contacts(search='Mara')['items'][0]['id']==item['id'] and mcp.lumen_inbox_contacts(search='Zoe')['items']==[]
+        mcp.unwatched(mcp.lumen_inbox_contact_archive,item['id'],item['revision'])
+        assert not client.get('/api/inbox/contacts/'+item['id']).json()['trashed'] and client.get('/api/inbox/contacts/'+item['id']).json()['revision']==1
     finally:mcp.caller.reset(token)

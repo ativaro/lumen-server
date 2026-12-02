@@ -54,14 +54,15 @@ def test_native_contact_mcp_uses_only_inbox_grant(drive_tools):
     marker = mcp.caller.set(token_user(device["token"]))
     try:
         body = {**person(), "note": "🌿" * 12000}
-        saved = mcp.lumen_inbox_contact_save(body)
+        # Nobody watches this access: saving and archiving a contact are refused; the web route saves it.
+        mcp.unwatched(mcp.lumen_inbox_contact_save, body)
+        saved = owner.post("/api/inbox/contacts", json=body).json()
         assert saved["note"] == body["note"]
         assert mcp.lumen_inbox_contacts(search="Mara")["items"][0]["id"] == saved["id"]
         assert mcp.lumen_inbox_recipients("Mara")[0]["email"] == saved["email"]
         assert mcp.lumen_inbox_contacts(search="x" * 250)["items"] == []
-        archived = mcp.lumen_inbox_contact_archive(saved["id"], saved["revision"])
-        restored = mcp.lumen_inbox_contact_archive(saved["id"], archived["revision"], False)
-        assert not restored["trashed"] and restored["revision"] == 3
+        mcp.unwatched(mcp.lumen_inbox_contact_archive, saved["id"], saved["revision"])
+        assert not owner.get("/api/inbox/contacts/" + saved["id"]).json()["trashed"]
         owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []}).raise_for_status()
         with pytest.raises(HTTPException) as denied:
             mcp.lumen_inbox_contact_save(person())

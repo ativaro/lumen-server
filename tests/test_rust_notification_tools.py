@@ -131,7 +131,7 @@ def test_native_list_state_and_reminder_reuse_the_http_domain():
     assert reminder["kind"] == "reminder" and reminder["snoozed_until"] is not None
 
 
-def test_native_mcp_reminder_and_snooze_need_only_notification_permission():
+def test_native_mcp_reads_notices_with_the_permission_and_changes_none():
     from datetime import datetime, timedelta, timezone
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Notifications only", "capabilities": ["notifications"]}).json()
@@ -139,19 +139,19 @@ def test_native_mcp_reminder_and_snooze_need_only_notification_permission():
     try:
         key = str(uuid4())
         due = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
-        first = mcp.lumen_notification_remind("Remember this", due, key)
-        assert mcp.lumen_notification_remind("Changed retry", due, key)["id"] == first["id"]
+        # Nobody watches this access: a reminder and a change of a notice are refused with the way out.
+        mcp.unwatched(mcp.lumen_notification_remind, "Remember this", due, key)
+        assert mcp.lumen_notifications_list()["items"] == []
+        first = owner.post("/api/notifications/reminders", json={"title": "Remember this", "due": due, "idempotency_key": key}).json()
         listed = mcp.lumen_notifications_list()
         assert listed["items"][0]["id"] == first["id"] and listed["unread"] == 0
-        changed = mcp.lumen_notification_state(first["id"], first["state_revision"], snoozed_until="now")
-        assert changed["snoozed_until"] is None
-        retry = mcp.lumen_notification_state(first["id"], first["state_revision"], snoozed_until="now")
-        assert retry["state_revision"] == changed["state_revision"]
-        assert mcp.lumen_notifications_list()["unread"] == 1
+        mcp.unwatched(mcp.lumen_notification_state, first["id"], first["state_revision"], snoozed_until="now")
+        again = mcp.lumen_notifications_list()
+        assert again["items"][0]["snoozed_until"] == listed["items"][0]["snoozed_until"] and again["unread"] == 0
         with connection() as db:
             db.execute("UPDATE devices SET capabilities=ARRAY[]::text[] WHERE id=%s", (device["id"],))
         for action in [lambda: mcp.lumen_notifications_list(),
-                       lambda: mcp.lumen_notification_state(first["id"], changed["state_revision"], read=True),
+                       lambda: mcp.lumen_notification_state(first["id"], first["state_revision"], read=True),
                        lambda: mcp.lumen_notification_remind("Denied", due, str(uuid4()))]:
             with pytest.raises(HTTPException) as denied:
                 action()
@@ -200,8 +200,9 @@ def test_native_state_does_not_accept_an_empty_change_or_approve_a_decision():
     device = owner.post("/api/devices", json={"name": "Reader", "capabilities": ["notifications"]}).json()
     marker = mcp.caller.set(token_user(device["token"]))
     try:
-        with pytest.raises(HTTPException) as denied:
-            mcp.lumen_notification_state(notification, 1, resolved=True)
-        assert denied.value.status_code == 409
+        # A decision is not settled through this access: nobody watches it, and the refusal comes before the tool looks at it.
+        mcp.unwatched(mcp.lumen_notification_state, notification, 1, resolved=True)
+        with connection(user["id"]) as db:
+            assert db.execute("SELECT resolved FROM notifications WHERE id=%s", (notification,)).fetchone()["resolved"] is False
     finally:
         mcp.caller.reset(marker)

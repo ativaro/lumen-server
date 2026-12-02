@@ -128,7 +128,8 @@ def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):
 
 
 def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_path):
-    from paired_mcp import token_user
+    import tool_dispatch
+    from paired_mcp import token_user, unwatched
     from paired_mcp import caller, lumen_media_script
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -146,15 +147,17 @@ def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_p
             lumen_media_script(str(uuid4()), "radio", attachments=[ref])
         assert denied.value.status_code == 403
         a.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks", "artifacts"]})
-        task = lumen_media_script(str(uuid4()), "radio", attachments=[ref])
-        prompts = []
-        monkeypatch.setattr(task_execution, "respond", lambda task, context, *args: prompts.append(context) or "Synthetic script"
-        )
-        task_execution.execute(task["id"])
-        assert "Chosen source only" in prompts[0]
-        assert a.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
+        # Nobody watches the paired access: the job is refused there; a conversation she watches starts it with her artifact permission.
+        unwatched(lumen_media_script, str(uuid4()), "radio", attachments=[ref])
     finally:
         caller.reset(marker)
+    task = tool_dispatch.invoke(task_execution.running_task(u), "lumen_media_script", {"mode": "radio", "attachments": [ref]})
+    prompts = []
+    monkeypatch.setattr(task_execution, "respond", lambda task, context, *args: prompts.append(context) or "Synthetic script"
+    )
+    task_execution.execute(task["id"])
+    assert "Chosen source only" in prompts[0]
+    assert a.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
