@@ -53,12 +53,8 @@ pub(crate) async fn reply(
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let (headers, value, _slot) = crate::notes::seat_input(&db, request, 8192, "tasks").await?;
     let decision: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
-    let mut tx = db.begin_seat(&headers, "tasks").await?;
-    if !tx.session.capabilities.iter().any(|c| c == "approvals") {
-        return Err(crate::access::Error::Scope.into());
-    }
-    // The person's yes comes from the person: a device session confirms only with her own key.
-    crate::task_approvals::needs_key(&mut tx).await?;
+    let mut tx =
+        crate::task_approvals::receiver(&db, &headers, &axum::http::Method::POST, true).await?;
     let result = apply(&db, &mut tx, task, id, decision.allow, None, false).await?;
     tx.commit().await?;
     Ok(Json(result))

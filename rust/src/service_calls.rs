@@ -449,7 +449,7 @@ pub(crate) async fn lapse(db: &Database) -> Result<(usize, usize), ApiError> {
     let stale: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT user_id FROM service_calls WHERE state='executing' AND started<now()-interval '2 minutes'")
         .fetch_all(&mut *tx).await?;
     tx.commit().await?;
-    let mut declined = 0;
+    let mut declined = crate::tool_approval::expire(db).await?;
     for (id, user, ended) in due {
         let result = if ended {
             json!({"reason": ENDED})

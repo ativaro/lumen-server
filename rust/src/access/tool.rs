@@ -509,6 +509,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_desktop_diagnose"
         | "lumen_desktop_diagnostic_result"
         | "lumen_desktop_check"
+        | "lumen_desktop_manage"
         | "lumen_desktop_result"
         | "lumen_desktop_wake" => ("desktop", true, &["device_control"]),
         "lumen_web_search"
@@ -658,13 +659,13 @@ async fn task_authority(
     Ok(())
 }
 
-/// A Vault consent stays bound to the run that proposed it: the task keeps that generation
-/// and still holds the authority it needed for `lumen_vault_request`. Errors abort `tx`.
-pub(crate) async fn vault_task(
+/// Recheck the proposing run and its originating device before carrying out a consent.
+pub(crate) async fn confirmation_authority(
     tx: &mut RequestTransaction,
     task: Uuid,
     generation: i32,
-) -> Result<(), ApiError> {
+    name: &str,
+) -> Result<Session, ApiError> {
     let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
         .bind(task)
         .bind(generation)
@@ -680,13 +681,8 @@ pub(crate) async fn vault_task(
         device: Device::Worker,
         capabilities: vec![],
     };
-    task_authority(
-        &mut tx.transaction,
-        &row,
-        &mut session,
-        "lumen_vault_request",
-    )
-    .await
+    task_authority(&mut tx.transaction, &row, &mut session, name).await?;
+    Ok(session)
 }
 
 async fn tool_device(

@@ -582,6 +582,8 @@ pub(crate) async fn notice(
         .bind(restarted)
         .fetch_all(tx.connection())
         .await?;
+    let decisions:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT id,confirmation->>'title',decision_state FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state <> 'pending' AND CASE WHEN $3 THEN decision_generation<=$2 ELSE decision_generation=$2 END ORDER BY created DESC,id DESC LIMIT 7")
+        .bind(task).bind(earlier).bind(restarted).fetch_all(tx.connection()).await?;
     // What the subtasks this run handed work to ended with: only the answer text of one that completed, the reason of
     // one that did not. After a wait the ones of the generation before; after a restart every one that ended since.
     let ended: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'state',state,'error',error,'size',length(result),'result',left(result,$4)) FROM tasks WHERE delegated_by=$1 AND actor_id=lumen_uid() AND state IN ('completed','failed','cancelled','interrupted') AND CASE WHEN $3 THEN delegated_generation<=$2 ELSE delegated_generation=$2 END ORDER BY created DESC,id DESC LIMIT 3")
@@ -599,6 +601,20 @@ pub(crate) async fn notice(
     } else {
         "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     };
+    for (id, title, state) in decisions {
+        let outcome = match state.as_str() {
+            "queued" => {
+                "approved and queued, not proof of execution. Check lumen_desktop_result. If expired before claim, the computer was unreachable; a fresh attempt requires new approval"
+            }
+            "expired" => "no answer arrived within seven days; nothing was sent",
+            "unreachable" => "the computer was unreachable; nothing was sent",
+            "changed" => "the permission or checked plan changed; nothing was sent",
+            _ => "the person declined; nothing was sent",
+        };
+        text.push_str(&format!(
+            "\n- {title} (request {id}): {outcome}. Do not retry automatically."
+        ));
+    }
     if !calls.is_empty() {
         text += if restarted {
             "\nThe person has answered these requests of the run (you may not have been told yet):"

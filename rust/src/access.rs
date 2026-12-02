@@ -36,7 +36,7 @@ mod push;
 mod routine_jobs;
 mod share;
 mod tool;
-pub(crate) use tool::{ToolCall, vault_task};
+pub(crate) use tool::{ToolCall, confirmation_authority};
 mod transfer;
 mod upload;
 // vault: privileged Vault storage metadata

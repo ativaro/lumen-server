@@ -25,8 +25,13 @@ fn capable(call: &ToolCall, capability: &str) -> bool {
         .any(|held| held == capability)
 }
 /// Another desktop than the calling device needs the explicit device-control grant.
-fn target(call: &ToolCall, id: Uuid) -> Result<(), ApiError> {
-    if caller(call).is_some_and(|device| device != id) && !capable(call, "device_control") {
+pub(crate) fn target(call: &ToolCall, id: Uuid) -> Result<(), ApiError> {
+    permitted_target(&call.request.session, id)
+}
+pub(crate) fn permitted_target(session: &crate::access::Session, id: Uuid) -> Result<(), ApiError> {
+    if matches!(&session.device, Device::Paired(device)|Device::Mobile(device)|Device::Desktop{id:device,..} if *device != id)
+        && !session.capabilities.iter().any(|c| c == "device_control")
+    {
         return Err(crate::access::Error::DeviceCapability.into());
     }
     Ok(())

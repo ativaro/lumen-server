@@ -204,6 +204,18 @@ pub(crate) async fn execute_with(
             "Dieser Aufruf ist hier nicht zulässig.",
         ));
     }
+    if let Some(handler) =
+        crate::tool_contract::for_call(&call.name, call.task_id().is_some())?.get("confirmation")
+    {
+        let value = crate::tool_approval::prepare(
+            &mut call,
+            operation.ok_or_else(invalid)?,
+            handler.as_str().ok_or_else(invalid)?,
+        )
+        .await?;
+        call.finish().await?;
+        return Ok((value, limit));
+    }
     if call.name == "lumen_inbox_task_create" {
         return crate::inbox_task_tool::create(
             database,

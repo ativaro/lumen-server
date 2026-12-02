@@ -724,6 +724,8 @@ impl Body {
             .await
             .map_err(hidden)?;
         if asking {
+            sqlx::query("UPDATE assistant_tool_calls SET decision_generation=$2 WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending'")
+                .bind(self.id).bind(self.generation).execute(tx.connection()).await?;
             sqlx::query("UPDATE service_calls SET task_generation=$2 WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing')")
                 .bind(self.id)
                 .bind(self.generation)
@@ -984,12 +986,15 @@ impl Body {
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
             // What the run waits for: its open requests, the one that lapses first named.
-            let open: Vec<(Uuid, String, String, String)> = sqlx::query_as("SELECT c.id,c.operation,s.title,to_char(c.expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' ORDER BY c.expires,c.created,c.id")
+            let open: Vec<(Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,operation,title,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),kind FROM (SELECT c.id,c.operation,s.title,c.expires,c.created,'service_call' AS kind FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->>'title',confirmation->>'name',decision_expires,created,'tool_approval' FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') q ORDER BY expires,created,id")
                 .bind(self.id).fetch_all(tx.connection()).await?;
-            if let (Some((call, ..)), Some((_, operation, service, until))) =
-                (open.last(), open.first())
-            {
-                let origin = json!({"kind":"service_call","id":call});
+            if let Some((call, operation, service, until, kind)) = open.first() {
+                // Clients that only know service approvals can navigate via the task instead.
+                let origin = if kind == "tool_approval" {
+                    json!({})
+                } else {
+                    json!({"kind":kind,"id":call})
+                };
                 let prefs = crate::notification_delivery::settings(&mut tx)
                     .await
                     .map_err(hidden)?;
@@ -1010,14 +1015,21 @@ impl Body {
                     1 => String::new(),
                     count => format!(" und {} weitere", count - 1),
                 };
-                let body = format!(
+                let mut body = format!(
                     "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
                 );
+                if kind == "tool_approval" {
+                    body.push_str(" Öffne zur Prüfung den Auftrag im Lumen-Browser.");
+                }
                 crate::notification_delivery::publish_in(
                     &mut tx,
                     crate::notification_delivery::Notice {
                         task_id: Some(self.id),
-                        title: "Eine Dienstanfrage wartet auf deine Freigabe",
+                        title: if kind == "tool_approval" {
+                            "Der Auftrag wartet auf deine Freigabe"
+                        } else {
+                            "Eine Dienstanfrage wartet auf deine Freigabe"
+                        },
                         body: &body,
                         kind: "decision",
                         key: &format!("task-approval:{}", self.id),

@@ -640,7 +640,7 @@ pub(crate) async fn decision(
         return Err(DONE);
     }
     let user = tx.session.id;
-    let updated: SqlJson<Value> = sqlx::query_scalar("UPDATE desktop_actions SET state=$1,result=$2,revision=revision+1,updated=now() WHERE id=$3 AND user_id=$4 AND device_id=$5 RETURNING to_jsonb(desktop_actions)")
+    let updated: SqlJson<Value> = sqlx::query_scalar("UPDATE desktop_actions SET state=$1,result=$2,revision=revision+1,updated=now(),expires=CASE WHEN $1='claimed' AND management->>'task_approval'='true' THEN now()+interval '30 minutes' ELSE expires END WHERE id=$3 AND user_id=$4 AND device_id=$5 RETURNING to_jsonb(desktop_actions)")
         .bind(state).bind(result.map(SqlJson)).bind(id).bind(user).bind(device)
         .fetch_one(tx.registry().await?).await?;
     finish(&db, &mut tx, &row).await?;

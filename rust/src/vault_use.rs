@@ -124,7 +124,7 @@ async fn bound(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiErro
     sqlx::query("SAVEPOINT vault_task")
         .execute(tx.connection())
         .await?;
-    let held = crate::access::vault_task(tx, task, generation)
+    let held = crate::access::confirmation_authority(tx, task, generation, "lumen_vault_request")
         .await
         .is_ok();
     let end = if held {

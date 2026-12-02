@@ -16,6 +16,7 @@ import { api, states, stateLabel, waitsForPart, type Task } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote } from "./conversations";
 import { TaskHandoff } from "./handoffs";
+import { ToolApprovals } from "./tool-approval";
 import { TaskChanges } from "./proposals";
 import { ToolActivity } from "./tool-activity";
 import { MemorySources } from "./memory-sources";
@@ -378,7 +379,7 @@ export function TaskCenter({
                   )}
                 </button>
               )}
-              {selected.state === "waiting_approval" && !waitsForPart(selected) && writable && (
+              {selected.waits_for_service && writable && (
                 <button
                   className="primary"
                   onClick={() => openSource("settings")}
@@ -538,6 +539,7 @@ export function TaskCenter({
                 {writable && <DesktopSend fileId={selected.artifact_id} />}
               </div>
             )}
+          {selected.state === "waiting_approval" && <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">

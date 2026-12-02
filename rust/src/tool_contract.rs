@@ -71,6 +71,13 @@ pub(crate) fn for_call(name: &str, in_run: bool) -> Result<&'static Value, ApiEr
 }
 
 fn classified(spec: &Value) -> bool {
+    if let Some(handler) = spec.get("confirmation")
+        && (handler != "desktop_management"
+            || spec["effect"] != "changes"
+            || !restricted_to_parent(spec))
+    {
+        return false;
+    }
     match spec["writes"].as_bool() {
         Some(false) => spec.get("effect").is_none(),
         Some(true) => {
@@ -134,7 +141,11 @@ pub(crate) fn shared(name: &str) -> bool {
 /// another run, an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`). A
 /// property of the tool, every tool states it, and this is the one place that reads it.
 pub(crate) fn parent_only(name: &str) -> bool {
-    get(name).is_ok_and(|spec| spec["parent_only"] == true)
+    get(name).is_ok_and(restricted_to_parent)
+}
+
+fn restricted_to_parent(spec: &Value) -> bool {
+    spec["parent_only"] == true
 }
 
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
@@ -291,6 +302,7 @@ mod policy_tests {
                 "lumen_code_start",
                 "lumen_desktop_check",
                 "lumen_desktop_diagnose",
+                "lumen_desktop_manage",
                 "lumen_desktop_wake",
                 "lumen_inbox_calendar_edit",
                 "lumen_inbox_calendar_propose",

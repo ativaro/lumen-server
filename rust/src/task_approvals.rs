@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -32,6 +32,26 @@ pub(crate) async fn needs_key(tx: &mut RequestTransaction) -> Result<(), ApiErro
     Ok(())
 }
 
+/// Every task decision uses the same human session check before the stored action is touched.
+pub(crate) async fn receiver(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    bridge: bool,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = if bridge {
+        let tx = db.begin_seat(headers, "tasks").await?;
+        if !tx.session.capabilities.iter().any(|c| c == "approvals") {
+            return Err(crate::access::Error::Scope.into());
+        }
+        tx
+    } else {
+        crate::proposal_api::begin(db, headers, method).await?
+    };
+    needs_key(&mut tx).await?;
+    Ok(tx)
+}
+
 pub(crate) async fn list(
     State(db): State<Database>,
     Path(id): Path<String>,
@@ -46,9 +66,11 @@ pub(crate) async fn list(
     }
     let proposals:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind','proposal','id',id,'title',title,'body',body,'before',before) FROM proposals WHERE task_id=$1 AND state='pending' AND expires>clock_timestamp() ORDER BY created,id").bind(id).fetch_all(tx.connection()).await?;
     let calls:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind','call','id',c.id,'operation',c.operation,'body',c.body,'title',s.title,'origin',s.origin) FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.user_id=lumen_uid() AND c.state='pending' AND c.expires>clock_timestamp() AND NOT s.revoked ORDER BY c.created,c.id").bind(id).fetch_all(tx.connection()).await?;
+    let tools = crate::tool_approval::pending(&mut tx, id).await?;
     let values = proposals
         .into_iter()
         .chain(calls)
+        .chain(tools)
         .map(crate::drive::public_row)
         .collect::<Vec<_>>();
     tx.commit().await?;

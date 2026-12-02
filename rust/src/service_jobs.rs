@@ -101,7 +101,7 @@ pub(crate) async fn delegated_to(
 }
 /// A request of this task waits for the person's answer, or its answer is being carried out.
 pub(crate) async fn waiting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing')) OR EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending')")
         .bind(task).fetch_one(tx.connection()).await?)
 }
 /// taskexec: the services handed to the task with their operations, by the task's current authority

@@ -102,6 +102,7 @@ export type Task = {
   /** The subtasks this run handed work to, in order (the full row only). */
   parts?: { id: string; title: string; state: string }[];
   /** The run waits for a subtask it handed work to, not for the person's Yes (every row). */
+  waits_for_service?: boolean;
   waits_for_part?: boolean;
   routine_id?: string | null;
   routine_name?: string | null;

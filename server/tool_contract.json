@@ -1253,6 +1253,52 @@
         "type": "object"
       }
     },
+    "lumen_desktop_manage": {
+      "capability": "desktop",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "reads_foreign": false,
+      "carries_out": false,
+      "from_outside": false,
+      "from_web": false,
+      "native": true,
+      "parent_only": true,
+      "reads_private": true,
+      "effect": "changes",
+      "area": null,
+      "description": "Ask the watching person to maintain one authorized desktop. Before installing an update, use lumen_desktop_check with update-check and lumen_desktop_result until completed, then pass that check request ID. Restarts do not take a check ID. Nothing runs before the person's decision. After approval use lumen_desktop_result with the returned request ID; queued does not mean completed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "restart-jobs",
+              "restart-watch",
+              "update-apply"
+            ]
+          },
+          "check_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Completed update-check request ID on this desktop. Required only for update-apply."
+          }
+        },
+        "required": [
+          "id",
+          "operation"
+        ],
+        "title": "lumen_desktop_manageInput",
+        "type": "object"
+      },
+      "confirmation": "desktop_management"
+    },
     "lumen_desktop_diagnose": {
       "capability": "desktop",
       "private": true,

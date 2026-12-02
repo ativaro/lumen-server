@@ -258,6 +258,7 @@ mod task_sources;
 mod telemetry;
 mod tls_pin;
 pub mod tool;
+mod tool_approval;
 mod tool_contract;
 pub mod translate;
 mod vault_catalogue;

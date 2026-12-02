@@ -1093,6 +1093,18 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::proposal_decision::reply),
         )
         .route(
+            "/api/tasks/{task}/tool-approvals",
+            get(crate::tool_approval::listing).head(not_allowed),
+        )
+        .route(
+            "/api/tasks/{task}/approvals/tool/{id}",
+            axum::routing::post(crate::tool_approval::reply),
+        )
+        .route(
+            "/bridge/tasks/{task}/approvals/tool/{id}",
+            axum::routing::post(crate::tool_approval::reply),
+        )
+        .route(
             "/bridge/tasks/{task}/approvals/call/{id}",
             axum::routing::post(crate::service_decision::reply),
         )
