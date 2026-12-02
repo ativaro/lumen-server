@@ -343,7 +343,11 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters (the one limit of what a tool answers);
   of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.
 - **State words.** A run that waits for a subtask has the state `waiting_approval` (it waits like for a Yes), and every row
-  of a task (the list, the conversations and the full row) says what it waits for: `waits_for_part`. The web names it
+  of a task (the list, the conversations, the history and the full row) says what it waits for: `waits_for_part`. It is
+  true from the hand-over until the clock continues the run (`subtask::tick`: the subtask has ended, the run is queued
+  in its next generation, a matter of seconds), one definition with the same condition as the clock
+  (`task_read::waits_for_part!`): a request of a service that waits for her Yes, or a Yes asked for in a later
+  generation, shows as a Yes. The web names it
   "Wartet auf einen Teilauftrag" in the list, the history of a conversation, the Infrastructure app, the notes and the
   detail (`stateLabel`). Desktop and Mobile are other source trees: they get `state: "waiting_approval"` and
   `waits_for_part: true`, and show „Wartet auf Freigabe“ until they read the second value.

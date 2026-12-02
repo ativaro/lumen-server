@@ -193,11 +193,26 @@ def test_a_subtask_is_a_step_of_its_run_and_listed_only_where_it_needs_the_perso
         ("done", "completed"), ("stopped", "cancelled"), ("failed", "failed"), ("told", "failed"), ("interrupted", "interrupted"), ("open", "running"), ("waits", "waiting_approval"))]
     one = rust_server.get("/api/tasks/" + ids["done"], headers=auth(client)).json()
     assert one["delegated_by"] == main and one["parts"] == [] and one["asked"] is False
-    # What the run waits for is said in every row, the list and the conversations too, so that no place shows „Wartet auf Freigabe“ for it:
-    # a Yes waits for the person, a subtask for nobody. The apps that show the state read this value.
-    finished = stored(user, "finished", "1 day", state="waiting_approval")
+    # What the run waits for is said in every row, the list, the conversations and the history too, so that no place shows
+    # „Wartet auf Freigabe“ for it: a Yes waits for the person, a subtask for nobody. The apps that show the state read this value.
+    # A subtask of this generation, whatever state it is in, makes the run wait for its resumption (the clock continues it
+    # within seconds): from the next generation on, a Yes is a Yes again.
+    resuming = stored(user, "resuming", "1 day", state="waiting_approval")
+    stored(user, "ended", "5 hours", delegated_by=resuming, delegated_generation=1, asked=False, state="completed")
+    finished = stored(user, "finished", "1 day", state="waiting_approval", generation=2)
     stored(user, "ended", "5 hours", delegated_by=finished, delegated_generation=1, asked=False, state="completed")
     asking = stored(user, "asking", "1 day", state="waiting_approval")
+    expected = [True, True, False, False]
+    names = (main, resuming, finished, asking)
     rows = {row["id"]: row for row in rust_server.get("/api/tasks?limit=100", headers=auth(client)).json()}
-    assert [rows[identity].get("waits_for_part") for identity in (main, finished, asking)] == [True, False, False]
-    assert [rust_server.get("/api/tasks/" + identity, headers=auth(client)).json()["waits_for_part"] for identity in (main, finished, asking)] == [True, False, False]
+    assert [rows[identity].get("waits_for_part") for identity in names] == expected
+    assert [rust_server.get("/api/tasks/" + identity, headers=auth(client)).json()["waits_for_part"] for identity in names] == expected
+    conversations, path = {}, "/api/conversations"
+    while path:
+        page = rust_server.get(path, headers=auth(client)).json()
+        conversations |= {row["id"]: row for row in page["items"]}
+        path = page["next"] and "/api/conversations?before=" + page["next"]
+    assert [conversations[identity]["waits_for_part"] for identity in names] == expected
+    for identity, waits in zip(names, expected):
+        history = rust_server.get("/api/tasks/" + identity + "/history", headers=auth(client)).json()
+        assert [row["waits_for_part"] for row in history if row["id"] == identity] == [waits]

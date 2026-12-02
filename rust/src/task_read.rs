@@ -64,6 +64,29 @@ macro_rules! listed {
 }
 pub(crate) use listed;
 
+/// Whether a run waits for a subtask it handed work to, not for the person's Yes (`$t` names the table or its alias): it
+/// has the state `waiting_approval` and a subtask was handed work in its generation, whatever state that is in already,
+/// and no request of a service waits for her answer. That is the condition on which the clock continues the run by itself
+/// (`subtask::tick`, which asks the same): until it has, the run waits for its resumption, not for the person. Its next
+/// generation is no longer that of the subtask, so a Yes it asks for later shows as one. The one definition of every row
+/// of a task: the list, the conversations, the history and the full row.
+macro_rules! waits_for_part {
+    ($t:literal) => {
+        concat!(
+            "(",
+            $t,
+            ".state='waiting_approval' AND EXISTS(SELECT 1 FROM tasks x WHERE x.delegated_by=",
+            $t,
+            ".id AND x.delegated_generation=",
+            $t,
+            ".generation) AND NOT EXISTS(SELECT 1 FROM service_calls c WHERE c.task_id=",
+            $t,
+            ".id AND c.state IN ('pending','executing')))"
+        )
+    };
+}
+pub(crate) use waits_for_part;
+
 pub(crate) const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
 pub(crate) const BUSY: &str = "Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.";
 pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
@@ -152,8 +175,9 @@ pub(crate) async fn selected_rows(
     } else {
         ""
     };
+    let waits = waits_for_part!("t");
     let query = format!(
-        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM tasks x WHERE x.delegated_by=t.id AND x.state NOT IN ('completed','failed','cancelled','interrupted')),'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
+        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor'),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
     );
     let rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)

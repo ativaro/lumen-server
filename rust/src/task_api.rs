@@ -433,7 +433,7 @@ pub(crate) async fn conversations(
             if let Some(row) = row
                 && row["kind"] == "assistant"
             {
-                items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"]}));
+                items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"waits_for_part":row["waits_for_part"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"]}));
             }
             if items.len() == 6 {
                 break;
@@ -484,7 +484,28 @@ pub(crate) async fn history(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &uri).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
-    let values = history_values(&mut tx, id, db.origin()).await?;
+    let mut values = history_values(&mut tx, id, db.origin()).await?;
+    // The same word as every other row of a task says for a turn that waits for a subtask (`waits_for_part`).
+    let ids: Vec<Uuid> = values
+        .iter()
+        .filter_map(|value| value["id"].as_str()?.parse().ok())
+        .collect();
+    let waiting: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT t.id FROM tasks t WHERE t.id=ANY($1) AND ",
+        task_read::waits_for_part!("t")
+    ))
+    .bind(&ids)
+    .fetch_all(tx.connection())
+    .await?;
+    for value in &mut values {
+        let waits = value["id"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .is_some_and(|id| waiting.contains(&id));
+        if let Some(turn) = value.as_object_mut() {
+            turn.insert("waits_for_part".into(), json!(waits));
+        }
+    }
     tx.commit().await?;
     Ok(Json(json!(values)))
 }
