@@ -41,12 +41,11 @@ impl Database {
         arguments: Value,
         writing: bool,
     ) -> Result<ToolCall, ApiError> {
-        // MCP calls already authenticate the bearer in Python; this local-only boundary rechecks its saved device.
+        // MCP calls already authenticate the bearer at the endpoint; this local-only boundary rechecks its saved device.
         let permitted = if writing {
             matches!(
                 name.as_str(),
-                "lumen_service_call"
-                    | "lumen_code_prepare"
+                "lumen_code_prepare"
                     | "lumen_code_start"
                     | "lumen_code_control"
                     | "lumen_code_activation"
@@ -183,7 +182,6 @@ impl Database {
                 "lumen_service_catalogue"
                     | "lumen_media_library"
                     | "lumen_notification_send"
-                    | "lumen_service_call"
                     | "lumen_notifications_list"
                     | "lumen_notification_state"
                     | "lumen_notification_remind"
@@ -463,7 +461,7 @@ impl ToolCall {
 
 fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
     Ok(match tool {
-        "lumen_service_catalogue" | "lumen_service_call" => ("services", true, &["services"]),
+        "lumen_service_catalogue" => ("services", true, &["services"]),
         "lumen_inbox_accounts"
         | "lumen_inbox_folders"
         | "lumen_inbox_labels"

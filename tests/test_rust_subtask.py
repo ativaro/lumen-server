@@ -24,7 +24,7 @@ from test_rust_mcp_watch import configured, peer as peer
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
-CONTRACT = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())["tools"]
+CONTRACT = tool_dispatch.TOOLS
 # Was nur der Lauf mit dem Auftrag der Person darf: was in einem Lauf, dem niemand zuschaut, noch etwas bewirkt (ein Schritt, ein Vorschlag,
 # ein Entwurf, ein Plan, eine Karte oder Erinnerung für die Person, Gedächtnis, Wecken) oder Arbeit, einen Auftrag oder einen Lauf anstößt.
 PARENT_ONLY = {name for name, spec in CONTRACT.items() if spec["parent_only"]}

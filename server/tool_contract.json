@@ -1,6 +1,114 @@
 {
   "version": 1,
   "tools": {
+    "lumen_calendar_events": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_code_preview": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_household_entries": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_household_save": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "changes",
+      "area": null
+    },
+    "lumen_media_library": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_paired_media_script": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "changes",
+      "area": "files"
+    },
+    "lumen_paired_media_transcribe": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "changes",
+      "area": "files"
+    },
+    "lumen_reader_marks": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_server_propose_change": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "proposes",
+      "area": "notes"
+    },
+    "lumen_server_routine_create": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "proposes",
+      "area": "tasks"
+    },
+    "lumen_server_routine_edit": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "changes",
+      "area": "tasks"
+    },
+    "lumen_server_routine_enable": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "changes",
+      "area": "tasks"
+    },
+    "lumen_server_routine_history": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_server_routine_preview": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_server_routines": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_server_translate": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "sets_up",
+      "area": null
+    },
+    "lumen_service_catalogue": {
+      "device_only": true,
+      "parent_only": false,
+      "writes": false
+    },
+    "lumen_speak": {
+      "device_only": true,
+      "parent_only": true,
+      "writes": true,
+      "effect": "changes",
+      "area": "files"
+    },
     "lumen_about": {
       "capability": "tasks",
       "private": false,

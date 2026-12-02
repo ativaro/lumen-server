@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from database import database_url, origin
 
 CONTRACT = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())
-TOOLS = CONTRACT["tools"]
+TOOLS = {name: spec for name, spec in CONTRACT["tools"].items() if not spec.get("device_only")}
 
 
 def _dispatch(task, operation, *, whole=False, **fields):

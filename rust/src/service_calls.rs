@@ -26,7 +26,7 @@ impl Caller {
         match self {
             Self::Http(headers) => service_access::begin(db, headers, &Method::POST).await,
             Self::Mcp(device) => Ok(db
-                .reader_tool(*device, "lumen_service_call".into(), json!({}), true)
+                .reader_tool(*device, "lumen_service_catalogue".into(), json!({}), false)
                 .await?
                 .request),
             Self::Worker(task, generation) => {
@@ -340,8 +340,15 @@ pub(crate) async fn propose_as(
             "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts an einem Dienst und sendet nichts. Schlage die Änderung der Person in deiner Meldung vor.",
         ));
     }
-    if matches!(tx.session.device, Device::Paired(_)) && !read {
-        return Err(ApiError(StatusCode::FORBIDDEN, crate::acts::OUTSIDE_TASK));
+    if matches!(caller, Caller::Mcp(_)) {
+        // Classify the registered operation, never a method supplied by the client.
+        let tool = if read {
+            "lumen_service_read"
+        } else {
+            "lumen_service_propose"
+        };
+        let watched = matches!(tx.session.device, Device::Mobile(_));
+        crate::acts::offered(&mut tx, tool, watched, None).await?;
     }
     if read && !body.body.is_empty() {
         return Err(ApiError(

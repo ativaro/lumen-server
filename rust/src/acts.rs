@@ -226,6 +226,7 @@ pub(crate) async fn offered(
     task: Option<Uuid>,
 ) -> Result<(), ApiError> {
     let no = |reason: &'static str| Err(ApiError(StatusCode::FORBIDDEN, reason));
+    let spec = crate::tool_contract::for_call(tool, task.is_some())?;
     if TOOLS.contains(&tool) {
         // A step and the house are Lumen's own in a run nobody watches: outside any run there is none.
         let Some(task) = task.filter(|_| !watched) else {
@@ -246,13 +247,6 @@ pub(crate) async fn offered(
         }
         return Ok(());
     }
-    // What only a device's access has is in `tool_contract::device`; a run knows only the contract.
-    let spec = match task {
-        Some(_) => crate::tool_contract::get(tool)?,
-        None => {
-            crate::tool_contract::get(tool).unwrap_or_else(|_| crate::tool_contract::device(tool))
-        }
-    };
     if watched || spec["writes"] != true {
         return Ok(());
     }

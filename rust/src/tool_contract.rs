@@ -1,10 +1,15 @@
 //! One builtin tool contract is shared with the remaining domain handlers.
 use crate::api::ApiError;
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
-static CONTRACTS: LazyLock<Value> = LazyLock::new(|| {
+struct Contracts {
+    runs: Map<String, Value>,
+    devices: Map<String, Value>,
+}
+
+static CONTRACTS: LazyLock<Contracts> = LazyLock::new(|| {
     let mut contracts: Value =
         serde_json::from_str(include_str!("../../server/tool_contract.json"))
             .expect("packaged tool contracts");
@@ -18,11 +23,18 @@ static CONTRACTS: LazyLock<Value> = LazyLock::new(|| {
         .collect();
     contracts["tools"]["lumen_app_diagnose"]["inputSchema"]["properties"]["app"]["enum"] =
         serde_json::json!(apps);
-    contracts
+    let entries = contracts["tools"].take();
+    let Value::Object(entries) = entries else {
+        panic!("packaged tool contracts")
+    };
+    let (devices, runs) = entries
+        .into_iter()
+        .partition(|(_, spec)| spec["device_only"] == true);
+    Contracts { runs, devices }
 });
 
 pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
-    CONTRACTS["tools"].get(name).ok_or(ApiError(
+    CONTRACTS.runs.get(name).ok_or(ApiError(
         StatusCode::FORBIDDEN,
         "Ein verwendetes Werkzeug ist nicht mehr verfügbar.",
     ))
@@ -34,38 +46,51 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
 /// `lumen_house_read` write nothing in Lumen, but they act on a system outside, and stay locked.
 /// A name the contract does not know is not read-only.
 pub(crate) fn read_only(name: &str) -> bool {
-    get(name).is_ok_and(|spec| spec["writes"] != true && spec["external"] != true)
+    get(name).is_ok_and(|spec| spec["writes"] == false && spec["external"] == false)
 }
 
-/// What only a device's access has: tools the contract above does not know, because no run of a model
-/// is offered them, with what `acts::offered` reads of a tool (`writes`, `effect`, `area`) in the contract's
-/// own words. A tool of that access that is in neither writes nothing. A routine it prepares waits for
-/// the person to release it; one it edits or releases changes what runs by itself; a household entry
-/// is a change; a transcript, a script or a spoken text is a new file of hers; a proposal for a note or
-/// a memory waits for her yes.
-static DEVICE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::json!({
-        "lumen_server_routine_create": {"writes": true, "effect": "proposes", "area": "tasks"},
-        "lumen_server_routine_edit": {"writes": true, "effect": "changes", "area": "tasks"},
-        "lumen_server_routine_enable": {"writes": true, "effect": "changes", "area": "tasks"},
-        "lumen_household_save": {"writes": true, "effect": "changes", "area": null},
-        "lumen_paired_media_transcribe": {"writes": true, "effect": "changes", "area": "files"},
-        "lumen_paired_media_script": {"writes": true, "effect": "changes", "area": "files"},
-        "lumen_speak": {"writes": true, "effect": "changes", "area": "files"},
-        "lumen_server_propose_change": {"writes": true, "effect": "proposes", "area": "notes"},
-    })
-});
+/// The device endpoint shares run contracts and has additional operations of its own.
+/// Unknown names and incomplete policies never acquire a read grant.
+pub(crate) fn for_call(name: &str, in_run: bool) -> Result<&'static Value, ApiError> {
+    let spec = if in_run {
+        get(name)?
+    } else {
+        CONTRACTS
+            .devices
+            .get(name)
+            .map(Ok)
+            .unwrap_or_else(|| get(name))?
+    };
+    if !classified(spec) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Das Werkzeug hat keine gültige Rechtebeschreibung.",
+        ));
+    }
+    Ok(spec)
+}
 
-/// What a device's access says of a tool of its own (`DEVICE`); `null` for one that writes nothing.
-pub(crate) fn device(name: &str) -> &'static Value {
-    &DEVICE[name]
+fn classified(spec: &Value) -> bool {
+    match spec["writes"].as_bool() {
+        Some(false) => spec.get("effect").is_none(),
+        Some(true) => {
+            matches!(
+                spec["effect"].as_str(),
+                Some("changes" | "proposes" | "records" | "steps" | "sets_up")
+            ) && spec.get("area").is_some_and(|area| {
+                area.is_null()
+                    || area
+                        .as_str()
+                        .is_some_and(|area| crate::acts::AREAS.contains(&area))
+            })
+        }
+        None => false,
+    }
 }
 
 // assistant-tools: the complete builtin catalogue for native listings.
 pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
-    CONTRACTS["tools"]
-        .as_object()
-        .expect("packaged tool contracts")
+    &CONTRACTS.runs
 }
 
 /// What a project conversation may reach on the public web, from its stored context: `research`,
@@ -155,12 +180,32 @@ mod policy_tests {
         ] {
             assert!(!super::read_only(name), "{name}");
         }
-        // A tool that does not say whether it writes or is external would count as read-only.
+        // Every run contract explicitly classifies writes and external access.
         for (name, spec) in super::all() {
             assert!(
                 spec["writes"].is_boolean() && spec["external"].is_boolean(),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn incomplete_or_unknown_effects_are_denied() {
+        use serde_json::json;
+        for spec in [
+            json!({}),
+            json!({"writes":true}),
+            json!({"writes":false,"effect":"changes"}),
+            json!({"writes":true,"effect":"new","area":"files"}),
+            json!({"writes":true,"effect":"proposes","area":"unknown"}),
+        ] {
+            assert!(!super::classified(&spec));
+        }
+        for spec in super::all()
+            .values()
+            .chain(super::CONTRACTS.devices.values())
+        {
+            assert!(super::classified(spec));
         }
     }
 
@@ -285,20 +330,15 @@ mod policy_tests {
     }
 
     #[test]
-    fn what_only_a_devices_access_has_is_no_tool_of_the_contract() {
-        let device = super::DEVICE.as_object().unwrap();
-        for (name, spec) in device {
-            assert!(
-                super::get(name).is_err(),
-                "{name} is a tool of the contract"
-            );
-            assert_eq!(spec["writes"], true, "{name}");
-            assert!(
-                matches!(spec["effect"].as_str(), Some("changes" | "proposes")),
-                "{name}"
-            );
+    fn device_contracts_are_never_available_to_runs_and_unknowns_are_denied() {
+        for name in super::CONTRACTS.devices.keys() {
+            assert!(super::for_call(name, false).is_ok(), "{name}");
+            assert!(super::for_call(name, true).is_err(), "{name}");
+            assert!(!super::all().contains_key(name), "{name}");
         }
-        assert!(super::device("lumen_calendar_events").is_null());
+        for in_run in [true, false] {
+            assert!(super::for_call("lumen_unclassified_example", in_run).is_err());
+        }
     }
 
     #[test]

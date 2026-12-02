@@ -149,16 +149,15 @@ Engine, jeder MCP-Client. Darum liefen dort die Pforte `acts::offered`, die Schr
 „niemand schaut zu“ voraussetzt, nicht, und Werkzeuge, die etwas ändern, wirkten sofort, nur durch die Gerätefähigkeiten
 begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugang zählt als „niemand schaut zu“.
 
-- **Wer zugeschaut gilt:** `reader_tool` setzt `watched` nach der Art des Geräts, wie `task_create::mark`: Ein Handy
-  (`Device::Mobile`) ist die eigene Anmeldung der Person und bleibt ihr; der Gerätezugang eines gekoppelten Rechners
+- **Wer zugeschaut gilt:** `reader_tool` setzt `watched` nach der Art des Geräts, wie `task_create::mark`: Ein authentifizierter mobiler Leser
+  (`Device::Mobile`) arbeitet in der persönlichen Sitzung; der Gerätezugang eines gekoppelten Rechners
   (`Device::Paired`) nie. Der Gerätezugang hat keinen Schlüssel der Person, der etwas anderes beweisen könnte, und
   keiner Browser-Sitzung begegnet dieser Weg: Sie ändert über die eigenen Routen der Oberfläche, nicht über Werkzeugaufrufe
   ohne Auftrag. App-Sitzungen des Desktops (`Device::Desktop`) rufen hier nichts auf.
 - **Dieselbe Pforte:** Die Entscheidung trifft `acts::offered` nach `effect` und `area` des Werkzeugs, ohne zweite Regel. Ohne Auftrag fehlen ihr
   nur die Dinge, die ein Lauf hat: Was ein Lauf gelesen hat (`exposed`: ein Aufruf ohne Auftrag hat nichts gelesen), der
   Grund „ohne Schlüssel“ (`device_key_missing`) und der Infrastruktur-Lauf. Lesen bleibt. Eine Vorbereitung (`proposes`)
-  bleibt, solange ihr Bereich mehr als „nur lesen“ ist. Was sofort ändert (`changes`) wird verweigert. Was nur
-  dieser Zugang hat und der Vertrag nicht kennt, steht mit `effect` und `area` in `tool_contract::device`.
+  bleibt, solange ihr Bereich mehr als „nur lesen“ ist. Was sofort ändert (`changes`) wird verweigert. Gerätespezifische Werkzeuge sind im gemeinsamen Vertrag mit `device_only` gekennzeichnet. Nur der Gerätezugang sieht diese Einträge. Ohne gültige Einstufung verweigert die Pforte den Aufruf.
 - **Der Text** (`acts::OUTSIDE_TASK`) sagt, dass über den Gerätezugang niemand zuschaut, dass nichts geändert wurde und
   nennt die zwei Wege: die Person lässt es in einem Gespräch auf dem Lumen Server tun, oder das Programm gibt die
   Bitte mit `lumen_server_submit` als Serverauftrag an den Server. Dieser Auftrag läuft ebenfalls ohne Zuschauer: Dort
@@ -167,7 +166,8 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
   weiter (`acts::refusal`), denn das Modell braucht den Weg.
 - **Dienste:** `lumen_service_call` liest weiter (GET). Eine ändernde Operation legt nicht mehr die Browser-Freigabe an,
   sondern wird mit demselben Text verweigert, wie `lumen_service_propose` in einem Lauf ohne Zuschauer nicht angeboten
-  wird (`service_calls::propose_as`).
+  wird (`service_calls::propose_as`). Der Server bestimmt die Methode aus der gespeicherten Dienstoperation und prüft denselben Vertrag wie im Lauf. Bei einem externen Programm kennt er die zuvor gelesenen Inhalte nicht. Ein extern zusammengestellter Aufruf könnte diese an den Dienst weitergeben. Für eine Änderung ist daher ein persönliches Gespräch mit anschließender Freigabe vorgesehen.
+- **Abschrift, Skript und Vorlesen:** Ein gekoppeltes Programm erhält beim direkten Aufruf die Ablehnung. Es kann etwa die Aufnahme als Dateireferenz mit „Schreibe diese Aufnahme ab“ an `lumen_server_submit` geben. Diese Übergabe startet ausschließlich einen gewöhnlichen Auftrag mit dessen Rechten. Der Eingang garantiert keine fertige Mediendatei. Für die direkte Medienerstellung steht das persönliche Servergespräch zur Verfügung.
 - **Benachrichtigung:** `lumen_notification_send` bleibt (`records`), gilt aber wie die eines Laufs ohne Zuschauer als
   von sich aus gesprochen: Die Wahl der Person für solche Meldungen gilt, und sie wartet auf ihre Ruhezeit
   (`notification_tool::send`).
@@ -176,24 +176,95 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
   die es über diesen Zugang liest. `lumen_act`, `lumen_house_read`, die Werkzeuge der Dienste eines Auftrags und die
   der Infrastruktur-App gibt es an diesem Zugang nicht.
 
-| Werkzeug (MCP-Name) | vorher | jetzt |
-|---|---|---|
-| 43 Lesewerkzeuge: `lumen_server_status`, `lumen_server_sync`, `lumen_notifications_list`, `lumen_server_task`, `lumen_server_routines`, `lumen_server_routine_preview`, `lumen_server_routine_history`, `lumen_server_projects`, `lumen_server_project`, `lumen_server_project_resources`, `lumen_server_project_tasks`, `lumen_server_project_task`, `lumen_server_project_task_actions`, `lumen_server_project_task_result`, `lumen_reader_marks`, `lumen_service_catalogue`, alle `lumen_inbox_*` und `lumen_calendar*` zum Lesen (Konten, Ordner, Etiketten, Nachrichten, Anhänge, Suche, Verlauf, Kontakte, Empfänger, Kalender, Termine, Verfügbarkeit), `lumen_media_library`, `lumen_household_entries`, `lumen_desktop_request_status`, `lumen_server_tools`, `lumen_server_read`, `lumen_server_code_list`, `lumen_server_code_read`, `lumen_server_code_preview` | liest | unverändert |
-| `lumen_server_submit`, `lumen_server_translate` | legt einen Auftrag an | unverändert; der Auftrag ist „schaut nicht zu“ (`task_create::mark`, nie mit dem Gerätezugang allein) |
-| `lumen_server_cancel`, `lumen_server_complete` | Auftrag des Geräts beenden oder melden | unverändert (gehen über die Brücke `/bridge/tasks/…` mit dem Gerätezugang, nicht über Aufträge der Person) |
-| `lumen_server_open_artifact`, `lumen_desktop_open_app`, `lumen_desktop_system_status` | Anfrage an den gekoppelten Desktop | unverändert: Der Desktop fragt vor Ort nach |
-| `lumen_notification_send` | wirkte sofort | bleibt (`records`), aber „von sich aus“: Ruhezeit und Wahl für solche Meldungen |
-| `lumen_server_propose_change`, `lumen_server_routine_create` (pausiert), `lumen_server_code_prepare` (pausiert), `lumen_inbox_draft`, `lumen_inbox_rule_prepare` (pausiert), `lumen_inbox_calendar_propose`, `lumen_inbox_calendar_edit`, `lumen_calendar_propose` | legte an, wartet auf ihr Ja | bleibt, solange die Stufe des Bereichs (Notizen, Aufgaben, Mail, Kalender) nicht „nur lesen“ ist; sonst „In diesem Bereich steht nur lesen“ |
-| `lumen_notification_state`, `lumen_notification_remind` | wirkte sofort | verweigert (`changes`, Bereich Aufgaben) |
-| `lumen_server_project_create`, `_update`, `_link`, `_unlink`, `lumen_server_project_task_create`, `_update`, `_remind`, `_archive`, `_start` | wirkte sofort | verweigert (`changes`, Bereich Aufgaben) |
-| `lumen_inbox_organize`, `lumen_inbox_contact_save`, `lumen_inbox_contact_archive` | wirkte sofort | verweigert (`changes`, Bereich Mail) |
-| `lumen_server_routine_edit`, `lumen_server_routine_enable` | ersetzte, gab frei | verweigert (`changes`: ersetzt, was besteht, und gibt frei, was dann von selbst läuft) |
-| `lumen_server_code_start`, `lumen_server_code_control`, `lumen_server_code_activation` | startete, steuerte, aktivierte | verweigert (`changes`, Bereich Aufgaben) |
-| `lumen_household_save` | wirkte sofort | verweigert (`changes`) |
-| `lumen_media_transcribe`, `lumen_media_script`, `lumen_speak` | legte Ergebnisdateien an | verweigert (`changes`, Bereich Dateien, wie `lumen_media_*` in einem Lauf) |
-| `lumen_service_call` | GET las; eine ändernde Operation legte die Browser-Freigabe an | GET liest weiter; eine ändernde Operation wird verweigert, wie `lumen_service_propose` ohne Zuschauer nicht angeboten wird |
+| MCP-Name | Wirkung | Geprüftes Werkzeug oder Grund für den eigenen Zugang | Bisher | Gekoppelter Rechner jetzt |
+|---|---|---|---|---|
+| `lumen_server_status` | liest | – Gerätestatus nach Anmeldung | liest | liest |
+| `lumen_notifications_list` | liest | `lumen_notifications_list` | liest | liest mit Gerätefreigabe |
+| `lumen_notification_state` | ändert | `lumen_notification_state` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_notification_send` | ändert | `lumen_notification_send` | Mitteilung | berücksichtigt Wahl und Ruhezeit |
+| `lumen_notification_remind` | ändert | `lumen_notification_remind` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_sync` | liest | – Synchronisierung des eigenen Geräts | liest | liest |
+| `lumen_server_submit` | legt Auftrag an | – Auftragsbrücke mit Gerätefreigaben | legt Auftrag an | legt Auftrag an |
+| `lumen_server_task` | liest | – Auftragsbrücke, Sichtrecht des Geräts | liest | liest |
+| `lumen_server_cancel` | ändert | – Auftragsbrücke, eigenen Auftrag abbrechen | ändert | ändert |
+| `lumen_server_complete` | ändert | – Auftragsbrücke, zugewiesenen Auftrag abschließen | ändert | ändert |
+| `lumen_server_propose_change` | bereitet vor | `lumen_server_propose_change` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_server_routine_preview` | liest | `lumen_server_routine_preview` | liest | liest mit Gerätefreigabe |
+| `lumen_server_routine_edit` | ändert | `lumen_server_routine_edit` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_routine_history` | liest | `lumen_server_routine_history` | liest | liest mit Gerätefreigabe |
+| `lumen_server_routines` | liest | `lumen_server_routines` | liest | liest mit Gerätefreigabe |
+| `lumen_server_routine_create` | bereitet vor | `lumen_server_routine_create` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_server_routine_enable` | ändert | `lumen_server_routine_enable` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_open_artifact` | wirkt am Gerät | – Auftragsbrücke, Dateianfrage am Desktop | wirkt am Gerät | wirkt am Gerät |
+| `lumen_server_projects` | liest | `lumen_projects_list` | liest | liest mit Gerätefreigabe |
+| `lumen_server_project` | liest | `lumen_project_read` | liest | liest mit Gerätefreigabe |
+| `lumen_server_project_create` | ändert | `lumen_project_create` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_update` | ändert | `lumen_project_update` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_link` | ändert | `lumen_project_link` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_unlink` | ändert | `lumen_project_unlink` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_resources` | liest | `lumen_project_resources` | liest | liest mit Gerätefreigabe |
+| `lumen_server_project_tasks` | liest | `lumen_project_tasks` | liest | liest mit Gerätefreigabe |
+| `lumen_server_project_task` | liest | `lumen_project_task_read` | liest | liest mit Gerätefreigabe |
+| `lumen_server_project_task_create` | ändert | `lumen_project_task_create` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_task_update` | ändert | `lumen_project_task_update` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_task_remind` | ändert | `lumen_project_task_remind` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_task_archive` | ändert | `lumen_project_task_archive` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_task_actions` | liest | `lumen_project_task_actions` | liest | liest mit Gerätefreigabe |
+| `lumen_server_project_task_start` | ändert | `lumen_project_task_action` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_project_task_result` | liest | `lumen_project_task_result` | liest | liest mit Gerätefreigabe |
+| `lumen_server_translate` | legt Auftrag an | `lumen_server_translate` | Übersetzungsauftrag | Auftrag ohne Zuschauer |
+| `lumen_desktop_open_app` | wirkt am Gerät | – App-Anfrage an den gekoppelten Desktop | wirkt am Gerät | wirkt am Gerät |
+| `lumen_reader_marks` | liest | `lumen_reader_marks` | liest | liest mit Gerätefreigabe |
+| `lumen_service_catalogue` | liest | `lumen_service_catalogue` | liest | liest mit Gerätefreigabe |
+| `lumen_service_call` | liest / ändert | `lumen_service_read` / `lumen_service_propose` | GET oder Browserfreigabe | GET erlaubt, Änderung abgelehnt |
+| `lumen_inbox_accounts` | liest | – Konten des Geräteinhabers | liest | liest |
+| `lumen_inbox_folders` | liest | – Mailtransport mit Gerätefreigabe | liest | liest |
+| `lumen_inbox_messages` | liest | – Mailtransport mit Gerätefreigabe | liest | liest |
+| `lumen_inbox_message` | liest | – Mailtransport mit Gerätefreigabe | liest | liest |
+| `lumen_inbox_read` | liest | `lumen_inbox_read` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_attachment_read` | liest | `lumen_inbox_attachment_read` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_organized` | liest | `lumen_inbox_organized` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_search` | liest | `lumen_inbox_search` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_thread` | liest | – Mailverlauf mit Gerätefreigabe | liest | liest |
+| `lumen_inbox_contacts` | liest | `lumen_inbox_contacts` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_contact_save` | ändert | `lumen_inbox_contact_save` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_inbox_contact_archive` | ändert | `lumen_inbox_contact_archive` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_inbox_recipients` | liest | `lumen_inbox_recipients` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_labels` | liest | – Etiketten des Geräteinhabers | liest | liest |
+| `lumen_inbox_organize` | ändert | `lumen_inbox_organize` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_inbox_rule_prepare` | bereitet vor | `lumen_inbox_rule_prepare` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_inbox_draft` | bereitet vor | `lumen_inbox_draft` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_inbox_calendars` | liest | `lumen_inbox_calendars` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_calendar_events` | liest | `lumen_inbox_calendar_events` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_calendar_search` | liest | `lumen_inbox_calendar_search` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_calendar_availability` | liest | `lumen_inbox_calendar_availability` | liest | liest mit Gerätefreigabe |
+| `lumen_inbox_calendar_edit` | bereitet vor | `lumen_inbox_calendar_edit` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_inbox_calendar_propose` | bereitet vor | `lumen_inbox_calendar_propose` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_calendar_accounts` | liest | `lumen_calendar_accounts` | liest | liest mit Gerätefreigabe |
+| `lumen_calendars` | liest | `lumen_calendars_list` | liest | liest mit Gerätefreigabe |
+| `lumen_calendar_events` | liest | `lumen_calendar_events` | liest | liest mit Gerätefreigabe |
+| `lumen_calendar_propose` | bereitet vor | `lumen_calendar_propose` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_media_library` | liest | `lumen_media_library` | liest | liest mit Gerätefreigabe |
+| `lumen_media_transcribe` | ändert | `lumen_paired_media_transcribe` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_media_script` | ändert | `lumen_paired_media_script` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_household_entries` | liest | `lumen_household_entries` | liest | liest mit Gerätefreigabe |
+| `lumen_household_save` | ändert | `lumen_household_save` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_speak` | ändert | `lumen_speak` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_desktop_system_status` | wirkt am Gerät | – Statusanfrage an den gekoppelten Desktop | wirkt am Gerät | wirkt am Gerät |
+| `lumen_desktop_request_status` | liest | – Status einer Anfrage dieses Geräts | liest | liest |
+| `lumen_server_tools` | liest | – Kontokatalog nach Gerätefähigkeiten | liest | liest |
+| `lumen_server_read` | liest | Zielwerkzeug aus dem Lesekatalog | liest | liest mit Gerätefreigabe |
+| `lumen_server_code_list` | liest | `lumen_code_list` | liest | liest mit Gerätefreigabe |
+| `lumen_server_code_read` | liest | `lumen_code_read` | liest | liest mit Gerätefreigabe |
+| `lumen_server_code_prepare` | bereitet vor | `lumen_code_prepare` | Vorschlag | nur oberhalb „nur lesen“ |
+| `lumen_server_code_preview` | liest | `lumen_code_preview` | liest | liest mit Gerätefreigabe |
+| `lumen_server_code_start` | ändert | `lumen_code_start` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_code_control` | ändert | `lumen_code_control` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_code_activation` | ändert | `lumen_code_activation` | wirkte sofort | abgelehnt, Serverauftrag möglich |
 
-Ein Handy (`Device::Mobile`) mit lebender Sitzung bleibt bei „zugeschaut“: Dort ändert sich nichts (nur `lumen_server_propose_change` geht über die Sitzung des Geräts an der Brücke und gilt immer als ohne Zuschauer). Die Desktop-Anwendung
+Die reguläre Handyanmeldung stellt eine Sitzung für die App aus. Die Person meldet sich an oder bestätigt die Kopplung in ihrer bereits angemeldeten Browsersitzung. Der Server nimmt die Geräteart aus seinem Gerätedatensatz. Das Gerätetoken eines Rechners gehört zu seinem eigenen Datensatz. Bei der Handyanmeldung speichert Lumen dort einen Sitzungsmarker und gibt keinen MCP-Geräteschlüssel aus. Eine lebende, diesem Konto und Gerät zugeordnete mobile Sitzung ist Voraussetzung für den mobilen Zugriff. Der Server prüft die Anmeldung der Person; eine Hardware-Attestierung findet nicht statt. Die Aussage, ein Handy könne über `lumen_server_propose_change` einen Vorschlag ablegen, trifft für die reguläre App-Anmeldung nicht zu. Sie besitzt keinen Geräte-Bearer. Selbst bei einem nur im Test ausgestellten Bearer lehnt die Auftragsbrücke den Zugriff auf den mobilen Auftrag ab. Beim gekoppelten Rechner kann ein gültiger Auftragsbezug lediglich einen Vorschlag erzeugen; bei „nur lesen“ ist auch dieser gesperrt.
+
+Die Desktop-Anwendung
 selbst ruft diesen Zugang nicht auf (ihre Synchronisierung, Aufträge und Aktionen gehen über `/bridge/…`); ihn benutzen die
 lokale Engine mit dem Eintrag `lumen-server` und jedes Programm, dem `mcp-config` die Datei `opencode-mcp.json` gab.
 `tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
