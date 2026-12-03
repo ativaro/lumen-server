@@ -112,13 +112,19 @@ pub(crate) async fn trash(
     if !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
+    let writable = params
+        .get("writable")
+        .map(|value| value.parse::<bool>().map_err(|_| invalid()))
+        .transpose()?
+        .unwrap_or(false);
     let rows:Vec<(Uuid,SqlJson<Value>)>=sqlx::query_as(r#"
         SELECT d.id,to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(d.data_owner) IN ('manager','editor'),
           'title',coalesce(nullif(d.title,''),v.title,'Gelöschte Notiz'),'body',coalesce(nullif(d.body,''),v.body,''),
           'restorable',v.title IS NOT NULL)
         FROM documents d LEFT JOIN LATERAL(SELECT title,body FROM note_versions WHERE document_id=d.id ORDER BY revision DESC LIMIT 1) v ON true
-        WHERE d.kind='note' AND d.deleted ORDER BY d.updated DESC,d.id LIMIT 100 OFFSET $1
-    "#).bind(offset).fetch_all(tx.connection()).await?;
+        WHERE d.kind='note' AND d.deleted AND (NOT $2 OR lumen_data_role(d.data_owner) IN ('manager','editor'))
+        ORDER BY d.updated DESC,d.id LIMIT 100 OFFSET $1
+    "#).bind(offset).bind(writable).fetch_all(tx.connection()).await?;
     tx.commit().await?;
     let ids: Vec<_> = rows.iter().map(|(id, _)| *id).collect();
     let result = tokio::task::spawn_blocking(move || {

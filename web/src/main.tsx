@@ -314,7 +314,7 @@ function App() {
     >([]),
     // Opening the Infrastruktur app anew, e.g. at a Mitteilung of a Bestand someone shares.
     [infraVisit, setInfraVisit] = useState(0),
-    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
+    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;revision?:number;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const taskListVisible = page === "tasks";
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
@@ -1061,6 +1061,7 @@ function App() {
               canCreate={canCreate}
               action={action}
               onDirty={setUnsaved}
+              navigate={setJump}
               initial={jump}
             />
           )}

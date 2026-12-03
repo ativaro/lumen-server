@@ -76,6 +76,7 @@
     "Lumen kann nur die Werkzeuge dieses Gesprächs benutzen und sagt es, wenn eines fehlt oder abgelehnt wurde. Es hat keinen Zugriff auf Daten anderer Personen."
   ],
   "news": [
+    {"date": "2026-12-03", "stage": "notes-web-wiederherstellen-20261203", "text": "In Notes kannst du gelöschte Notizen im Papierkorb und frühere Versionen über das Menü der geöffneten Notiz ansehen und wiederherstellen.", "text_en": "In Notes, open Trash to preview and restore deleted notes, or choose Previous versions from an open note’s menu."},
     {"date": "2026-12-03", "stage": "block-0-reststufe-r2-20261203", "text": "Im Browser bleibt beim Neuladen dasselbe Gespräch mit seiner Ergebnisdatei geöffnet, und du kannst auch nach einem Ladefehler weiterschreiben. Wiederhergestellte Checklisten zeigen sofort, welche Punkte offen und welche erledigt sind. Hinweise zu fehlenden KI-Anbietern oder Bildmodellen nennen den Bereich „KI & Modelle“ in den Einstellungen."},
     {"date": "2026-12-03", "stage": "anbietergrenze-v1-20261203", "text": "Lumen verwendet für einen Auftrag den gewählten KI-Anbieter. Fehlt bei einem Textauftrag die Anbieterangabe, zeigt Lumen dir, wo du sie in den Einstellungen ergänzen kannst."},
     {"date": "2026-12-02", "stage": "arbeitsrechner-d1-ordner-20261202", "text": "Mit einem aktualisierten Lumen Desktop kannst du am Rechner Ordner für Lumen freigeben. In deinem persönlichen Gespräch kann Lumen dann die Namen der Dateien und Unterordner auflisten, solange der Rechner erreichbar ist."},

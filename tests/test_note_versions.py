@@ -95,3 +95,34 @@ def test_shared_reader_history_is_revoked_with_note_membership(isolated_database
     assert reader.get(path+'/versions/1').status_code==404
     with connection(person['id']) as db:
         assert db.execute('SELECT * FROM note_versions WHERE document_id=%s',(note['id'],)).fetchall()==[]
+
+
+def test_trash_can_exclude_read_only_notes_before_returning_their_contents(isolated_database):
+    from test_account_sync import share
+    owner, user = account()
+    reader, person = account()
+    shared = share(user, person)
+    notes = []
+    for client, title in ((owner, 'Shared past title'), (reader, 'My deleted note')):
+        row = client.post('/api/documents', json={'title': title, 'body': title + ' body'}).json()
+        notes.append(row)
+    with connection() as db:
+        db.execute('UPDATE documents SET data_owner=%s WHERE id=%s', (shared, notes[0]['id']))
+    for client, row in zip((owner, reader), notes):
+        client.delete('/api/documents/' + row['id'], params={'revision': row['revision']}).raise_for_status()
+    url = '/api/notes/trash'
+    original = reader.get(url).json()
+    assert {row['id'] for row in original} == {row['id'] for row in notes}
+    filtered = reader.get(url, params={'writable': 'true'})
+    filtered.raise_for_status()
+    assert [row['id'] for row in filtered.json()] == [notes[1]['id']]
+    assert notes[0]['title'] not in filtered.text
+    assert reader.get(url, params={'writable': 'false'}).json() == original
+    assert reader.get(url, params={'writable': 'perhaps'}).status_code == 422
+    # A page filled by newer read-only notes must not hide the older writable note.
+    with connection() as db:
+        db.execute('''INSERT INTO documents (id,author_id,data_owner,kind,title,body,deleted,updated)
+            SELECT gen_random_uuid(),%s,%s,'note','Read-only newer ' || n,'Read-only body',true,now()
+            FROM generate_series(1,101) n''',(user['id'],shared))
+    assert notes[1]['id'] not in {row['id'] for row in reader.get(url).json()}
+    assert [row['id'] for row in reader.get(url,params={'writable':'true'}).json()] == [notes[1]['id']]

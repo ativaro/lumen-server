@@ -67,3 +67,12 @@ test('Contact source links select the exact contact only in Inbox',()=>{
  assert.equal(route('app=note&contact='+file).jump,null);
  assert.equal(route('app=inbox&contact=javascript:bad').jump,null);
 });
+
+
+test("Notes restores trash selection and a historical revision from the URL", () => {
+  assert.deepEqual(route("app=note&notes_view=trash").jump, {kind:"note_trash", id:""});
+  assert.deepEqual(route("app=note&notes_view=trash&note="+file).jump, {kind:"note_trash", id:file});
+  assert.deepEqual(route("app=note&notes_view=versions&note="+file+"&note_revision=3").jump, {kind:"note_versions", id:file, revision:3});
+  assert.deepEqual(route("app=note&notes_view=versions&note="+file+"&note_revision=-1").jump, {kind:"note_versions", id:file});
+  assert.equal(route("app=memory&notes_view=trash").jump, null);
+});

@@ -365,3 +365,21 @@ img.ProseMirror-separator {
  .panorama[data-page=note] .knowledge-save { padding: 0; }
  .note-tag-entry form { left: 0; right: 0; }
 }
+
+.note-recovery { box-sizing: border-box; padding: clamp(1rem, 2vw, 1.5rem); color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); width: min(54rem, calc(100% - 2rem)); max-height: 88dvh; overflow: auto; }
+.note-recovery::backdrop { background: rgb(0 0 0 / .48); }
+.note-recovery header, .note-recovery h2, .note-recovery-error { display: flex; align-items: center; gap: .65rem; }
+.note-recovery header, .note-recovery-error { justify-content: space-between; }
+.note-recovery h2 { margin: 0; }
+.note-recovery header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.note-recovery-body { display: grid; grid-template-columns: minmax(12rem, 2fr) minmax(0, 3fr); gap: 1.25rem; margin-top: 1rem; }
+.note-recovery-body nav { display: grid; align-content: start; gap: .25rem; }
+.note-recovery-body nav button { display: grid; text-align: left; justify-content: stretch; overflow-wrap: anywhere; }
+.note-recovery-body nav button[aria-current] { background: var(--soft); box-shadow: inset 3px 0 var(--accent); }
+.note-recovery-body h3 { margin: .4rem 0 .65rem; }
+.note-recovery-body small { color: var(--muted); }
+.note-recovery-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 1rem; }
+@media (max-width: 620px) {
+  .note-recovery-body { grid-template-columns: 1fr; }
+  .note-recovery-body nav { max-height: 25dvh; overflow: auto; }
+}

@@ -3,6 +3,7 @@ import { NoteCapture } from "./note-capture";
 import { NoteConnections } from "./note-connections";
 import { NoteColumns } from "./note-columns";
 import { NoteDiscuss } from "./note-discuss";
+import { NoteRecovery, type RecoveryLocation } from "./note-recovery";
 import { NoteEditor } from "./note-editor";
 import { noteSummary } from "./note-rich-document";
 import { NoteTagsEditor } from "./note-tags-editor";
@@ -20,6 +21,7 @@ import {
   Unlock,
   Ellipsis,
   Search,
+  History,
   ShieldCheck,
   Check,
   ListTodo,
@@ -64,13 +66,15 @@ export function Documents({
   action,
   onDirty,
   initial,
+  navigate,
   mode = "note",
 }: {
   canCreate: boolean;
   mode?: "note" | "memory";
   action: Action;
   onDirty: (dirty: boolean) => void;
-  initial: { id: string; kind: string } | null;
+  initial: RecoveryLocation | null;
+  navigate: (where: RecoveryLocation | null) => void;
 }) {
   const kind = mode;
   const [collectionsOpen, setCollectionsOpen] = useState(false);
@@ -175,23 +179,34 @@ export function Documents({
     window.addEventListener("focus", poll);
     return () => { active = false; stop(); window.removeEventListener("focus", poll); };
   }, [kind, collection, q]);
+  const requestedId = initial && [kind, "note_versions"].includes(initial.kind) ? initial.id : null;
   useEffect(() => {
+    if (!requestedId || selectedNote.current?.id === requestedId) return;
     let active = true;
     action(async () => {
-      if (initial?.id) {
-        const d = await api("/documents/" + initial.id);
-        if (active && d.kind === kind) setDoc(d);
-      }
+      const next = await api<Doc>("/documents/" + encodeURIComponent(requestedId));
+      if (active && next.kind === kind) { setDoc(next); setDirty(false); }
     });
-    setDoc(null);
-    setDirty(false);
-    setCollection(null);
-    setQ("");
-    setNewCollection(null);
-    return () => {
-      active = false;
-    };
-  }, [kind, initial]);
+    return () => { active = false; };
+  }, [kind, requestedId]);
+  const knownWritable = doc?.can_write || collections.some(row => row.can_write) || docs.some(row => row.can_write);
+  const [hasDeletedNote, setHasDeletedNote] = useState(false);
+  useEffect(() => {
+    setHasDeletedNote(false);
+    if (kind !== "note" || knownWritable || !account) return;
+    // After deleting the last editable note the server still knows who may restore it.
+    const ctl = new AbortController();
+    void api<Doc[]>("/notes/trash?writable=true", undefined, "GET", ctl.signal)
+      .then(rows => setHasDeletedNote(rows.some(row => row.can_write)))
+      .catch(() => {});
+    return () => ctl.abort();
+  }, [kind, Boolean(account), knownWritable, refresh]);
+  const trashAllowed = knownWritable || hasDeletedNote;
+  const trashButton = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const recovery = kind === "note" && !dirty && initial &&
+    ((initial.kind === "note_trash" && trashAllowed) ||
+     (initial.kind === "note_versions" && doc?.id === initial.id && doc.can_write)) ? initial : null;
   function choose(next: Doc | null) {
     if (next?.id === doc?.id) return;
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
@@ -393,6 +408,8 @@ export function Documents({
           )}
           <div className="knowledge-collection-list">
             {collectionRow(null, kind === "note" ? tr("Alle Notizen") : tr("Alle Erinnerungen"), <BookOpen size={16} />, kind === "note" ? total : undefined)}
+            {kind === "note" && trashAllowed && <div className="knowledge-collection"><button ref={trashButton} type="button" disabled={dirty || busy}
+              onClick={() => navigate({kind:"note_trash", id:""})}><Trash2 size={16}/><span>{tr("Papierkorb")}</span></button></div>}
             {kind === "memory" && Object.entries(memoryCategories).map(([key, title]) => collectionRow(key, tr(title), <Brain size={16} />))}
             {kind === "note" && collectionRow("", tr("Ohne Sammlung"), <Folder size={16} />, collections.find(row => !row.name)?.count ?? 0)}
             {kind === "note" && named.map(row => collectionRow(row.name, row.name, <Folder size={16} />, row.count))}
@@ -553,7 +570,7 @@ export function Documents({
                 title={tr("Mit Lumen besprechen")} onClick={() => setDiscuss(open => !open)}>
                 <MessageCircle size={16} /><span>{tr("Mit Lumen besprechen")}</span>
               </button>}
-              <button className="knowledge-icon" aria-haspopup="menu" aria-expanded={menu?.id === "more"} aria-label={tr("Mehr")} title={tr("Mehr")}
+              <button ref={moreButton} className="knowledge-icon" aria-haspopup="menu" aria-expanded={menu?.id === "more"} aria-label={tr("Mehr")} title={tr("Mehr")}
                 onClick={e => setMenu(menuBelow("more", e.currentTarget))}><Ellipsis size={18} /></button>
             </div>
             <input
@@ -670,6 +687,9 @@ export function Documents({
       )}
       {menu?.id === "more" && doc && (
         <Menu target={menu} label={tr("Mehr")} close={() => setMenu(null)}>
+          {kind === "note" && doc.can_write && <button role="menuitem" disabled={dirty || busy}
+            onClick={() => {setMenu(null); navigate({kind:"note_versions", id:doc.id});}}>
+            <History size={16}/>{tr("Frühere Versionen")}</button>}
           {dirty
             ? <p>{tr("Für den Export zuerst deine Änderungen speichern.")}</p>
             : <a role="menuitem" href={"/api/documents/" + doc.id + "/export"}><Download size={16} />{tr("Als Markdown exportieren")}</a>}
@@ -689,6 +709,17 @@ export function Documents({
           </button>
         </Menu>
       )}
+      {recovery && <NoteRecovery key={recovery.kind + (recovery.kind === "note_versions" ? recovery.id : "")}
+        location={recovery} note={doc} select={navigate} close={() => {
+          navigate(doc ? {kind:"note", id:doc.id} : null);
+          const opener = recovery.kind === "note_trash" ? trashButton : moreButton;
+          requestAnimationFrame(() => opener.current?.focus());
+        }}
+        restored={next => {
+          setDoc(next); setDirty(false); setCollection(next.collection || ""); setQ(""); setView("notes");
+          setDocs(rows => [next, ...rows.filter(row => row.id !== next.id)]);
+          navigate({kind:"note", id:next.id}); void load();
+        }}/>}
     </>
   );
 }

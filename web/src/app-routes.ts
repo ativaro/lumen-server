@@ -3,7 +3,7 @@ import about from "../../server/lumen_about.json";
 
 // Every page is an app or place of the shared description of Lumen (`lumen_about`).
 const pages = new Set(about.apps.map(app => app.id));
-export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;occurrence?:string;page?:number;offset?:number } | null };
+export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;revision?:number;occurrence?:string;page?:number;offset?:number } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -55,6 +55,11 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const mark = page === "media" ? query.get("t") : null, place = mark && /^\d{1,6}$/.test(mark) ? {offset: Number(mark)} : {};
   const note = page === "note" ? query.get("note") || query.get("document") : null;
+  if (page === "note" && query.get("notes_view") === "trash") return {page, jump:{kind:"note_trash", id:note || ""}};
+  if (note && query.get("notes_view") === "versions") {
+    const revision = Number(query.get("note_revision"));
+    return {page, jump:{kind:"note_versions", id:note, ...(Number.isSafeInteger(revision) && revision > 0 ? {revision} : {})}};
+  }
   const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value.toLowerCase():null;};
@@ -84,7 +89,17 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page === "files" && route.jump?.kind === "folder") url.searchParams.set("folder",route.jump.id);
     url.searchParams.delete("entry");
     url.searchParams.delete("note");
-    if(route.page === "note" && route.jump?.kind === "note") url.searchParams.set("note",route.jump.id);
+    url.searchParams.delete("notes_view");
+    url.searchParams.delete("note_revision");
+    if (route.page === "note" && route.jump) {
+      const {kind, id, revision} = route.jump;
+      if (id && ["note", "note_trash", "note_versions"].includes(kind)) url.searchParams.set("note",id);
+      if (kind === "note_trash") url.searchParams.set("notes_view","trash");
+      if (kind === "note_versions") {
+        url.searchParams.set("notes_view","versions");
+        if (revision) url.searchParams.set("note_revision",String(revision));
+      }
+    }
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
     url.searchParams.delete("record"); url.searchParams.delete("t");
     if (route.page === "media" && route.jump?.kind === "record") url.searchParams.set("record", route.jump.id);
@@ -113,7 +128,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (previous.current) history.pushState(state, "", url);
     else history.replaceState(state, "", url);
     previous.current = serialized;
-  }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.task,route.jump?.page,route.jump?.offset, enabled]);
+  }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.task,route.jump?.revision,route.jump?.page,route.jump?.offset, enabled]);
   useEffect(() => {
     if (!enabled) return;
     const pop = (event: PopStateEvent) => {
