@@ -101,7 +101,7 @@ pub(crate) fn snapshot(value: &Value) -> Result<Value, ApiError> {
 
 async fn own(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
     tx.actor_role().await?;
-    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND coalesce(initiator_id,actor_id)=actor_id AND watched AND delegated_by IS NULL AND routine_id IS NULL AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL)")
+    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND coalesce(initiator_id,actor_id)=actor_id AND watched AND lumen_root(id)=id AND routine_id IS NULL AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL)")
         .bind(task).fetch_one(tx.connection()).await?;
     if !allowed || crate::project_chat::shared(tx, task).await? {
         return Err(DENIED);
@@ -287,7 +287,7 @@ pub(crate) async fn delivery(
     let plan:Option<Json<Value>>=sqlx::query_scalar(
         "SELECT jsonb_build_object('approval',c.id,'selection',e.selection,'snapshot',e.snapshot)
          FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id JOIN tasks t ON t.id=c.task_id JOIN devices d ON d.id=e.device_id
-         WHERE e.call_id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 AND d.id=$3 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) AND d.inventory->'computer_effects'='true'::jsonb AND c.decision_state='queued' AND t.state NOT IN ('cancelled','failed','interrupted') AND t.watched AND t.routine_id IS NULL AND t.delegated_by IS NULL AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND (t.data_owner).user_id=t.actor_id AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT FROM project_chat_contexts WHERE task_id=t.id) AND NOT EXISTS(SELECT FROM project_runs WHERE task_id=t.id)")
+         WHERE e.call_id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 AND d.id=$3 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) AND d.inventory->'computer_effects'='true'::jsonb AND c.decision_state='queued' AND t.state NOT IN ('cancelled','failed','interrupted') AND t.watched AND t.routine_id IS NULL AND lumen_root(t.id)=t.id AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND (t.data_owner).user_id=t.actor_id AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT FROM project_chat_contexts WHERE task_id=t.id) AND NOT EXISTS(SELECT FROM project_runs WHERE task_id=t.id)")
         .bind(id).bind(user).bind(device).fetch_optional(conn).await?;
     Ok(plan.ok_or(CHANGED)?.0)
 }
