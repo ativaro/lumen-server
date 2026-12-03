@@ -301,3 +301,8 @@
 .computer-effects { display: grid; gap: 1rem; min-width: 0; }
 .computer-effects dd, .computer-effects li, .computer-effects code { overflow-wrap: anywhere; }
 .computer-effects pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+@media (max-width: 600px) {
+  .computer-effects .approval-card dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .computer-effects .approval-card dd + dt { margin-top: 8px; }
+  .computer-effects pre, .computer-effects ul { margin-block: 0; }
+}
