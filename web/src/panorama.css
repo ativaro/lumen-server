@@ -297,3 +297,7 @@
 .panorama.embedded-app .main { display: block; min-height: 100dvh; }
 .panorama.embedded-app .content { max-width: none; min-height: 100dvh; padding: 24px; }
 @media(max-width:760px) { .panorama.embedded-app .content { padding: 16px; } }
+
+.computer-effects { display: grid; gap: 1rem; min-width: 0; }
+.computer-effects dd, .computer-effects li, .computer-effects code { overflow-wrap: anywhere; }
+.computer-effects pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }

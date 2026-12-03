@@ -1,0 +1,254 @@
+"""A personal desktop command goes through the normal tool, approval and paired device routes."""
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import pytest
+from database import connection
+from fastapi import HTTPException
+from native_worker import running_task, tool
+from test_auth import account
+from test_computer_folder_grants import inventory
+from test_maintenance_approval import target, waiting, url
+from test_rust_api import auth, rust_server as rust_server
+
+
+def answer_preview(api, bearer, command):
+    request, = api.get("/bridge/actions?wait=1", headers=bearer).raise_for_status().json()
+    action = "/bridge/actions/" + request["id"]
+    request = api.get(action, headers=bearer).raise_for_status().json()
+    assert request["run_request"]["selection"]["action"]["command"] == command
+    api.post(action, headers=bearer, json={"state":"claimed","revision":1}).raise_for_status()
+    snapshot = {"directory": "/synthetic/confirmed", "fingerprint": "c"*64, "files":[]}
+    api.post(action, headers=bearer, json={"state":"completed","revision":2,"result":snapshot}).raise_for_status()
+    return snapshot
+
+
+def preview(api, browser, task, pc, bearer, command):
+    api.get("/bridge/me", headers=bearer).raise_for_status()
+    inventory(api, bearer, folder_listing=True, computer_effects=True)
+    args = {"id": pc["id"], "grant": uuid4().hex, "command": command}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        attempt = pool.submit(tool, task, "lumen_desktop_command", args)
+        snapshot = answer_preview(api, bearer, command)
+        proposed = attempt.result(timeout=12)
+    assert proposed["state"] == "waiting_approval" and snapshot["directory"] not in str(proposed)
+    waiting(task)
+    return proposed
+
+
+def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(rust_server):
+    api = rust_server
+    browser, user = account()
+    other, reader = account()
+    pc, bearer = target(browser)
+    task = running_task(user)
+    result = preview(api, browser, task, pc, bearer, "wc -l")
+    path = f"/api/tasks/{task['id']}/tool-approvals"
+    private = path + "?view=effects"
+    assert api.get(path, headers=auth(browser)).raise_for_status().json() == []
+    card, = api.get(private, headers=auth(browser)).raise_for_status().json()["pending"]
+    assert card["id"] == result["request_id"] and card["snapshot"]["directory"] == "/synthetic/confirmed"
+    assert card["selection"]["action"]["command"] == "wc -l"
+    assert api.get(f"/bridge/tasks/{task['id']}/approvals?view=effects", headers=bearer).status_code in (401,403)
+    assert api.get(private, headers=auth(other)).status_code in (403,404)
+    for decision in ({"allow": True}, {"allow": True, "fingerprint": "f"*64}):
+        assert api.post(url(task,result), headers=auth(browser), json=decision).status_code == 409
+    yes = {"allow":True, "fingerprint":card["fingerprint"]}
+    response = api.post(url(task,result), headers=auth(browser), json=yes)
+    assert response.status_code == 200 and response.json()["state"] == "queued", response.text
+    assert api.post(url(task,result), headers=auth(browser), json=yes).status_code == 409
+    action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
+    route = "/bridge/actions/" + action["id"]
+    api.post(route, headers=bearer, json={"state":"claimed","revision":1}).raise_for_status()
+    assert api.get(route, headers=bearer).raise_for_status().json()["effect"]["approval"] == card["id"]
+    history, = api.get(private, headers=auth(browser)).raise_for_status().json()["history"]
+    assert history["state"] == "unknown" and history["device_name"] and history["time"]
+    output = {"state":"completed","stdout":"SYNTHETIC-PERSON-OUT\0","stderr":"SYNTHETIC-PERSON-ERR","truncated":True}
+    done = api.post(route, headers=bearer, json={"state":"completed","revision":2,"result":output})
+    assert done.status_code == 200 and "SYNTHETIC-PERSON" not in done.text, done.text
+    replay = api.post(route, headers=bearer, json={"state":"completed","revision":2,"result":output})
+    assert replay.raise_for_status().json()["replayed"] and "SYNTHETIC-PERSON" not in replay.text
+    conflicting = dict(output, stdout="DIFFERENT-PRIVATE-REPLY")
+    assert api.post(route, headers=bearer, json={"state":"completed","revision":2,"result":conflicting}).status_code == 409
+    view = api.get(private, headers=auth(browser)).raise_for_status().json()
+    assert view["pending"] == [] and view["history"][0]["state"] == "completed"
+    assert view["outputs"] == [{"id":card["id"],"result":output}]
+    assert api.get(private, headers=auth(other)).status_code in (403,404)
+    with connection() as db:
+        assert db.execute("SELECT result FROM desktop_actions WHERE id=%s",(action["id"],)).fetchone()["result"] is None
+        receipt = db.execute("SELECT result FROM assistant_tool_calls WHERE id=%s",(card["id"],)).fetchone()
+        assert "SYNTHETIC-PERSON" not in str(receipt)
+    # An existing result cannot become public when its conversation becomes readable to a project member.
+    from test_account_assistant_context import legacy_content
+    shared, _ = legacy_content(user, reader)
+    with connection() as db:
+        db.execute("UPDATE tasks SET data_owner=%s WHERE id=%s", (shared, task["id"]))
+    ordinary = api.get(f"/api/tasks/{task['id']}", headers=auth(other)).raise_for_status()
+    assert ordinary.json()["can_write"] is False and "SYNTHETIC-PERSON" not in ordinary.text
+    visible = api.get(private, headers=auth(other))
+    if visible.status_code == 200:
+        assert visible.json() == {"pending": [], "history": [], "outputs": []}
+    else:
+        assert visible.status_code in (403,404)
+    with connection() as db:
+        db.execute("DELETE FROM tasks WHERE id=%s",(task["id"],))
+        assert db.execute("SELECT * FROM desktop_effects WHERE call_id=%s",(card["id"],)).fetchone() is None
+
+
+def test_unwatched_run_cannot_prepare_a_command(rust_server):
+    browser, user = account()
+    pc, bearer = target(browser)
+    inventory(rust_server, bearer, folder_listing=True, computer_effects=True)
+    with pytest.raises(HTTPException):
+        tool(running_task(user,watched=False), "lumen_desktop_command",
+             {"id":pc["id"],"grant":uuid4().hex,"command":"echo synthetic"})
+    assert rust_server.get("/bridge/actions",headers=bearer).raise_for_status().json() == []
+
+
+def test_personal_computer_tools_require_the_watched_private_root(rust_server):
+    from test_account_assistant_context import legacy_content
+    from test_rust_subtask import part_of
+    from test_tool_rights import names, refused
+
+    browser, user = account()
+    _, reader = account()
+    shared, _ = legacy_content(user, reader)
+    pc, bearer = target(browser)
+    inventory(rust_server, bearer, folder_listing=True, computer_effects=True)
+    private = running_task(user)
+    commands = {"lumen_desktop_command": {"command": "wc -l"}}
+    assert "lumen_desktop_open_pdf" not in names(private)
+    assert set(commands) <= names(private)
+    for task in (part_of(user, private), running_task(user, watched=False),
+                 running_task(user, data_owner=shared), running_task(user, data_owner=shared, initiator_id=reader["id"])):
+        assert set(commands).isdisjoint(names(task))
+        for name, args in commands.items():
+            rejection = refused(task, name, {"id": pc["id"], "grant": uuid4().hex, **args})
+            assert rejection and (rejection[0] == 403 or rejection == (503, "Die Werkzeugverbindung ist beendet.")), (name, rejection)
+    assert rust_server.get("/bridge/actions", headers=bearer).raise_for_status().json() == []
+
+
+@pytest.mark.parametrize("scenario", ["expired", "declined", "offline"])
+def test_decision_without_an_available_target_does_not_queue_a_command(rust_server, scenario):
+    browser, user = account()
+    pc, bearer = target(browser)
+    task = running_task(user)
+    proposed = preview(rust_server, browser, task, pc, bearer, "wc -l")
+    private = f"/api/tasks/{task['id']}/tool-approvals?view=effects"
+    card, = rust_server.get(private, headers=auth(browser)).raise_for_status().json()["pending"]
+    with connection() as db:
+        if scenario == "expired":
+            db.execute("UPDATE assistant_tool_calls SET decision_expires=now()-interval '1 second' WHERE id=%s",
+                       (card["id"],))
+        if scenario == "offline":
+            db.execute("UPDATE devices SET last_seen=now()-interval '5 minutes' WHERE id=%s", (pc["id"],))
+    decision = {"allow": scenario != "declined", "fingerprint": card["fingerprint"]}
+    reply = rust_server.post(url(task, proposed), json=decision, headers=auth(browser))
+    if scenario == "expired":
+        assert reply.status_code == 409
+    else:
+        assert reply.raise_for_status().json()["state"] == ("declined" if scenario == "declined" else "unreachable")
+    assert rust_server.get(private, headers=auth(browser)).raise_for_status().json()["pending"] == []
+    assert rust_server.get("/bridge/actions", headers=bearer).raise_for_status().json() == []
+
+
+def test_new_wording_requires_the_current_history_and_the_right_computer(rust_server):
+    api = rust_server
+    browser, user = account()
+    pc, bearer = target(browser)
+    _, other_device = target(browser)
+    task = running_task(user)
+    url_view = f"/api/tasks/{task['id']}/tool-approvals?view=effects"
+
+    def view():
+        return api.get(url_view, headers=auth(browser)).raise_for_status().json()
+
+    def confirm(proposed, fingerprint):
+        return api.post(url(task, proposed), headers=auth(browser),
+                        json={"allow": True, "fingerprint": fingerprint})
+
+    first = preview(api, browser, task, pc, bearer, "wc -l")
+    first_id = first["request_id"]
+    assert confirm(first, view()["pending"][0]["fingerprint"]).raise_for_status().json()["state"] == "queued"
+    action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
+    route = "/bridge/actions/" + action["id"]
+    assert api.get(route, headers=other_device).status_code in (403, 404)
+    api.post(route, headers=bearer, json={"state": "claimed", "revision": 1}).raise_for_status()
+    # A resumed worker has the same task and issues a different proposal while the old device reply is in flight.
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *", (task["id"],)).fetchone()
+    second = preview(api, browser, task, pc, bearer, "head -n 1")
+    initial = view()
+    assert [(row["id"], row["state"]) for row in initial["history"]] == [(first_id, "unknown")]
+    stale = initial["pending"][0]["fingerprint"]
+    private = {"state": "completed", "stdout": "scope-only-test", "stderr": "", "truncated": False}
+    ack = {"state": "completed", "revision": 2, "result": private}
+    assert api.post(route, headers=other_device, json=ack).status_code in (403, 404)
+    api.post(route, headers=bearer, json=ack).raise_for_status()
+    assert confirm(second, stale).status_code == 409
+    updated = view()
+    assert updated["history"][0]["state"] == "completed" and len(updated["pending"]) == 1
+    assert updated["pending"][0]["fingerprint"] != stale
+    assert confirm(second, updated["pending"][0]["fingerprint"]).raise_for_status().json()["state"] == "queued"
+
+
+def test_private_result_is_absent_from_resumed_and_followup_model_inputs(monkeypatch, rust_server):
+    import native_worker
+    from threading import Event
+    from test_taskexec import submit
+    from test_taskexec_tools import call, value
+
+    api = rust_server
+    browser, _ = account()
+    pc, bearer = target(browser)
+    inventory(api, bearer, folder_listing=True, computer_effects=True)
+    first = submit(browser, 'Test the confirmed command', tools=True)
+    marker = 'synthetic-private-' + uuid4().hex
+    args = {'id': pc['id'], 'grant': uuid4().hex, 'command': 'wc -l'}
+    started = Event()
+    observed = []
+    request = {}
+
+    def respond(task, context, check, progress):
+        content = [task['prompt'], task.get('_system'), context]
+        native = task['_native']
+        if not observed:
+            started.set()
+            request.update(value(call(native, 'lumen_desktop_command', args, 1)))
+        else:
+            if str(task['id']) == first:
+                result = value(call(native, 'lumen_desktop_result', {'id': request['request_id']}, 2))
+                assert result['actions'] == [{'device_id': pc['id'], 'state': 'completed'}]
+                content.append(result)
+            content.append(value(call(native, 'lumen_conversation_read', {}, 3)))
+        observed.append(content)
+        return 'Synthetic status'
+
+    monkeypatch.setattr(native_worker, 'respond', respond)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(native_worker.execute, first)
+        assert started.wait(10)
+        answer_preview(api, bearer, args['command'])
+        worker.result(timeout=20)
+    view = f'/api/tasks/{first}/tool-approvals?view=effects'
+    assert browser.get('/api/tasks/' + first).json()['state'] == 'waiting_approval'
+    card, = api.get(view, headers=auth(browser)).raise_for_status().json()['pending']
+    reply = api.post(url({'id': first}, request), headers=auth(browser),
+                     json={'allow': True, 'fingerprint': card['fingerprint']})
+    assert reply.raise_for_status().json()['state'] == 'queued'
+    action, = api.get('/bridge/actions', headers=bearer).raise_for_status().json()
+    path = '/bridge/actions/' + action['id']
+    api.post(path, headers=bearer, json={'state':'claimed','revision':1}).raise_for_status()
+    api.post(path, headers=bearer, json={'state':'completed','revision':2,
+             'result':{'state':'completed','stdout':marker,'stderr':marker,'truncated':False}}).raise_for_status()
+    assert marker in api.get(view, headers=auth(browser)).raise_for_status().text
+    generation = browser.get('/api/tasks/' + first).raise_for_status().json()['generation']
+    native_worker.execute(first, generation=generation)
+    assert browser.get('/api/tasks/' + first).json()['state'] == 'completed'
+    second = submit(browser, 'What is the status?', tools=True, parent_id=first)
+    native_worker.execute(second)
+    assert browser.get('/api/tasks/' + second).json()['state'] == 'completed'
+    assert len(observed) == 3 and marker not in repr(observed)
+    with connection() as db:
+        notices = db.execute("SELECT title,body FROM notifications WHERE task_id IN (%s,%s)", (first,second)).fetchall()
+        assert notices and marker not in repr(notices)

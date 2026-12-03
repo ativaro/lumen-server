@@ -511,6 +511,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_desktop_list_folder"
         | "lumen_desktop_check"
         | "lumen_desktop_manage"
+        | "lumen_desktop_command"
         | "lumen_desktop_result"
         | "lumen_desktop_wake" => ("desktop", true, &["device_control"]),
         "lumen_web_search"

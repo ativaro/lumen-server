@@ -85,6 +85,7 @@ export type Profile = {
 };
 export type TokenCounts = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
 export type Task = {
+  has_computer_effects?: boolean;
   engine_trace?: {
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
     provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;

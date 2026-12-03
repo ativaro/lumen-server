@@ -320,6 +320,8 @@ struct Inventory {
     status_access: Option<bool>,
     #[serde(default)]
     folder_listing: bool,
+    #[serde(default)]
+    computer_effects: bool,
     supported: Vec<String>,
 }
 
@@ -351,6 +353,9 @@ pub(crate) async fn inventory(
     }
     if body.folder_listing {
         stored["folder_listing"] = json!(true);
+    }
+    if body.computer_effects && body.folder_listing {
+        stored["computer_effects"] = json!(true);
     }
     sqlx::query("UPDATE devices SET inventory=$1,inventory_seen=now() WHERE id=$2 AND NOT revoked")
         .bind(SqlJson(stored))

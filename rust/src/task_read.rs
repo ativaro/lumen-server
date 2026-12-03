@@ -171,7 +171,7 @@ pub(crate) async fn selected_rows(
     };
     // The subtasks a run handed work to (title, state, id), on its full row: the person sees them as steps of the run.
     let parts = if columns == Columns::Full {
-        ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id)"
+        ",'has_computer_effects',t.actor_id=lumen_uid() AND EXISTS(SELECT FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.actor_id=t.actor_id AND c.confirmation->>'kind'='computer_effect'),'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id)"
     } else {
         ""
     };

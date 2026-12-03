@@ -1338,6 +1338,59 @@
       },
       "confirmation": "desktop_management"
     },
+    "lumen_desktop_command": {
+      "capability": "desktop",
+      "private": true,
+      "writes": true,
+      "external": false,
+      "reads_foreign": false,
+      "carries_out": false,
+      "from_outside": false,
+      "from_web": false,
+      "native": true,
+      "parent_only": true,
+      "reads_private": true,
+      "effect": "changes",
+      "area": null,
+      "description": "Ask the person to run one command on their own paired desktop, in a disposable directory with no network or host writes. Select individual inputs within one device folder grant. The person sees the complete command, exact files and previous attempts before deciding. Only the person can read the output. A queued or uncertain attempt is not a completed command.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "grant": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "relative": {
+            "type": "string",
+            "description": "Directory relative to the local grant root, or empty for that root."
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16000
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "id",
+          "grant",
+          "command"
+        ]
+      },
+      "confirmation": "desktop_effect"
+    },
     "lumen_desktop_diagnose": {
       "capability": "desktop",
       "private": true,

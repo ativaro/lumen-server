@@ -355,6 +355,7 @@ mod devices_registry;
 mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 pub mod coderun;
 mod computer;
+mod computer_effect;
 mod device_actions;
 mod device_management;
 pub mod diagnostics;

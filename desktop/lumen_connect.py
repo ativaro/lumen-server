@@ -446,7 +446,7 @@ def folder_service(config, operation, **fields):
 def shared_inventory(config):
     try:
         data = folder_service(config, "folders.inventory")
-        return {"folder_listing": True} if data.get("folder_listing") is True else {}
+        return {key: True for key in ("folder_listing", "computer_effects") if data.get(key) is True}
     except (OSError, ValueError, TypeError, KeyError):
         return {}
 
@@ -460,6 +460,13 @@ def report_inventory(config):
     except urllib.error.HTTPError as error:
         if shared and error.code == 422:
             # Earlier servers reject unknown inventory fields; keep sync and maintenance working.
+            if shared.get("computer_effects") and shared.get("folder_listing"):
+                try:
+                    request(config, "/bridge/inventory", {**facts, "folder_listing": True})
+                    return
+                except urllib.error.HTTPError as older:
+                    if older.code != 422:
+                        raise
             request(config, "/bridge/inventory", facts)
         elif error.code != 404:
             raise
@@ -847,7 +854,7 @@ def management_access(config, action):
 
 def management_request(config, identity):
     action = request(config, "/bridge/actions/" + identity)
-    if action.get("app") not in ("management", "computer") or action.get("state") != "pending":
+    if action.get("app") not in ("management", "computer", "computer_effect") or action.get("state") != "pending":
         raise ValueError("Invalid management request")
     claimed = request(
         config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
@@ -856,13 +863,20 @@ def management_request(config, identity):
         latest = request(config, "/bridge/actions/" + identity)
         if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
             raise ValueError("Management request changed")
-        if latest.get("app") == "computer":
+        if latest.get("app") == "computer_effect":
+            result = lumen_service.ask(dict(op="effects.apply", server=config["server"], device=config["device_id"],
+                                            id=identity, revision=claimed["revision"], proof=lumen_service.seat_proof()),
+                                       timeout=65)
+            result = {key: result[key] for key in ("state", "stdout", "stderr", "truncated")}
+        elif latest.get("app") == "computer":
             plan = latest["run_request"]
-            if plan.get("operation") != "list":
+            if plan.get("operation") == "preview":
+                data = folder_service(config, "effects.preview", selection=plan["selection"])
+                result = {key: data[key] for key in ("directory", "files", "fingerprint")}
+            elif plan.get("operation") == "list":
+                result = folder_service(config, "folders.list", grant=plan["grant"], relative=plan["relative"], limit=plan["limit"])
+            else:
                 raise ValueError("Unknown computer operation")
-            result = folder_service(config, "folders.list", grant=plan["grant"], relative=plan["relative"], limit=plan["limit"])
-            if connection_scope(read_config()) != connection_scope(config):
-                raise ValueError("Desktop connection changed")
         else:
             management_access(config, latest)
             if latest["management"]["operation"] == "services":
@@ -879,6 +893,8 @@ def management_request(config, identity):
             else:
                 result = management_result(latest["management"])
             management_access(config, latest)
+        if latest.get("app") in ("computer", "computer_effect") and connection_scope(read_config()) != connection_scope(config):
+            raise ValueError("Desktop connection changed")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
         raise
@@ -915,7 +931,7 @@ def desktop_requests(config, tasks=(), *, wait=False):
     desired = []
     for action in requests:
         identity = str(UUID(action["id"]))
-        option = {"computer": "--management", "management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
+        option = {"computer_effect": "--management", "computer": "--management", "management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
         desired.append((identity, option, identity))
     for task in tasks:
         if task["kind"] == "assistant":

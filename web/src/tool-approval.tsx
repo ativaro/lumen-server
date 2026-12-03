@@ -8,7 +8,7 @@ const labels: Record<string, string> = {
   "restart-jobs": "Auftragsdienst neu starten",
   "update-apply": "Geprüftes Update einspielen",
 };
-export function ToolApprovals({ task, writable }: { task: string; writable: boolean }) {
+export function ToolApprovals({ task, writable, hasEffects }: { task: string; writable: boolean; hasEffects?: boolean }) {
   const [rows, setRows] = useState<Preview[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,7 +41,7 @@ export function ToolApprovals({ task, writable }: { task: string; writable: bool
   return <>
     {error && <p role="alert" className="error">{error}</p>}
     {message && <p role="status">{message}</p>}
-    {rows?.length === 0 && writable && !error && !message &&
+    {rows?.length === 0 && !hasEffects && writable && !error && !message &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Anfragen und Freigaben")}</a>}
     {rows?.map(row => {
       const label = Object.hasOwn(labels, row.operation) ? labels[row.operation] : "";
@@ -63,3 +63,5 @@ export function ToolApprovals({ task, writable }: { task: string; writable: bool
     })}
   </>;
 }
+
+export { ComputerEffects } from "./computer-effects";

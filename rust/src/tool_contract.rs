@@ -72,7 +72,11 @@ pub(crate) fn for_call(name: &str, in_run: bool) -> Result<&'static Value, ApiEr
 
 fn classified(spec: &Value) -> bool {
     if let Some(handler) = spec.get("confirmation")
-        && (handler != "desktop_management"
+        && (!matches!(
+            handler.as_str(),
+            Some("desktop_management" | "desktop_effect")
+        ) || (handler == "desktop_effect"
+            && (spec["shared"] == true || spec["members"] == true || !spec["area"].is_null()))
             || spec["effect"] != "changes"
             || !restricted_to_parent(spec))
     {
@@ -232,6 +236,10 @@ mod policy_tests {
                 Ok(false)
             ));
             assert!(matches!(
+                super::permits_policy(mode, "lumen_desktop_command"),
+                Ok(false)
+            ));
+            assert!(matches!(
                 super::permits_policy(mode, "lumen_web_read"),
                 Ok(false)
             ));
@@ -305,6 +313,7 @@ mod policy_tests {
                 "lumen_code_prepare",
                 "lumen_code_start",
                 "lumen_desktop_check",
+                "lumen_desktop_command",
                 "lumen_desktop_diagnose",
                 "lumen_desktop_list_folder",
                 "lumen_desktop_manage",

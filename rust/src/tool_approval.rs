@@ -28,6 +28,7 @@ struct Maintenance {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Answer {
     allow: bool,
+    fingerprint: Option<String>,
 }
 
 pub(crate) async fn prepare(
@@ -65,6 +66,16 @@ pub(crate) async fn prepare(
         }
         _ => return Err(invalid()),
     };
+    record(call, id, task, generation, plan).await
+}
+
+pub(crate) async fn record(
+    call: &mut ToolCall,
+    id: Uuid,
+    task: Uuid,
+    generation: i32,
+    plan: Value,
+) -> Result<Value, ApiError> {
     let count=sqlx::query("UPDATE assistant_tool_calls SET confirmation=$1,decision_state='pending',decision_generation=$2,decision_expires=clock_timestamp()+make_interval(days=>$3) WHERE id=$4 AND task_id=$5 AND actor_id=lumen_uid() AND state='started' AND confirmation IS NULL")
         .bind(SqlJson(&plan)).bind(generation).bind(crate::service_calls::RUN_WAITS_DAYS).bind(id).bind(task).execute(call.request.connection()).await?.rows_affected();
     if count != 1 {
@@ -77,14 +88,18 @@ pub(crate) async fn pending(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<Vec<SqlJson<Value>>, ApiError> {
-    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'title',confirmation->>'title','body',confirmation->>'body','operation',confirmation->>'operation','device',confirmation->>'device','device_name',confirmation->>'name','owner_name',confirmation->>'owner_name','revision',confirmation->>'revision') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation ORDER BY c.created,c.id").bind(task).fetch_all(tx.connection()).await?)
+    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'title',confirmation->>'title','body',confirmation->>'body','operation',confirmation->>'operation','device',confirmation->>'device','device_name',confirmation->>'name','owner_name',confirmation->>'owner_name','revision',confirmation->>'revision') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND c.confirmation->>'kind' IS DISTINCT FROM 'computer_effect' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation ORDER BY c.created,c.id").bind(task).fetch_all(tx.connection()).await?)
 }
 
 pub(crate) async fn listing(
     State(db): State<Database>,
     Path(task): Path<Uuid>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
+    if uri.query() == Some("view=effects") {
+        return crate::computer_effect::listing(&db, &headers, task, false).await;
+    }
     let mut tx = crate::proposal_api::begin(&db, &headers, &Method::GET).await?;
     crate::task_read::result_area(&mut tx, task, db.origin(), "tasks").await?;
     let list = pending(&mut tx, task).await?;
@@ -118,6 +133,20 @@ pub(crate) async fn reply(
         let source =
             crate::access::confirmation_authority(&mut tx, task, generation, &name).await?;
         match crate::tool_contract::get(&name)?["confirmation"].as_str() {
+            Some("desktop_effect") => {
+                let target =
+                    serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;
+                crate::ops_tools::permitted_target(&source, target)?;
+                crate::ops_tools::permitted_target(&tx.session, target)?;
+                crate::computer_effect::queue(
+                    &mut tx,
+                    task,
+                    id,
+                    target,
+                    answer.fingerprint.as_deref(),
+                )
+                .await?
+            }
             Some("desktop_management") => {
                 let target =
                     serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;

@@ -7,7 +7,7 @@ import { PageTitle, Empty } from "./ui";
 import { ConversationMessages, ConversationHistory } from "./conversations";
 import { MemorySources } from "./memory-sources";
 import { ToolActivity } from "./tool-activity";
-import { ToolApprovals } from "./tool-approval";
+import { ComputerEffects, ToolApprovals } from "./tool-approval";
 import { TaskChanges } from "./proposals";
 import { SaveToFiles } from "./save-to-files";
 import "./conversations.css";
@@ -120,9 +120,10 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         {selected ? <>
           {!resultView&&<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
           <div className="conversation-current-turn" ref={turn}>
+          {selected.has_computer_effects && <ComputerEffects key={"effects-"+selected.id} task={selected.id} revision={selected.revision} writable={writable}/>}
           {needsDecision && <>
             <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>
-            <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>
+            <ToolApprovals key={selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects}/>
             {changes}
           </>}
           {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result}>

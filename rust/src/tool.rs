@@ -207,6 +207,16 @@ pub(crate) async fn execute_with(
     if let Some(handler) =
         crate::tool_contract::for_call(&call.name, call.task_id().is_some())?.get("confirmation")
     {
+        if handler == "desktop_effect" {
+            return crate::computer_effect::prepare(
+                database,
+                call,
+                operation.ok_or_else(invalid)?,
+                input,
+            )
+            .await
+            .map(|value| (value, limit));
+        }
         let value = crate::tool_approval::prepare(
             &mut call,
             operation.ok_or_else(invalid)?,
