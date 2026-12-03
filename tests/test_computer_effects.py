@@ -145,7 +145,12 @@ def test_decision_without_an_available_target_does_not_queue_a_command(rust_serv
     decision = {"allow": scenario != "declined", "fingerprint": card["fingerprint"]}
     reply = rust_server.post(url(task, proposed), json=decision, headers=auth(browser))
     if scenario == "expired":
+        from native_worker import step
         assert reply.status_code == 409
+        step("requests")
+        with connection() as db:
+            row = db.execute("SELECT decision_state FROM assistant_tool_calls WHERE id=%s", (card["id"],)).fetchone()
+            assert row["decision_state"] == "expired"
     else:
         assert reply.raise_for_status().json()["state"] == ("declined" if scenario == "declined" else "unreachable")
     assert rust_server.get(private, headers=auth(browser)).raise_for_status().json()["pending"] == []
