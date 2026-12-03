@@ -446,3 +446,96 @@ def test_saved_policy_can_submit_only_its_checked_document(rust_server, monkeypa
     opened = rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}", headers=auth(owner))
     assert opened.status_code == 200, rust_server.get("/api/tasks/"+task["id"], headers=auth(owner)).json().get("error")
     assert opened.json()["document"] == correct
+
+
+def test_submission_can_finish_while_sources_are_revalidated(rust_server, monkeypatch):
+    """A receipt reader can hold its SHARE lock while checking the source task."""
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    owner, _, project, source = setup()
+    task = start(rust_server, owner, project, source, "summary")
+    document = output("summary", source)
+
+    def respond(run, *args):
+        read_source(run, source)
+        # Pause the actual finisher immediately before it takes the receipt lock.
+        # Both source reads below use the locks held by the ordinary run guard.
+        with connection() as db:
+            db.execute("""CREATE FUNCTION pause_receipt_finish() RETURNS trigger LANGUAGE plpgsql
+                AS $$ BEGIN PERFORM pg_advisory_xact_lock(801771); RETURN NULL; END $$""")
+            db.execute("""CREATE TRIGGER pause_receipt_finish BEFORE UPDATE OF result
+                ON assistant_tool_calls FOR EACH STATEMENT EXECUTE FUNCTION pause_receipt_finish()""")
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool, connection() as gate, connection() as reader:
+                gate.execute("SELECT pg_advisory_xact_lock(801771)")
+                pid = gate.info.backend_pid
+                submitted = pool.submit(hand_in, run, document)
+                deadline = monotonic() + 4
+                while monotonic() < deadline:
+                    reader.execute("SELECT pg_stat_clear_snapshot()")
+                    if reader.execute("""SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                            AND %s=ANY(pg_blocking_pids(pid)) AND query LIKE 'UPDATE assistant_tool_calls SET result=%%'""",
+                                      (pid,)).fetchone():
+                        break
+                    sleep(0.01)
+                else:
+                    raise AssertionError("submission did not reach its receipt update")
+                locked = reader.execute("""SELECT id FROM assistant_tool_calls
+                    WHERE task_id=%s AND name='lumen_output_submit' AND state='started' FOR SHARE""",
+                                        (task["id"],)).fetchone()
+                assert locked
+                gate.commit()
+                reader.execute("SET LOCAL statement_timeout='4s'")
+                reader.execute("SELECT id,to_jsonb(data_owner),context_sources FROM tasks WHERE id=%s FOR SHARE",
+                               (task["id"],)).fetchone()
+                reader.commit()
+                submitted.result(timeout=5)
+        finally:
+            with connection() as db:
+                db.execute("DROP TRIGGER pause_receipt_finish ON assistant_tool_calls")
+                db.execute("DROP FUNCTION pause_receipt_finish()")
+        return "The report is ready."
+
+    monkeypatch.setattr("native_worker.respond", respond)
+    execute(UUID(task["id"]))
+    opened = rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}", headers=auth(owner))
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["document"] == document
+
+
+def test_two_concurrent_submissions_publish_exactly_one_document(rust_server, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    owner, _, project, source = setup()
+    task = start(rust_server, owner, project, source, "summary")
+    accepted = []
+
+    def respond(run, *args):
+        read_source(run, source)
+        start_both = Barrier(2)
+
+        def submit(number):
+            document = {**output("summary", source), "title": f"Submitted document {number}"}
+            start_both.wait(timeout=5)
+            reply = call(run["_native"], "lumen_output_submit", {"document": document}, number)
+            if reply.get("isError"):
+                assert "bereits angenommen" in reply["content"][0]["text"], reply
+            else:
+                assert value(reply)["accepted"] is True
+                accepted.append(document)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(submit, (8, 9)))
+        return "The report is ready."
+
+    monkeypatch.setattr("native_worker.respond", respond)
+    execute(UUID(task["id"]))
+    opened = rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}", headers=auth(owner))
+    assert opened.status_code == 200, opened.text
+    assert accepted == [opened.json()["document"]]
+    with connection() as db:
+        states = db.execute("""SELECT state FROM assistant_tool_calls WHERE task_id=%s
+            AND name='lumen_output_submit' ORDER BY state""", (task["id"],)).fetchall()
+    assert [row["state"] for row in states] == ["completed", "failed"]

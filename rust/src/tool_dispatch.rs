@@ -1127,7 +1127,13 @@ impl Tools {
         // outcome not secured. The key lock keeps the takeover from slipping in before the commit.
         let submission = tool_contract::get(name)?["needs"] == "output" && error.is_none();
         let lock = if submission {
-            "SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR UPDATE"
+            // Only submissions compete to accept the first document. Source checks hold receipt
+            // rows before they read the task; they must be able to take their shared task lock.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("output-submit:{}", self.task))
+                .execute(tx.connection())
+                .await?;
+            "SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR SHARE"
         } else {
             "SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR KEY SHARE"
         };
