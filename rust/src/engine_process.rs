@@ -312,7 +312,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     private_dir(plugin.parent().ok_or(FAILED)?)?;
     std::fs::write(&plugin, lumen_engine::PLUGIN).map_err(|_| FAILED)?;
     let plugin_url = reqwest::Url::from_file_path(plugin).map_err(|_| FAILED)?;
-    let mut out = json!({"permission":{"*":"deny"}, "plugin":[plugin_url.as_str()], "agent":{"lumen-storage":{"mode":"primary","description":"Lumen storage setup assistant","prompt":"You are Lumen Server's application assistant. Follow the supplied task protocol. Never fabricate results."}}});
+    let mut out = json!({"permission":{"*":"deny"}, "plugin":[plugin_url.as_str()]});
     out["enabled_providers"] = if provider.is_empty() {
         json!([])
     } else {
@@ -824,18 +824,6 @@ mod tests {
             assert_eq!(profile["enabled_providers"], expected);
             assert!(profile["provider"].get("").is_none());
         }
-    }
-
-    #[test]
-    fn the_storage_assistant_has_its_agent_with_the_prompt_it_always_had() {
-        let work = tempfile::tempdir().unwrap();
-        // `Engine::spawn` starts it without a runtime: the plain agent, before the loop of services went too.
-        // The longer text for decision rounds was set only for a runtime without tools (that loop).
-        let out = config(&configuration(), work.path(), None).ok().unwrap();
-        assert_eq!(
-            out["agent"],
-            json!({"lumen-storage":{"mode":"primary","description":"Lumen storage setup assistant","prompt":"You are Lumen Server's application assistant. Follow the supplied task protocol. Never fabricate results."}})
-        );
     }
 
     #[test]

@@ -3,7 +3,6 @@ import { Cloud, HardDrive, Network, X, Check } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import type { Storage } from "./storage";
-import { StorageAssistant, type StorageProposal } from "./storage-assistant";
 
 const categories: Record<string,string> = {data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"};
 const empty = {name:"",root:"",endpoint:"",bucket:"",prefix:"",region:"us-east-1",access_key:"",secret_key:""};
@@ -12,18 +11,12 @@ export function StorageWizard({storage,close,changed}: {storage:Storage;close:()
   const dialog=useRef<HTMLDialogElement>(null), form=useRef<HTMLFormElement>(null), heading=useRef<HTMLHeadingElement>(null);
   const [step,setStep]=useState(0), [type,setType]=useState("nas"), [fields,setFields]=useState(empty);
   const [purposes,setPurposes]=useState<string[]>([]), [budget,setBudget]=useState("100");
-  const [busy,setBusy]=useState(false), [error,setError]=useState(""), [notice,setNotice]=useState(""), [created,setCreated]=useState("");
+  const [busy,setBusy]=useState(false), [error,setError]=useState(""), [created,setCreated]=useState("");
   const [uncertain,setUncertain]=useState(false);
   const kind=type==="s3"?"s3":"filesystem";
   useEffect(()=>{const previous=document.activeElement as HTMLElement;dialog.current?.showModal();return()=>{previous?.focus();};},[]);
   useEffect(()=>{heading.current?.focus();},[step]);
   const field=(name:keyof typeof empty,label:string,options:{required?:boolean;password?:boolean;max?:number}={})=><label>{tr(label)}<input name={name} value={fields[name]} type={options.password?"password":"text"} autoComplete={options.password?"new-password":"off"} required={options.required} maxLength={options.max||120} disabled={busy||!!created} onChange={e=>setFields(old=>({...old,[name]:e.target.value}))}/></label>;
-  function apply(p:StorageProposal) {
-    if (p.kind==="filesystem"&&!storage.roots.some(r=>r.id===p.root) || p.kind==="s3"&&!storage.origins.includes(p.endpoint)) {setError(tr("Dieser Speicher ist nicht mehr freigegeben. Bitte die Übersicht neu laden."));return;}
-    setType(p.kind==="s3"?"s3":"nas");
-    setFields(old=>({...old,name:p.name,root:p.root,endpoint:p.endpoint,bucket:p.bucket}));
-    setPurposes(p.purposes); setNotice(tr("Lumens Vorschlag wurde übernommen. Bitte prüfe die Auswahl und ergänze fehlende Angaben."));setError("");
-  }
   async function finish() {
     setBusy(true);setError(""); let identity=created;
     try {
@@ -57,9 +50,8 @@ export function StorageWizard({storage,close,changed}: {storage:Storage;close:()
             <details><summary>{tr("Weitere Einstellungen")}</summary>{field("region","Region",{required:true,max:80})}{field("prefix","Präfix (optional)")}</details>
             <p className="muted">{tr("Der Bucket muss bereits existieren. Lumen speichert die Schlüssel verschlüsselt auf dem Server.")}</p>
           </>}
-          {notice&&<p role="status">{notice}</p>}
         </>}
-        <div hidden={step!==1}><StorageAssistant kind={kind} apply={apply} busy={busy||step!==1}/><details className="storage-manual-help"><summary>{tr("Manuell vorbereiten")}</summary><p>{tr("NAS oder Festplatte: Die Freigabe muss am Server eingebunden und ein Lumen-Ordner mit Speicherkennung in LUMEN_STORAGE_ROOTS freigegeben sein. Für Tresore und Backups ist ein separates Volume erforderlich.")}</p><p>{tr("S3: Die Dienstadresse muss in LUMEN_STORAGE_S3_ORIGINS freigegeben sein. Bucket und Zugangsschlüssel erhältst du bei deinem Anbieter. Nach der Servervorbereitung die Speicherübersicht neu laden.")}</p></details></div>
+        <div hidden={step!==1}><details className="storage-manual-help"><summary>{tr("Manuell vorbereiten")}</summary><p>{tr("NAS oder Festplatte: Die Freigabe muss am Server eingebunden und ein Lumen-Ordner mit Speicherkennung in LUMEN_STORAGE_ROOTS freigegeben sein. Für Tresore und Backups ist ein separates Volume erforderlich.")}</p><p>{tr("S3: Die Dienstadresse muss in LUMEN_STORAGE_S3_ORIGINS freigegeben sein. Bucket und Zugangsschlüssel erhältst du bei deinem Anbieter. Nach der Servervorbereitung die Speicherübersicht neu laden.")}</p></details></div>
         {step===2&&<><p>{tr("Optional als Standard für neue Daten verwenden.")}</p>{Object.entries(categories).map(([key,label])=><label className="storage-check" key={key}><input type="checkbox" checked={purposes.includes(key)} onChange={e=>setPurposes(old=>e.target.checked?[...old,key]:old.filter(v=>v!==key))}/><span>{tr(label)}{key==="backup"&&<small>{tr("Für neu verbundene Geräte")}</small>}</span></label>)}<label>{tr("Speicherbudget in GiB")}<input type="number" required min="0.01" max="8388607" step="0.01" value={budget} onChange={e=>setBudget(e.target.value)}/></label><p className="muted">{tr("Das Budget begrenzt Lumens Belegung, nicht die gesamte Festplatte. Bei Laufwerken bleiben zusätzlich mindestens 5 GiB oder 10 % frei.")}</p><p>{tr("Vorhandene Dateien werden nicht verschoben. Bereits verbundene Geräte behalten ihr Backup-Ziel.")}</p></>}
         {step===3&&<><div className="storage-review"><h3>{fields.name}</h3><p>{kind==="filesystem"?storage.roots.find(r=>r.id===fields.root)?.name:fields.endpoint+" · "+fields.bucket}</p><p>{budget} GiB · {tr("Speicherbudget")}</p><p>{purposes.length?purposes.map(p=>tr(categories[p])).join(", "):tr("Zunächst nur verbinden")}</p></div><p>{tr("Lumen prüft Lesen, Schreiben und den Schutz vor Überschreiben. Erst nach erfolgreicher Prüfung wird der Speicher hinzugefügt.")}</p>{created&&<p role="status">{tr("Speicher bereits hinzugefügt. Noch offene Einstellungen werden beim Wiederholen fortgesetzt.")}</p>}{uncertain&&<p role="alert">{tr("Die Serverantwort fehlt. Bitte schließe den Wizard und lade die Übersicht neu, bevor du erneut einen Speicher anlegst.")}</p>}</>}
         {step===4&&<div className="storage-success"><Check size={40}/><h3>{fields.name}</h3><p>{tr("Der Speicher wurde geprüft und hinzugefügt.")}</p><p>{tr("Vorhandene Daten bleiben an ihrem bisherigen Ort.")}</p></div>}

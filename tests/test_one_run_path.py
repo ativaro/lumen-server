@@ -33,10 +33,10 @@ def test_one_limit_rule_and_no_time_per_kind_of_run():
     assert re.findall(r"const (\w+): Limits\b", everything) == ["LIMITS"], HINT
     assert re.findall(r"Progress::new\(([^)]*)\)", everything) == ["LIMITS"], HINT
     # Wer außer dem Lauf eines Auftrags die Antwortschleife der Engine selbst fährt, mit eigener Frist:
-    # die Bildauswertung (im selben Modul), der Speicher-Assistent und die Testanfrage an ein Modell.
+    # die Bildauswertung (im selben Modul) und die Testanfrage an ein Modell.
     drivers = {str(path.relative_to(RUST)) for path in RUST.rglob("*.rs")
                if re.search(r"engine_response::(exchange|response)\(", production(str(path.relative_to(RUST))))}
-    assert drivers == {"taskexec_engine.rs", "storage_assistant.rs", "provider_models.rs"}, HINT
+    assert drivers == {"taskexec_engine.rs", "provider_models.rs"}, HINT
     # Der Code-Zug spricht seine Engine über den Runner und ist noch nicht an die Grenzregel angeschlossen.
     assert "No deadline of its own" in production("taskexec/code.rs") and "Progress" not in production("taskexec/code.rs"), HINT
     # Der Lernlauf hat keine Lease: Die Uhr des Workers gibt ihn nach fünf Minuten als fehlgeschlagen auf.
@@ -49,7 +49,7 @@ def test_kinds_of_run_in_the_engine_exchange():
     """Was ein Lauf heute über sich wissen muss, damit der Server ihn anders behandelt."""
     fields = set(re.findall(r"^    pub (\w+):", block(production("taskexec_engine.rs"), "pub(crate) struct Run<'a> {", "\n}\n"), re.M))
     general = {"task", "actor", "generation", "title", "prompt", "model", "persona_choice", "native"}
-    assert fields - general == {"ephemeral", "structured_schema"}, HINT
+    assert fields - general == {"ephemeral"}, HINT
 
 
 def test_no_loop_of_decisions_returns():

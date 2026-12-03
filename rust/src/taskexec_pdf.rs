@@ -59,21 +59,6 @@ fn prompt(batch: &[Value], options: &Value) -> Option<String> {
     ))
 }
 
-fn schema(batch: &[Value]) -> Value {
-    let ids: Vec<&Value> = batch.iter().map(|item| &item["id"]).collect();
-    let widest = batch
-        .iter()
-        .filter_map(|item| item["parts"].as_array().map(Vec::len))
-        .max()
-        .unwrap_or(1);
-    json!({"type":"object","additionalProperties":false,"required":["segments"],"properties":{
-        "segments":{"type":"array","minItems":batch.len(),"maxItems":batch.len(),"items":{
-            "type":"object","additionalProperties":false,"required":["id","parts"],"properties":{
-                "id":{"type":"string","enum":ids},
-                "parts":{"type":"array","minItems":1,"maxItems":widest,
-                    "items":{"type":"string","maxLength":30000}}}}}}})
-}
-
 /// Every expected block exactly once, with as many parts as its source and no emptied part.
 fn parse(answer: &str, expected: &[Value]) -> Option<Map<String, Value>> {
     if answer.len() > 4 * 1024 * 1024 {
@@ -144,7 +129,6 @@ pub(crate) async fn process(
             ))
             .await?;
         let prompt = prompt(batch, &inspected["options"]).ok_or(Failure::Other)?;
-        let format = schema(batch);
         let run = Run {
             task: task.task,
             actor: task.actor,
@@ -154,7 +138,6 @@ pub(crate) async fn process(
             model: task.model,
             persona_choice: task.persona_choice,
             ephemeral: true,
-            structured_schema: Some(&format),
             ..Default::default()
         };
         let answer = engine::respond(db, &run, "", &Quiet(guard)).await?;
@@ -196,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn prompts_and_schemas_follow_the_job_options() {
+    fn prompts_follow_the_job_options() {
         let batch = [json!({"id":"a","parts":["Hallo ","Welt"]})];
         let text = prompt(
             &batch,
@@ -216,12 +199,8 @@ mod tests {
                 .unwrap()
                 .starts_with("Correct ONLY")
         );
-        let format = schema(&batch);
-        assert_eq!(format["properties"]["segments"]["maxItems"], 1);
-        assert_eq!(
-            format["properties"]["segments"]["items"]["properties"]["parts"]["maxItems"],
-            2
-        );
+        assert!(text.contains("Every input id must occur exactly once"));
+        assert!(text.contains("exactly the same number of parts"));
     }
 
     #[test]

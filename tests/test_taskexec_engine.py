@@ -30,7 +30,6 @@ MESSAGES = [
     {"info": {"role": "assistant"}, "parts": [{"type": "tool", "tool": "skill", "state": {"status": "pending"}}]},
 ]
 NOW = datetime(2026, 11, 13, 9, 30, 15, 250000, tzinfo=timezone.utc)
-SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
 STYLE = {"preset": "companion", "name": "  Miél​ ", "user_name": "Åsa 東", "address": "sie", "humor": "none"}
 CASES = [
     dict(name="plain", task=dict(prompt="Fasse zusammen."), context="Quelle A"),
@@ -41,7 +40,7 @@ CASES = [
          native=dict(learning=False, remote_mcp={"m_0123456789ab": {}})),
     dict(name="learning", task=dict(prompt="Load the skill.", _memory_learning=True), context="",
          native=dict(learning=True, remote_mcp={}), profile=STYLE),
-    dict(name="structured", task=dict(prompt="Extrahiere.", _structured_schema=SCHEMA, routine_id="r"), context="Text"),
+    dict(name="schema_free", task=dict(prompt="Extrahiere.", routine_id="r"), context="Text"),
     dict(name="routine", task=dict(prompt="Prüfe Fristen.", routine_id="r"), context="Quelle"),
     dict(name="project-run", task=dict(prompt="Arbeite.", routine_id="r", project_run=True), context=""),
 ]
@@ -57,7 +56,7 @@ CASES = [
 
 
 
-@pytest.mark.parametrize("name", ["plain", "native", "learning", "routine"])
+@pytest.mark.parametrize("name", ["plain", "native", "learning", "routine", "schema_free"])
 def test_capture_covers_each_run_shape(name):
     assert name in {row["name"] for row in json.loads(PAYLOADS.read_text())}
 

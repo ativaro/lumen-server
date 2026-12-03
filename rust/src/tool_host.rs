@@ -235,9 +235,13 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
             "JSON wird benötigt.",
         ));
     }
+    const RPC_BYTES: usize = 64 * 1024;
     let bytes = tokio::time::timeout(
         Duration::from_secs(10),
-        to_bytes(request.into_body(), 65536),
+        to_bytes(
+            request.into_body(),
+            RPC_BYTES + crate::project_output_data::MAX_DOCUMENT_BYTES,
+        ),
     )
     .await
     .map_err(|_| invalid())?
@@ -247,6 +251,19 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
         return Err(invalid());
     }
     let method = value["method"].as_str().ok_or_else(invalid)?;
+    if bytes.len() > RPC_BYTES {
+        let submission = method == "tools/call"
+            && value["params"]["name"]
+                .as_str()
+                .and_then(|name| crate::tool_contract::get(name).ok())
+                .is_some_and(|spec| spec["needs"] == "output");
+        if !submission {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Werkzeuganfrage zu groß.",
+            ));
+        }
+    }
     let id = value.get("id").cloned();
     if id.as_ref().is_some_and(|id| {
         !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 512))

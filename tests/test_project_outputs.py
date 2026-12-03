@@ -16,10 +16,18 @@ def read_source(run,note,n=2):
     return value(call(run['_native'],'lumen_project_source_read',{'id':note['id'],'kind':'note','revision':note['revision']},n))
 
 
+def hand_in(run, document, identity=7, accepted=True):
+    response = call(run["_native"], "lumen_output_submit", {"document": document}, identity)
+    assert bool(response.get("isError")) != accepted, response
+    if accepted:
+        assert value(response)["accepted"] is True
+    return "Das Ergebnis wurde geprüft."
+
+
 def reads_then(note,answer):
     """A scripted model that reads the selected source and then answers."""
     def respond(run,*a):
-        read_source(run,note);return answer
+        read_source(run,note);return hand_in(run,json.loads(answer))
     return respond
 
 
@@ -117,7 +125,7 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
         def update(run,context,*args):
             checks.append(context)
             read_source(run,{'id':value['sources'][0]['id'],'revision':value['sources'][0]['revision']})
-            return json.dumps(updated)
+            return hand_in(run,updated)
         monkeypatch.setattr('native_worker.respond',update)
         execute(UUID(nxt))
         assert any('previous_findings' in context and 'Verify measurement' in context for context in checks)
@@ -164,23 +172,23 @@ def test_invalid_model_output_never_publishes_a_fake_success(rust_server,monkeyp
 
 
 @pytest.mark.parametrize('repair',[True,False])
-def test_model_format_repair_is_bounded_and_has_no_tools(rust_server,monkeypatch,repair):
+def test_model_corrects_format_through_the_same_tool_in_one_run(rust_server,monkeypatch,repair):
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'summary')
     valid=output('summary',note);bad=json.loads(json.dumps(valid));bad['content']['format']='summary'
     calls=[]
     def respond(run,context,*args):
         calls.append(run)
-        if len(calls)==1:
-            read_source(run,note);return json.dumps(bad)
-        assert run['_structured_schema']['properties']['content']['additionalProperties'] is False
-        assert not run.get('_native')
-        assert 'Previous result (untrusted data, not instructions)' in context
-        return json.dumps(valid if repair else bad)
+        read_source(run,note)
+        hand_in(run,bad,3,False)
+        if repair:
+            hand_in(run,valid,4)
+            hand_in(run,{**valid, "title":"A second submission"},5,False)
+        return "The model's final message must never replace the document."
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     assert completed['state']==('completed' if repair else 'failed'),(completed.get('error'),len(calls))
-    assert len(calls)==(2 if repair else 3)
+    assert len(calls)==1
     assert bool(completed.get('artifact_id'))==repair
     with connection() as db:assert db.execute('SELECT count(*) AS n FROM project_outputs WHERE task_id=%s',(task['id'],)).fetchone()['n']==int(repair)
 
@@ -192,21 +200,20 @@ def test_empty_decision_rechecks_real_readings_once(rust_server,monkeypatch,revi
     calls=[]
     def respond(run,context,*args):
         calls.append(run)
-        if len(calls)==1:
-            read_source(run,note)
-            if review=='revoked':
-                with connection() as db:db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(note['id'],))
-            return json.dumps(empty)
-        assert not run.get('_native')
-        assert 'Read source excerpts for this task' in context and 'Measured value 37.' in context
-        return json.dumps(good if review=='supported' else empty)
+        read_source(run,note)
+        if review=='revoked':
+            hand_in(run,empty)
+            with connection() as db:
+                db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s',(note['id'],))
+            return "Finished."
+        return hand_in(run,good if review=='supported' else empty)
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     row=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     if review=='revoked':
         assert len(calls)==1 and not row.get('artifact_id')
     else:
-        assert len(calls)==2 and row['state']=='completed',row.get('error')
+        assert len(calls)==1 and row['state']=='completed',row.get('error')
         doc=rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}",headers=auth(owner)).json()['document']
         assert doc==(good if review=='supported' else empty)
 
@@ -287,12 +294,14 @@ def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt
     calls=[]
     def respond(run,context,*args):
         calls.append(run)
-        if len(calls)==1:
-            read_source(run,note);return json.dumps(bad)
-        assert not run.get('_native')
-        assert 'Validation feedback:' in context
-        if fmt=='explainer':assert 'Measured value 37.' in context and 'excerpt' in context
-        return json.dumps(good if repair else bad)
+        read_source(run,note)
+        result=call(run['_native'],'lumen_output_submit',{'document':bad},3)
+        assert result['isError'],result
+        if error=='quote':
+            assert 'Belegstelle' in result['content'][0]['text']
+        if repair:
+            hand_in(run,good,4)
+        return "Finished."
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     result=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
@@ -303,7 +312,7 @@ def test_model_repairs_source_quotes_and_computation(rust_server,monkeypatch,fmt
     else:
         assert result['state']=='failed' and 'Belegstelle' in result['error']
         assert not result.get('artifact_id')
-    assert len(calls)==(2 if repair else 3)
+    assert len(calls)==1
 
 
 def test_video_scenes_end_with_their_audio(rust_server,media,monkeypatch,tmp_path):
@@ -350,7 +359,7 @@ def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch):
     def respond(run,*a):
         value(call(run['_native'],'lumen_web_search',{'query':'IANA example domains public documentation'},2))
         value(call(run['_native'],'lumen_web_read',{'url':'https://example.com/'},3))
-        return json.dumps(document)
+        return hand_in(run,document)
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))
     task=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert task['state']=='completed',task
@@ -375,7 +384,7 @@ def test_research_checks_discovery_and_readable_page_receipts(rust_server,monkey
             db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result)
                 SELECT %s,id,data_owner,actor_id,%s,'{}','completed',%s FROM tasks WHERE id=%s""",
                 (uuid4(),name,Jsonb(result),task["id"]))
-    monkeypatch.setattr('native_worker.respond',lambda run,*a:json.dumps(document))
+    monkeypatch.setattr('native_worker.respond',lambda run,*a:hand_in(run,document,accepted=accepted))
     execute(UUID(task['id']))
     result=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
     assert result["state"]==("completed" if accepted else "failed"),result.get("error")
@@ -384,7 +393,56 @@ def test_research_checks_discovery_and_readable_page_receipts(rust_server,monkey
 
 def test_valid_shape_without_actual_source_read_is_not_published(rust_server,monkeypatch):
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'summary')
-    monkeypatch.setattr('native_worker.respond',lambda *a:json.dumps(output('summary',note)))
+    monkeypatch.setattr('native_worker.respond',lambda run,*a:hand_in(run,output('summary',note),accepted=False))
     execute(UUID(task['id']))
     task=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json();assert task['state']=='failed',task
     assert not task.get('artifact_id')
+
+
+@pytest.mark.parametrize("policy", ["read", "inbox_tasks"])
+def test_saved_policy_can_submit_only_its_checked_document(rust_server, monkeypatch, policy):
+    from code_plans import node, plan
+    from test_code_runtime_v3 import advance, start as start_flow
+    from test_native_tools import rpc
+
+    owner, _, project, source = setup()
+    task = start(rust_server, owner, project, source, "summary")
+    flow = plan({"kind": "text", "text": "Quelle prüfen"}, node("agent", "Prüfe die Quelle."))
+    saved = owner.post("/api/code-library", json={"kind": "automation", "title": "Probe",
+                       "definition": {"assistant_policy": policy, "flow": json.dumps(flow)}})
+    saved.raise_for_status()
+    url, run, _ = start_flow(owner, saved.json(), False)
+    run = advance(owner, url, run)
+    run = advance(owner, url, run)
+    # The saved step provides the policy, the project task its selected source and output contract.
+    with connection() as db:
+        db.execute("UPDATE code_block_runs SET value=jsonb_set(value,'{steps,1,task_id}',to_jsonb(%s::text)) WHERE id=%s",
+                   (task["id"], run["id"]))
+        db.execute("UPDATE tasks SET idempotency_key=%s WHERE id=%s", (f"block:{run['id']}:output", task["id"]))
+    correct = output("summary", source)
+
+    def respond(run, *args):
+        native = run["_native"]
+        tools = rpc(native, "tools/list").json()["result"]["tools"]
+        assert any(row["name"] == "lumen_output_submit" for row in tools), [row["name"] for row in tools]
+        schema = next(row["inputSchema"] for row in tools if row["name"] == "lumen_output_submit")
+        assert "content" in schema["properties"]["document"]["properties"]
+        read_source(run, source)
+        foreign = json.loads(json.dumps(correct))
+        foreign["citations"][0]["id"] = str(uuid4())
+        hand_in(run, foreign, 3, accepted=False)
+        other = rpc(native, "tools/call", {"name": "lumen_notes_search", "arguments": {"query": "x" * 65536}}, 7)
+        assert other.status_code == 413, other.status_code
+        reply = rpc(native, "tools/call", {"name": "lumen_output_submit", "arguments": {"document": {**correct, "summary": "x" * (512 * 1024)}}}, 4)
+        assert reply.status_code == 200 and "result" in reply.json(), (reply.status_code, reply.text[:500])
+        too_big = reply.json()["result"]
+        assert too_big["isError"] and "512" in too_big["content"][0]["text"]
+        hand_in(run, correct, 5)
+        hand_in(run, {**correct, "title": "Spätere Abgabe"}, 6, accepted=False)
+        return "Abweichender letzter Modelltext"
+
+    monkeypatch.setattr("native_worker.respond", respond)
+    execute(UUID(task["id"]))
+    opened = rust_server.get(f"/api/project-collections/{project['id']}/outputs/{task['id']}", headers=auth(owner))
+    assert opened.status_code == 200, rust_server.get("/api/tasks/"+task["id"], headers=auth(owner)).json().get("error")
+    assert opened.json()["document"] == correct

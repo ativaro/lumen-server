@@ -268,7 +268,6 @@ mod vault_sync;
 mod vault_unlock;
 // vault2: one-use Vault consent execution and Vault agent tools; storage administration and setup assistant
 mod storage_admin;
-mod storage_assistant;
 mod vault_use;
 
 mod project_item_edit;

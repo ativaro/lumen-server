@@ -329,7 +329,7 @@ def test_every_tool_that_writes_says_what_it_does_and_in_which_area():
             assert spec["area"] is None or spec["area"] in areas, name
         else:
             assert "effect" not in spec and "area" not in spec, name
-        assert spec.get("needs") in {None, "project", "infrastructure", "services"} and spec.get("shared") in {None, True} and spec.get("credentials") in {None, True}, name
+        assert spec.get("needs") in {None, "project", "infrastructure", "services", "output"} and spec.get("shared") in {None, True} and spec.get("credentials") in {None, True}, name
         # What a conversation others read is answered by never writes and needs nothing but its own context.
         assert not (spec.get("shared") and spec["writes"]), name
     # Whatever carries a draft or a plan to the person's yes is not a direct change.
@@ -523,3 +523,13 @@ def test_an_automatic_note_proposal_follows_the_rule_of_a_step(monkeypatch, isol
     state["read"] = True
     routine_run(routine, later=40)
     assert body() == "Nachher 2"
+
+
+def test_output_submission_requires_a_contract_and_a_parent_run(isolated_database):
+    _, user = account()
+    parent = native_worker.running_task(user)
+    child = native_worker.running_task(user, parent_id=parent["id"])
+    for task in (parent, child):
+        assert "lumen_output_submit" not in names(task)
+        denied = refused(task, "lumen_output_submit", {"document": {}})
+        assert denied and denied[0] == 403

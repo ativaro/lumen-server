@@ -30,8 +30,7 @@ des Workers jede Minute weg: `run-*`-Ordner von Aufträgen, die weder `queued`, 
 `waiting_approval` noch `pause_requested` sind oder nicht mehr existieren (Schritt
 `worker --once engines`). Was der Worker in den Ordner schreibt (`config/`, `engine-plugins/`, `tmp/`), beginnt bei jedem Start der Engine von vorn: Der Ordner steht zwischen zwei Generationen der Sandbox offen, und ein von ihr gelegter Link hätte den nächsten Schreibvorgang des Workers an eine beliebige Stelle geführt (die Einträge werden selbst entfernt, ein Link als Link). Die Engine-Pakete legt danach `sdk()` in `config/opencode` ab, dieselbe Funktion, die auch das Profil des Code-Zugs vorbereitet: wiederholbar und ohne einer Verknüpfung zu folgen. Ein `flock` auf dem Ordner erlaubt eine Engine zugleich (eine eben beendete, noch nicht eingesammelte Engine hält ihn bis zu zehn Sekunden, so lange wartet der Start): Ein
 hängender Worker, der seine Engine noch hält, sperrt den Ordner, und der Lauf wird
-nicht daneben fortgesetzt. Einrichtungsproben, der Lernlauf, die Bildauswertung und die
-Runden des Speicher-Assistenten behalten ihr Wegwerfprofil.
+nicht daneben fortgesetzt. Einrichtungsproben, der Lernlauf und die Bildauswertung behalten ihr Wegwerfprofil.
 
 Die benötigten Plugin-SDK-Abhängigkeiten werden beim Image-Build mit
 `deploy/engine-sdk/package-lock.json` und `npm ci --ignore-scripts` installiert.

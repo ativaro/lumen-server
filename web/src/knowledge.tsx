@@ -102,6 +102,7 @@ export function Documents({
   const collectionDoc = collection ? docs.find(item => item.collection === collection) ?? (doc?.collection === collection ? doc : null) : null;
   const editable = (name: string) => collections.find(row => row.name === name)?.can_write === true
     || docs.some(item => item.collection === name && item.can_write) || (doc?.collection === name && doc.can_write);
+  const selectFirstNote = useRef(true);
   const selectedNote = useRef(doc);
   selectedNote.current = doc;
   const editing = useRef(false);
@@ -134,7 +135,7 @@ export function Documents({
         if (active) {
           setAccount(profile);
           setDocs(items);
-          setDoc((current) => current ?? items[0] ?? null);
+          setDoc((current) => current ?? (selectFirstNote.current ? items[0] : null) ?? null);
           setCollections(folders);
           setMore(items.length === 100);
           const selection = kind + "\n" + collection + "\n" + q;
@@ -161,7 +162,7 @@ export function Documents({
           api<{can_create: boolean}>("/me"),
         ]);
         const selected = selectedNote.current;
-        let current = selected ? items.find(item => item.id === selected.id) : items[0];
+        let current = selected ? items.find(item => item.id === selected.id) : selectFirstNote.current ? items[0] : undefined;
         if (selected && !current) {
           try { current = await api<Doc>("/documents/" + selected.id); }
           catch (error) { if (![403,404].includes((error as {status?:number}).status ?? 0)) throw error; }
@@ -181,14 +182,23 @@ export function Documents({
   }, [kind, collection, q]);
   const requestedId = initial && [kind, "note_versions"].includes(initial.kind) ? initial.id : null;
   useEffect(() => {
-    if (!requestedId || selectedNote.current?.id === requestedId) return;
+    if (!requestedId) {
+      if (!initial && !selectFirstNote.current) {
+        setDoc(null);
+        setDirty(false);
+      }
+      return;
+    }
+    // Once a link selects an entry, returning to the list must survive a refresh.
+    selectFirstNote.current = false;
+    if (selectedNote.current?.id === requestedId) return;
     let active = true;
     action(async () => {
       const next = await api<Doc>("/documents/" + encodeURIComponent(requestedId));
       if (active && next.kind === kind) { setDoc(next); setDirty(false); }
     });
     return () => { active = false; };
-  }, [kind, requestedId]);
+  }, [kind, requestedId, initial?.kind]);
   const knownWritable = doc?.can_write || collections.some(row => row.can_write) || docs.some(row => row.can_write);
   const [hasDeletedNote, setHasDeletedNote] = useState(false);
   useEffect(() => {

@@ -8069,6 +8069,34 @@
         "title": "lumen_service_proposeInput",
         "type": "object"
       }
+    },
+    "lumen_output_submit": {
+      "capability": "projects",
+      "private": true,
+      "writes": false,
+      "external": false,
+      "reads_foreign": false,
+      "carries_out": false,
+      "from_outside": false,
+      "from_web": false,
+      "native": true,
+      "parent_only": true,
+      "reads_private": true,
+      "shared": true,
+      "needs": "output",
+      "description": "Submit the finished document for this task in the agreed format. Read the permitted sources first. Correct any validation errors here before ending the conversation. The first valid submission is used.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "document"
+        ],
+        "additionalProperties": false
+      }
     }
   }
 }

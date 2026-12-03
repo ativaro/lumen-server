@@ -15,7 +15,7 @@ from uuid import UUID
 
 import pytest
 
-from native_worker import StructuredResponseError, execute
+from native_worker import execute
 from test_auth import account
 from test_project_collections import create
 from test_project_outputs import start
@@ -74,7 +74,7 @@ CASES = [
     reason="opt-in real model",
 )
 @pytest.mark.parametrize("fmt,title,body,markers", CASES, ids=[c[1] for c in CASES])
-def test_source_drives_output(fmt, title, body, markers, rust_server, media, monkeypatch):
+def test_source_drives_output(fmt, title, body, markers, rust_server, media, monkeypatch, tmp_path):
     owner, _ = account()
     project = create(owner, title)
     note = owner.post("/api/documents", json={"title": title, "body": body, "ai_allowed": True}).json()
@@ -125,40 +125,42 @@ def test_source_drives_output(fmt, title, body, markers, rust_server, media, mon
     provider, model = os.environ["LUMEN_QA_OPENCODE_MODEL"].split("/", 1)
 
     def respond(run, context, *args):
-        schema = run["_structured_schema"]
-        session = api.post("/session", json={"title": "Lumen QA " + title})
-        session.raise_for_status()
-        path = "/session/" + session.json()["id"]
+        # This opt-in test owns its loopback engine. Give the engine only the
+        # listener for this synthetic task and disconnect it when the session ends.
+        native = run["_native"]
+        assert urlparse(native["url"]).hostname in {"127.0.0.1", "::1"}
+        current = api.get("/mcp").raise_for_status().json()
+        assert "lumen" not in current, "The isolated test directory already has a Lumen connection"
+        registration = api.post("/mcp", json={"name": "lumen", "config": {
+            "type": "remote", "url": native["url"], "enabled": True, "oauth": False,
+            "headers": {"Authorization": "Bearer " + native["token"]},
+        }})
+        registration.raise_for_status()
+        path = None
         try:
-            response = api.post(
-                path + "/message",
-                json={
-                    "model": {"providerID": provider, "modelID": model},
-                    "system": run["_system"],
-                    "parts": [{"type": "text", "text": run["prompt"] + "\n\n" + context}],
-                    "format": {"type": "json_schema", "schema": schema},
-                },
-            )
+            session = api.post("/session", json={"title": "Lumen QA " + title})
+            session.raise_for_status()
+            path = "/session/" + session.json()["id"]
+            response = api.post(path + "/message", json={
+                "model": {"providerID": provider, "modelID": model},
+                "system": run["_system"],
+                "parts": [{"type":"text","text":run["prompt"] + "\n\n" + context}],
+            })
             response.raise_for_status()
-            info = response.json()["info"]
-            if info.get("error", {}).get("name") == "StructuredOutputError":
-                raise StructuredResponseError("The model returned no valid structured result.")
-            assert isinstance(info.get("structured"), dict), info.get("error", {}).get(
-                "name", "No structured result"
-            )
-            if out := os.getenv("LUMEN_QA_OUTPUT_DIR"):
-                with (Path(out) / (title + "-turns.jsonl")).open("a") as record:
-                    record.write(json.dumps(info["structured"], ensure_ascii=False) + "\n")
-            return json.dumps(info["structured"], ensure_ascii=False)
+            message = response.json()
+            assert not message["info"].get("error")
+            return "\n".join(p["text"] for p in message["parts"] if p.get("type") == "text")
         finally:
-            api.delete(path).raise_for_status()
+            if path:
+                api.delete(path).raise_for_status()
+            api.post("/mcp/lumen/disconnect").raise_for_status()
 
     auth_pair = (
         ("opencode", os.environ["OPENCODE_SERVER_PASSWORD"])
         if os.getenv("OPENCODE_SERVER_PASSWORD")
         else None
     )
-    with httpx.Client(base_url=base, timeout=140, trust_env=False, auth=auth_pair) as api:
+    with httpx.Client(base_url=base, timeout=140, trust_env=False, auth=auth_pair, params={"directory": str(tmp_path)}) as api:
         monkeypatch.setattr("native_worker.respond", respond)
         execute(UUID(task["id"]))
     status = rust_server.get("/api/tasks/" + task["id"], headers=auth(owner)).json()

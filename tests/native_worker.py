@@ -35,10 +35,6 @@ def environment(extra=None):
     return value
 
 
-class StructuredResponseError(RuntimeError):
-    """The scripted model returned no usable structured result."""
-
-
 # Scripted model of the debug engine seam: `respond(task, context, check[, progress]) -> text`.
 # A test sets it with `monkeypatch.setattr(native_worker, "respond", ...)`; without it the worker
 # uses the configured engine binary.
@@ -60,8 +56,6 @@ def _answer(stream, failures):
         stream.flush()
         reply = json.loads(stream.readline())
         if not reply["ok"]:
-            if reply["kind"] == "structured":
-                raise StructuredResponseError(reply["text"])
             if reply["kind"] == "shown":
                 raise RuntimeError(reply["text"])
             if reply["kind"] == "denied":
@@ -78,8 +72,6 @@ def _answer(stream, failures):
         if asked["native"]:
             task["_native"] = dict(asked["native"], check=check)
             task["_memory_learning"] = asked["native"]["learning"]
-        if asked["structured_schema"] is not None:
-            task["_structured_schema"] = asked["structured_schema"]
         if asked["ephemeral"]:
             task["_ephemeral"] = True
         task["_system"] = asked.get("system")
@@ -96,8 +88,6 @@ def _answer(stream, failures):
             arguments = arguments[:sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters)]
         try:
             text = script(*arguments)
-        except StructuredResponseError as error:
-            message = {"op": "raise", "kind": "structured", "text": str(error)}
         except RuntimeError as error:
             message = {"op": "raise", "kind": "shown", "text": str(error)}
         except Denied:

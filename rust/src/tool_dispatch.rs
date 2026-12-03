@@ -180,6 +180,21 @@ fn schema(value: &Value) -> Value {
     }
 }
 
+async fn output_schema(tx: &mut RequestTransaction, task: Uuid) -> Result<Value, ApiError> {
+    let metadata: Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT metadata FROM project_chat_contexts WHERE task_id=$1")
+            .bind(task)
+            .fetch_optional(tx.connection())
+            .await?;
+    metadata
+        .and_then(|v| crate::project_output::contract(&v.0))
+        .map(|(_, schema)| schema)
+        .ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            "Für diesen Auftrag ist keine Ausarbeitung vereinbart.",
+        ))
+}
+
 fn resource(name: &str) -> Option<&'static str> {
     Some(match name {
         "lumen_files_search"
@@ -490,6 +505,9 @@ impl Tools {
             Some("project") if project.is_none() => {
                 return Err(crate::access::Error::Scope.into());
             }
+            Some("output") => {
+                output_schema(tx, self.task).await?;
+            }
             Some("services") if !crate::service_jobs::delegated_to(tx, self.task).await? => {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,
@@ -628,7 +646,10 @@ impl Tools {
             .execute(tx.connection())
             .await?;
             if allowed {
-                let input = schema(&spec["inputSchema"]);
+                let mut input = schema(&spec["inputSchema"]);
+                if spec["needs"] == "output" {
+                    input["properties"]["document"] = output_schema(&mut tx, self.task).await?;
+                }
                 tools.push(
                     json!({"name":name,"description":spec["description"],"inputSchema":input}),
                 );
@@ -764,6 +785,30 @@ impl Tools {
                 ),
                 Some("schema".into()),
             ));
+        }
+        if spec["needs"] == "output" {
+            let mut tx = self.actor().await?;
+            match crate::project_outputs::validate_submission(
+                &mut tx,
+                self.task,
+                &arguments["document"].to_string(),
+            )
+            .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(crate::access::Error::Scope.into()),
+                Err(Failure::Shown(reason)) => {
+                    return Err(crate::api::carried(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &reason,
+                        "Die Abgabe ist ungültig.",
+                    )
+                    .into());
+                }
+                Err(_) => return Err(Fault::Unknown),
+            }
+            tx.commit().await?;
+            return Ok(json!({"accepted":true, "generation":self.generation}));
         }
         if name == "lumen_vault_mcp_status" {
             return Ok(crate::tool_remote::status(&self.db, self.remote()).await?);
@@ -1052,7 +1097,7 @@ impl Tools {
                 Err(error) => outcome = Err(error.into()),
             }
         }
-        let (result, error) = match outcome {
+        let (mut result, mut error) = match outcome {
             Ok(result) => (result, None),
             Err(Fault::Told(error, code)) => {
                 #[cfg(debug_assertions)]
@@ -1075,6 +1120,34 @@ impl Tools {
                 (json!({"error":text,"uncertain":writes}), Some(text))
             }
         };
+        let mut tx = self.actor().await?;
+        // The receipt is closed by the run that began it, and only while the task is still this
+        // run's: its generation, and a lease that has not run out. A worker that only hung and
+        // comes back after the next generation took over leaves the receipt as it is: begun,
+        // outcome not secured. The key lock keeps the takeover from slipping in before the commit.
+        let submission = tool_contract::get(name)?["needs"] == "output" && error.is_none();
+        let lock = if submission {
+            "SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR UPDATE"
+        } else {
+            "SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR KEY SHARE"
+        };
+        let owned: Option<i32> = sqlx::query_scalar(lock)
+            .bind(self.task)
+            .bind(self.generation)
+            .fetch_optional(tx.connection())
+            .await?;
+        if submission && owned.is_some() {
+            let accepted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND name=$2 AND state='completed' AND result->'generation'=to_jsonb($3::integer) AND result->'accepted'='true'::jsonb)")
+                .bind(self.task).bind(name).bind(self.generation).fetch_one(tx.connection()).await?;
+            if accepted {
+                let message = "Die erste gültige Abgabe ist bereits angenommen.";
+                result = json!({"error":message});
+                error = Some(message);
+            }
+        }
+        if tool_contract::get(name)?["needs"] == "output" {
+            result["generation"] = json!(self.generation);
+        }
         // Debug builds: the test seam's `invoke` reads the tool body's whole answer.
         let whole = cfg!(debug_assertions)
             .then(|| std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").map(|_| result.clone()))
@@ -1087,13 +1160,6 @@ impl Tools {
         } else {
             result.clone()
         };
-        let mut tx = self.actor().await?;
-        // The receipt is closed by the run that began it, and only while the task is still this
-        // run's: its generation, and a lease that has not run out. A worker that only hung and
-        // comes back after the next generation took over leaves the receipt as it is: begun,
-        // outcome not secured. The key lock keeps the takeover from slipping in before the commit.
-        let owned: Option<i32> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND lease_until>clock_timestamp() FOR KEY SHARE")
-            .bind(self.task).bind(self.generation).fetch_optional(tx.connection()).await?;
         if owned.is_some() {
             sqlx::query("UPDATE assistant_tool_calls SET result=$1,sources=$2,source_revisions=$3,state=$4,error=$5,finished=now() WHERE id=$6 AND state='started'")
                 .bind(SqlJson(&sealed)).bind(SqlJson(&refs)).bind(SqlJson(&revisions))

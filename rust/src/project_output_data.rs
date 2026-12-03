@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Source {
@@ -266,7 +268,7 @@ impl Output {
         scope: &Value,
         web: &HashSet<String>,
     ) -> Result<Self, &'static str> {
-        if raw.len() > 512 * 1024 {
+        if raw.len() > MAX_DOCUMENT_BYTES {
             return Err(INVALID);
         }
         let mut value: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;

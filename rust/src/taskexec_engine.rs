@@ -31,8 +31,6 @@ const ORIGIN_REVOKED: &str =
 pub(crate) enum Failure {
     /// A fixed user-facing text.
     Shown(String),
-    /// The model returned no usable structured result; a caller may ask again.
-    Structured(String),
     /// The app session or task grant behind the task was withdrawn; the task is cancelled.
     Denied,
     /// Anything else; the task shows the generic failure text.
@@ -96,7 +94,6 @@ pub(crate) struct Run<'a> {
     pub persona_choice: &'a str,
     pub ephemeral: bool,
     pub native: Option<&'a Binding>,
-    pub structured_schema: Option<&'a Value>,
 }
 impl Run<'_> {
     fn learning(&self) -> bool {
@@ -156,9 +153,6 @@ pub(crate) fn payload(
     });
     if let Some(agent) = agent {
         payload["agent"] = json!(agent);
-    }
-    if let Some(schema) = run.structured_schema {
-        payload["format"] = json!({"type": "json_schema", "schema": schema});
     }
     Ok(payload)
 }
@@ -962,8 +956,8 @@ impl<G: Guard> Observer for Session<'_, G> {
     }
 }
 
-/// The assistant text or structured result of the final message.
-fn answer(message: &Value, structured: bool) -> Result<String, Failure> {
+/// The visible assistant text of the final message.
+fn answer(message: &Value) -> Result<String, Failure> {
     let info = &message["info"];
     if !info.is_object() || info["role"] != "assistant" {
         return Err(Failure::Shown(
@@ -974,7 +968,7 @@ fn answer(message: &Value, structured: bool) -> Result<String, Failure> {
     if !matches!(error, Value::Null | Value::Bool(false)) {
         let name = error["name"].as_str().unwrap_or("ProviderError");
         if name == "StructuredOutputError" {
-            return Err(Failure::Structured("Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. Diese Prüfung ist nicht abgeschlossen.".into()));
+            return Err(Failure::Shown("Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. Diese Prüfung ist nicht abgeschlossen.".into()));
         }
         let mut label = if matches!(
             name,
@@ -998,14 +992,6 @@ fn answer(message: &Value, structured: bool) -> Result<String, Failure> {
         return Err(Failure::Shown(format!(
             "Modellanbieter: {label}. Anbindung oder Kontingent in Einstellungen prüfen."
         )));
-    }
-    if structured {
-        if !info["structured"].is_object() {
-            return Err(Failure::Structured(
-                "Das Modell hat kein strukturiertes Ergebnis geliefert.".into(),
-            ));
-        }
-        return Ok(python_json(&info["structured"]));
     }
     let text = message["parts"]
         .as_array()
@@ -1041,7 +1027,7 @@ async fn family(db: &Database, run: &Run<'_>) -> Result<(usize, u64), Failure> {
     ))
 }
 
-/// One model answer for a running task: text, or the JSON of a structured result.
+/// One model answer for a running task.
 pub(crate) async fn respond(
     db: &Database,
     run: &Run<'_>,
@@ -1104,7 +1090,6 @@ async fn scripted(
     let told = |result: Result<(), Failure>| match result {
         Ok(()) => json!({"ok": true}),
         Err(Failure::Shown(text)) => json!({"ok": false, "kind": "shown", "text": text}),
-        Err(Failure::Structured(text)) => json!({"ok": false, "kind": "structured", "text": text}),
         Err(Failure::Denied) => json!({"ok": false, "kind": "denied", "text": ""}),
         Err(Failure::Other) => json!({"ok": false, "kind": "other", "text": ""}),
     };
@@ -1131,8 +1116,7 @@ async fn scripted(
     let mut message = json!({"task": run.task, "actor": run.actor, "generation": run.generation,
         "system": system,
         "title": run.title, "prompt": run.prompt, "model": run.model, "context": context,
-        "persona_choice": run.persona_choice, "ephemeral": run.ephemeral, "native": native,
-        "structured_schema": run.structured_schema});
+        "persona_choice": run.persona_choice, "ephemeral": run.ephemeral, "native": native});
     loop {
         let mut raw = message.to_string();
         raw.push('\n');
@@ -1188,7 +1172,6 @@ async fn scripted(
             Some("raise") => {
                 return Err(match request["kind"].as_str() {
                     Some("shown") => Failure::Shown(text),
-                    Some("structured") => Failure::Structured(text),
                     Some("denied") => Failure::Denied,
                     _ => Failure::Other,
                 });
@@ -1235,7 +1218,6 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
         .await?;
     }
     session.guard.check().await?;
-    let structured = body.get("format").is_some();
     let setup = Setup {
         title: run.title.to_owned(),
         native: run.native.is_some(),
@@ -1266,18 +1248,12 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
         Ok(message) => message,
         Err(error) => {
             let failure = session.failure.lock().ok().and_then(|mut slot| slot.take());
-            return Err(
-                failure.unwrap_or(if error.0 == StatusCode::UNPROCESSABLE_ENTITY {
-                    Failure::Structured(error.1.into())
-                } else {
-                    shown(error)
-                }),
-            );
+            return Err(failure.unwrap_or_else(|| shown(error)));
         }
     };
     session.guard.check().await?;
     session.unchanged().await?;
-    let text = answer(&message, structured);
+    let text = answer(&message);
     if matches!(&text, Err(Failure::Shown(text)) if text == LIMITED) {
         let quote = session.wait.lock().ok().and_then(|wait| wait.quote.clone());
         session
@@ -1430,7 +1406,7 @@ pub(crate) async fn describe(
         }
     })?;
     let info = &message["info"];
-    let text = answer(&message, false).map_err(|_| INCOMPLETE)?;
+    let text = answer(&message).map_err(|_| INCOMPLETE)?;
     let text = text.trim_matches(lumen_memory::unicode::whitespace);
     if info["time"]["completed"].is_null()
         || info["finish"] != "stop"
@@ -1558,7 +1534,6 @@ mod tests {
             let run = Run {
                 prompt: task["prompt"].as_str().unwrap(),
                 native: binding.as_ref(),
-                structured_schema: task.get("_structured_schema"),
                 ..Default::default()
             };
             let persona = crate::persona::chosen(
@@ -1594,69 +1569,45 @@ mod tests {
     fn answers_keep_python_texts_and_hide_provider_bodies() {
         let message = |info: Value, text: &str| json!({"info":info,"parts":[{"type":"text","text":text},{"type":"tool"},{"type":"text","text":"b"}]});
         assert_eq!(
-            answer(&message(json!({"role":"assistant"}), "a"), false).unwrap(),
+            answer(&message(json!({"role":"assistant"}), "a")).unwrap(),
             "a\nb"
         );
         assert_eq!(
-            answer(
-                &json!({"info":{"role":"assistant","structured":{"b":"ä","a":[1,2.5]}}}),
-                true
-            )
-            .unwrap(),
-            "{\"a\": [1, 2.5], \"b\": \"ä\"}"
-        );
-        assert_eq!(
-            answer(
-                &json!({"info":{"role":"assistant"},"parts":[{"type":"text","text":" \n"}]}),
-                false
-            ),
+            answer(&json!({"info":{"role":"assistant"},"parts":[{"type":"text","text":" \n"}]})),
             Err(Failure::Shown(
                 "Das Modell hat keine Antwort geliefert.".into()
             ))
         );
         assert!(matches!(
-            answer(&json!({"info":{"role":"assistant"}}), true),
-            Err(Failure::Structured(_))
-        ));
-        assert!(matches!(
-            answer(
-                &message(
-                    json!({"role":"assistant","error":{"name":"StructuredOutputError"}}),
-                    "a"
-                ),
-                true
-            ),
-            Err(Failure::Structured(_))
+            answer(&message(
+                json!({"role":"assistant","error":{"name":"StructuredOutputError"}}),
+                "a"
+            )),
+            Err(Failure::Shown(_))
         ));
         assert_eq!(
-            answer(&message(json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":503,"body":"SECRET"}}}), "a"), false),
+            answer(&message(json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":503,"body":"SECRET"}}}), "a")),
             Err(Failure::Shown("Modellanbieter: ProviderError HTTP 503. Anbindung oder Kontingent in Einstellungen prüfen.".into()))
         );
         // A limit has fixed words; name, body and message of the provider never pass here.
         assert_eq!(
-            answer(
-                &message(
-                    json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":429,"body":"SECRET","message":"SECRET"}}}),
-                    "a"
-                ),
-                false
-            ),
+            answer(&message(
+                json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":429,"body":"SECRET","message":"SECRET"}}}),
+                "a"
+            )),
             Err(Failure::Shown(LIMITED.into()))
         );
         assert_eq!(
-            answer(
-                &message(
-                    json!({"role":"assistant","error":{"name":"APIError","data":{"statusCode":"500"}}}),
-                    "a"
-                ),
-                false
-            ),
+            answer(&message(
+                json!({"role":"assistant","error":{"name":"APIError","data":{"statusCode":"500"}}}),
+                "a"
+            )),
             Err(Failure::Shown(
                 "Modellanbieter: APIError. Anbindung oder Kontingent in Einstellungen prüfen."
                     .into()
             ))
         );
-        assert!(answer(&json!({"info":{"role":"user"}}), false).is_err());
+        assert!(answer(&json!({"info":{"role":"user"}})).is_err());
     }
 
     #[test]

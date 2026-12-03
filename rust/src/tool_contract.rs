@@ -280,7 +280,11 @@ mod policy_tests {
                 );
             }
             if spec["writes"] != true {
-                assert!(!super::parent_only(name), "{name}: a reading tool stays");
+                assert_eq!(
+                    super::parent_only(name),
+                    spec["needs"] == "output",
+                    "{name}"
+                );
             }
         }
         let mut only: Vec<&str> = super::all()
@@ -328,6 +332,7 @@ mod policy_tests {
                 "lumen_notification_remind",
                 "lumen_notification_send",
                 "lumen_notification_state",
+                "lumen_output_submit",
                 "lumen_project_task_action",
                 "lumen_project_task_remind",
                 "lumen_routine_prepare",

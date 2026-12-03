@@ -533,7 +533,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_routine_history"
         | "lumen_server_routines"
         | "lumen_server_routine_history" => ("tasks", false, &["tasks"]),
-        "lumen_project_source_read" | "lumen_project_source_describe" => {
+        "lumen_project_source_read" | "lumen_project_source_describe" | "lumen_output_submit" => {
             ("projects", true, &["projects"])
         }
         "lumen_project_task_update"

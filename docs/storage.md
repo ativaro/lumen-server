@@ -259,24 +259,8 @@ setzt Limits/Zuordnungen fort, ohne erneut ein Ziel anzulegen. Bei fehlender
 Serverantwort nach Anlage erst die Übersicht neu laden, um einen unklaren Ausgang
 nicht durch blindes Wiederholen zu duplizieren.
 
-„Mit Lumen sprechen“ nutzt den persönlichen Modellanbieter und die Persona des
-Administrators. Der Assistent erhält Nachrichten sowie von ihm abgefragte,
-freigegebene Speichermetadaten, keine Wizard-Schlüssel oder Inhalte. Er kann
-`catalogue` und `inspect_root` ausführen. Letzteres liest Root/Marker ohne Dateien
-oder Unterverzeichnisse anzulegen; die eigentliche Schreibprüfung erfolgt beim
-Abschluss des Wizards. Ein `dedicated`-Ergebnis bezeichnet eine andere
-Dateisystempartition, nicht lediglich einen eigenen Ordner.
+Bei der Einrichtung wählt der Administrator einen freigegebenen Ordner oder einen
+freigegebenen S3-Endpunkt und trägt die Verbindungsdaten selbst ein. Erst
+„Prüfen und hinzufügen“ legt das Ziel an.
 
-Gespräche sind keine normalen Aufträge/Chats: kurzlebiger verschlüsselter,
-authentifizierter, nutzergebundener Fortsetzungskontext (30 Minuten), private
-Engine-Sitzungen werden nach jedem Entscheidungsschritt gelöscht. Sitzung und
-Adminrolle werden während des Laufs wiederholt geprüft. Höchstens vier
-Modellentscheidungen pro Nachricht, zwei gleichzeitige Einrichtungsläufe je
-API-Prozess. Vorschläge werden serverseitig gegen aktuelle Freigaben validiert und
-füllen erst nach „In den Wizard übernehmen“ die Felder. Der Assistent kann weder
-mounten noch formatieren, Netzwerkbereiche scannen oder Einstellungen ändern.
-Unbekannte NAS-Geräte werden durch Rückfragen/Anleitung erschlossen. Fehlender
-Provider blockiert nur die Hilfe, die manuelle Einrichtung bleibt verfügbar.
-
-Abnahme: `tests/test_storage_assistant.py`, `tests/test_engine_contract.py`,
-`scripts/check_storage_browser.cjs`; reale Modellprüfung separat im Releasebeleg.
+Abnahme: `tests/test_rust_storage_admin.py` und `scripts/check_storage_browser.cjs`.
