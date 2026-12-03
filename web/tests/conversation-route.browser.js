@@ -13,7 +13,7 @@ async page => {
   const first = row(1), second = row(2), saved = [first];
   let sends = 0, acknowledge;
   const confirmation = new Promise(resolve => { acknowledge = resolve; });
-  let pendingRead;
+  let pendingRead, temporarilyUnavailable = false;
   const unavailable = '20000000-0000-4000-8000-000000000099';
   await page.addInitScript(() => localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**', async route => {
@@ -34,10 +34,14 @@ async page => {
       data = second;
     }
     if (path === '/api/tasks/'+unavailable) return route.fulfill({status:404,json:{detail:'Unbekanntes Gespräch'}});
+    if (temporarilyUnavailable && path === '/api/tasks/'+first.id)
+      return route.fulfill({status:503,json:{detail:'Gespräch vorübergehend nicht verfügbar'}});
     for (const item of saved) if (path === '/api/tasks/'+item.id) {
       if (pendingRead && item.id === second.id) await pendingRead;
       data = item;
     }
+    for (const item of saved) if (path === '/api/files/'+item.artifact_id+'/content')
+      return route.fulfill({contentType:'text/markdown',headers:{'Content-Disposition':'attachment; filename="Ergebnis.md"'},body:item.result});
     await route.fulfill({json:data});
   });
   const current = page.locator('.conversation-page-host:visible .conversation-transcript');
@@ -106,8 +110,28 @@ async page => {
   await page.goto(origin+'/?app=conversations&task='+unavailable);
   await page.getByText('Unbekanntes Gespräch',{exact:true}).first().waitFor();
   if (await current.locator('.answer').count()) throw Error('Unavailable conversation displayed a previous answer');
+  await page.getByRole('button',{name:'Meldung schließen'}).click();
+  await input.fill('Weiter nach dem Ladefehler');
+  await input.fill('');
+  await recent.getByRole('button',{name:/Gespräch 1/}).click();
+  await check(first);
+  temporarilyUnavailable = true;
+  await page.reload();
+  await page.getByText('Gespräch vorübergehend nicht verfügbar',{exact:true}).first().waitFor();
+  await page.getByRole('button',{name:'Meldung schließen'}).click();
+  await input.fill('Lokaler Entwurf');
+  if (new URL(page.url()).searchParams.get('task') !== first.id) throw Error('Lost conversation address on error');
+  temporarilyUnavailable = false;
+  await page.reload();
+  await check(first);
+  const download = page.waitForEvent('download');
+  await current.getByRole('link',{name:'Ergebnisdatei herunterladen'}).click();
+  const bytes = [];
+  const stream = await (await download).createReadStream();
+  for await (const chunk of stream) bytes.push(chunk);
+  if (Buffer.concat(bytes).toString('utf8') !== first.result) throw Error('Wrong result file after reload');
   await page.getByRole('button',{name:'Neues Gespräch',exact:true}).last().click();
   await empty();
   if (sends !== 1) throw Error('Expected one submission');
-  return {passed:true, sends, openedReload:true, sentReload:true, twoConversations:true, backForward:true, emptyReload:true, draftPreserved:true, delayedRead:true, unavailable:true};
+  return {passed:true, sends, openedReload:true, sentReload:true, twoConversations:true, backForward:true, emptyReload:true, draftPreserved:true, delayedRead:true, unavailable:true, dismissedErrorUsable:true, downloadedAfterReload:true};
 }

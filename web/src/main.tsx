@@ -377,7 +377,9 @@ function App() {
     setTaskLimit(50);
   }, [profile?.user.id]);
   const linkedConversation = page === "conversations" && jump?.kind === "conversation" ? jump.id : undefined;
+  const [failedConversationLink, setFailedConversationLink] = useState<string>();
   useEffect(() => {
+    setFailedConversationLink(undefined);
     if (!profile || desktop || !linkedConversation || selectedRef.current?.id === linkedConversation) return;
     const controller = new AbortController();
     api<Task>("/tasks/"+linkedConversation, undefined, undefined, controller.signal).then(task => {
@@ -386,7 +388,9 @@ function App() {
       if (isConversation(task)) setJump(null);
       else { setPage("tasks"); setJump({kind:"task", id:task.id}); }
     }).catch((e: Error) => {
-      if (!controller.signal.aborted) setError(e.message);
+      if (controller.signal.aborted) return;
+      setFailedConversationLink(linkedConversation);
+      setError(e.message);
     });
     return () => controller.abort();
   }, [linkedConversation, profile?.user.id, desktop]);
@@ -740,7 +744,7 @@ function App() {
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }
           }}/>);
-  if (loading || (!desktop && profile && linkedConversation && !selected && !error))
+  if (loading || (!desktop && profile && linkedConversation && !selected && linkedConversation !== failedConversationLink))
     return (
       <div className="loading">
         <Logo />
