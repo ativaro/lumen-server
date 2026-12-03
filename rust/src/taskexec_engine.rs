@@ -1208,6 +1208,11 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     if anonymous(cfg, model) {
         return Err(Failure::Shown("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.".into()));
     }
+    if crate::provider::text(cfg, "provider").is_empty() {
+        return Err(Failure::Shown(
+            "Bitte in Einstellungen → KI-Anbindung den Anbieter erneut wählen.".into(),
+        ));
+    }
     let slot = engine(db, run, cfg, session.guard, false).await?;
     session.mark("engine_ready");
     let persona = {

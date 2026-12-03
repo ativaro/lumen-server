@@ -291,6 +291,7 @@ impl Body {
             let options = json!({
                 "skills":{"paths":["/runner/skills/lumen-code","/runner/skills/lumen-service-access","/runner/skills/lumen-browser"]},
                 "permission":permission,
+                "enabled_providers":[provider],
                 "model":model,
                 "provider":{provider:{"npm":package,"options":{"baseURL":format!("http://127.0.0.1:{port}/model"),"apiKey":token},
                     "models":{name:{"name":name}}}},

@@ -91,6 +91,7 @@ def test_build_turn_answers_through_its_own_listener_and_keeps_the_provider_key(
     assert body["mode"] == "build" and body["session_id"] == "ses_turn"
     options = body["configuration"]
     provider = options["provider"]["synthetic"]
+    assert options["enabled_providers"] == ["synthetic"]
     # OpenCode reaches the provider only through this run's listener, with the run's own token.
     assert provider["npm"] == "@ai-sdk/openai" and provider["models"] == {"test": {"name": "test"}}
     assert provider["options"]["baseURL"] == f"http://127.0.0.1:{body['broker_port']}/model"

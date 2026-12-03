@@ -478,7 +478,7 @@ fn mode(value: Value, default: bool) -> Result<Option<&'static str>> {
 }
 
 fn configuration() -> Value {
-    json!({"permission": serde_json::from_str::<Value>(PERMISSION).expect("constant permission")})
+    json!({"enabled_providers": [], "permission": serde_json::from_str::<Value>(PERMISSION).expect("constant permission")})
 }
 
 pub(crate) async fn info(

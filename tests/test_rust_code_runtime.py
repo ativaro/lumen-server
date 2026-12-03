@@ -58,7 +58,10 @@ def test_project_operations_reach_the_runtime_with_the_saved_head(code_runtime, 
         assert client.post(base + "/" + route, json=body).status_code == 200
         call = code_runtime.calls[0]
         assert call["path"] == "open" and call["head"] == HEAD
-        assert call["body"] == {"configuration": {"permission": {"*": "allow", "external_directory": "deny", "lumen_*": "ask"}}, **sent}
+        assert call["body"] == {"configuration": {
+            "enabled_providers": [],
+            "permission": {"*": "allow", "external_directory": "deny", "lumen_*": "ask"},
+        }, **sent}
     for body in ({"mode": None}, {"mode": "other"}, {"other": 1}):
         assert client.post(base + "/open", json=body).status_code == 422
     code_runtime.calls.clear()
