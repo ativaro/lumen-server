@@ -48,6 +48,9 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const position: {page?:number;offset?:number}={};
   for(const key of ["page","offset"] as const){const value=query.get(key);if(page==="reader"&&value&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value)))position[key]=Math.max(key==="page"?1:0,Math.min(key==="page"?2000:100000000,Number(value)));}
   const folder = page === "files" ? query.get("folder") : null;
+  const task = query.get("task");
+  if (page === "conversations" && task && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(task))
+    return {page, jump:{kind:"conversation", id:task.toLowerCase()}};
   const record = page === "media" ? query.get("record") : null;
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const mark = page === "media" ? query.get("t") : null, place = mark && /^\d{1,6}$/.test(mark) ? {offset: Number(mark)} : {};
@@ -72,6 +75,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (restoring.current) { restoring.current = false; previous.current = serialized; return; }
     if (previous.current === serialized) return;
     const url = new URL(location.href);
+    const fromConversation = url.searchParams.get("app") === "conversations";
     url.searchParams.set("app", route.page);
     for(const key of ["page","offset"] as const){url.searchParams.delete(key);if(route.page==="reader"&&route.jump?.[key]!==undefined)url.searchParams.set(key,String(route.jump[key]));}
     if(route.page!=="settings")url.searchParams.delete("connection");
@@ -95,7 +99,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);
     if (route.page === 'projects' && route.jump?.task) url.searchParams.set('project_task',route.jump.task);
     if (route.page !== "devices") url.searchParams.delete("device");
-    if (!["tasks", "conversations"].includes(route.page)) url.searchParams.delete("task");
+    if (route.page === "conversations" && route.jump?.kind === "conversation") url.searchParams.set("task", route.jump.id);
+    else if (route.page === "tasks" && route.jump?.kind === "task") url.searchParams.set("task", route.jump.id);
+    else if (route.page !== "tasks" || fromConversation) url.searchParams.delete("task");
     url.searchParams.delete("memory");
     if (route.page !== "memory") url.searchParams.delete("document");
     if(route.page==='memory'&&route.jump?.kind==='memory')url.searchParams.set('document',route.jump.id);

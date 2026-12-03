@@ -1210,7 +1210,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     }
     if crate::provider::text(cfg, "provider").is_empty() {
         return Err(Failure::Shown(
-            "Bitte in Einstellungen → KI-Anbindung den Anbieter erneut wählen.".into(),
+            "Bitte in Einstellungen → KI & Modelle den Anbieter erneut wählen.".into(),
         ));
     }
     let slot = engine(db, run, cfg, session.guard, false).await?;
@@ -1335,7 +1335,7 @@ pub(crate) async fn describe(
     use base64::Engine as _;
     const INCOMPLETE: ApiError = ApiError(
         StatusCode::BAD_GATEWAY,
-        "Das Bildmodell konnte die Ansicht nicht vollständig auswerten. Modellzugriff und Kontingent in Einstellungen → KI-Anbindung prüfen.",
+        "Das Bildmodell konnte die Ansicht nicht vollständig auswerten. Modellzugriff und Kontingent in Einstellungen → KI & Modelle prüfen.",
     );
     let saved = config(db, actor).await.map_err(|_| INCOMPLETE)?;
     let cfg = crate::provider::image_config(&saved);
@@ -1347,7 +1347,7 @@ pub(crate) async fn describe(
         .strip_prefix(provider)
         .and_then(|rest| rest.strip_prefix('/'))
         .filter(|name| !provider.is_empty() && !name.is_empty())
-        .ok_or(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Bitte unter Einstellungen → KI-Anbindung ein Bildmodell einrichten. Das Gesprächsmodell bleibt unverändert."))?;
+        .ok_or(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Bitte unter Einstellungen → KI & Modelle ein Bildmodell einrichten. Das Gesprächsmodell bleibt unverändert."))?;
     if anonymous(&cfg, model) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -1356,7 +1356,7 @@ pub(crate) async fn describe(
     }
     let revoked = ApiError(
         StatusCode::FORBIDDEN,
-        "Die Adresse des Bildmodells ist nicht mehr freigegeben. Einstellungen → KI-Anbindung prüfen.",
+        "Die Adresse des Bildmodells ist nicht mehr freigegeben. Einstellungen → KI & Modelle prüfen.",
     );
     origin(db, actor, &cfg).await.map_err(|_| revoked)?;
     let data = image["data"].as_str().unwrap_or("");

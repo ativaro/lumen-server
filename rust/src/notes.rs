@@ -214,6 +214,7 @@ pub(crate) async fn restore(
         let mut row = crate::file_read::public(row.0);
         row["can_write"] = json!(true);
         row["tags"] = json!(crate::note_tags::tags(row["body"].as_str().unwrap_or("")));
+        row["checklist"] = crate::note_checklist::summary(row["body"].as_str().unwrap_or(""));
         row
     })
     .await

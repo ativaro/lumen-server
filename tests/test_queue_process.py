@@ -151,6 +151,7 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
         client.patch('/api/routines/'+goals[-1]['id'],json={'revision':goals[-1]['revision'],'enabled':True}).raise_for_status()
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE user_id=%s",(user['id'],))
+        scheduled_at = db.execute("SELECT now() AS due").fetchone()["due"]
     marker=tmp_path/'model-starts.jsonl'
     def respond(task,*args):
         with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('routine_id'))})+'\n')
@@ -201,7 +202,7 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
                 native_worker.dispatch()
                 if loaded and duplicate_ticks<100:
                     with connection() as db:
-                        db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+                        db.execute('UPDATE routines SET next_run=%s WHERE id=ANY(%s::uuid[])',(scheduled_at, [g['id'] for g in goals[:5]]))
                     native_worker.routine_tick();duplicate_ticks+=1
                 rows=[json.loads(line) for line in marker.read_text().splitlines()] if marker.exists() else []
                 row=next((r for r in rows if r['task_id']==task['id']),None)
@@ -220,14 +221,14 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
         samples['quiet']=measure(30)
         finish_browser('quiet')
         with connection() as db:
-            db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+            db.execute('UPDATE routines SET next_run=%s WHERE id=ANY(%s::uuid[])',(scheduled_at, [g['id'] for g in goals[:5]]))
         native_worker.routine_tick()
         start_browser('loaded')
         samples['loaded']=measure(30,True)
         finish_browser('loaded')
         while duplicate_ticks<100:
             with connection() as db:
-                db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+                db.execute('UPDATE routines SET next_run=%s WHERE id=ANY(%s::uuid[])',(scheduled_at, [g['id'] for g in goals[:5]]))
             native_worker.routine_tick();duplicate_ticks+=1
         wait_for(lambda:sum(json.loads(line)['background'] for line in marker.read_text().splitlines())==5,30)
         with connection() as db:

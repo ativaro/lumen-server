@@ -319,12 +319,24 @@ function App() {
   const taskListVisible = page === "tasks";
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
   const selectedRef=useRef(selected);selectedRef.current=selected;
-  useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
+  const routeJump = page === "conversations" && selected && isConversation(selected)
+    ? {kind:"conversation", id:selected.id} : jump;
+  const switchingConversation = (next: AppRoute) =>
+    next.page === "conversations" && (next.jump?.id ?? null) !== (selected?.id ?? (page === "conversations" ? jump?.id : null) ?? null);
+  useAppHistory({ page, jump:routeJump }, Boolean(profile) && !loading, next => {
     if(next.page==='reader'&&page!=='reader')setReaderReturn(['conversations','translate'].includes(page)?{page,jump}:null);
     else if(next.page!=='reader')setReaderReturn(null);
-    setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
-  }, next => (!unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
-    ((page === "settings" || next.page === "settings") && !unsaved) ||
+    const switching = switchingConversation(next);
+    if (switching || (page === "conversations" && busy)) {
+      setConversationVersion(++conversationVersionRef.current);
+      setBusy(false);
+    }
+    if (switching) {
+      setSelected(null); setPrompt(""); setAttachments([]); setError("");
+    }
+    setPage(next.page); setJump(next.jump?.kind === "conversation" && !switching ? null : next.jump); setPlannedProjectTask(null);
+  }, next => (!switchingConversation(next) && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
+    ((page === "settings" || next.page === "settings") && !switchingConversation(next) && !unsaved) ||
     !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")), !desktop);
   useDesktopReferenceNavigation(profile?.user.desktop_app, desktop && Boolean(profile) && !loading && connected, next => {
     if (next.page !== page || profile?.user.desktop_app !== desktopSessionApp(page)) return false;
@@ -364,6 +376,20 @@ function App() {
     setPrompt("");
     setTaskLimit(50);
   }, [profile?.user.id]);
+  const linkedConversation = page === "conversations" && jump?.kind === "conversation" ? jump.id : undefined;
+  useEffect(() => {
+    if (!profile || desktop || !linkedConversation || selectedRef.current?.id === linkedConversation) return;
+    const controller = new AbortController();
+    api<Task>("/tasks/"+linkedConversation, undefined, undefined, controller.signal).then(task => {
+      if (controller.signal.aborted) return;
+      setSelected(task);
+      if (isConversation(task)) setJump(null);
+      else { setPage("tasks"); setJump({kind:"task", id:task.id}); }
+    }).catch((e: Error) => {
+      if (!controller.signal.aborted) setError(e.message);
+    });
+    return () => controller.abort();
+  }, [linkedConversation, profile?.user.id, desktop]);
   async function refreshSelection(rows:Task[], signal?:AbortSignal) {
     const previous=selectedRef.current;
     if(!previous)return;
@@ -400,7 +426,7 @@ function App() {
           }
         } catch(e) {setError((e as Error).message);}
       }
-      if(requestedTask && /^[0-9a-f-]{36}$/i.test(requestedTask)) {
+      if(readAppRoute().page !== "conversations" && requestedTask && /^[0-9a-f-]{36}$/i.test(requestedTask)) {
         try {
           const task=await api<Task>("/tasks/"+requestedTask);
           setSelected(task);setPage(isConversation(task) && new URLSearchParams(location.search).get("app") !== "tasks" ? "conversations" : "tasks");
@@ -714,7 +740,7 @@ function App() {
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }
           }}/>);
-  if (loading)
+  if (loading || (!desktop && profile && linkedConversation && !selected && !error))
     return (
       <div className="loading">
         <Logo />
@@ -899,7 +925,7 @@ function App() {
               fileUpdatesVisible={page === 'conversations'}
               draft={prompt}
               fileAnswer={(next,sent)=>{setSelected(next);setPrompt(current=>current.trim()===sent?'':current);}}
-              select={task => task?.id === selected?.id ? setSelected(current => current?.id === task?.id ? task : current) : openConversation(task)}
+              select={task => task && task.id === selected?.id ? setSelected(current => current?.id === task?.id ? task : current) : openConversation(task)}
               diagnose={(task) => { go("tasks"); setSelected(task); }}
               writable={selected ? selected.can_write === true : canCreate}
               canCreate={canCreate}

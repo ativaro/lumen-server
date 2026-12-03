@@ -118,7 +118,7 @@ die Werkzeugtests nicht aufheben.
 
 ## Eigene Modellanbieter
 
-Unter Einstellungen → KI-Anbindung → Erweitert können Administratoren eine eigene
+Unter Einstellungen → KI & Modelle → Erweitert können Administratoren eine eigene
 HTTPS-Anbieteradresse erlauben oder wieder sperren. Dafür wird ausschließlich der
 Origin übertragen, kein API-Schlüssel. Anbieter- und Dienstfreigaben sind getrennt;
 das Erlauben einer API macht sie nicht automatisch zum Modellanbieter. Sperren
