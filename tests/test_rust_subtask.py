@@ -44,8 +44,10 @@ def part_of(user, main, **fields):
 
 def test_every_tool_says_whether_a_subtask_may_use_it():
     assert all(isinstance(spec["parent_only"], bool) for spec in CONTRACT.values())
-    # A subtask reads and thinks: what writes is parent-only, or is a direct change that no unwatched run is offered; what reads is free.
-    assert all(spec["writes"] for name, spec in CONTRACT.items() if spec["parent_only"])
+    # Read-only tools are shared with subtasks unless they accept the parent's final output.
+    for spec in CONTRACT.values():
+        if not spec["writes"]:
+            assert spec["parent_only"] is (spec.get("needs") == "output")
     assert all(CONTRACT[name]["effect"] == "changes" and not CONTRACT[name].get("records_in") for name in CHANGES)
     # What reaches the person, remembers, wakes or starts another run, an order or a job is named by the property itself.
     assert {"lumen_act", "lumen_service_propose", "lumen_inbox_draft", "lumen_notes_propose_edit", "lumen_routine_prepare", "lumen_vault_request",

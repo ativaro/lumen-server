@@ -96,8 +96,10 @@ pub(crate) fn device_rows(memory: bool, capabilities: &[String]) -> Vec<Value> {
 fn rows(memory: bool) -> Vec<Value> {
     crate::tool_contract::all()
         .iter()
-        .filter(|(name, _)| {
-            !TASK_BOUND.contains(&name.as_str()) && (memory || !name.starts_with("lumen_memory_"))
+        .filter(|(name, spec)| {
+            spec["needs"] != "output"
+                && !TASK_BOUND.contains(&name.as_str())
+                && (memory || !name.starts_with("lumen_memory_"))
         })
         .map(|(name, spec)| {
             json!({"name":name,"description":spec["description"],"inputSchema":spec["inputSchema"],"writes":spec["writes"]})
@@ -116,8 +118,13 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             all.len(),
-            crate::tool_contract::all().len() - super::TASK_BOUND.len()
+            crate::tool_contract::all()
+                .values()
+                .filter(|spec| spec["needs"] != "output")
+                .count()
+                - super::TASK_BOUND.len()
         );
+        assert!(!names.contains(&"lumen_output_submit"));
         assert!(names.contains(&"lumen_memory_list") && names.contains(&"lumen_wait"));
         assert!(!names.contains(&"lumen_conversation_read") && !names.contains(&"lumen_code_git"));
         assert!(
