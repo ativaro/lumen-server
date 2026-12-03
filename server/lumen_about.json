@@ -76,6 +76,7 @@
     "Lumen kann nur die Werkzeuge dieses Gesprächs benutzen und sagt es, wenn eines fehlt oder abgelehnt wurde. Es hat keinen Zugriff auf Daten anderer Personen."
   ],
   "news": [
+    {"date": "2026-12-03", "stage": "anbietergrenze-v1-20261203", "text": "Lumen verwendet für einen Auftrag den gewählten KI-Anbieter. Fehlt bei einem Textauftrag die Anbieterangabe, zeigt Lumen dir, wo du sie in den Einstellungen ergänzen kannst."},
     {"date": "2026-12-02", "stage": "arbeitsrechner-d1-ordner-20261202", "text": "Mit einem aktualisierten Lumen Desktop kannst du am Rechner Ordner für Lumen freigeben. In deinem persönlichen Gespräch kann Lumen dann die Namen der Dateien und Unterordner auflisten, solange der Rechner erreichbar ist."},
     {"date": "2026-12-02", "stage": "arbeitsrechner-d0-karte-20261202", "text": "Wenn ein Auftrag auf deine Entscheidung wartet, zeigt das Gespräch die Anfrage zuerst. Vor einem Update kannst du den Rechner und die geprüfte Version sehen und einmal erlauben oder ablehnen."},
     {"date": "2026-12-02", "stage": "arbeitsrechner-d0-freigabe-20261202", "text": "Im Gespräch kannst du den Auftragsdienst oder Wächter deines Rechners oder eines für dich freigegebenen Rechners neu starten oder ein zuvor geprüftes Update einspielen lassen. Im Auftrag siehst du den Rechner, den Vorgang und bei Updates die geprüfte Version. Erst deine Freigabe erlaubt die Zustellung."},
