@@ -34,7 +34,10 @@ await page.route('**/api/**',async route=>{
 await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
 await page.setViewportSize({width:1480,height:1100});await page.goto('ORIGIN/?app=settings');
 const shell=page.locator('.settings-layout');await shell.getByRole('button',{name:'Server',exact:true}).click();await shell.getByRole('navigation',{name:'Einstellungen',exact:true}).getByRole('button',{name:'Speicher',exact:true}).click();
-await page.getByRole('heading',{name:'Deine Speicherorte',exact:true}).waitFor();assert(await page.locator('.storage-card').count()===3,'Cards missing');assert(writes.length===0,'Opening mutated storage');
+await page.getByRole('heading',{name:'Deine Speicherorte',exact:true}).waitFor();
+const cards = page.locator('.storage-card');
+await cards.nth(targets.length - 1).waitFor();
+assert(await cards.count()===3,'Cards missing');assert(writes.length===0,'Opening mutated storage');
 await page.screenshot({path:'output/playwright/storage-cards.png',fullPage:true});
 await page.getByRole('button',{name:'Speicher hinzufügen',exact:true}).click();const dialog=page.getByRole('dialog');
 await dialog.getByRole('button',{name:'Weiter',exact:true}).click();
