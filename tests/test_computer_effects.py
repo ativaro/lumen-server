@@ -108,7 +108,7 @@ def test_unwatched_run_cannot_prepare_a_command(rust_server):
     assert rust_server.get("/bridge/actions",headers=bearer).raise_for_status().json() == []
 
 
-@pytest.mark.parametrize("command", ["w" * 16_001, "echo \x00", "   "])
+@pytest.mark.parametrize("command", ["w" * 16_001, "echo \x00", "   "], ids=["too-long", "nul", "blank"])
 def test_a_command_the_card_cannot_show_whole_never_reaches_the_computer(rust_server, command):
     browser, user = account()
     pc, bearer = target(browser)
