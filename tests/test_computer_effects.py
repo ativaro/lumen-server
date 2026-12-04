@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from native_worker import running_task, tool
 from test_auth import account
 from test_computer_folder_grants import inventory
-from test_maintenance_approval import target, waiting, url
+from test_maintenance_approval import propose, target, waiting, url
 from test_rust_api import auth, rust_server as rust_server
 
 
@@ -96,6 +96,38 @@ def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(ru
     with connection() as db:
         db.execute("DELETE FROM tasks WHERE id=%s",(task["id"],))
         assert db.execute("SELECT * FROM desktop_effects WHERE call_id=%s",(card["id"],)).fetchone() is None
+
+
+@pytest.mark.parametrize("kind", ["command", "maintenance"])
+def test_a_yes_takes_the_desktop_before_the_task_as_the_desktop_itself_does(rust_server, kind):
+    """A paired desktop locks its own row for each request and then reads her tasks. A yes that held the task while
+    it waited for that desktop deadlocked with it (Staging, 04.12.2026: SQLSTATE 40P01, the person saw a 503)."""
+    from test_native_conversations import _receipt_waiter
+
+    api = rust_server
+    browser, user = account()
+    pc, bearer = target(browser)
+    task = running_task(user)
+    if kind == "command":
+        proposed = preview(api, browser, task, pc, bearer, "wc -l")
+        view = api.get(f"/api/tasks/{task['id']}/tool-approvals?view=effects", headers=auth(browser))
+        card, = view.raise_for_status().json()["pending"]
+        answer = {"allow": True, "fingerprint": card["fingerprint"]}
+    else:
+        api.get("/bridge/me", headers=bearer).raise_for_status()
+        proposed = propose(task, pc)
+        waiting(task)
+        answer = {"allow": True}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as desktop:
+            pid = desktop.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+            desktop.execute("SELECT id FROM devices WHERE id=%s FOR UPDATE", (pc["id"],))
+            yes = pool.submit(api.post, url(task, proposed), headers=auth(browser), json=answer)
+            assert _receipt_waiter(pid, yes), "the yes did not wait for the desktop"
+            desktop.execute("SET LOCAL lock_timeout='4s'")
+            desktop.execute("SELECT id FROM tasks WHERE id=%s FOR SHARE", (task["id"],))
+        reply = yes.result(timeout=10)
+    assert reply.status_code == 200 and reply.json()["state"] == "queued", reply.text
 
 
 def test_unwatched_run_cannot_prepare_a_command(rust_server):
