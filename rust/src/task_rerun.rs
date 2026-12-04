@@ -330,6 +330,7 @@ pub(crate) async fn rerun(
     crate::task_control::original(&db, &mut tx, id, &old, db.origin(), true).await?;
     let mut history = crate::task_api::history_values(&mut tx, id, db.origin()).await?;
     history.pop();
+    let carries = !history.is_empty() || old["checkpoint"].as_str().is_some_and(|v| !v.is_empty());
     let fresh = crate::task_create::repeat(
         &mut tx,
         &selected,
@@ -355,6 +356,7 @@ pub(crate) async fn rerun(
         crate::project_chat::inherit(&mut tx, fresh, &scope, &refs, db.origin(), true).await?;
     }
     crate::infrastructure::inherit(&mut tx, id, fresh).await?;
+    crate::outflow::repeated(&mut tx, (id, &old), fresh, routine.is_none(), carries).await?;
     let title = routine
         .as_ref()
         .map_or(&old["title"], |r| &r["name"])

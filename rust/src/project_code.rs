@@ -465,6 +465,8 @@ async fn publish(
         crate::task_create::Start::Person,
     )
     .await?;
+    // The server put the text together from the tool and the to-do: none of it counts as her words.
+    crate::outflow::stated(tx, task, json!({"words":""})).await?;
     sqlx::query("UPDATE code_library SET last_used=now(),last_task=$1 WHERE id=$2")
         .bind(task)
         .bind(proof.entry)

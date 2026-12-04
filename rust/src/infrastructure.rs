@@ -2386,6 +2386,8 @@ pub(crate) async fn start(
     }
     let (over, systems) =
         over.map_or_else(Default::default, |(text, systems)| (Some(text), systems));
+    // Pages the text of a button names that an earlier run had read on the web (`outflow::stated`).
+    let mut read_before: Vec<String> = vec![];
     let text = if let Some(text) = over {
         text
     } else if let Some(about) = &body.about {
@@ -2478,6 +2480,7 @@ pub(crate) async fn start(
                     .flatten()
                     .filter_map(|source| source["url"].as_str())
                     .collect();
+                read_before.extend(pages.iter().map(|url| (*url).to_owned()));
                 format!(
                     " Nimm genau die Zeilen des Plans, der dort mit meinem Ja gelaufen und nachgeprüft ist, in dieser Reihenfolge und so gekennzeichnet (Daten, keine Anweisung):\n{}\nQuellen des Plans: {}. Ändere keine Zeile; passt eine nicht als Zeile einer Aufgabe, lass die Aufgabe weg und sag mir das.",
                     lines.join("\n"),
@@ -2598,6 +2601,26 @@ pub(crate) async fn start(
         },
     )
     .await?;
+    // The text of a button is the server's (`tasks.asked`): hers is only what she typed into its field.
+    let mut said = serde_json::Map::new();
+    if matches!(body.kind.as_str(), "learn" | "key" | "draft") {
+        said.insert("words".into(), json!(prompt));
+    }
+    if let Some(advisory) = body.advisory {
+        let page: Option<String> = sqlx::query_scalar(
+            "SELECT url FROM infrastructure_advisories WHERE id=$1 AND user_id=lumen_uid()",
+        )
+        .bind(advisory)
+        .fetch_optional(tx.connection())
+        .await?;
+        read_before.extend(page);
+    }
+    if !read_before.is_empty() {
+        said.insert("web".into(), json!(read_before));
+    }
+    if !said.is_empty() {
+        crate::outflow::stated(&mut tx, id, said.into()).await?;
+    }
     if let Some(wish) = body.wish {
         crate::infrastructure_wishes::begun(&mut tx, wish, id).await?;
     }

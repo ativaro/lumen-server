@@ -361,13 +361,27 @@ A conversation has read foreign content once one of these holds for one of its t
   typed by the person and came without a call of a tool;
 - it belongs to the Infrastructure app: its first context names what the systems delivered, so
   the guard holds from its first step. This one is tied to the app and not to a stored mark
-  of the context, because the context is built at run time; a general mark would need a column.
+  of the context, because the context is built at run time; a general mark would need a column;
+- the server put a mail or a notice into its text (a handed mail, a notice discussed or answered
+  outside the conversation of its run; told by how the text begins), or it repeats a turn and takes
+  over earlier turns or a checkpoint of a conversation that had read foreign content
+  (`engine_trace.foreign`).
+
+What the person wrote herself (`outflow::WORDS`) is less than the text of her tasks. None of it is
+hers in a woken turn, a subtask, a task Lumen began on its own without a routine (`tasks.asked`:
+buttons and schedules of the Infrastructure app, an event of a system, a Störfall), a handed mail or
+notice, a run of a task of a project and a Code tool started on a to-do. Where the maker of a task
+knows which words are hers, it says so (`engine_trace.words`): her answer to a notice, what she
+typed into the field of a button. Of a routine an event started only the routine's text is hers.
+What she writes in a later message of the same conversation is hers as in any message.
 
 From then on, for a `carries_out` tool, every address in an argument `url` or `query` must be:
 
-- seen: named in a request of the conversation (the same address, with or without `https://`, up to
-  one closing slash, set apart from the words around it, never a longer address or a part of a
-  word), or shown to the model by a tool with `from_outside`. What the model was shown is what it
+- seen: named in the person's own words in the conversation (the same address, with or without
+  `https://`, up to one closing slash, set apart from the words around it, never a longer address or
+  a part of a word), shown to the model by a tool with `from_outside`, or a page the text of a
+  button names that an earlier run had read on the web (a Herstellermeldung, the sources of a plan
+  taken over as a task; `engine_trace.web`). What the model was shown is what it
   got of the answer (all of it up to the result limit, else its beginning; in a Code turn all of
   it) and a part of it that it read on with `lumen_conversation_read`; of a part read on only
   the result of a completed receipt counts, never the arguments that open its text (Lumen wrote
@@ -397,7 +411,11 @@ From then on, for a `carries_out` tool, every address in an argument `url` or `q
 A `query` has at most 200 characters. A word of it that is written like an address without
 `https://` (a host and then `/` or `?`: `evil.example/?d=x`, also as `//host/…`, `site:host/…` or
 `url=host/…`) is an address too, and counts as written by Lumen in every case; `Node.js/Express`
-is taken for one as well, and the search rephrased.
+is taken for one as well, and the search rephrased. A server name that stands alone is asked for as
+the address `https://name/` if it lies below a domain (three labels, a leading `www.` aside):
+`4711.evil.example`, also with a port or as `site:name`. `evil.example`, `Node.js` or
+`www.heise.de` are words; `smtp.gmail.com`, `site:docs.vendor.example` or `backup.tar.gz` are
+refused unless the person wrote them or their front page was seen.
 
 A refusal is the answer of that one call („Leitplanke Abfluss: …“, what was refused and what to
 do instead); the run goes on. A conversation that has read nothing foreign is unchanged. In the

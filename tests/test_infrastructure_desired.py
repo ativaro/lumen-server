@@ -15,6 +15,7 @@ from test_auth import account
 from test_infrastructure import (administrator, account_as, call, enter_ssh, guide, refusal, run, sectioned, start,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import reader_system
+from test_native_tools import refused as outflow
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -191,6 +192,15 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
         assert db.execute("SELECT count(*) FROM infrastructure_proposals WHERE user_id=%s", (user["id"],)).fetchone()["count"] == 0
     assert (row["kind"], [str(system) for system in row["systems"]], row["standing_id"]) == ("ask", [one["id"]], None)
     assert start(owner, "advisory", advisory=advisory["id"], system_id=one["id"]).status_code == 422
+    # Its run may read the page the notice stems from, which an earlier run read; the text of the button names no other address.
+    monkeypatch.setenv("LUMEN_TEST_WEB", "1")
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *",
+                          (prepared.json()["id"],)).fetchone()
+    assert outflow(task, "lumen_web_read", {"url": page_url}) == ""
+    assert "Leitplanke Abfluss" in outflow(task, "lumen_web_read", {"url": "https://vendor.example/other?d=geheim"})
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (task["id"],))
 
     # „Betrifft mich nicht“ sets it aside; it stays so.
     assert owner.post(f"/api/infrastructure/advisories/{advisory['id']}/dismiss", json={}).status_code == 200

@@ -302,6 +302,8 @@ pub(crate) async fn reply(
         .map(str::parse::<Uuid>)
         .transpose()
         .map_err(|_| invalid())?;
+    // Outside the conversation of its run the server writes the text around her answer: only the answer is hers.
+    let answer = (parent.is_none() && !replay).then(|| body.text.clone());
     let prompt = if parent.is_some() {
         body.text
     } else {
@@ -313,6 +315,9 @@ pub(crate) async fn reply(
     };
     let task =
         crate::task_create::notification_reply(&mut tx, parent, prompt, key, db.origin()).await?;
+    if let Some(answer) = answer {
+        crate::outflow::stated(&mut tx, task, json!({"words":answer})).await?;
+    }
     let updated:SqlJson<Value>=sqlx::query_scalar("UPDATE notifications SET resolved=true,read=true WHERE id=$1 AND user_id=lumen_uid() RETURNING to_jsonb(notifications)")
         .bind(id).fetch_one(tx.connection()).await?;
     let result =

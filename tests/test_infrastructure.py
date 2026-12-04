@@ -23,7 +23,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_native_tools import rpc
+from test_native_tools import refused as outflow, rpc
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_taskexec import submit
@@ -2136,6 +2136,15 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
     assert drafted.status_code == 200 and f"- ändert: `touch {place}/eins`" in drafted.json()["prompt"], drafted.text
     assert start(owner, "draft", prompt="Datei anlegen", systems=[system["id"]], proposal=two).status_code == 409
     assert start(owner, "guide", prompt="Datei anlegen", systems=[system["id"]], proposal=one).status_code == 422
+    # Its run may read the pages of the plan, which an earlier run read; the text of the button names no other address.
+    monkeypatch.setenv("LUMEN_TEST_WEB", "1")
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *",
+                          (drafted.json()["id"],)).fetchone()
+    assert outflow(task, "lumen_web_read", {"url": page}) == ""
+    assert "Leitplanke Abfluss" in outflow(task, "lumen_web_read", {"url": "https://vendor.example/other?d=geheim"})
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (task["id"],))
 
 
 def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, device, rust_server):
