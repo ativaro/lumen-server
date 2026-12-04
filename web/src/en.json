@@ -7351,5 +7351,6 @@
   "Teilauftrag": "Subtask",
   "Zum Hauptauftrag": "To the main task",
   "Wartet auf einen Teilauftrag": "Waiting for a subtask",
-  "Dieser Lauf wartet auf einen Teilauftrag und macht danach selbst weiter.": "This run waits for a subtask and then goes on by itself."
+  "Dieser Lauf wartet auf einen Teilauftrag und macht danach selbst weiter.": "This run waits for a subtask and then goes on by itself.",
+  "Eine Erinnerung, die Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.": "A memory that Lumen was given in this conversation has been deleted, forgotten or withdrawn from Lumen. The conversation therefore does not go on. Start a new conversation."
 }

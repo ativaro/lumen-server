@@ -120,6 +120,34 @@ pub(crate) async fn recall(
     Ok(json!(rows))
 }
 
+/// Whether one of these turns was given a memory that the run of `task` may not be given any more: deleted,
+/// forgotten or withdrawn from Lumen (not released, the memory switched off, the device without the right). Asked
+/// only after a source has refused, to tell the person what happened; it decides nothing.
+pub(crate) async fn gone(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    turns: &[Uuid],
+) -> Result<bool, ApiError> {
+    let given: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT d.id FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.context_sources) given JOIN documents d ON d.id=(given->>'id')::uuid AND d.kind='memory' WHERE t.id=ANY($1)")
+        .bind(turns)
+        .fetch_all(tx.connection())
+        .await?;
+    if given.is_empty() {
+        return Ok(false);
+    }
+    let id: Uuid = task["id"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let device = tx.task_device(id).await?;
+    let destination = crate::photo_publish::owner(task)?;
+    Ok(crate::proposal_sources::documents(tx, &given, &destination)
+        .await
+        .is_err()
+        || !matches!(device_area(tx, device.as_ref(), "memory").await, Ok(true)))
+}
+
 pub(crate) async fn record(
     tx: &mut RequestTransaction,
     task: &Value,
@@ -273,7 +301,9 @@ pub(crate) async fn listing(
             .await?;
     for revisions in calls {
         for (key, revision) in revisions.0.as_object().into_iter().flatten() {
-            if key.contains(':') {
+            // A document is keyed by its id. A key with a colon names another kind of source; one that begins with
+            // an underscore is what the receipt keeps beside them (a quoted conversation, a remote service).
+            if key.contains(':') || key.starts_with('_') {
                 continue;
             }
             refs.entry(key.parse().map_err(|_| invalid())?)

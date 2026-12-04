@@ -27,6 +27,8 @@ const GENERIC: &str = "Verarbeitung fehlgeschlagen. Bitte erneut versuchen.";
 const MEMORY_CHARS: usize = 12_000;
 const REVOKED: &str = "Auftrag abgebrochen oder Berechtigung entzogen.";
 const CONTEXT_GONE: &str = "Frühere Quelle geändert oder nicht mehr freigegeben. Die aktuelle Fassung ausdrücklich erneut auswählen; andere Quellenrechte bleiben erforderlich.";
+/// A memory cannot be selected again: a new conversation is the way on.
+const MEMORY_GONE: &str = "Eine Erinnerung, die Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.";
 
 /// Errors of guards are hidden unless the body shows a fixed text for them.
 mod code;
@@ -175,9 +177,56 @@ impl Body {
         Ok(self.db.mcp_actor(self.actor).await?)
     }
 
+    /// Live consent of the running task (`consent`); a refusal over a memory that is gone says so.
+    async fn check(&self) -> Result<(), Failure> {
+        match self.consent().await {
+            Err(failure) => Err(self.explained(failure).await),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// What the person reads where a source refused: that a memory the conversation was given is gone, and what to
+    /// do, if that is so; any other failure as it is. It tells, it decides nothing.
+    async fn explained(&self, failure: Failure) -> Failure {
+        let source = match &failure {
+            Failure::Other => true,
+            Failure::Shown(text) => text == CONTEXT_GONE,
+            Failure::Denied => false,
+        };
+        if source && self.memory_gone().await.unwrap_or(false) {
+            shown(MEMORY_GONE)
+        } else {
+            failure
+        }
+    }
+
+    /// Whether a memory given to this task, or to a turn of its conversation that it relies on, is gone for it.
+    async fn memory_gone(&self) -> Result<bool, ApiError> {
+        let task = self.row();
+        if task["kind"] != "assistant" {
+            return Ok(false);
+        }
+        let mut tx = self.db.mcp_actor(self.actor).await?;
+        let selected = crate::conversation_context::load(&mut tx, &task)
+            .await?
+            .rows;
+        let quoted = self
+            .turns
+            .lock()
+            .map(|turns| turns.clone())
+            .unwrap_or_default();
+        let turns: Vec<Uuid> = selected
+            .iter()
+            .chain(&quoted)
+            .filter_map(|turn| turn["id"].as_str()?.parse().ok())
+            .chain([self.id])
+            .collect();
+        crate::memory_sources::gone(&mut tx, &task, &turns).await
+    }
+
     /// Live consent of the running task: the originating app or device, the data owner's role,
     /// the lease, every selected source and every source an earlier turn relied on.
-    async fn check(&self) -> Result<(), Failure> {
+    async fn consent(&self) -> Result<(), Failure> {
         let task = self.row();
         let (mut tx, _) = guarded_actor(&self.db, self.actor, self.id, &task)
             .await
@@ -435,9 +484,12 @@ impl Body {
                 }
             }
             let mut tx = self.actor().await?;
-            crate::memory_sources::record(&mut tx, &task, json!(delivered))
-                .await
-                .map_err(hidden)?;
+            if let Err(error) =
+                crate::memory_sources::record(&mut tx, &task, json!(delivered)).await
+            {
+                drop(tx);
+                return Err(self.explained(hidden(error)).await);
+            }
             tx.commit().await?;
         }
         let boundary = selection.as_ref().and_then(|selected| selected.boundary);
@@ -485,9 +537,18 @@ impl Body {
         crate::task_control::original(&self.db, &mut tx, id, &turn, self.db.origin(), false)
             .await
             .map_err(hidden)?;
-        crate::proposal_sources::conversation(&self.db, &mut tx, task, std::slice::from_ref(&turn))
-            .await
-            .map_err(|_| shown(CONTEXT_GONE))?;
+        if crate::proposal_sources::conversation(
+            &self.db,
+            &mut tx,
+            task,
+            std::slice::from_ref(&turn),
+        )
+        .await
+        .is_err()
+        {
+            drop(tx);
+            return Err(self.explained(shown(CONTEXT_GONE)).await);
+        }
         tx.commit().await?;
         if let Ok(mut turns) = self.turns.lock()
             && !turns.iter().any(|known| known["id"] == turn["id"])

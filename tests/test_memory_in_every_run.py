@@ -18,6 +18,9 @@ from test_taskexec import note, submit
 
 QUESTION = "Wie heißt mein Zahnarzt?"
 FACT = "Mein Zahnarzt ist Dr. Quellmann."
+# `MEMORY_GONE` in rust/src/taskexec.rs: what the person reads where a memory the conversation was given is gone.
+GONE = ("Eine Erinnerung, die Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. "
+        "Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.")
 
 
 def memory(client, title="Zahnarzt", body=FACT):
@@ -169,7 +172,7 @@ def test_a_phone_without_the_right_does_not_continue_a_conversation_that_was_giv
     assert first["state"] == "completed" and first["context_sources"], first["error"]
     # Its answer may say what the memory says: the conversation stays with those who may read the memory.
     second = executed(submit(mobile, "Und jetzt?", tools=True, parent_id=str(first["id"])))
-    assert second["state"] == "failed" and len(model.seen) == 1, (second["state"], second["error"])
+    assert second["state"] == "failed" and len(model.seen) == 1 and second["error"] == GONE, (second["state"], second["error"])
 
 
 def queued(user, **fields):
@@ -293,8 +296,64 @@ def test_a_deleted_or_withdrawn_memory_ends_the_run_and_its_conversation(model, 
     assert first["state"] == "failed" and not went_on and first["result"] != "Synthetic answer"
     model.during = None
     second = executed(submit(client, "Und jetzt?", tools=tools, parent_id=str(first["id"])))
-    assert second["state"] == "failed" and "Frühere Quelle" in second["error"], second["error"]
-    assert len(model.seen) == 1
+    assert second["state"] == "failed" and len(model.seen) == 1
+    # The run and the conversation say what happened and what to do.
+    assert first["error"] == second["error"] == GONE
+
+
+@pytest.mark.parametrize("change_of", ["note", "memory"])
+def test_only_a_memory_that_is_gone_is_said_to_be_gone(model, change_of):
+    """A conversation with a chosen note and a given memory: where the note changed, the note's words stay."""
+    client, _ = account()
+    held = memory(client)
+    noted = note(client, "Plan", "Erste Fassung", ai_allowed=True)
+    first = executed(submit(client, QUESTION, tools=True,
+                            attachments=[dict(id=noted["id"], kind="note", revision=noted["revision"], mode="reference")]))
+    assert first["state"] == "completed" and {row["id"] for row in first["context_sources"]} >= {held["id"]}, first["error"]
+    if change_of == "note":
+        client.patch("/api/documents/" + noted["id"], json={**noted, "body": "Zweite Fassung"}).raise_for_status()
+    else:
+        delete(client, held)
+    second = executed(submit(client, "Und jetzt?", tools=True, parent_id=str(first["id"])))
+    assert second["state"] == "failed", second["error"]
+    assert second["error"].startswith("Frühere Quelle geändert") if change_of == "note" else second["error"] == GONE
+
+
+def test_a_conversation_an_app_owns_says_the_same(model, monkeypatch, tmp_path):
+    """An Inbox conversation is judged by its owner's guard, not by the sources of its receipts."""
+    from test_inbox import setup
+
+    owner, _, _ = setup(monkeypatch, tmp_path)
+    held = memory(owner)
+    started = owner.post("/api/inbox/chat", json=dict(area="preferences", operation_id=str(uuid4()), prompt=QUESTION))
+    assert started.status_code == 200, started.text
+
+    def withdraw(task, context, check):
+        assert "Quellmann" in context
+        delete(owner, held)
+        check()
+
+    model.during = withdraw
+    task = executed(started.json()["id"])
+    assert task["state"] == "failed" and task["error"] == GONE, (task["state"], task["error"])
+
+
+def test_the_sources_of_a_turn_that_read_its_conversation_are_listed(model):
+    from test_taskexec_tools import call, value
+
+    client, _ = account()
+    held = memory(client)
+    first = executed(submit(client, QUESTION, tools=True))
+
+    def read(task, context, check):
+        value(call(task["_native"], "lumen_conversation_read", {}, 2))
+
+    model.during = read
+    second = executed(submit(client, QUESTION, tools=True, parent_id=str(first["id"])))
+    assert second["state"] == "completed", second["error"]
+    sources = client.get(f"/api/tasks/{second['id']}/sources")
+    assert sources.status_code == 200, sources.text
+    assert [item["id"] for item in sources.json()["items"]] == [held["id"]] and sources.json()["unavailable"] == 0
 
 
 def continuation(model, user, identity):
@@ -327,7 +386,7 @@ def test_a_run_never_goes_on_in_a_session_that_holds_a_deleted_memory(model):
     continuation(model, user, identity)
     delete(client, held)
     task = executed(identity, generation=2)
-    assert task["state"] == "failed" and len(model.seen) == 1, task["error"]
+    assert task["state"] == "failed" and len(model.seen) == 1 and task["error"] == GONE, task["error"]
 
 
 def test_a_continued_run_keeps_on_record_what_its_session_holds(model):
@@ -348,7 +407,7 @@ def test_a_continued_run_keeps_on_record_what_its_session_holds(model):
 
     model.during = withdraw
     task = executed(identity, generation=2)
-    assert len(model.seen) == 2 and task["state"] == "failed", (task["state"], task["error"])
+    assert len(model.seen) == 2 and task["state"] == "failed" and task["error"] == GONE, (task["state"], task["error"])
     assert task["context_sources"] == [{"id": held["id"], "revision": 1}]
 
 

@@ -114,6 +114,29 @@ def test_native_source_receipt_tracks_current_authority(rust_server, mutation):
         assert current.json() == dict(items=[], unavailable=1)
 
 
+def test_native_listing_shows_only_the_documents_of_a_receipt_that_keeps_more(rust_server):
+    """A receipt keeps beside its documents what it quoted or called; the listing names documents the person may see."""
+    owner, user = account()
+    stranger, _ = account()
+    note = owner.post('/api/documents', json=dict(title='Own', body='Own body', ai_allowed=True)).json()
+    other = stranger.post('/api/documents', json=dict(title='Foreign', body='Never listed', ai_allowed=True)).json()
+    task = owner.post('/api/tasks', json=dict(prompt='Synthetic', idempotency_key=str(uuid4()))).json()
+    receipts = {'lumen_conversation_read': {'_conversation': [dict(id=task['id'], revision=1, generation=1)], note['id']: 1},
+                'remote_mcp.synthetic': {'_remote_mcp': dict(id=str(uuid4()), revision=1), other['id']: 1}}
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Result' WHERE id=%s", (task['id'],))
+        for name, revisions in receipts.items():
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished,source_revisions)
+                SELECT %s,id,data_owner,actor_id,%s,'{}','{}','completed',now(),%s FROM tasks WHERE id=%s""",
+                       (uuid4(), name, Jsonb(revisions), task['id']))
+    url = '/api/tasks/' + task['id'] + '/sources'
+    listed = rust_server.get(url, headers=auth(owner))
+    assert listed.status_code == 200, listed.text
+    assert [item['id'] for item in listed.json()['items']] == [note['id']] and listed.json()['unavailable'] == 1
+    assert 'Foreign' not in listed.text and 'Never listed' not in listed.text
+    assert rust_server.get(url, headers=auth(stranger)).status_code == 404
+
+
 def test_native_collection_permissions_are_not_available_to_mobile(rust_server):
     from test_mobile_scopes import paired_mobile
     from test_mobile_context_picker import grants

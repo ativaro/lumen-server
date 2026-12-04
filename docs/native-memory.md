@@ -80,7 +80,8 @@ Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgespräche
 Projektläufen und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebenes zählt für
 die Abfluss-Leitplanke als gelesenes Privates ([Handeln](acts.md)). Eine nur geänderte
 Erinnerung beendet weder Lauf noch Gespräch; eine gelöschte oder entzogene beendet beide,
-auch wenn der Lauf in seiner Engine-Sitzung fortsetzen würde. Notizen bekommt nur ein Lauf
+auch wenn der Lauf in seiner Engine-Sitzung fortsetzen würde, und der Auftrag sagt das und
+dass ein neues Gespräch beginnt (`MEMORY_GONE`). Notizen bekommt nur ein Lauf
 ohne Werkzeuge mit; die anderen suchen sie selbst.
 Die Werkzeuge verwenden `rust/src/memory_retrieval.rs`: begrenzte Textsuche mit
 Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
