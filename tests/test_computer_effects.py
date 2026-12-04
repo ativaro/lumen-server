@@ -65,7 +65,7 @@ def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(ru
     api.post(route, headers=bearer, json={"state":"claimed","revision":1}).raise_for_status()
     assert api.get(route, headers=bearer).raise_for_status().json()["effect"]["approval"] == card["id"]
     history, = api.get(private, headers=auth(browser)).raise_for_status().json()["history"]
-    assert history["state"] == "unknown" and history["device_name"] and history["time"]
+    assert history["state"] == "claimed" and history["device_name"] and history["time"]
     output = {"state":"completed","stdout":"SYNTHETIC-PERSON-OUT\0","stderr":"SYNTHETIC-PERSON-ERR","truncated":True}
     done = api.post(route, headers=bearer, json={"state":"completed","revision":2,"result":output})
     assert done.status_code == 200 and "SYNTHETIC-PERSON" not in done.text, done.text
@@ -96,6 +96,107 @@ def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(ru
     with connection() as db:
         db.execute("DELETE FROM tasks WHERE id=%s",(task["id"],))
         assert db.execute("SELECT * FROM desktop_effects WHERE call_id=%s",(card["id"],)).fetchone() is None
+
+
+@pytest.mark.parametrize("end", ["lost", "given-up"])
+def test_a_command_is_at_work_until_its_computer_answers_or_is_lost(rust_server, end):
+    api = rust_server
+    browser, user = account()
+    pc, bearer = target(browser)
+    task = running_task(user)
+    proposed = preview(api, browser, task, pc, bearer, "sleep 20")
+    private = f"/api/tasks/{task['id']}/tool-approvals?view=effects"
+
+    def state():
+        row, = api.get(private, headers=auth(browser)).raise_for_status().json()["history"]
+        with connection() as db:
+            resumed = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *",
+                                 (task["id"],)).fetchone()
+        # The model is told the same as the person.
+        model = tool(resumed, "lumen_desktop_result", {"id": proposed["request_id"]})
+        assert [action["state"] for action in model["actions"]] == [row["state"]], model
+        return row["state"]
+
+    card, = api.get(private, headers=auth(browser)).raise_for_status().json()["pending"]
+    api.post(url(task, proposed), headers=auth(browser),
+             json={"allow": True, "fingerprint": card["fingerprint"]}).raise_for_status()
+    assert state() == "pending"
+    action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
+    api.post("/bridge/actions/" + action["id"], headers=bearer, json={"state": "claimed", "revision": 1}).raise_for_status()
+    assert state() == "claimed"
+    if end == "lost":
+        with connection() as db:
+            db.execute("UPDATE desktop_actions SET expires=now()-interval '1 second' WHERE id=%s", (action["id"],))
+    else:
+        api.post("/bridge/actions/" + action["id"], headers=bearer, json={"state": "failed", "revision": 2}).raise_for_status()
+    assert state() == "unknown"
+
+
+def test_a_phone_reads_a_waiting_command_from_the_run_it_taps_and_decides_it(rust_server):
+    from test_mobile_scopes import paired_mobile
+
+    api = rust_server
+    owner, user, mobile, _ = paired_mobile()
+    pc, bearer = target(owner)
+    task = running_task(user)
+    proposed = preview(api, owner, task, pc, bearer, "wc -l")
+    rows = mobile.get("/api/tasks?include_dismissed=true&limit=100").raise_for_status().json()
+    row = next(row for row in rows if row["id"] == str(task["id"]))
+    # The list of a phone names the run and its date; everything else comes from the run itself.
+    assert row["created"] and "prompt" not in row and "has_computer_effects" not in row
+    run = mobile.get(f"/api/tasks/{task['id']}").raise_for_status().json()
+    assert (run["state"], run["has_computer_effects"], run["can_write"]) == ("waiting_approval", True, True)
+    card, = mobile.get(f"/api/tasks/{task['id']}/tool-approvals?view=effects").raise_for_status().json()["pending"]
+    reply = mobile.post(url(task, proposed), json={"allow": True, "fingerprint": card["fingerprint"]})
+    assert reply.status_code == 200 and reply.json()["state"] == "queued", reply.text
+    action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
+    assert action["app"] == "computer_effect"
+
+
+@pytest.mark.parametrize("kind", ["command", "maintenance"])
+def test_one_yes_in_the_browser_and_at_the_target_computer_at_once(rust_server, kind):
+    """The target computer locks its own row and then takes the request it answers. A yes in the browser that held
+    the request while it waited for that row deadlocked with it: one of the two ended in 503."""
+    from time import monotonic, sleep
+    from test_native_conversations import _receipt_waiter
+    from test_rust_task_approvals import KEYS
+
+    api = rust_server
+    browser, user = account()
+    pc, bearer = target(browser)
+    seat = {"Authorization": "Bearer " + KEYS[bearer["Authorization"].split(" ", 1)[1]]}
+    task = running_task(user)
+    if kind == "command":
+        proposed = preview(api, browser, task, pc, bearer, "wc -l")
+        view = api.get(f"/api/tasks/{task['id']}/tool-approvals?view=effects", headers=auth(browser))
+        card, = view.raise_for_status().json()["pending"]
+        answer = {"allow": True, "fingerprint": card["fingerprint"]}
+    else:
+        api.get("/bridge/me", headers=bearer).raise_for_status()
+        proposed = propose(task, pc)
+        waiting(task)
+        answer = {"allow": True}
+
+    def blocked():
+        with connection() as db:
+            return db.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'").fetchone()["n"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with connection() as holder:
+            pid = holder.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+            holder.execute("SELECT id FROM assistant_tool_calls WHERE id=%s FOR UPDATE", (proposed["request_id"],))
+            here = pool.submit(api.post, url(task, proposed), headers=auth(browser), json=answer)
+            assert _receipt_waiter(pid, here), "the browser's yes did not wait for the request"
+            there = pool.submit(api.post, url(task, proposed, "/bridge"), headers=seat, json=answer)
+            end = monotonic() + 30
+            while blocked() < 2 and not there.done() and monotonic() < end:
+                sleep(0.02)
+            assert blocked() >= 2, "the computer's yes did not wait"
+        replies = [here.result(timeout=20), there.result(timeout=20)]
+    assert sorted(reply.status_code for reply in replies) == [200, 409], [reply.text for reply in replies]
+    with connection() as db:
+        stored = db.execute("SELECT decision_state FROM assistant_tool_calls WHERE id=%s", (proposed["request_id"],)).fetchone()
+    assert stored["decision_state"] == "queued"
 
 
 @pytest.mark.parametrize("kind", ["command", "maintenance"])
@@ -229,7 +330,7 @@ def test_new_wording_requires_the_current_history_and_the_right_computer(rust_se
         task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *", (task["id"],)).fetchone()
     second = preview(api, browser, task, pc, bearer, "head -n 1")
     initial = view()
-    assert [(row["id"], row["state"]) for row in initial["history"]] == [(first_id, "unknown")]
+    assert [(row["id"], row["state"]) for row in initial["history"]] == [(first_id, "claimed")]
     stale = initial["pending"][0]["fingerprint"]
     private = {"state": "completed", "stdout": "scope-only-test", "stderr": "", "truncated": False}
     ack = {"state": "completed", "revision": 2, "result": private}
@@ -298,6 +399,10 @@ def test_private_result_is_absent_from_resumed_and_followup_model_inputs(monkeyp
     second = submit(browser, 'What is the status?', tools=True, parent_id=first)
     native_worker.execute(second)
     assert browser.get('/api/tasks/' + second).json()['state'] == 'completed'
+    # The follow-up's conversation names the earlier turn that has the command, so its card stays with it.
+    turns = browser.get(f'/api/tasks/{second}/history').raise_for_status().json()
+    assert [(turn['id'], turn['has_computer_effects']) for turn in turns] == [(first, True), (second, False)]
+    assert marker not in repr(turns)
     assert len(observed) == 3 and marker not in repr(observed)
     with connection() as db:
         notices = db.execute("SELECT title,body FROM notifications WHERE task_id IN (%s,%s)", (first,second)).fetchall()

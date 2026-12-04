@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { api } from "./api";
 import { tr } from "./i18n";
 
@@ -50,7 +51,9 @@ function PrivateOutput({ result }: { result: Result }) {
   </details>;
 }
 
-export function ComputerEffects({ task, revision, writable }: { task: string; revision: number; writable: boolean }) {
+/** `decisions`, when set, is where a decision that waits is placed: the conversation shows it above the person's
+ * message, and keeps what already happened below it. */
+export function ComputerEffects({ task, revision, writable, decisions }: { task: string; revision: number; writable: boolean; decisions?: HTMLElement | null }) {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -82,33 +85,38 @@ export function ComputerEffects({ task, revision, writable }: { task: string; re
     } finally { setBusy(false); }
   }
 
-  if (!view) return <section aria-label={tr("Handlungen am Rechner")}>
+  const place = (content: ReactNode) => decisions ? createPortal(content, decisions) : content;
+  if (!view) return place(<section aria-label={tr("Handlungen am Rechner")}>
     {error && <div role="alert">{error} <button type="button" onClick={() => setError("")}>{tr("Meldung schließen")}</button></div>}
     {loading ? <p role="status">{tr("Rechnerhandlung wird geladen …")}</p>
       : <button type="button" onClick={reload}>{tr("Rechnerhandlung erneut laden")}</button>}
-  </section>;
+  </section>);
 
-  return <section className="computer-effects" aria-label={tr("Handlungen am Rechner")} aria-busy={loading}>
-    {view.history.map(row => {
-      const result = view.outputs.find(output => output.id === row.id)?.result;
-      return <article className="panel" key={row.id}>
-        <h3>{tr(states[row.state] ?? "Ausgang unklar")}</h3>
-        <time dateTime={row.time}>{new Date(row.time).toLocaleString()}</time>
-        <details open={view.pending.length > 0}><summary>{tr("Vorherige Handlung")}</summary><Description row={row}/></details>
-        {result && <PrivateOutput result={result}/>}
-        {!result && ["unknown", "pending", "claimed"].includes(row.state) &&
-          <button type="button" disabled={busy || loading} onClick={reload}>{tr("Status aktualisieren")}</button>}
-      </article>;
-    })}
-    {view.pending.map(row => <article className="panel approval-card" key={row.id}>
-      <h3>{tr("Befehl am Rechner prüfen")}</h3>
-      <Description row={row}/>
-      <p>{tr("Der Befehl arbeitet in einer temporären Kopie ohne Netzwerk. Die Ausgabe siehst nur du. Zeitlimit: 30 Sekunden.")}</p>
-      <details><summary>{tr("Verfügbare Programme")}</summary><code>bash, cat, wc, head, ls, sort, sleep, true</code></details>
-      {writable && <div className="inline-actions">
-        <button className="primary" disabled={busy || loading} onClick={() => answer(row, true)}>{tr("Einmal erlauben")}</button>
-        <button disabled={busy || loading} onClick={() => answer(row, false)}>{tr("Ablehnen")}</button>
-      </div>}
-    </article>)}
-  </section>;
+  const history = view.history.map(row => {
+    const result = view.outputs.find(output => output.id === row.id)?.result;
+    return <article className="panel" key={row.id}>
+      <h3>{tr(states[row.state] ?? "Ausgang unklar")}</h3>
+      <time dateTime={row.time}>{new Date(row.time).toLocaleString()}</time>
+      <details open={view.pending.length > 0}><summary>{tr("Vorherige Handlung")}</summary><Description row={row}/></details>
+      {result && <PrivateOutput result={result}/>}
+      {!result && ["unknown", "pending", "claimed"].includes(row.state) &&
+        <button type="button" disabled={busy || loading} onClick={reload}>{tr("Status aktualisieren")}</button>}
+    </article>;
+  });
+  const pending = view.pending.map(row => <article className="panel approval-card" key={row.id}>
+    <h3>{tr("Befehl am Rechner prüfen")}</h3>
+    <Description row={row}/>
+    <p>{tr("Der Befehl arbeitet in einer temporären Kopie ohne Netzwerk. Die Ausgabe siehst nur du. Zeitlimit: 30 Sekunden.")}</p>
+    <details><summary>{tr("Verfügbare Programme")}</summary><code>bash, cat, wc, head, ls, sort, sleep, true</code></details>
+    {writable && <div className="inline-actions">
+      <button className="primary" disabled={busy || loading} onClick={() => answer(row, true)}>{tr("Einmal erlauben")}</button>
+      <button disabled={busy || loading} onClick={() => answer(row, false)}>{tr("Ablehnen")}</button>
+    </div>}
+  </article>);
+  const region = (content: ReactNode) => <section className="computer-effects" aria-label={tr("Handlungen am Rechner")} aria-busy={loading}>{content}</section>;
+  if (!decisions) return region([history, pending]);
+  return <>
+    {!!history.length && region(history)}
+    {!!pending.length && place(region(pending))}
+  </>;
 }

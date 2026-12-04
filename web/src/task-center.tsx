@@ -129,15 +129,39 @@ export function TaskCenter({
       active = false;
     };
   }, [selected?.id, selected?.updated, selected?.state]);
-  // Another task of the person, as the link of a subtask and of its run: the run's list row is its own task.
+  // A row of the list is no task: a phone's list carries only a few fields of each. The details always show the
+  // task itself, read when it is chosen (a row, or the link of a subtask, its run or an earlier run).
+  const wanted = useRef<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [opened, setOpened] = useState(0);
+  const list = useRef<HTMLElement>(null);
+  const detail = useRef<HTMLElement>(null);
   async function openTask(id: string) {
+    wanted.current = id;
+    setOpening(id);
     try {
       setError("");
-      select(await api<Task>("/tasks/" + id));
+      const task = await api<Task>("/tasks/" + id);
+      if (wanted.current !== id) return;
+      select(task);
+      setOpened((count) => count + 1);
     } catch (e) {
-      setError((e as Error).message);
+      if (wanted.current === id) setError((e as Error).message);
+    } finally {
+      if (wanted.current === id) setOpening(null);
     }
   }
+  function leave() {
+    wanted.current = null;
+    setOpening(null);
+  }
+  // A late answer must not select a task after the person has left this view.
+  useEffect(() => () => { wanted.current = null; }, []);
+  // On a narrow screen the details stand below the list, which scrolls by itself: bring the chosen task into view.
+  useEffect(() => {
+    if (selected && window.matchMedia("(max-width: 900px)").matches)
+      detail.current?.scrollIntoView({ block: "start" });
+  }, [selected?.id, opened]);
   async function control(operation: "cancel" | "rerun" | "disable-automation") {
     if (!selected || inFlight.current) return;
     if (
@@ -223,6 +247,7 @@ export function TaskCenter({
             setFilter("all");
             setSource("all");
             setQuery("");
+            leave();
             newTask();
           }}
         >
@@ -277,17 +302,23 @@ export function TaskCenter({
           ))}
         </select>
       </div>
+      {error && !selected && (
+        <p role="alert" className="error">
+          {tr(error)}
+        </p>
+      )}
       <div className="task-center">
-        <section className="task-center-list" aria-label={tr("Auftragsliste")}>
+        <section className="task-center-list" aria-label={tr("Auftragsliste")} ref={list}>
           {shown.length ? (
             shown.map((t) => (
               <button
                 key={t.id}
                 className={
-                  "task-row" + (selected?.id === t.id ? " active" : "")
+                  "task-row" + ((opening ?? selected?.id) === t.id ? " active" : "")
                 }
                 aria-pressed={selected?.id === t.id}
-                onClick={() => select(t)}
+                aria-busy={opening === t.id}
+                onClick={() => openTask(t.id)}
                 disabled={busy}
               >
                 <span className={"task-state " + t.state}>
@@ -328,6 +359,7 @@ export function TaskCenter({
           <section
             className="task-detail task-center-detail"
             aria-label={tr("Auftragsdetails")}
+            ref={detail}
           >
             <div className="section-title">
               <span className="eyebrow">
@@ -335,7 +367,11 @@ export function TaskCenter({
               </span>
               <button
                 aria-label={tr("Details schließen")}
-                onClick={() => select(null)}
+                onClick={() => {
+                  leave();
+                  select(null);
+                  list.current?.scrollIntoView({ block: "nearest" });
+                }}
                 disabled={busy}
               >
                 <X size={18} />
@@ -435,13 +471,7 @@ export function TaskCenter({
               <button
                 className="secondary"
                 disabled={busy}
-                onClick={async () => {
-                  try {
-                    select(await api<Task>("/tasks/" + selected.rerun_of));
-                  } catch (e) {
-                    setError((e as Error).message);
-                  }
-                }}
+                onClick={() => openTask(selected.rerun_of!)}
               >
                 {tr("Vorherigen Durchlauf öffnen")}
                 <ArrowUpRight size={15} />
@@ -540,7 +570,7 @@ export function TaskCenter({
               </div>
             )}
           {selected.has_computer_effects && <ComputerEffects key={"effects-"+selected.id} task={selected.id} revision={selected.revision} writable={writable}/>}
-          {selected.state === "waiting_approval" && <ToolApprovals key={selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects}/>}
+          {selected.state === "waiting_approval" && <ToolApprovals key={selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects} waitsForService={selected.waits_for_service}/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">

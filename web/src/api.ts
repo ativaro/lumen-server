@@ -144,7 +144,7 @@ export const states: Record<string, string> = {
   cancelled: "Abgebrochen",
   interrupted: "Unterbrochen",
   waiting_device: "Wartet auf Desktop",
-  waiting_approval: "Wartet auf Freigabe",
+  waiting_approval: "Wartet auf Erlaubnis",
 };
 /** A run that waits for a subtask it handed work to: it waits for no Yes (the server says it in every row). */
 export const waitsForPart = (task: Pick<Task, "waits_for_part">) => !!task.waits_for_part;

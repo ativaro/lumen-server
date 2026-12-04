@@ -97,7 +97,7 @@ Dateiwerkzeuge; jeder Aufruf geht an die feste Adresse des Zugangs. Höchstens s
 Auftrag. Ein geänderter oder widerrufener Zugang wird nicht mehr benutzt: Der Aufruf wird abgewiesen.
 
 Eine Änderung steht als Anfrage unter „Anfragen und Freigaben“, bevor etwas gesendet wird, und der Lauf
-wartet auf die Person („Wartet auf Freigabe“; die Anfrage bleibt offen, bis sie entscheidet, und gilt nach
+wartet auf die Person („Wartet auf Erlaubnis“; die Anfrage bleibt offen, bis sie entscheidet, und gilt nach
 sieben Tagen ohne Antwort als abgelehnt). Erst ihr Ja im Browser sendet sie, genau einmal; die Freigabe
 prüft zusätzlich Auftrag, Generation und Abbruch, Ausführungsergebnis und erneute Queue-Zustellung werden
 zusammen committet. Danach läuft der Lauf in derselben Sitzung weiter und erfährt, was die Person

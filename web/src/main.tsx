@@ -394,11 +394,12 @@ function App() {
     });
     return () => controller.abort();
   }, [linkedConversation, profile?.user.id, desktop]);
-  async function refreshSelection(rows:Task[], signal?:AbortSignal) {
+  // The selected task is read as itself: a row of the list is no task (a phone's carries only a few fields).
+  async function refreshSelection(signal?:AbortSignal) {
     const previous=selectedRef.current;
     if(!previous)return;
     try {
-      const fresh=rows.find(task=>task.id===previous.id) ?? await api<Task>("/tasks/"+previous.id,undefined,undefined,signal);
+      const fresh=await api<Task>("/tasks/"+previous.id,undefined,undefined,signal);
       if(!signal?.aborted)setSelected(current=>current===previous?fresh:current);
     } catch(e) {
       if(!signal?.aborted&&[403,404].includes((e as {status:number}).status)) {
@@ -453,7 +454,7 @@ function App() {
           taskLimit,
       ) : [];
       if (taskListVisible) setTasks(rows);
-      await refreshSelection(rows);
+      await refreshSelection();
     }
   }
   useEffect(() => {
@@ -481,8 +482,10 @@ function App() {
         if (page === "tasks") {
           const rows = await api<Task[]>("/tasks?include_dismissed=true&limit=" + taskLimit, undefined, undefined, controller.signal);
           if (!active) return;
-          setTasks(rows); await refreshSelection(rows, controller.signal);
+          setTasks(rows);
         }
+        // Also the open conversation: a decision there lets the task go on.
+        await refreshSelection(controller.signal);
         if (active) { setProfile(value); setConnected(true); }
       } catch (e) {
         if (!active) return;
@@ -554,7 +557,7 @@ function App() {
       else setConnected(false);
     };
     // The visible answer must not wait for the task list, health, or profile reads.
-    const selectionUpdates = refreshQueue(() => refreshSelection([], controller.signal).catch(failed));
+    const selectionUpdates = refreshQueue(() => refreshSelection(controller.signal).catch(failed));
     const updates = refreshQueue(() => {
       if (!taskListVisible) return Promise.resolve();
       return api<Task[]>(

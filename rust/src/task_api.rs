@@ -485,25 +485,31 @@ pub(crate) async fn history(
     let mut tx = begin(&db, &headers, &uri).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
     let mut values = history_values(&mut tx, id, db.origin()).await?;
-    // The same word as every other row of a task says for a turn that waits for a subtask (`waits_for_part`).
+    // The same words as the full row of a task says for a turn: whether it waits for a subtask, and whether it has
+    // commands on a computer, whose cards stay with that turn in the conversation.
     let ids: Vec<Uuid> = values
         .iter()
         .filter_map(|value| value["id"].as_str()?.parse().ok())
         .collect();
-    let waiting: Vec<Uuid> = sqlx::query_scalar(concat!(
-        "SELECT t.id FROM tasks t WHERE t.id=ANY($1) AND ",
-        task_read::waits_for_part!("t")
+    let marks: Vec<(Uuid, bool, bool)> = sqlx::query_as(concat!(
+        "SELECT t.id,",
+        task_read::waits_for_part!("t"),
+        ",coalesce(",
+        task_read::has_computer_effects!("t"),
+        ",false) FROM tasks t WHERE t.id=ANY($1)"
     ))
     .bind(&ids)
     .fetch_all(tx.connection())
     .await?;
     for value in &mut values {
-        let waits = value["id"]
-            .as_str()
-            .and_then(|id| id.parse::<Uuid>().ok())
-            .is_some_and(|id| waiting.contains(&id));
+        let id = value["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+        let (waits, effects) = marks
+            .iter()
+            .find(|mark| Some(mark.0) == id)
+            .map_or((false, false), |mark| (mark.1, mark.2));
         if let Some(turn) = value.as_object_mut() {
             turn.insert("waits_for_part".into(), json!(waits));
+            turn.insert("has_computer_effects".into(), json!(effects));
         }
     }
     tx.commit().await?;

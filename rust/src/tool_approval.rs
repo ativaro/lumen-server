@@ -124,21 +124,24 @@ pub(crate) async fn reply(
     )
     .await?;
     crate::task_read::result_area(&mut tx, task, db.origin(), "tasks").await?;
+    // A paired desktop locks its own row for each of its requests and then reads her tasks, or answers this very
+    // request. A yes that goes to a desktop takes that row before the request and the task, in the same order, or
+    // the two wait for each other. The recorded preview that names the desktop never changes.
+    if answer.allow {
+        let target: Option<Option<Uuid>> = sqlx::query_scalar("SELECT (confirmation->>'device')::uuid FROM assistant_tool_calls WHERE id=$1 AND task_id=$2 AND actor_id=lumen_uid()")
+            .bind(id).bind(task).fetch_optional(tx.connection()).await?;
+        if let Some(target) = target.flatten() {
+            let user = tx.session.id;
+            sqlx::query("SELECT id FROM devices WHERE id=$1 AND user_id=$2 FOR UPDATE")
+                .bind(target)
+                .bind(user)
+                .execute(tx.registry().await?)
+                .await?;
+            tx.actor_role().await?;
+        }
+    }
     let (plan,generation,name):(SqlJson<Value>,i32,String)=sqlx::query_as("SELECT confirmation,decision_generation,name FROM assistant_tool_calls WHERE id=$1 AND task_id=$2 AND actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() FOR UPDATE")
         .bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
-    // A paired desktop locks its own row for each of its requests and then reads her tasks. A yes that goes to a
-    // desktop takes that row before the task, in the same order, or the two wait for each other.
-    if answer.allow
-        && let Ok(target) = serde_json::from_value::<Uuid>(plan.0["device"].clone())
-    {
-        let user = tx.session.id;
-        sqlx::query("SELECT id FROM devices WHERE id=$1 AND user_id=$2 FOR UPDATE")
-            .bind(target)
-            .bind(user)
-            .execute(tx.registry().await?)
-            .await?;
-        tx.actor_role().await?;
-    }
     let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND watched AND generation=$2 FOR UPDATE")
         .bind(task).bind(generation).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
     crate::task_control::original(&db, &mut tx, task, &row.0, db.origin(), true).await?;

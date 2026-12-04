@@ -99,6 +99,14 @@ pub(crate) fn snapshot(value: &Value) -> Result<Value, ApiError> {
     Ok(json!(s))
 }
 
+/// What a decided command says before its computer has answered: while the computer holds it within its time it is
+/// at work. Its outcome is unknown only once that time is over, or when the computer gave it up.
+macro_rules! unanswered {
+    () => {
+        "CASE WHEN a.state='failed' OR a.state='claimed' AND a.expires<=clock_timestamp() THEN 'unknown' WHEN a.state='pending' AND a.expires<=clock_timestamp() THEN 'expired' ELSE a.state END"
+    };
+}
+
 async fn own(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
     tx.actor_role().await?;
     let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND coalesce(initiator_id,actor_id)=actor_id AND watched AND lumen_root(id)=id AND routine_id IS NULL AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL)")
@@ -184,10 +192,10 @@ async fn view(
     crate::task_approvals::needs_key(tx).await?;
     let user = tx.session.id;
     let conn = tx.registry().await?;
-    let history:Vec<Json<Value>>=sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',c.id,'operation',c.confirmation->>'operation','device_name',c.confirmation->>'name','selection',e.selection,'snapshot',e.snapshot,'time',a.created,'state',coalesce(e.private_result->>'state',CASE WHEN a.state IN ('claimed','failed') THEN 'unknown' WHEN a.state='pending' AND a.expires<=clock_timestamp() THEN 'expired' ELSE a.state END))
+    let history:Vec<Json<Value>>=sqlx::query_scalar(concat!(
+        "SELECT jsonb_build_object('id',c.id,'operation',c.confirmation->>'operation','device_name',c.confirmation->>'name','selection',e.selection,'snapshot',e.snapshot,'time',a.created,'state',coalesce(e.private_result->>'state',", unanswered!(), "))
          FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id JOIN tasks t ON t.id=c.task_id JOIN desktop_actions a ON a.effect_call=e.call_id
-         WHERE t.id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 ORDER BY a.created,c.id")
+         WHERE t.id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 ORDER BY a.created,c.id"))
         .bind(task).bind(user).fetch_all(&mut *conn).await?;
     let history = json!(history.iter().map(|v| &v.0).collect::<Vec<_>>());
     let mut outputs = Vec::new();
@@ -265,8 +273,8 @@ pub(crate) async fn status(call: &mut ToolCall, id: Uuid) -> Result<Option<Value
         return Ok(None);
     };
     let user = call.request.session.id;
-    let row:Option<(Uuid,String)>=sqlx::query_as(
-        "SELECT e.device_id,coalesce(e.private_result->>'state',CASE WHEN a.state IN ('claimed','failed') THEN 'unknown' WHEN a.state='pending' AND a.expires<=clock_timestamp() THEN 'expired' ELSE a.state END,c.decision_state) FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id LEFT JOIN desktop_actions a ON a.effect_call=c.id WHERE c.id=$1 AND c.task_id=$2 AND c.actor_id=$3")
+    let row:Option<(Uuid,String)>=sqlx::query_as(concat!(
+        "SELECT e.device_id,coalesce(e.private_result->>'state',", unanswered!(), ",c.decision_state) FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id LEFT JOIN desktop_actions a ON a.effect_call=c.id WHERE c.id=$1 AND c.task_id=$2 AND c.actor_id=$3"))
         .bind(id).bind(task).bind(user).fetch_optional(call.request.registry().await?).await?;
     call.request.actor_role().await?;
     if let Some((device, state)) = row {

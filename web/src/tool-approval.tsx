@@ -8,7 +8,7 @@ const labels: Record<string, string> = {
   "restart-jobs": "Auftragsdienst neu starten",
   "update-apply": "Geprüftes Update einspielen",
 };
-export function ToolApprovals({ task, writable, hasEffects }: { task: string; writable: boolean; hasEffects?: boolean }) {
+export function ToolApprovals({ task, writable, hasEffects, waitsForService }: { task: string; writable: boolean; hasEffects?: boolean; waitsForService?: boolean }) {
   const [rows, setRows] = useState<Preview[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -28,8 +28,8 @@ export function ToolApprovals({ task, writable, hasEffects }: { task: string; wr
       const result = await api<{ state: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow });
       setRows(current => (current ?? []).filter(row => row.id !== id));
       const messages: Record<string, string> = {
-        queued: "Freigegeben. Der Rechner kann den Auftrag jetzt abholen.",
-        unreachable: "Der Rechner war nicht erreichbar. Ein neuer Versuch braucht deine Freigabe.",
+        queued: "Erlaubt. Der Rechner kann den Auftrag jetzt abholen.",
+        unreachable: "Der Rechner war nicht erreichbar. Ein neuer Versuch braucht deine Erlaubnis.",
         declined: "Abgelehnt.",
         changed: "Die Freigabe oder der geprüfte Stand hat sich geändert. Bitte erneut prüfen.",
       };
@@ -41,7 +41,8 @@ export function ToolApprovals({ task, writable, hasEffects }: { task: string; wr
   return <>
     {error && <p role="alert" className="error">{error}</p>}
     {message && <p role="status">{message}</p>}
-    {rows?.length === 0 && !hasEffects && writable && !error && !message &&
+    {/* A run with commands waits for their cards; the link stays for a request of a service. */}
+    {rows?.length === 0 && (!hasEffects || waitsForService) && writable && !error && !message &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Anfragen und Freigaben")}</a>}
     {rows?.map(row => {
       const label = Object.hasOwn(labels, row.operation) ? labels[row.operation] : "";

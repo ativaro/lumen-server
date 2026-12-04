@@ -969,7 +969,7 @@ impl Body {
                     crate::notification_delivery::Notice {
                         task_id: Some(self.id),
                         title: if kind == "tool_approval" {
-                            "Der Auftrag wartet auf deine Freigabe"
+                            "Der Auftrag wartet auf deine Erlaubnis"
                         } else {
                             "Eine Dienstanfrage wartet auf deine Freigabe"
                         },
