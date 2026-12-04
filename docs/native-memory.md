@@ -72,8 +72,16 @@ neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weiterg
 ## Kontext und Cache
 
 Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
-Auftragsdaten getrennt. Erinnerungen werden im nativen Pfad über Werkzeuge geladen;
-es werden nicht zusätzlich pauschal die letzten 30 Einträge vorangestellt.
+Auftragsdaten getrennt. Jeder Lauf bekommt beim Start die Erinnerungen, die zu seinem
+Auftrag passen (höchstens sechs, zusammen höchstens 12 000 Zeichen, `MEMORY_CHARS` in
+`rust/src/taskexec.rs`), und hat daneben die Gedächtnis-Werkzeuge; pauschal vorangestellt
+wird nichts. Es gelten die Rechte des Laufs: nichts bei ausgeschaltetem Gedächtnis, ohne
+Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgesprächen und
+Projektläufen und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebenes zählt für
+die Abfluss-Leitplanke als gelesenes Privates ([Handeln](acts.md)). Eine nur geänderte
+Erinnerung beendet weder Lauf noch Gespräch; eine gelöschte oder entzogene beendet beide,
+auch wenn der Lauf in seiner Engine-Sitzung fortsetzen würde. Notizen bekommt nur ein Lauf
+ohne Werkzeuge mit; die anderen suchen sie selbst.
 Die Werkzeuge verwenden `rust/src/memory_retrieval.rs`: begrenzte Textsuche mit
 Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
 das geprüfte Modell samt gepinnter ONNX-Runtime-Bibliothek bereits unter `/opt/lumen-memory` mit;

@@ -23,6 +23,8 @@ use std::sync::{
 use uuid::Uuid;
 
 const GENERIC: &str = "Verarbeitung fehlgeschlagen. Bitte erneut versuchen.";
+/// The most characters of memory one run is given along, whatever the search finds (about 3000 tokens).
+const MEMORY_CHARS: usize = 12_000;
 const REVOKED: &str = "Auftrag abgebrochen oder Berechtigung entzogen.";
 const CONTEXT_GONE: &str = "Frühere Quelle geändert oder nicht mehr freigegeben. Die aktuelle Fassung ausdrücklich erneut auswählen; andere Quellenrechte bleiben erforderlich.";
 
@@ -71,6 +73,26 @@ struct Body {
     audio: Mutex<Option<Vec<u8>>>,
     /// A scheduled or manual run of a project task.
     project_run: bool,
+}
+
+/// The automation run whose step this task is, if it is one.
+pub(crate) fn step_of(task: &Value) -> Option<Uuid> {
+    task["idempotency_key"]
+        .as_str()
+        .filter(|key| key.starts_with("block:"))
+        .and_then(|key| key.split(':').nth(1)?.parse::<Uuid>().ok())
+}
+
+/// The tool policy the person saved for the step of this automation run (`Tools::policy`).
+pub(crate) async fn step_policy(
+    tx: &mut RequestTransaction,
+    run: Uuid,
+) -> Result<String, sqlx::Error> {
+    let policy: Option<Option<String>> = sqlx::query_scalar("SELECT e.definition->>'assistant_policy' FROM code_block_runs r JOIN code_library e ON e.id=r.entry_id WHERE r.id=$1 AND r.owner_id=lumen_uid()")
+        .bind(run)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(policy.flatten().unwrap_or_default())
 }
 
 async fn guard(
@@ -323,7 +345,6 @@ impl Body {
         let mut rows = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
-        // A run with tools reads memories and referenced sources itself, at their current state.
         let mut project = if assistant {
             crate::project_chat::lookup(&mut tx, self.id)
                 .await
@@ -343,11 +364,19 @@ impl Body {
         } else {
             None
         };
+        // A run with tools reads referenced sources and searches the notes itself, at their current state.
         let tooled = connected || project.is_some();
-        if assistant && !tooled {
-            let recalled = crate::memory_sources::recall(&mut tx, &task)
+        // A run that goes on in its engine session sends nothing new into it (`continuation`).
+        let continued = connected
+            && task["engine_session"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty());
+        if assistant && !continued {
+            // Every run is given the memory that fits its task, by the rights of the person.
+            let recalled = crate::memory_sources::recall(&mut tx, &task, !tooled)
                 .await
                 .map_err(hidden)?;
+            let mut room = MEMORY_CHARS;
             for mut row in recalled.as_array().cloned().unwrap_or_default() {
                 if rows.iter().any(|known| known["id"] == row["id"]) {
                     continue;
@@ -358,6 +387,14 @@ impl Body {
                     .as_str()
                     .unwrap_or("");
                 row["excerpt"] = json!(head(excerpt, 1900));
+                if row["kind"] == "memory" {
+                    // Best first, whole entries only; two line breaks set each apart.
+                    let size = context::section(&row).chars().count() + 2;
+                    if size > room {
+                        continue;
+                    }
+                    room -= size;
+                }
                 rows.push(row);
             }
         }
@@ -388,6 +425,15 @@ impl Body {
             delivered.push(json!({"id":row["id"],"revision":row["revision"]}));
         }
         if assistant {
+            if continued {
+                // The record keeps what the session holds, also what today's search would not pick: a source
+                // deleted or withdrawn since ends the run before the session is sent anywhere.
+                for held in task["context_sources"].as_array().into_iter().flatten() {
+                    if !delivered.iter().any(|row| row["id"] == held["id"]) {
+                        delivered.push(held.clone());
+                    }
+                }
+            }
             let mut tx = self.actor().await?;
             crate::memory_sources::record(&mut tx, &task, json!(delivered))
                 .await
@@ -569,6 +615,15 @@ impl Body {
         let mobile = crate::taskexec_device::phone(&self.db, &task, &self.phone)
             .await?
             .is_some();
+        let policy = match step_of(&task) {
+            Some(run) => {
+                let mut tx = self.actor().await?;
+                let policy = step_policy(&mut tx, run).await?;
+                tx.commit().await?;
+                policy
+            }
+            None => String::new(),
+        };
         let tools = Arc::new(Tools {
             db: self.db.clone(),
             task: self.id,
@@ -584,27 +639,9 @@ impl Body {
             device,
             mobile,
             watched: Self::watched(&task),
-            member: task["initiator_id"]
-                .as_str()
-                .is_some_and(|initiator| initiator != self.actor.to_string()),
+            member: crate::tool_dispatch::asked_by_member(&task, self.actor),
             code,
-            policy: {
-                // The saved policy of the automation step this task belongs to, if any.
-                let run = task["idempotency_key"]
-                    .as_str()
-                    .filter(|key| key.starts_with("block:"))
-                    .and_then(|key| key.split(':').nth(1)?.parse::<Uuid>().ok());
-                match run {
-                    Some(run) => {
-                        let mut tx = self.actor().await?;
-                        let policy: Option<Option<String>> = sqlx::query_scalar("SELECT e.definition->>'assistant_policy' FROM code_block_runs r JOIN code_library e ON e.id=r.entry_id WHERE r.id=$1 AND r.owner_id=lumen_uid()")
-                            .bind(run).fetch_optional(tx.connection()).await?;
-                        tx.commit().await?;
-                        policy.flatten().unwrap_or_default()
-                    }
-                    None => String::new(),
-                }
-            },
+            policy,
         });
         Ok(tools)
     }

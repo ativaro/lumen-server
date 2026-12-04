@@ -50,7 +50,31 @@ async fn device_area(
     Ok(true)
 }
 
-pub(crate) async fn recall(tx: &mut RequestTransaction, task: &Value) -> Result<Value, ApiError> {
+/// Whether this run may be given the person's memory: where the rights of the run refuse its memory tool, nothing
+/// is given along either (`tool_dispatch::Tools::permitted`: a member's question, a conversation others read, an
+/// automation step that reads local content only). The device's grant and the memory switch are judged where the
+/// memory is read.
+async fn allowed(tx: &mut RequestTransaction, task: &Value, id: Uuid) -> Result<bool, ApiError> {
+    const TOOL: &str = "lumen_memory_list";
+    if crate::tool_dispatch::asked_by_member(task, tx.session.id)
+        || !crate::tool_contract::shared(TOOL) && crate::project_chat::shared(tx, id).await?
+    {
+        return Ok(false);
+    }
+    let policy = match crate::taskexec::step_of(task) {
+        Some(run) => crate::taskexec::step_policy(tx, run).await?,
+        None => String::new(),
+    };
+    crate::tool_contract::permits_policy(&policy, TOOL)
+}
+
+/// What fits the task of a run: the memory, where the run's rights give it (`allowed`), and with `notes` the notes
+/// too, for a run that cannot search them itself.
+pub(crate) async fn recall(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    notes: bool,
+) -> Result<Value, ApiError> {
     use crate::memory_retrieval::{Kind, Selection, Shape};
     if task["kind"] != "assistant" {
         return Err(invalid());
@@ -58,18 +82,19 @@ pub(crate) async fn recall(tx: &mut RequestTransaction, task: &Value) -> Result<
     let destination = crate::photo_publish::owner(task)?;
     let owners: Vec<String> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT owner::text FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))")
         .bind(destination.sql()).fetch_all(tx.connection()).await?;
-    let device = tx
-        .task_device(
-            task["id"]
-                .as_str()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?,
-        )
-        .await?;
+    let id: Uuid = task["id"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let device = tx.task_device(id).await?;
+    let memory = allowed(tx, task, id).await?;
     let mut rows = Vec::new();
-    for (kind, area, limit) in [(Kind::Memory, "memory", 6), (Kind::Note, "notes", 4)] {
-        if !device_area(tx, device.as_ref(), area).await? {
+    for (kind, area, limit, wanted) in [
+        (Kind::Memory, "memory", 6, memory),
+        (Kind::Note, "notes", 4, notes),
+    ] {
+        if !wanted || !device_area(tx, device.as_ref(), area).await? {
             continue;
         }
         let matches = crate::memory_retrieval::query(
@@ -176,7 +201,7 @@ async fn check(
             .ok_or_else(invalid)?
             .parse()
             .map_err(|_| invalid())?;
-        crate::proposal_sources::revision(tx, task, &row, refs[&id]).await?;
+        crate::proposal_sources::given(tx, task, &row, refs[&id]).await?;
     }
     Ok(())
 }

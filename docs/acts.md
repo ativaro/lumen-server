@@ -298,12 +298,14 @@ gibt es danach in diesem Lauf nicht.
 Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperre in Läufen ohne Zuschauer:
 
 - **Fremdes und Privates gelesen:** Hat der Lauf Privates der Person gelesen (ein abgeschlossener Beleg eines
-  Werkzeugs mit `reads_private`, eine mitgegebene Quelle) **und** Fremdes (`acts::exposed`), ruft er keinen
+  Werkzeugs mit `reads_private`, eine mitgegebene Quelle, auch die Erinnerungen, die jeder Lauf zu seinem Auftrag
+  bekommt) **und** Fremdes (`acts::exposed`), ruft er keinen
   Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug; am Lesezugang
   nimmt `lumen_infrastructure_run` nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen;
   `lumen_infrastructure_measure` richtet keinen Messwert mehr ein (Schwellen bleiben Vorschläge); die drei
   Anfragen nach Zugangsdaten (`credentials`) werden nicht mehr angeboten. Die Antwort sagt warum. Wo ein
-  Lauf nichts Privates gelesen hat (eine Routine mit ihrem Dienst, eine Systemprüfung), bleibt alles wie bisher.
+  Lauf nichts Privates gelesen und nichts davon mitbekommen hat (eine Routine mit ihrem Dienst oder eine
+  Systemprüfung, zu deren Auftrag keine Erinnerung passt), bleibt alles wie bisher.
 - **Automatische Übernahme von Notizvorschlägen** am Ende des Laufs (`proposal_decision::finish`, Regel
   `edit_notes` der Sammlung) folgt derselben Regel wie ein Schritt: ohne Zuschauer nur bei „ohne Rückfrage“
   im Bereich Notizen, Schalter an und nichts Fremdes gelesen; sonst bleibt es ein Vorschlag.

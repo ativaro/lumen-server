@@ -71,7 +71,7 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
         let (mut tx, task) = current(db, &input, true).await?;
         let result = match input.name.as_str() {
             "memory_recall" if input.arguments == json!({}) => {
-                crate::memory_sources::recall(&mut tx, &task).await?
+                crate::memory_sources::recall(&mut tx, &task, true).await?
             }
             "memory_sources_record" => {
                 crate::memory_sources::record(&mut tx, &task, input.arguments).await?

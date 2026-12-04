@@ -129,6 +129,21 @@ pub(crate) async fn revision(
     if accepted { Ok(()) } else { Err(changed()) }
 }
 
+/// A source a run was given along (`tasks.context_sources`), once `documents` has proven that it still exists and
+/// is released to the run. A memory that only changed since keeps counting: neither the run nor its conversation
+/// ends for it. A note must still be the version that was read.
+pub(crate) async fn given(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    row: &Value,
+    expected: i64,
+) -> Result<(), ApiError> {
+    if row["kind"] == "memory" {
+        return Ok(());
+    }
+    revision(tx, task, row, expected).await
+}
+
 async fn direct(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -556,7 +571,7 @@ async fn context(
                     .iter()
                     .find(|r| r["id"] == document["id"])
                     .ok_or_else(invalid)?;
-                revision(
+                given(
                     tx,
                     id(&row["id"])?,
                     &document,

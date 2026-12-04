@@ -128,6 +128,13 @@ const STDIO_RESULTS: [(&str, &str); 7] = [
     ("prompts/get", "messages"),
 ];
 
+/// Whether a member started this task in someone's shared Bestand (`Tools::member`).
+pub(crate) fn asked_by_member(task: &Value, actor: Uuid) -> bool {
+    task["initiator_id"]
+        .as_str()
+        .is_some_and(|initiator| initiator != actor.to_string())
+}
+
 /// The body's guard as the engine layer expects it.
 struct Live<'a>(&'a Check);
 impl crate::taskexec_engine::Guard for Live<'_> {
