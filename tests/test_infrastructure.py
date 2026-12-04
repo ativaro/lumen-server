@@ -1315,9 +1315,10 @@ def test_an_account_asks_the_administration_for_a_target_and_the_server_tells_it
         assert owner.post(ask, json=dict(origins=wrong)).status_code == 422, wrong
     assert owner.post(ask, json=dict(origins=missing)).json() == {"asked": 1}
     with connection() as db:
-        notice, = db.execute("SELECT title,body,kind,attention FROM notifications WHERE user_id=%s", (boss["id"],)).fetchall()
+        notice, = db.execute("SELECT title,body,kind,attention,origin FROM notifications WHERE user_id=%s", (boss["id"],)).fetchall()
         assert db.execute("SELECT id FROM notifications WHERE user_id=%s", (user["id"],)).fetchall() == []
-    title, body, kind, attention = (notice[key] for key in ("title", "body", "kind", "attention")) if isinstance(notice, dict) else notice
+    title, body, kind, attention = (notice[key] for key in ("title", "body", "kind", "attention"))
+    assert notice["origin"] == {"kind": "infrastructure", "id": str(user["id"]), "item_ref": "targets"}
     assert title == "Infrastruktur: Freigabe eines Ziels angefragt" and kind == "decision" and attention
     assert all(origin in body for origin in missing) and "Erlaubte Dienstziele" in body
     # Asking again changes nothing; nothing is approved by asking; a target that is approved needs no asking.
@@ -3166,7 +3167,7 @@ def test_a_check_tells_the_owner_once_per_system_as_the_system_says(monkeypatch,
         task = run(start(owner, system_id=system["id"]).json()["id"])[1]
         assert task["state"] == "completed", task["error"]
         with connection() as db:
-            rows = db.execute("SELECT title,body,kind,attention,resolved,read,push_pending,push_mode,push_after,updated FROM notifications WHERE user_id=%s",
+            rows = db.execute("SELECT title,body,kind,attention,resolved,read,push_pending,push_mode,push_after,updated,origin FROM notifications WHERE user_id=%s",
                               (user["id"],)).fetchall()
         assert len(rows) <= 1, rows                                  # one notice per system, updated, not stacked
         return rows[0] if rows else None
@@ -3181,6 +3182,7 @@ def test_a_check_tells_the_owner_once_per_system_as_the_system_says(monkeypatch,
     assert (first["title"], first["kind"], first["attention"], first["resolved"], first["push_pending"], first["push_mode"]) == (
         "Infrastruktur: Befunde an „virt-hauptsitz“", "problem", True, False, True, "immediate")
     assert first["body"] == "Die Prüfung von „virt-hauptsitz“ hat 1 Befund „Wichtig“ und 2 Befunde „Hinweis“ ergeben. Öffne die Infrastruktur-App für die Einzelheiten."
+    assert first["origin"] == {"kind": "infrastructure", "id": system["id"], "item_ref": "findings", "important": 1, "notice": 2}
     seen()
     # The same again: nothing reaches the owner. One more „Hinweis“: in the daily summary.
     again = checked("important", "notice", "notice")

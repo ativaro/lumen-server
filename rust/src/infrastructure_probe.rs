@@ -447,7 +447,7 @@ pub(crate) async fn request(
                 body: &text,
                 kind: "decision",
                 key: &key,
-                origin: json!({"kind":"infrastructure","id":account,"item_id":"targets"}),
+                origin: json!({"kind":"infrastructure","id":account,"item_ref":"targets"}),
                 attention: true,
                 proactive: false,
                 visible: jiff::Timestamp::now(),

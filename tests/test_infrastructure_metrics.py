@@ -37,7 +37,7 @@ def due_now():
 
 def notices(user):
     with connection() as db:
-        return db.execute("SELECT source_key,title,body,kind,attention,resolved,read,push_pending,push_mode,updated,task_id FROM notifications "
+        return db.execute("SELECT source_key,title,body,kind,attention,resolved,read,push_pending,push_mode,updated,task_id,origin FROM notifications "
                           "WHERE user_id=%s ORDER BY id", (user["id"],)).fetchall()
 
 
@@ -192,6 +192,7 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
     (row,) = measured(owner, "Platte belegt", lambda row: row["breach"] is not None)
     mine = [notice for notice in notices(user) if notice["source_key"] == "infrastructure-metric:" + row["id"]]
     (notice,) = mine
+    assert notice["origin"] == {"kind": "infrastructure", "id": system["id"], "item_ref": "metric:" + row["id"]}
     assert notice["title"] == "Infrastruktur: „Platte belegt“ an „web-01“ über der Schwelle"
     assert "steht bei 93 % und liegt über der Schwelle 90 %" in notice["body"] and "Verlauf: in 24 Stunden 70 bis 93 %" in notice["body"]
     assert "Dringlichkeit: Wichtig." in notice["body"] and (notice["kind"], notice["attention"], notice["push_mode"]) == ("problem", True, "immediate")

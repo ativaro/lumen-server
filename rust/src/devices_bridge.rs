@@ -146,7 +146,13 @@ pub(crate) async fn sync_snapshot(
         vec![]
     };
     let notifications = if has(grants, "notifications") {
-        unwrap(notifications)
+        let mut rows = unwrap(notifications);
+        for row in &mut rows {
+            if let Some(origin) = row.get_mut("origin") {
+                crate::notifications::public_origin(origin);
+            }
+        }
+        rows
     } else {
         vec![]
     };

@@ -61,6 +61,7 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
     assert [n["source_key"] for n in infra] == [f"infrastructure-incident:{incident['id']}"]
     assert infra[0]["title"] == "Infrastruktur: Störfall – „Platte belegt“ an „mail-01“ über der Schwelle"
     assert "steht bei 93 %" in infra[0]["body"] and infra[0]["push_mode"] == "immediate"
+    assert infra[0]["origin"] == {"kind": "infrastructure", "id": system["id"], "item_ref": f"incident:{incident['id']}"}
     assert kinds(owner, incident["id"]) == ["metric", "incident", "notice"]
     task = owner.get("/api/tasks/" + row["breach"]["task"]).json()
     assert "Störfall" in task["prompt"] and str(incident["id"]) in task["prompt"]

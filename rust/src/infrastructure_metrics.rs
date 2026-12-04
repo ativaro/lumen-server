@@ -900,7 +900,7 @@ async fn judge(
                     body: &body,
                     kind: "problem",
                     key: &key(id),
-                    origin: json!({"kind":"infrastructure","id":metric["system_id"],"item_id":format!("metric:{id}")}),
+                    origin: json!({"kind":"infrastructure","id":metric["system_id"],"item_ref":format!("metric:{id}")}),
                     attention: urgency != "notice",
                     proactive: true,
                     visible: now,

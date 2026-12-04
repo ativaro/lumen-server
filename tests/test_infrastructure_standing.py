@@ -568,6 +568,7 @@ def test_weckt_dich_breaks_the_quiet_hours_only_when_set_and_not_settled(monkeyp
     assert page(owner)["systems"][0]["wake"] is True
     native_worker.routine_tick()
     (wake,) = woken(first)
+    assert wake["origin"] == {"kind": "infrastructure", "id": mail["id"], "item_ref": f"incident:{first}"}
     assert (wake["kind"], wake["attention"], wake["push_mode"]) == ("problem", True, "immediate")
     with connection() as db:
         now = db.execute("SELECT push_after<=now() AS due FROM notifications WHERE user_id=%s AND source_key=%s",

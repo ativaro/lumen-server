@@ -1333,7 +1333,7 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
             count(&row["before"], "important"),
             count(&row["before"], "notice"),
         );
-        let origin = json!({"kind":"infrastructure","id":row["id"],"item_id":"findings","important":important,"notice":notice});
+        let origin = json!({"kind":"infrastructure","id":row["id"],"item_ref":"findings","important":important,"notice":notice});
         if important + notice == 0 {
             sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,origin=$2,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
                 .bind(&key)
