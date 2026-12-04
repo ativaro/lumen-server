@@ -19,9 +19,11 @@ const states: Record<string, string> = {
   unknown: "Ausgang unklar", pending: "Wartet auf den Rechner", expired: "Abgelaufen", claimed: "In Arbeit", declined: "Abgelehnt",
 };
 
-// Preserve the difference between a literal escape and an invisible character.
-function visible(text: string) {
+// Preserve the difference between a literal escape and an invisible character. A command also marks each of its
+// line breaks, which a wrapped line cannot be taken for; output keeps its own lines and tabs.
+function visible(text: string, output = false) {
   return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
+    output && (c === "\n" || c === "\t") ? c :
     c === "\\" ? "\\\\" : "\\u{" + c.codePointAt(0)!.toString(16).toUpperCase() + "}" + (c === "\n" ? "\n" : ""));
 }
 
@@ -41,8 +43,8 @@ function Description({ row }: { row: Effect }) {
 function PrivateOutput({ result }: { result: Result }) {
   return <details>
     <summary>{tr("Private Befehlsausgabe")}</summary>
-    {result.stdout && <pre>{visible(result.stdout)}</pre>}
-    {result.stderr && <><h4>{tr("Fehlerausgabe")}</h4><pre>{visible(result.stderr)}</pre></>}
+    {result.stdout && <pre>{visible(result.stdout, true)}</pre>}
+    {result.stderr && <><h4>{tr("Fehlerausgabe")}</h4><pre>{visible(result.stderr, true)}</pre></>}
     {!result.stdout && !result.stderr && <p>{tr("Keine Ausgabe")}</p>}
     {result.truncated && <p>{tr("Die Ausgabe hat die Längengrenze erreicht.")}</p>}
   </details>;
