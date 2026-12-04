@@ -1352,7 +1352,7 @@
       "reads_private": true,
       "effect": "changes",
       "area": null,
-      "description": "Ask the person to run one command on their own paired desktop, in a disposable directory with no network or host writes. Select individual inputs within one device folder grant. The person sees the complete command, exact files and previous attempts before deciding. Only the person can read the output. A queued or uncertain attempt is not a completed command.",
+      "description": "Ask the person to run one command on their own paired desktop, in a disposable directory with no network or host writes. Select individual inputs within one device folder grant; each appears read-only under its file name in the working directory. Only bash and cat, wc, head, ls, sort, sleep and true exist there, for at most 30 seconds. The person sees the complete command, exact files and previous attempts before deciding. Only the person can read the output. A queued or uncertain attempt is not a completed command.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

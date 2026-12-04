@@ -51,6 +51,9 @@ def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(ru
     assert card["selection"]["action"]["command"] == "wc -l"
     assert api.get(f"/bridge/tasks/{task['id']}/approvals?view=effects", headers=bearer).status_code in (401,403)
     assert api.get(private, headers=auth(other)).status_code in (403,404)
+    # A program that holds the device token alone cannot say yes, even with the right fingerprint.
+    assert api.post(url(task,result,"/bridge"), headers=bearer,
+                    json={"allow": True, "fingerprint": card["fingerprint"]}).status_code in (401,403)
     for decision in ({"allow": True}, {"allow": True, "fingerprint": "f"*64}):
         assert api.post(url(task,result), headers=auth(browser), json=decision).status_code == 409
     yes = {"allow":True, "fingerprint":card["fingerprint"]}
@@ -103,6 +106,16 @@ def test_unwatched_run_cannot_prepare_a_command(rust_server):
         tool(running_task(user,watched=False), "lumen_desktop_command",
              {"id":pc["id"],"grant":uuid4().hex,"command":"echo synthetic"})
     assert rust_server.get("/bridge/actions",headers=bearer).raise_for_status().json() == []
+
+
+@pytest.mark.parametrize("command", ["w" * 16_001, "echo \x00", "   "])
+def test_a_command_the_card_cannot_show_whole_never_reaches_the_computer(rust_server, command):
+    browser, user = account()
+    pc, bearer = target(browser)
+    inventory(rust_server, bearer, folder_listing=True, computer_effects=True)
+    with pytest.raises(HTTPException):
+        tool(running_task(user), "lumen_desktop_command", {"id": pc["id"], "grant": uuid4().hex, "command": command})
+    assert rust_server.get("/bridge/actions", headers=bearer).raise_for_status().json() == []
 
 
 def test_personal_computer_tools_require_the_watched_private_root(rust_server):
