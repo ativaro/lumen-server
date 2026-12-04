@@ -121,8 +121,10 @@ def test_bridge_reader_bounded_slots_and_process_death(ready, monkeypatch, reque
     rust = request.getfixturevalue("rust_server")
     path = "/bridge/drive/documents/read?format=txt"
     def alive(pid):
-        stat = Path(f"/proc/{pid}/stat")
-        return stat.exists() and stat.read_text().split()[2] != "Z"
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # gone, also between open and read
+            return False
     with ThreadPoolExecutor(max_workers=2) as threads:
         requests = [threads.submit(rust.post, path, headers=dict(native.headers), content=b"x", timeout=15) for _ in range(2)]
         until = monotonic() + 5

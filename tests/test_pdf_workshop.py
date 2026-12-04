@@ -298,8 +298,10 @@ print(json.dumps(dict(pages=2)))
             self.assertEqual(reply['result']['report']['pages'], 2)
             identity = int(record.read_text())
             for _ in range(30):
-                state = Path('/proc/' + str(identity) + '/stat')
-                if not state.exists() or state.read_text().rsplit(')', 1)[1].split()[0] == 'Z':
+                try:
+                    if Path('/proc/' + str(identity) + '/stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z':
+                        break
+                except (FileNotFoundError, ProcessLookupError):  # gone, also between open and read
                     break
                 time.sleep(.01)
             else:

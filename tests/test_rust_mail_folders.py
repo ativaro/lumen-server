@@ -16,9 +16,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
-from database import connection
 from test_auth import account
-from test_inbox import setup, SECRET
+from test_inbox import setup, point_target, SECRET
 from test_rust_api import rust_server as rust_server, auth
 
 
@@ -189,8 +188,7 @@ def imap_server(request, monkeypatch, tmp_path):
 
 def mailbox(server, monkeypatch, tmp_path):
     owner, user, cfg = setup(monkeypatch, tmp_path)
-    with connection() as db:
-        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s', (server['host'], server['port'], server['tls'], cfg['imap_target']))
+    point_target(cfg['imap_target'], server['host'], server['port'], server['tls'])
     return owner, user, cfg, '/api/inbox/accounts/' + cfg['id'] + '/folders'
 
 

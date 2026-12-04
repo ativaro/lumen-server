@@ -53,6 +53,16 @@ def setup(monkeypatch, tmp_path):
     return owner, user, cfg
 
 
+def point_target(identity, host, port, tls):
+    """Point the synthetic mail target at a local test server. The system hands the port of a closed server out
+    again while the rows of earlier scenarios stay in the shared database: such a row gives up the address."""
+    with connection() as db:
+        db.execute(
+            "UPDATE mail_targets old SET host=old.id::text||'.closed.test' FROM mail_targets new WHERE new.id=%s "
+            "AND old.id<>new.id AND old.protocol=new.protocol AND (old.host,old.port,old.tls)=(%s,%s,%s)",
+            (identity, host, port, tls),
+        )
+        db.execute("UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s", (host, port, tls, identity))
 
 
 def test_exact_draft_single_approval_and_interrupted_state(monkeypatch, tmp_path):

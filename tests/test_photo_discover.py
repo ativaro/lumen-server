@@ -147,7 +147,6 @@ def test_real_local_analysis_of_synthetic_image(monkeypatch, tmp_path):
 
 
 def test_analysis_cancellation_terminates_child_and_removes_plaintext(monkeypatch, tmp_path):
-    import os
     import time
     from pathlib import Path
     from photo_fixtures import while_decoding
@@ -164,7 +163,12 @@ def test_analysis_cancellation_terminates_child_and_removes_plaintext(monkeypatc
                            action=lambda: owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status())
     # The runtime dies with its codec, whether or not it protected itself.
     deadline = time.monotonic() + 5
-    while os.path.exists(f"/proc/{child}") and Path(f"/proc/{child}/stat").read_text().split()[2] != "Z":
+    while True:
+        try:
+            if Path(f"/proc/{child}/stat").read_text().split()[2] == "Z":
+                break
+        except (FileNotFoundError, ProcessLookupError):  # gone, also between open and read
+            break
         assert time.monotonic() < deadline, "The analysis runtime survived its cancelled task"
         time.sleep(0.05)
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"

@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 import object_store as storage
 from database import connection
-from test_inbox import setup
+from test_inbox import setup, point_target
 import native_worker
 
 
@@ -70,9 +70,7 @@ def incoming(imap_server, owner, cfg, payload=b"%PDF-1.4\nSynthetic"):
     imap_server["body_parts"] = {"1": b"Mail", "2": payload}
     imap_server["bodystructure"] = (b"(" + leaf("text/plain", b"Mail") + leaf("application/pdf", payload, name="Offer.pdf")
                                     + b' "MIXED" NIL NIL NIL NIL)')
-    with connection() as db:
-        db.execute("UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s",
-                   (imap_server["host"], imap_server["port"], imap_server["tls"], cfg["imap_target"]))
+    point_target(cfg["imap_target"], imap_server["host"], imap_server["port"], imap_server["tls"])
     message = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/1", params={"validity": 7})
     assert message.status_code == 200, message.text
     return message.json()

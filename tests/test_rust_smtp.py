@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from database import connection
-from test_inbox import SECRET
+from test_inbox import SECRET, point_target
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 
@@ -119,8 +119,7 @@ def smtp_server(imap_server, tmp_path):
 
 def configure(imap_server, smtp_server, monkeypatch, tmp_path):
     owner, user, config, _ = mailbox(imap_server,monkeypatch,tmp_path)
-    with connection() as db:
-        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s',(smtp_server['host'],smtp_server['port'],imap_server['tls'],config['smtp_target']))
+    point_target(config['smtp_target'], smtp_server['host'], smtp_server['port'], imap_server['tls'])
     return owner, user, config, '/api/inbox/accounts/'+config['id']+'/check'
 
 

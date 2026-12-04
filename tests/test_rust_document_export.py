@@ -58,7 +58,7 @@ def active_ocr(pid):
             try:
                 if Path(os.fsdecode(Path(f'/proc/{child}/cmdline').read_bytes().split(b'\0',1)[0])).name=='tesseract':
                     return pids
-            except FileNotFoundError:
+            except (FileNotFoundError,ProcessLookupError):  # gone between open and read
                 pass
         assert monotonic()<deadline,'Actual OCR did not start'
         sleep(.005)
@@ -95,7 +95,7 @@ def test_native_export_peer_disconnect_stops_real_ocr_without_publication(export
             try:
                 if Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()[0]=='Z':
                     break
-            except FileNotFoundError:
+            except (FileNotFoundError,ProcessLookupError):
                 break
             assert monotonic()<deadline
             sleep(.02)

@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from database import connection
 import tool_dispatch as assistant_tools
 from test_auth import account
+from test_inbox import point_target
 from test_inbox_tasks import inbox_target as inbox_target
 from test_code_runtime_v3 import start,advance
 from rust_tool_fixture import drive_tools as drive_tools, receipt
@@ -86,8 +87,7 @@ def test_mail_template_skips_noise_or_creates_scoped_task(monkeypatch,tmp_path,i
     from test_inbox_rule_flows import mailbox
     from test_rust_mail_body import leaf
     client,user,cfg,_,source=mailbox(monkeypatch,tmp_path)
-    with connection() as db:
-        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s', (imap_server['host'],imap_server['port'],imap_server['tls'],cfg['imap_target']))
+    point_target(cfg['imap_target'],imap_server['host'],imap_server['port'],imap_server['tls'])
     content='Bitte prüfen.'.encode()
     imap_server.update(validity=11,messages={10:b'From: Mara <mara@example.test>\r\nTo: alex@example.test\r\nSubject: Offerte\r\n\r\n'},bodystructure=leaf('text/plain',content),body_parts={'1':content})
     value=client.get('/api/inbox/rule-templates?identity=mail_tasks&mode=tasks').json()

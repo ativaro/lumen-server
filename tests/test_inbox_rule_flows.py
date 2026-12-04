@@ -2,7 +2,7 @@ import json
 from uuid import UUID, uuid4
 from database import connection
 from test_auth import account
-from test_inbox import setup
+from test_inbox import setup, point_target
 from code_plans import node, plan
 from test_code_runtime_v3 import start, advance
 from test_rust_mail_folders import imap_server as imap_server
@@ -18,8 +18,7 @@ def mailbox(monkeypatch,tmp_path):
 def serve(imap_server,cfg,row):
     """The native runs read the sample `row` from this IMAP server, as in test_inbox_companions."""
     from test_rust_mail_body import leaf
-    with connection() as db:
-        db.execute('UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s',(imap_server['host'],imap_server['port'],imap_server['tls'],cfg['imap_target']))
+    point_target(cfg['imap_target'],imap_server['host'],imap_server['port'],imap_server['tls'])
     content=row['body'].encode()
     header='From: {sender}\r\nTo: {to}\r\nSubject: {subject}\r\n\r\n'.format(**row).encode()
     imap_server.update(validity=int(row['validity']),messages={row['uid']:header},bodystructure=leaf('text/plain',content),body_parts={'1':content})

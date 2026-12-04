@@ -83,7 +83,7 @@ def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_pat
     def running(pid):
         try:
             return Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()[0]!='Z'
-        except FileNotFoundError:
+        except (FileNotFoundError,ProcessLookupError):  # gone between open and read
             return False
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
@@ -115,7 +115,7 @@ def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_pat
                         command=Path(f'/proc/{worker}/cmdline').read_bytes()
                         if Path(os.fsdecode(command.split(b'\0',1)[0])).name=='tesseract':
                             ocr.append(worker)
-                    except FileNotFoundError:
+                    except (FileNotFoundError,ProcessLookupError):
                         pass
                 if ocr:
                     observed=[codec,*leaders,*ocr,*(pid for worker in ocr for pid in children(worker))]

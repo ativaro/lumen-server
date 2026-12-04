@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from database import connection
 from test_auth import account
-from test_inbox import setup, SECRET
+from test_inbox import setup, point_target, SECRET
 from test_desktop_inbox import connect
 from test_rust_mail_folders import imap_server as imap_server
 
@@ -37,9 +37,7 @@ def native_mail(imap_server, owner, cfg):
     imap_server["messages"] = {1: b"From: sender@example.test\r\nTo: owner@example.test\r\nSubject: Meeting offer\r\n\r\n"}
     imap_server["body_parts"] = {"1": raw}
     imap_server["bodystructure"] = leaf("text/plain", raw)
-    with connection() as db:
-        db.execute("UPDATE mail_targets SET host=%s,port=%s,tls=%s WHERE id=%s",
-                   (imap_server["host"], imap_server["port"], imap_server["tls"], cfg["imap_target"]))
+    point_target(cfg["imap_target"], imap_server["host"], imap_server["port"], imap_server["tls"])
     result = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/1", params={"validity": 7})
     assert result.status_code == 200, result.text
     return result.json()
