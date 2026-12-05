@@ -8,8 +8,9 @@ Eine Anleitung ist eine Erinnerung der Art `solution`: Titel der Aufgabe, erste 
 Anleitungen eingeschaltet und hat der Lauf das Werkzeug (nicht im Teilauftrag, nicht wo
 die Rechte des Laufs es nehmen), sagt ihm die allgemeine Anweisung, vor der Abschlussantwort
 nach mehrstufiger gelungener Arbeit, nach einem Irrweg mit gefundenem Weg oder nach einer
-Korrektur eine Anleitung vorzuschlagen oder die mitgegebene passende zu ändern
-(`GUIDES` in `rust/src/taskexec_engine.rs`). Es folgt kein weiterer Lauf. Die Anleitung gilt
+Korrektur eine Anleitung vorzuschlagen oder die mitgegebene passende zu ändern; dieselben
+Schritte für ein anderes Thema gelten als dieselbe Art Arbeit
+(`GUIDES` in `rust/src/taskexec_engine.rs`, am Ende der Anweisung). Es folgt kein weiterer Lauf. Die Anleitung gilt
 erst nach dem Erlauben und kommt dann beim Start mit ihrem Text mit. Ist „Anleitungen“
 aus, wird eine neue abgelehnt und keine gelesen oder mitgegeben.
 
