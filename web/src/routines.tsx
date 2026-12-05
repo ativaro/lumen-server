@@ -39,6 +39,8 @@ export const eventOutcomes: Record<string, string> = {
   too_large: "Abgelehnt: Meldung zu groß",
 };
 
+/** The start of the Herzschlag template: every hour from 8 to 21. */
+export const daytime = "0 8-21 * * *";
 export const isEvent = (routine: Routine) => routine.trigger === "external" && !routine.code_plan?.clock;
 
 export function startLabel(routine: Routine): [string, string] {
@@ -47,6 +49,7 @@ export function startLabel(routine: Routine): [string, string] {
   if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];
   if (routine.trigger === "file.created") return [tr("Änderung"), tr("Bei einer neuen Datei")];
   if (routine.trigger !== "schedule") return [tr("Regelmäßig"), tr("Alle ") + routine.interval_minutes + tr(" Minuten")];
+  if (routine.cron === daytime) return [tr("Zeitplan"), tr("Stündlich · 8 bis 21 Uhr")];
   const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
   const days: Record<string, string> = { "*": "Täglich", "1-5": "Montag bis Freitag", "1": "Montags", "0": "Sonntags" };
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && days[weekday])

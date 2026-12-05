@@ -3,7 +3,7 @@ import { Check, Copy } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { connectionPlace } from "./remote-mcp";
-import { eventOutcomes, type Action, type Routine } from "./routines";
+import { daytime, eventOutcomes, type Action, type Routine } from "./routines";
 
 type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; routine_ids?: string[] };
 type Choice = { id: string; title: string; origin?: string };
@@ -11,13 +11,14 @@ type Choice = { id: string; title: string; origin?: string };
 const clocks: Record<string, [string, string]> = { morning: ["07:00", "*"], workday: ["08:00", "1-5"], evening: ["21:00", "*"], sunday: ["18:00", "0"] };
 const starts = [
   ["morning", "Jeden Morgen · 7 Uhr"], ["workday", "Werktags · 8 Uhr"], ["evening", "Jeden Abend · 21 Uhr"], ["sunday", "Sonntagabend · 18 Uhr"],
+  ["daytime", "Stündlich · 8 bis 21 Uhr"],
   ["external", "Wenn mein Haus etwas meldet"], ["document.changed", "Wenn sich eine Notiz ändert"], ["file.created", "Wenn eine neue Datei kommt"],
   ["other", "Andere Zeit …"],
 ];
 const days = [["*", "Jeden Tag"], ["1-5", "Montag bis Freitag"], ["1", "Montags"], ["0", "Sonntags"]];
 const intervals = [["1440", "Täglich"], ["60", "Stündlich"], ["15", "Alle 15 Minuten"]];
 const label = (rows: string[][], id: string) => rows.find(row => row[0] === id)?.[1] ?? id;
-// Title, what it is for, start, instruction: each only fills the form with a prepared instruction.
+// Title, what it is for, start, instruction and, where needed, what else the person should know: each only fills the form.
 const templates = [
   ["Wenn jemand klingelt", "Dein Haus meldet es, Lumen sagt dir Bescheid.", "external", "Wenn es an der Tür klingelt, sag mir Bescheid und nenne die Uhrzeit."],
   ["Haus verlassen", "Prüfen, ob noch etwas offen oder an ist.", "external", "Wenn ich das Haus verlasse, prüfe, ob noch Fenster offen oder Lichter an sind, und sag mir, welche."],
@@ -25,6 +26,8 @@ const templates = [
   ["Wochenrückblick", "Was erledigt wurde und was offen ist.", "sunday", "Fasse zusammen, was diese Woche erledigt wurde und was offen geblieben ist."],
   ["Neue Datei einordnen", "Ein Vorschlag, wohin die Datei gehört.", "file.created", "Schlage für die neue Datei vor, wohin sie gehört. Ändere nichts ohne Rückfrage."],
   ["Notiz geändert", "Offene Aufgaben aus der Notiz herausziehen.", "document.changed", "Ziehe offene Aufgaben aus der geänderten Notiz heraus und liste sie auf."],
+  ["Herzschlag", "Stündlich nachsehen, ob etwas deine Aufmerksamkeit braucht.", "daytime", "Sieh nach, ob etwas meine Aufmerksamkeit braucht: fällige Aufgaben in meinen Projekten, wichtige neue Mails, Termine heute und morgen, fehlgeschlagene Aufträge, dazu die Punkte der Notiz „Herzschlag“, falls es sie gibt. Sieh zuerst nach, was frühere Läufe gemeldet haben, und melde nichts zweimal. Schicke nur dann eine Mitteilung, wenn es etwas Neues zu tun gibt; sonst antworte in einem Satz.",
+    "Eigene Punkte kannst du in eine Notiz „Herzschlag“ schreiben. Aufs Handy kommen Mitteilungen, wenn du unter Heute → Lumen bleibt dran „Zusätzlich aufs Handy“ wählst."],
   ["Eigene Aufgabe", "Leer anfangen und alles selbst festlegen.", "morning", ""],
 ];
 const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas auffällt.", "Antworte in zwei Sätzen.", "Nenne zuerst das Wichtigste."];
@@ -34,8 +37,8 @@ const quietText = (quiet: [number, number] | null, external: boolean) => quiet &
   : (quiet ? tr("In deiner Ruhezeit") + " (" + quiet[0] + "–" + quiet[1] + " " + tr("Uhr") + ") " : tr("In deiner Ruhezeit") + " ")
     + tr(external ? "nimmt die Routine Ereignisse trotzdem an; nur ihre Meldung erscheint erst danach." : "läuft die Routine trotzdem; nur ihre Meldung erscheint erst danach.");
 const kicker = (start: string) => start === "external" ? "Meldung aus dem Haus" : start.includes(".") ? "Änderung" : "Zeitplan";
-const startPatch = (start: string) => clocks[start]
-  ? { trigger: "schedule", at: clocks[start][0], days: clocks[start][1], custom: false, other: false }
+const startPatch = (start: string) => start === "daytime" ? { trigger: "schedule", cron: daytime, custom: true, other: false }
+  : clocks[start] ? { trigger: "schedule", at: clocks[start][0], days: clocks[start][1], custom: false, other: false }
   : { trigger: start, other: false };
 const toggled = (set: Set<string>, id: string, on: boolean) => { const next = new Set(set); if (on) next.add(id); else next.delete(id); return next; };
 
@@ -115,12 +118,15 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
   ].filter(Boolean) as string[];
   // Which start button is pressed: one of the prepared times only while the form still says exactly that.
   const start = !["schedule", "interval"].includes(form.trigger) ? form.trigger
+    : !form.other && form.trigger === "schedule" && form.custom && form.cron === daytime ? "daytime"
     : form.other || form.custom || form.trigger === "interval" ? "other"
     : Object.keys(clocks).find(id => clocks[id][0] === form.at && clocks[id][1] === form.days) ?? "other";
   const startText = form.trigger === "interval" ? tr(label(intervals, form.interval))
     : form.trigger !== "schedule" ? tr(label(starts, form.trigger))
+    : start === "daytime" ? tr(label(starts, start))
     : form.custom ? form.cron : tr(label(days, form.days)) + ", " + form.at;
   const use = (title: string, patch: Partial<typeof form>) => { set(patch); setPicked(tr(title)); };
+  const hint = templates.find(row => tr(row[0]) === picked)?.[4];
   const slug = "lumen_" + (form.name.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "ereignis");
   const address = saved ? secret?.url ?? `${location.origin}/api/routine-events/${saved.id}` : "";
@@ -266,6 +272,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
             <h2 id="routine-flow-prompt">{tr("Was soll Lumen tun?")}</h2>
             <textarea aria-labelledby="routine-flow-prompt" value={form.prompt} maxLength={20000} rows={4} onChange={event => set({ prompt: event.target.value })}
               placeholder={tr("Was soll Lumen prüfen oder erledigen?")} />
+            {hint && <p className="muted">{tr(hint)}</p>}
             <div className="routine-chips" role="group" aria-label={tr("Sätze anhängen")}>
               <small className="muted">{tr("Per Klick anhängen:")}</small>
               {blocks.map(block => {

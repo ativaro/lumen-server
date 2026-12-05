@@ -133,6 +133,29 @@ async page => {
     await page.setViewportSize({width,height:900});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow '+width);
   }
+  // The template Herzschlag only fills the form: an hourly start from 8 to 21 and a task anyone can read and change.
+  await page.setViewportSize({width:1440,height:1000});
+  if(page.lumenShot)await page.lumenShot('vorlagen-1440');
+  await main.getByRole('button',{name:/Herzschlag/}).click();
+  assert(await main.getByRole('button',{name:'Stündlich · 8 bis 21 Uhr'}).getAttribute('aria-pressed')==='true','The hourly start is chosen');
+  const beat=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
+  for(const part of ['fällige Aufgaben in meinen Projekten','wichtige neue Mails','Termine heute und morgen','fehlgeschlagene Aufträge','Notiz „Herzschlag“','melde nichts zweimal','Schicke nur dann eine Mitteilung'])assert(beat.includes(part),'The task of the Herzschlag names: '+part);
+  assert((await main.innerText()).includes('„Zusätzlich aufs Handy“'),'The template says where its notices reach the phone');
+  const before=patches.length;
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the Herzschlag at '+width);
+    if(page.lumenShot)await page.lumenShot('herzschlag-'+width);
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  await main.getByRole('button',{name:'Nur speichern, pausiert'}).click();
+  await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
+  const saved=posts.at(-1);
+  assert(saved.name==='Herzschlag'&&saved.trigger==='schedule'&&saved.cron==='0 8-21 * * *'&&saved.prompt===beat,'The Herzschlag is saved as an ordinary routine: '+JSON.stringify(saved));
+  assert(patches.length===before,'Nothing is switched on by the template');
+  await main.getByText('Stündlich · 8 bis 21 Uhr').first().waitFor();
+  await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
+  await main.getByRole('button',{name:'Neue Routine'}).click();
   // A daily budget of one leaves nothing to the wakes, and the list says so; with eight it says nothing.
   assert(!(await page.locator('#main-content').innerText()).includes('erlaubt nur einen Lauf am Tag'),'No budget note with a budget of eight');
   budgetLimit=1;
