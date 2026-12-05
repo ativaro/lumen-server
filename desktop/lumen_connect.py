@@ -1063,6 +1063,18 @@ def sync_memory():
     )
 
 
+def serve_programs(running):
+    """The programs the person entered for Lumen: the service's own command passes the Server's requests to them
+    (native/service/src/programs.rs). It ends when its input closes, so with this watcher; one that ended is
+    started again."""
+    if running and running.poll() is None:
+        return running
+    try:
+        return subprocess.Popen([lumen_service.program(), "server-programs", "run"], stdin=subprocess.PIPE)
+    except (OSError, ValueError):
+        return None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config-dir", type=Path)
@@ -1141,13 +1153,13 @@ def main():
     elif args.command == "sync":
         print(json.dumps(synchronize(cfg)))
     elif args.command == "watch":
-        from browser_connector import watch as watch_browser
-        import threading
-        threading.Thread(target=watch_browser, args=(sys.modules[__name__],), daemon=True).start()
+        programs = None
         while True:
-            # Custom connector profiles must never sync the default personal data.
+            # Custom connector profiles must never sync the default personal data, nor offer the programs
+            # entered for it.
             if not args.config_dir:
                 sync_data()
+                programs = serve_programs(programs)
             try:
                 cfg = read_config()
                 report_inventory(cfg)

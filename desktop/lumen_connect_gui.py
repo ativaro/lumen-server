@@ -976,6 +976,11 @@ class ConnectionDialog(QDialog):
             self.shared_folders = QPushButton(t("Freigegebene Ordner…", "Folders Lumen can access…"))
             self.shared_folders.clicked.connect(self.open_shared_folders)
             layout.addWidget(self.shared_folders)
+        self.programs = None
+        if (desktop_files / "program_dialog.py").is_file():
+            self.programs = QPushButton(t("Programme für Lumen…", "Programs for Lumen…"))
+            self.programs.clicked.connect(self.open_programs)
+            layout.addWidget(self.programs)
         self.system_access_button = QCheckBox(t("Automatische Systemabfragen", "Automatic system queries"))
         self.system_access_button.clicked.connect(self.change_system_access)
         layout.addWidget(self.system_access_button)
@@ -987,12 +992,6 @@ class ConnectionDialog(QDialog):
                 )
             )
         )
-        self.browser_access_button = QCheckBox(t("Browsersteuerung auf diesem Desktop", "Browser control on this desktop"))
-        self.browser_access_button.clicked.connect(self.change_browser_access)
-        layout.addWidget(self.browser_access_button)
-        layout.addWidget(label(t(
-            "Lumen darf eigene Browsersitzungen auf diesem Rechner öffnen. Persönliche Browserprofile bleiben getrennt. Die erste Einrichtung lädt den Browser herunter.",
-            "Lumen may open separate browser sessions on this computer. Personal browser profiles stay separate. Initial setup downloads the browser.")))
         controls = QHBoxLayout()
         self.refresh_button = QPushButton(t("Aktualisieren", "Refresh"))
         self.refresh_button.clicked.connect(self.refresh)
@@ -1011,24 +1010,34 @@ class ConnectionDialog(QDialog):
         self.refresh()
 
     def open_shared_folders(self):
+        self.open_chooser(self.shared_folders, "shared-folders", t(
+            "Die Ordnerfreigaben konnten nicht geöffnet werden. Prüfe die Serververbindung.",
+            "Could not open folder access settings. Check the server connection."))
+
+    def open_programs(self):
+        self.open_chooser(self.programs, "server-programs", t(
+            "Die Programme für Lumen konnten nicht geöffnet werden. Prüfe die Serververbindung.",
+            "Could not open the programs for Lumen. Check the server connection."))
+
+    def open_chooser(self, button, command, failure):
+        """A list that only the service's own command changes, in the chooser it opens."""
         from PySide6.QtCore import QProcess
         import lumen_service
 
         process = QProcess(self)
-        self.shared_folders.setEnabled(False)
+        button.setEnabled(False)
 
         def finished(code):
-            self.shared_folders.setEnabled(True)
+            button.setEnabled(True)
             if code:
-                self.status.setText(t("Die Ordnerfreigaben konnten nicht geöffnet werden. Prüfe die Serververbindung.",
-                                      "Could not open folder access settings. Check the server connection."))
+                self.status.setText(failure)
             else:
                 self.refresh()
             process.deleteLater()
 
         process.finished.connect(lambda code, _status: finished(code))
         process.errorOccurred.connect(lambda error: finished(1) if error == QProcess.FailedToStart else None)
-        process.start(str(lumen_service.program()), ["shared-folders"])
+        process.start(str(lumen_service.program()), [command])
 
     def prepare_disconnect(self):
         if self.worker and self.worker.isRunning():
@@ -1096,40 +1105,13 @@ class ConnectionDialog(QDialog):
         self.disconnect_pending = None
         self.status.setText(t("Daten behalten. Im Server unter Geräte über die Sicherungen entscheiden.", "Data preserved. Decide what to do with backups under Devices on the server."))
         self.system_access_button.setEnabled(False)
-        self.browser_access_button.setEnabled(False)
         for content in self.sections.values():
             content.clear()
-
-    def change_browser_access(self):
-        from browser_connector import set_access
-        if self.worker and self.worker.isRunning():return
-        enabled=self.browser_access_button.isChecked()
-        self.browser_access_button.setEnabled(False)
-        self.system_access_button.setEnabled(False)
-        self.disconnect_button.setEnabled(False)
-        self.refresh_button.setEnabled(False)
-        self.status.setText(t("Browser wird eingerichtet …", "Setting up browser …") if enabled else t("Browsersteuerung wird ausgeschaltet …", "Disabling browser control …"))
-        def setup():
-            try:set_access(enabled)
-            except ValueError as error:return str(error)
-        self.worker=Worker(setup,self)
-        def finished():
-            self.browser_access_button.setEnabled(True)
-            self.system_access_button.setEnabled(True)
-            self.disconnect_button.setEnabled(True)
-            self.refresh_button.setEnabled(True)
-            if self.worker.error or self.worker.result:
-                self.status.setText(self.worker.error or self.worker.result)
-                self.browser_access_button.setChecked(client.read_config().get('browser_access') is True)
-            else:self.refresh()
-        self.worker.finished.connect(finished)
-        self.worker.start()
 
     def change_system_access(self):
         enabled = self.system_access_button.isChecked()
         self.refresh_button.setEnabled(False)
         self.system_access_button.setEnabled(False)
-        self.browser_access_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
         self.worker = Worker(lambda: client.set_system_access(enabled), self)
         self.worker.finished.connect(self.system_access_changed)
@@ -1140,7 +1122,6 @@ class ConnectionDialog(QDialog):
             self.status.setText(self.worker.error)
             self.system_access_button.setChecked(client.system_access_allowed(self.config))
             self.system_access_button.setEnabled(True)
-            self.browser_access_button.setEnabled(True)
             self.disconnect_button.setEnabled(True)
             self.refresh_button.setEnabled(True)
         else:
@@ -1171,22 +1152,20 @@ class ConnectionDialog(QDialog):
             self.system_access_button.setText(
                 t("Systemabfragen: zuerst verbinden", "System queries: connect first")
             )
-            if self.shared_folders:
-                self.shared_folders.setEnabled(False)
+            for button in (self.shared_folders, self.programs):
+                if button:
+                    button.setEnabled(False)
             self.system_access_button.setEnabled(False)
-            self.browser_access_button.setEnabled(False)
             return
-        if self.shared_folders:
-            self.shared_folders.setEnabled(True)
+        for button in (self.shared_folders, self.programs):
+            if button:
+                button.setEnabled(True)
         self.system_access_button.setEnabled(True)
-        self.browser_access_button.setEnabled(True)
-        self.browser_access_button.setChecked(self.config.get("browser_access") is True)
         self.disconnect_button.setEnabled(False)
         self.system_access_button.setChecked(client.system_access_allowed(self.config))
         self.identity.setText(self.config["server"])
         self.status.setText(t("Verbindung wird geprüft …", "Checking connection …"))
         self.refresh_button.setEnabled(False)
-        self.browser_access_button.setEnabled(False)
 
         def connection_status():
             client.initialize_system_access(self.config)
@@ -1199,7 +1178,6 @@ class ConnectionDialog(QDialog):
     def loaded(self):
         self.refresh_button.setEnabled(True)
         self.disconnect_button.setEnabled(True)
-        self.browser_access_button.setEnabled(True)
         if self.worker.error:
             self.status.setText(
                 t(
@@ -1211,7 +1189,6 @@ class ConnectionDialog(QDialog):
                 content.clear()
             return
         data = self.worker.result
-        self.browser_access_button.setChecked(self.config.get("browser_access") is True and "browser" in data["capabilities"])
         self.system_access_button.setChecked(
             client.system_access_allowed(self.config) and "system_read" in data["capabilities"]
         )
