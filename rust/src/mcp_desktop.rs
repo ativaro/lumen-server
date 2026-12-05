@@ -320,7 +320,8 @@ pub(crate) async fn reply(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let key = paired(&db, request.headers()).await?;
+    let headers = request.headers().clone();
+    let key = paired(&db, &headers).await?;
     // The message may take the whole frame; the envelope comes on top.
     let (_, body, slot) = crate::notes::body(request, lumen_engine::frames::LIMIT + 4096).await?;
     drop(slot);
