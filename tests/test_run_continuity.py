@@ -537,12 +537,12 @@ def test_an_external_write_that_was_carried_out_is_not_made_again(isolated_datab
 
     client, user = account()
     marked, plain = native_worker.running_task(user), native_worker.running_task(user)
-    arguments = {"target": "synthetic"}
+    arguments = {"command": "synthetic"}
     for task in (marked, plain):
         with connection(user["id"]) as db:
             db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished) "
-                       "VALUES(%s,%s,%s,%s,'lumen_browser_start',%s,%s,'completed',now())",
-                       (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"session_id": "x"})))
+                       "VALUES(%s,%s,%s,%s,'lumen_computer_run',%s,%s,'completed',now())",
+                       (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"job": "x"})))
     with connection() as db:
         receipt = db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s", (marked["id"],)).fetchone()["id"]
         db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 1, "carried": [str(receipt)]}}), marked["id"]))
@@ -551,10 +551,10 @@ def test_an_external_write_that_was_carried_out_is_not_made_again(isolated_datab
         return len(receipts(task["id"]))
 
     # The continuation carried that receipt over: the same call is refused and records nothing.
-    refused = tool_dispatch.call(marked, "lumen_browser_start", arguments, 7)
+    refused = tool_dispatch.call(marked, "lumen_computer_run", arguments, 7)
     assert refused["isError"] and count(marked) == 1
     # Without the mark the same call is the model's choice and is made: it leaves a receipt of its own.
-    tool_dispatch.call(plain, "lumen_browser_start", arguments, 7)
+    tool_dispatch.call(plain, "lumen_computer_run", arguments, 7)
     assert count(plain) == 2
 
 

@@ -108,7 +108,7 @@ STORAGE_ADMIN = [('GET','/api/storage'),('POST','/api/storage/targets'),('GET','
 
 
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
-@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "browsers", "backups-admin", "assistant-tools", "vault", "identity", "audio", "devices", "drive-photos", "devices2"])
+@pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "backups-admin", "assistant-tools", "vault", "identity", "audio", "devices", "drive-photos", "devices2"])
 def test_native_routes_reach_gateway(tmp_path, group):
     import os
     import re
@@ -280,11 +280,6 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 'PUT /api/photos/locked/deposit','PUT /api/photos/settings','PUT /api/photos/{identity}/labels',
                 'PUT /bridge/drive/uploads/{key}']]
         assert len(routes)==98
-    elif group=='browsers':
-        # browsers: R20e native browser sessions and paired-desktop browser hosts.
-        routes=[(m,'/api/browsers/{kind}/{context_id}'+p) for m,p in [('GET',''),('POST',''),('PATCH','/{identity}'),
-                ('DELETE','/{identity}'),('POST','/{identity}/call'),('GET','/{identity}/view')]]
-        routes+=[('POST','/bridge/browser/'+p) for p in ('access','poll','reply')]
     # backups-admin: R22 native owner; the Python handlers are retired.
     elif group=='backups-admin':
         routes=[('GET','/api/backups/devices'),('GET','/api/backups/catalogue'),('GET','/api/backups/overview'),

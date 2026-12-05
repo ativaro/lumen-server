@@ -134,7 +134,7 @@ pub(crate) async fn approve(
     let mut enabled = 0;
     for other in &rows {
         let cfg = service_config::config(&other.0)?;
-        if cfg["kind"] == "remote_mcp" {
+        if service_config::mcp(&cfg) {
             enabled += usize::from(cfg["enabled"] == true);
             if other.0["id"]
                 .as_str()

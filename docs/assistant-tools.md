@@ -43,7 +43,7 @@ the Infrastructure app allows an unwatched run (`lumen_notes_create`). The contr
 writes is `parent_only` or has `effect` `changes` and no `records_in`; a reading tool is never `parent_only`. Every tool
 of the contract states it as a boolean; `tool_contract::parent_only` is the one reader, `subtask::allowed` (called from
 `Tools::permitted`) the one place that meets it with the task. There is no list of tools per kind of run. Remote services
-(Remote-MCP, Vault-MCP, a browser session) do not pass through the contract: in an unwatched run only calls declared
+(Remote-MCP, also to a program on the person's computer, and Vault-MCP) do not pass through the contract: in an unwatched run only calls declared
 reading go through (`mcp_tasks`), which holds for a subtask like for any such run.
 
 The exact current catalogue is `GET /api/assistant/tools`.
@@ -222,7 +222,7 @@ declares in the contract what it needs and what it may do:
   when in doubt“: with `true` a run nobody watches could read no service at all, because its listing
   already closed the way; whether service data count as private is the person's decision, open since
   01.12.2026). Only a task that has services has these tools, and a task with services is offered no
-  remote connection (`mcp_tasks::authority`, also the gate of the browser session and the Vault MCP
+  remote connection (`mcp_tasks::authority`, also the gate of the Vault MCP
   tools: a routine's background consent for a connection names routines without services and is not
   asked again when a routine gets services). An interrupted or unclear call is never repeated (it is
   `external`, so `tool_contract::read_only` does not count it as repeatable).
@@ -434,10 +434,9 @@ Not covered, by decision or still open:
   `lumen_web_search`, `lumen_weather_places`); a unit test fails when another `carries_out` tool
   gains either. The other `carries_out` tools keep their own guard: `lumen_house_read` only reads,
   `lumen_vault_request` and `lumen_vault_http_request` wait for the person's Yes on the exact
-  request, `lumen_act` follows the level of its area. `lumen_browser_call` has none: the address
-  sits nested in `arguments`, a Code turn puts preview addresses together from port and path, and
-  typing into a page carries text out without any address; it needs the decision when a person
-  watches.
+  request, `lumen_act` follows the level of its area. The tools of a connected service, a browser
+  program on the person's computer too, do not pass this guard: while the person watches, such a
+  tool can carry text out (decision of 05.12.2026).
 - „Read only“ of a system means that Lumen changes nothing there, not that nothing can leave
   through the reading account. A line over an SSH Lesezugang is any reading line, and a line can
   itself reach the net (`curl`, `dig`); the guard sees the output of such a line, not what the

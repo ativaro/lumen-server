@@ -25,6 +25,9 @@ pub(crate) struct Credential {
     pub secrets: Vec<String>,
     pub scope: sessions::Scope,
     pub authority: Arc<dyn Authority>,
+    /// A program on the person's own computer instead of an address: the last step goes to its
+    /// mailbox, and the answer passes the same checks.
+    pub program: Option<crate::mcp_desktop::Program>,
 }
 
 fn error(status: StatusCode) -> ApiError {
@@ -259,6 +262,75 @@ async fn read(body: Body, watch: &mut Watch) -> Result<Vec<u8>, ApiError> {
     Ok(result)
 }
 
+/// A call of a tool starts its receipt: the (percent-encoded) header only mirrors the body, so the
+/// tool that is checked and recorded is the one that is sent.
+async fn announce(
+    payload: Value,
+    incoming: &HeaderMap,
+    known: &[String],
+    watch: &mut Watch,
+    resources: &mut Resources,
+) -> Result<(), ApiError> {
+    if !payload.is_object() {
+        return Err(invalid());
+    }
+    if payload["method"] != "tools/call" {
+        return Ok(());
+    }
+    let name = payload["params"]["name"].as_str().ok_or_else(invalid)?;
+    if frames::reflected(name.as_bytes(), known)
+        || single(incoming, "mcp-name", StatusCode::BAD_REQUEST)?.is_some_and(|mirrored| {
+            percent_encoding::percent_decode_str(mirrored)
+                .decode_utf8()
+                .map_or(true, |mirrored| mirrored != name)
+        })
+    {
+        return Err(invalid());
+    }
+    resources.finish = true;
+    let authority = resources.authority.clone();
+    watch.wait(authority.start(payload)).await
+}
+
+/// The exchange with a program on the person's computer: requests only, no stream and no session.
+async fn deliver(
+    program: &crate::mcp_desktop::Program,
+    payload: Option<Value>,
+    incoming: &HeaderMap,
+    mut watch: Watch,
+    mut resources: Resources,
+) -> Result<Response<Body>, ApiError> {
+    let payload = payload.ok_or_else(|| error(StatusCode::METHOD_NOT_ALLOWED))?;
+    if !payload.is_object() {
+        return Err(invalid());
+    }
+    // A notification or an answer of the client: nothing waits for it.
+    if payload.get("id").is_none() || !payload["method"].is_string() {
+        let mut result = Response::new(Body::empty());
+        *result.status_mut() = StatusCode::ACCEPTED;
+        return Ok(result);
+    }
+    let message = if program.connected() {
+        announce(payload.clone(), incoming, &[], &mut watch, &mut resources).await?;
+        watch.wait(async { Ok(program.ask(payload).await) }).await?
+    } else {
+        // Nothing is sent and no receipt begins.
+        program.absent(&payload)
+    };
+    let bytes = serde_json::to_vec(&message).map_err(|_| upstream())?;
+    if bytes.len() > frames::LIMIT {
+        return Err(upstream());
+    }
+    let value = frames::inspect(&bytes, &[])?;
+    watch.wait(resources.authority.accept(value)).await?;
+    resources.finish().await;
+    let mut result = Response::new(Body::from(bytes));
+    let headers = result.headers_mut();
+    headers.insert("cache-control", HeaderValue::from_static("no-store"));
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    Ok(result)
+}
+
 pub(crate) async fn relay(
     method: Method,
     incoming: HeaderMap,
@@ -300,6 +372,9 @@ pub(crate) async fn relay(
         }
         None
     };
+    if let Some(program) = &credential.program {
+        return deliver(program, payload, &incoming, watch, resources).await;
+    }
     let (url, addresses) = watch
         .wait(crate::service_config::target(
             &credential.url,
@@ -309,25 +384,7 @@ pub(crate) async fn relay(
         .await?;
     let known = known(&credential, &url, &outgoing)?;
     if let Some(payload) = payload {
-        if !payload.is_object() {
-            return Err(invalid());
-        }
-        if payload["method"] == "tools/call" {
-            let name = payload["params"]["name"].as_str().ok_or_else(invalid)?;
-            // The (percent-encoded) header only mirrors the body: the tool that is checked and
-            // recorded is the one that is sent.
-            if frames::reflected(name.as_bytes(), &known)
-                || single(&incoming, "mcp-name", StatusCode::BAD_REQUEST)?.is_some_and(|mirrored| {
-                    percent_encoding::percent_decode_str(mirrored)
-                        .decode_utf8()
-                        .map_or(true, |mirrored| mirrored != name)
-                })
-            {
-                return Err(invalid());
-            }
-            resources.finish = true;
-            watch.wait(credential.authority.start(payload)).await?;
-        }
+        announce(payload, &incoming, &known, &mut watch, &mut resources).await?;
     }
     let host = url.host_str().ok_or_else(invalid)?;
     let client = reqwest::Client::builder()
@@ -539,6 +596,7 @@ mod tests {
             secrets: vec!["secret-token".into()],
             scope: scope(),
             authority: Arc::new(Check::default()),
+            program: None,
         }
     }
     async fn upstream_response(

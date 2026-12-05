@@ -1644,7 +1644,7 @@ async fn services(
             "Dienstzugang nicht gefunden.",
         ))?;
         let cfg = crate::service_config::config(&row.0)?;
-        if cfg["kind"] == "remote_mcp" {
+        if crate::service_config::mcp(&cfg) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Diese Verbindung verwendet Remote-MCP-Werkzeuge.",

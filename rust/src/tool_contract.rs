@@ -186,7 +186,6 @@ mod policy_tests {
         for name in [
             "lumen_notes_create",
             "lumen_notification_send",
-            "lumen_browser_call",
             "lumen_infrastructure_run",
             "lumen_house_read",
             "lumen_service_read",

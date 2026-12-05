@@ -20,9 +20,6 @@ fn output_limit(name: &str) -> usize {
         16 * 1024 * 1024 + 4096
     } else if name.starts_with("lumen_calendar") || name.starts_with("lumen_inbox_calendar") {
         8 * 1024 * 1024 + 4096
-    } else if name.starts_with("lumen_browser_") {
-        // The runtime's own 4 MiB reply bound, e.g. a screenshot.
-        4 * 1024 * 1024 + 4096
     } else {
         2 * 1024 * 1024
     }
@@ -329,11 +326,6 @@ pub(crate) async fn execute_with(
     }
     if call.name.starts_with("lumen_computer_") {
         return crate::own_computer::tool(database, call, input)
-            .await
-            .map(|value| (value, limit));
-    }
-    if call.name.starts_with("lumen_browser_") {
-        return crate::browsers::model(database, call, operation, input)
             .await
             .map(|value| (value, limit));
     }

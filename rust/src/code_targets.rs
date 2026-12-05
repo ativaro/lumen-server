@@ -157,24 +157,6 @@ pub(crate) async fn list(
     Ok(Json(result).into_response())
 }
 
-pub(crate) fn valid_program(value: &Value) -> bool {
-    let Some(program) = value.as_object() else {
-        return false;
-    };
-    let title = program.get("title").and_then(Value::as_str);
-    let command = program.get("command").and_then(Value::as_array);
-    program.len() == 2
-        && title.is_some_and(|v| (1..=100).contains(&v.chars().count()))
-        && command.is_some_and(|args| {
-            (1..=32).contains(&args.len())
-                && args.iter().all(|arg| {
-                    arg.as_str().is_some_and(|v| {
-                        !v.is_empty() && !v.contains('\0') && v.chars().count() <= 4096
-                    })
-                })
-        })
-}
-
 fn valid_identity(value: &str) -> bool {
     value.strip_prefix("build-").is_some_and(|rest| {
         rest.len() == 24 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -196,15 +178,10 @@ fn validated(identity: &str, operation: &str, raw: &[u8]) -> Result<Value, ApiEr
         object.insert("owner".into(), json!(owner.to_string()));
         return Ok(value);
     }
-    let browser = operation == "browser";
     if !valid_identity(identity)
-        || !matches!(operation, "" | "check" | "activate" | "browser")
-        || object.len() != 1 + usize::from(browser)
+        || !matches!(operation, "" | "check" | "activate")
+        || object.len() != 1
         || !object["revision"].as_u64().is_some_and(|v| v >= 1)
-        || browser
-            && !object
-                .get("program")
-                .is_some_and(|p| p.is_null() || valid_program(p))
     {
         return Err(invalid());
     }
@@ -304,7 +281,6 @@ mod tests {
     #[test]
     fn validation_never_reaches_runtime_with_unexpected_fields() {
         let target = "build-".to_owned() + &"1".repeat(24);
-        let program = json!({"title":"Browser","command":["/home/test/browser"]});
         assert!(validated(&target, "activate", br#"{"revision":1}"#).is_ok());
         for raw in [
             r#"{"revision":true}"#,
@@ -320,25 +296,6 @@ mod tests {
         }
         assert!(validated("not-a-target", "activate", br#"{"revision":1}"#).is_err());
         assert!(validated(&target, "other", br#"{"revision":1}"#).is_err());
-        let browser = json!({"revision":1,"program":program}).to_string();
-        assert!(validated(&target, "browser", browser.as_bytes()).is_ok());
-        assert!(validated(&target, "browser", br#"{"revision":2,"program":null}"#).is_ok());
-        assert!(
-            validated(
-                &target,
-                "browser",
-                br#"{"revision":1,"program":{"command":["bad"]}}"#
-            )
-            .is_err()
-        );
-        assert!(
-            validated(
-                &target,
-                "browser",
-                br#"{"revision":1,"program":{"title":"x","command":[""]}}"#
-            )
-            .is_err()
-        );
         let owner = "00000000-0000-0000-0000-00000000000A";
         let create = json!({"title":"B","owner":owner,"hostname":"h","port":22,"user":"u","root":"/r","host_key":"k"});
         let Ok(checked) = validated("", "", create.to_string().as_bytes()) else {

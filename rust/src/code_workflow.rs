@@ -189,7 +189,7 @@ pub(crate) async fn event_snapshot(
             let row = row.ok_or_else(changed)?.0;
             if row["revision"] != chosen["revision"]
                 || row["input_service_revision"] != chosen["revision"]
-                || crate::service_config::config(&row["service"])?["kind"] == "remote_mcp"
+                || crate::service_config::mcp(&crate::service_config::config(&row["service"])?)
             {
                 return Err(changed());
             }

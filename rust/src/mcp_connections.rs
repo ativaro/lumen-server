@@ -20,8 +20,14 @@ pub(crate) async fn list(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
-    let result = values(&db, &mut tx).await?;
+    let mut result = values(&db, &mut tx).await?;
+    let user = tx.session.id;
     tx.commit().await?;
+    for value in &mut result {
+        if let Some(program) = crate::mcp_desktop::Program::saved(user, &value["program"]) {
+            value["connected"] = json!(program.connected());
+        }
+    }
     Ok(Json(json!(result)))
 }
 
@@ -35,22 +41,29 @@ pub(crate) async fn metadata(tx: &mut RequestTransaction) -> Result<Vec<Value>, 
         ));
     }
     let allowed = service_config::allowed(tx).await?;
+    let computers = crate::mcp_desktop::desktops(tx).await?;
     let mut values = Vec::new();
     for SqlJson(row) in rows {
         let cfg = service_config::config(&row)?;
-        if cfg["kind"] != "remote_mcp" {
+        if !service_config::mcp(&cfg) {
             continue;
         }
+        let program = crate::mcp_desktop::Program::of(tx.session.id, &cfg);
         let vault = cfg["vault_ref"].is_object();
         let mut value = json!({"id":row["id"],"title":row["title"],"origin":row["origin"],"revision":row["revision"],
             "enabled":cfg["enabled"],"has_headers":cfg["headers"].as_object().is_some_and(|v|!v.is_empty()),
             "allow_tools":cfg["allow_tools"],"allow_plaintext":cfg["allow_plaintext"],
-            "target_approval_required":!allowed.contains(row["origin"].as_str().ok_or_else(invalid)?),
+            "target_approval_required":program.is_none()&&!allowed.contains(row["origin"].as_str().ok_or_else(invalid)?),
             "credential_source":if vault{"vault"}else{"stored"},"grant_expires":null,
             "oauth":cfg["oauth"].as_bool().unwrap_or(false),
             "oauth_ready":cfg["oauth_data"]["tokens"].as_object().is_some_and(|v|!v.is_empty())});
         for key in ["project_ids", "code_ids", "routine_ids"] {
             value[key] = cfg.get(key).cloned().unwrap_or_else(|| json!([]));
+        }
+        if let Some(program) = program {
+            value["program"] = cfg["program"].clone();
+            // `null`: that computer is no longer connected to this account.
+            value["program"]["device_name"] = json!(computers.get(&program.device));
         }
         values.push(value);
     }

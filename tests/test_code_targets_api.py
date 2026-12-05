@@ -143,18 +143,3 @@ def test_runtime_errors_revocation_and_connection_drops(operator, runtime):
     runtime['server'].shutdown()
     runtime['server'].server_close()
     assert admin.get('/api/code-build-targets').status_code == 503
-
-
-def test_browser_program_is_operator_only_validated_and_revisioned(operator, runtime):
-    admin, _ = operator
-    ordinary, _ = account()
-    runtime['reply'] = lambda method, path, body: (200, {})
-    path = '/api/code-build-targets/' + IDENTITY + '/browser'
-    program = {'title': 'Browser', 'command': ['/home/test/browser']}
-    assert ordinary.post(path, json={'revision': 1, 'program': program}).status_code == 403
-    assert admin.post(path, json={'revision': True, 'program': program}).status_code == 422
-    assert admin.post(path, json={'revision': 1, 'program': {'command': ['bad']}}).status_code == 422
-    assert admin.post(path, json={'revision': 1}).status_code == 422
-    assert admin.post(path, json={'revision': 1, 'program': program}).status_code == 200
-    assert admin.post(path, json={'revision': 2, 'program': None}).status_code == 200
-    assert [call[2] for call in runtime['calls']] == [{'revision': 1, 'program': program}, {'revision': 2, 'program': None}]

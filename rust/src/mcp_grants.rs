@@ -181,7 +181,7 @@ pub(crate) async fn service(
         .0;
     let cfg = service_config::config(&row)?;
     if row["data_owner"] != json!(crate::file_upload::Owner(tx.session.id, None).key())
-        || cfg["kind"] != "remote_mcp"
+        || !service_config::mcp(&cfg)
     {
         return Err(ended());
     }

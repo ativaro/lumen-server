@@ -2,7 +2,6 @@
 #![allow(dead_code)] // code-runtime: until the HTTP service uses every part
 pub(crate) mod access;
 pub(crate) mod broker;
-pub(crate) mod browsers;
 pub(crate) mod evidence;
 pub(crate) mod git;
 pub(crate) mod projects;

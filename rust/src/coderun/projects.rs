@@ -2,7 +2,7 @@
 use super::{
     Failure, Outcome,
     broker::Broker,
-    browsers, evidence,
+    evidence,
     git::{self, Git},
     repository::Repository,
     ssh, stdio,
@@ -151,7 +151,6 @@ pub(crate) struct Projects {
     pub(crate) git: Arc<Git>,
     pub(crate) registry: Arc<Registry>,
     pub(crate) stdio: Arc<stdio::Sessions>,
-    pub(crate) browsers: Arc<browsers::Sessions>,
     pub(crate) client: reqwest::Client,
     runtime: tokio::runtime::Handle,
     state: Mutex<State>,
@@ -184,7 +183,6 @@ impl Projects {
             root: root.into(),
             git: Git::new(root),
             stdio: stdio::Sessions::new(registry.clone()),
-            browsers: browsers::Sessions::new(registry.clone()),
             registry,
             client: reqwest::Client::builder()
                 .no_proxy()

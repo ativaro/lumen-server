@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { connectionPlace } from "./remote-mcp";
 import { eventOutcomes, type Action, type Routine } from "./routines";
 
 type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; routine_ids?: string[] };
@@ -292,7 +293,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
               {mayGrant && connections.map(c => (
                 <label className="routine-flow-choice" key={c.id}>
                   <input type="checkbox" checked={chosen.has(c.id)} disabled={!c.enabled && !chosen.has(c.id)} onChange={event => { setChosen(toggled(chosen, c.id, event.target.checked)); onDirty(true); }} />
-                  <span><strong>{c.title}</strong><small>{c.origin}{c.enabled ? "" : " · " + tr("deaktiviert")}</small></span>
+                  <span><strong>{c.title}</strong><small>{connectionPlace(c.origin)}{c.enabled ? "" : " · " + tr("deaktiviert")}</small></span>
                 </label>
               ))}
               {mayGrant && !connections.length && <p role="status" className="muted">{tr("Noch kein Dienst verbunden. Eine Remote-MCP-Verbindung legst du unter Einstellungen → Dienstzugänge an.")}</p>}

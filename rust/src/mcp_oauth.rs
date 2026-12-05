@@ -157,6 +157,7 @@ impl Flow {
                 task: "verification".into(),
             },
             authority: self.clone(),
+            program: None,
         };
         let mut client =
             crate::mcp_client::Client::new(credential, Arc::new(Mutex::new(Default::default())));

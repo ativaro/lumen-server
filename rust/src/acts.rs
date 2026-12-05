@@ -309,7 +309,8 @@ pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, A
     let houses = crate::mcp_connections::metadata(tx)
         .await?
         .into_iter()
-        .filter(|c| c["enabled"] == true && c["allow_tools"] == true)
+        // A house is a service under an address: its steps also run where no mailbox of a computer is.
+        .filter(|c| c["enabled"] == true && c["allow_tools"] == true && c["program"].is_null())
         .map(|c| json!({"id":c["id"],"title":c["title"]}))
         .collect::<Vec<_>>();
     // A house whose connection was removed or switched off is no house any more.
@@ -387,10 +388,13 @@ pub(crate) async fn levels_save(
         };
         if let Some(id) = house {
             let (_, cfg) = crate::mcp_grants::service(&mut tx, id, false).await?;
-            if cfg["enabled"] != true || cfg["allow_tools"] != true {
+            if cfg["enabled"] != true
+                || cfg["allow_tools"] != true
+                || cfg["kind"] == crate::mcp_desktop::KIND
+            {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Diese Verbindung ist aus oder bietet keine Werkzeuge an.",
+                    "Diese Verbindung ist aus, bietet keine Werkzeuge an oder ist ein Programm auf deinem Rechner.",
                 ));
             }
         }

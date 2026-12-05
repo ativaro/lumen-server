@@ -111,13 +111,6 @@ pub(crate) struct Code {
     pub stdio: Option<Value>,
     pub kept: std::sync::Mutex<Option<std::time::Instant>>,
 }
-const BROWSER_TOOLS: [&str; 5] = [
-    "lumen_browser_sessions",
-    "lumen_browser_start",
-    "lumen_browser_tools",
-    "lumen_browser_call",
-    "lumen_browser_close",
-];
 const STDIO_RESULTS: [(&str, &str); 7] = [
     ("tools/list", "tools"),
     ("tools/call", "content"),
@@ -239,8 +232,7 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_media_script" => ("tool", 45),
         // One request to a service: it answers within 15 seconds, the call is proven again around it.
         "lumen_service_read" => ("tool", 45),
-        _ if name.starts_with("lumen_browser_")
-            || name.starts_with("lumen_computer_")
+        _ if name.starts_with("lumen_computer_")
             || name.starts_with("lumen_code_process_")
             || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
         {
@@ -467,14 +459,9 @@ impl Tools {
         // What a subtask may not do is a property of the tool (`parent_only`), not a list of tools.
         crate::subtask::allowed(tx, self.task, name).await?;
         if let Some(code) = &self.code {
-            // A Code turn has its project's capabilities, the bounded wait and, while
-            // building, external browsers; planning only reads.
+            // A Code turn has its project's capabilities and the bounded wait; planning only reads.
             let refused = |text| Err(ApiError(StatusCode::FORBIDDEN, text));
-            if BROWSER_TOOLS.contains(&name) {
-                if !code.build {
-                    return refused("Zum Bedienen externer Browser bitte Bauen wählen.");
-                }
-            } else if name != "lumen_wait" && !CODE_TOOLS.contains(&name) {
+            if name != "lumen_wait" && !CODE_TOOLS.contains(&name) {
                 return refused("Dieses Werkzeug gehört nicht zum aktuellen Code-Projekt.");
             } else if !code.build
                 && !matches!(
@@ -1222,7 +1209,7 @@ impl Tools {
             && spec["external"] != true
             && spec["handoff_only"] != true
             && self.code.is_none();
-        // A call to a service of another kind (a browser, say) that was carried out while the engine
+        // A write outside Lumen (a command on its computer, say) that was carried out while the engine
         // that asked never saw its result is not made again after a continuation.
         let carried = if spec["writes"] == true && spec["external"] == true {
             self.carried().await?
@@ -1370,20 +1357,10 @@ fn uuid(value: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
-/// Images are no text: they stay with an answer or a receipt whatever its text is cut to.
-fn carry_images(to: &mut Value, from: &Value) {
+/// A page picture is no text: it stays with an answer or a receipt whatever its text is cut to.
+fn carry_image(to: &mut Value, from: &Value) {
     if let Some(image) = from.get("_image") {
         to["_image"] = image.clone();
-    }
-    let pictures: Vec<Value> = from["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| item["type"] == "image")
-        .cloned()
-        .collect();
-    if !pictures.is_empty() {
-        to["content"] = json!(pictures);
     }
 }
 
@@ -1397,7 +1374,7 @@ fn kept(result: Value) -> Value {
     }
     let mut cut = json!({"truncated":true,"kept":KEPT_LIMIT,"size":size,
         "text":text.chars().take(KEPT_LIMIT).collect::<String>()});
-    carry_images(&mut cut, &result);
+    carry_image(&mut cut, &result);
     cut
 }
 
@@ -1413,11 +1390,11 @@ pub(crate) fn answer(call: Uuid, arguments: &Value, result: &Value) -> Value {
     // `offset`, not `next_offset`: a tool's own `next_offset` pages that tool and stays inside the text.
     let mut shown = json!({"truncated":true,"size":size,"call":call,"offset":next,"text":head,
         "hint":format!("Only the beginning is shown; the whole result is kept. Read on with lumen_conversation_read (view=call, id={call}, offset=this offset); each part names the next offset until it is null. This offset reads the receipt; it is not a page of the tool.")});
-    carry_images(&mut shown, result);
+    carry_image(&mut shown, result);
     shown
 }
 
-/// MCP content of a result: its JSON text, and page or browser images as image parts.
+/// MCP content of a result: its JSON text, and page images as image parts.
 fn content(name: &str, result: &Value) -> Value {
     let without = |key: &str| {
         let mut visible = result.clone();
@@ -1426,19 +1403,6 @@ fn content(name: &str, result: &Value) -> Value {
         }
         json!({"type":"text","text":python_json(&visible)})
     };
-    if name == "lumen_browser_call" && result.is_object() {
-        let mut parts = vec![without("content")];
-        for item in result["content"].as_array().into_iter().flatten() {
-            match item["type"].as_str() {
-                Some("image") => parts.push(item.clone()),
-                Some("text") => {
-                    parts.push(json!({"type":"text","text":item["text"].as_str().unwrap_or("")}))
-                }
-                _ => {}
-            }
-        }
-        return json!(parts);
-    }
     let paged = matches!(
         name,
         "lumen_files_read" | "lumen_project_source_read" | "lumen_code_material_read"
@@ -1465,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn page_and_browser_images_become_image_parts() {
+    fn page_images_become_image_parts() {
         let page = json!({"title":"Scan","_image":{"mime_type":"image/jpeg","data":"YWJj"}});
         let parts = content("lumen_files_read", &page);
         assert_eq!(parts[0]["text"], "{\"title\": \"Scan\"}");
@@ -1478,15 +1442,6 @@ mod tests {
             content("lumen_notes_read", &page).as_array().unwrap().len(),
             1
         );
-        let browser = json!({"panel_url":"/b","content":[{"type":"image","mimeType":"image/png","data":"YWJj"},{"type":"text","text":"Viewed"}]});
-        let parts = content("lumen_browser_call", &browser);
-        let kinds: Vec<&str> = parts
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["type"].as_str().unwrap())
-            .collect();
-        assert_eq!(kinds, ["text", "image", "text"]);
     }
 
     fn big() -> (Uuid, Value, Value) {
@@ -1559,11 +1514,10 @@ mod tests {
         let picture = json!({"mime_type":"image/jpeg","data":"A".repeat(130_000)});
         let page = json!({"text":"Visual source view","_image":picture});
         assert_eq!(answer(call, &json!({}), &page), page);
-        let long = json!({"text":"x".repeat(40_000),"_image":picture,"content":[{"type":"image","mimeType":"image/png","data":"B".repeat(50_000)},{"type":"text","text":"t"}]});
+        let long = json!({"text":"x".repeat(40_000),"_image":picture});
         let shown = answer(call, &json!({}), &long);
         assert_eq!(shown["truncated"], true);
         assert_eq!(shown["_image"], picture);
-        assert_eq!(shown["content"], json!([long["content"][0]]));
         assert!(!shown["text"].as_str().unwrap().contains("AAAA"));
         // The receipt keeps the data, the text that is read does not show it.
         assert!(kept(long.clone()) == long);
@@ -1587,7 +1541,7 @@ mod tests {
     #[test]
     fn runtime_and_reader_tools_get_their_own_deadlines() {
         assert_eq!(mode("lumen_notes_search"), ("tool", 20));
-        assert_eq!(mode("lumen_browser_call"), ("tool", 200));
+        assert_eq!(mode("lumen_code_git"), ("tool", 200));
         assert_eq!(mode("lumen_files_read"), ("document-read", 275));
         assert_eq!(mode("lumen_wait"), ("task-context", 40));
         assert_eq!(resource("lumen_media_result"), Some("media_result"));

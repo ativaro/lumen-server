@@ -66,7 +66,6 @@ COPY rust/outpost/README.md /usr/local/lib/lumen/outpost/
 RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell
 COPY server/skills/lumen-code /runner/skills/lumen-code
 COPY server/skills/lumen-service-access /runner/skills/lumen-service-access
-COPY server/skills/lumen-browser /runner/skills/lumen-browser
 COPY rust/shared/engine/src/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs
 USER 10001:10001
 WORKDIR /runner

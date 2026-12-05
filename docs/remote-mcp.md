@@ -57,6 +57,43 @@ erhalten. Ein angenommener Code-/Routine-Auftrag ist weiterhin dauerhaft und wir
 durch Browser-Schließen oder Browser-Logout nicht allein abgebrochen. Ein Logout
 der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
 
+## Programme auf deinem Rechner
+
+Ein MCP-Programm, das über die Standardeingabe spricht, trägst du am Rechner in Lumen Desktop unter
+Serververbindung → „Programme für Lumen…“ ein. Unter Dienstzugänge wählst du dann „Programm auf deinem Rechner“. Die
+Verbindung ist ein gewöhnlicher Dienst: dieselben Rechte, Projekt-, Code- und Hintergrundfreigaben, Belege und Grenzen
+(120 Sekunden und 1 MiB je Antwort). Sie braucht keine Zielzulassung, denn der Server wählt nirgends hin. Eingetragene
+Programme laufen ohne Abschottung mit deinen Rechten; in einem Gespräch, dem du zuschaust, nutzt Lumen sie ohne
+„Einmal erlauben“.
+
+Der gekoppelte Desktop fragt ausgehend nach Arbeit (`/bridge/programs/poll`, bis 25 Sekunden offen) und antwortet
+einmal (`/bridge/programs/reply`), beides nur mit seinem Gerätezugang; `GET /api/services/mcp/programs` nennt, was die
+eigenen Rechner anbieten. Das Postfach liegt im Arbeitsspeicher der einen API (`rust/src/mcp_desktop.rs`); nichts wird
+gespeichert oder wiederholt. Fragt der Rechner seit einer Minute nicht oder nennt er das Programm nicht mehr, erhält
+der Lauf einen Fehler, ohne dass etwas gesendet oder ein Beleg begonnen wird; der Lauf und seine anderen Verbindungen
+gehen weiter. Ein widerrufener Rechner wird keinem Lauf mehr angeboten. Derselbe Name, am Rechner neu eingetragen, ist
+ein neues Programm und wird neu gewählt. Ein Programm kann nicht das Haus von „Lumen handelt“ sein.
+`lumen_vault_mcp_status` nennt, ob der Rechner gerade verbunden ist.
+
+Gespeichert ist die Verbindung als eigene Art (`desktop_mcp`, Ursprung `desktop://<Gerät>`), ohne Migration: Ein Release
+ohne Programme bietet sie keinem Lauf an und zeigt sie unter den Dienstzugängen als gesperrten Zugang ohne Aktionen.
+
+### Browser
+
+Für Brave oder Chrome eignet sich Googles `chrome-devtools-mcp` am laufenden Browser. Im Browser unter
+`brave://inspect/#remote-debugging` (Chrome: `chrome://inspect/#remote-debugging`) die Fernsteuerung einschalten und am
+Rechner eintragen, mit dem eigenen Datenordner (`brave://version`, Profilpfad ohne den letzten Teil):
+
+```json
+{"brave":{"command":"npx","args":["-y","chrome-devtools-mcp@1.15.0","--autoConnect","--userDataDir=/home/DU/.config/BraveSoftware/Brave-Browser","--no-usage-statistics","--no-performance-crux","--screenshotFormat=jpeg","--screenshotMaxWidth=1280"]}}
+```
+
+`--screenshotFormat=jpeg --screenshotMaxWidth=1280` bleiben stehen: Ohne begrenzte Breite werden Fotos größer als 1 MiB
+und nicht übertragen, und ein Foto eines Tabs im Hintergrund blieb in der Probe ohne Antwort. Verlangt das Modell höchste
+Qualität, kann ein Foto trotzdem zu groß sein; der Rechner meldet das als Fehler. Als lesend weist das Programm nur
+wenige Werkzeuge aus, nicht das Lesen einer Seite: Eine Routine ohne Zuschauer kann damit keine Seite lesen. Geprüft ist
+der Weg mit Brave 1.100.59 ohne Fenster; die Rückfrage im sichtbaren Browser nicht.
+
 ## Externes Ereignis als Start einer KI-Routine
 
 Eine eigene Routine kann den Auslöser **Externes Ereignis** haben (`trigger:"external"`).
@@ -173,7 +210,7 @@ Eine erneute Anmeldung ist sichtbar; unklare Werkzeug-Schreibaufrufe werden nich
 automatisch erneut gesendet. Diese Integration wurde mit einem repräsentativen
 OAuth-Dienst geprüft und behauptet nicht Unterstützung jedes Anbieterverfahrens.
 
-Lokale Programme werden nicht auf API/Worker gestartet. Für ausdrücklich
+API und Worker starten keine lokalen Programme (die eigenen laufen auf dem Rechner, siehe oben). Für ausdrücklich
 ausgewählte SSH-stdio-Programme im Code-Projekt gilt [die Ausführungsanleitung](../deploy/code-execution.md).
 Maximal 16 aktive Verbindungen und 50
 Dienstzugänge; unveränderte Bearbeitung lässt geheime Werte durch Auslassen

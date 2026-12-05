@@ -7,7 +7,7 @@ from fastapi import HTTPException
 import native_tool
 from database import connection
 from rust_tool_fixture import receipt
-from test_browsers import fake_runtime as fake_runtime
+from code_fixtures import fake_runtime as fake_runtime
 
 
 def turn(client, base, mode, **fields):

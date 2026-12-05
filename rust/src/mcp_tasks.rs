@@ -21,6 +21,9 @@ use std::{
 };
 use uuid::Uuid;
 
+/// The relay's answer to `HEAD` for a connection to a program says here whether its computer is there.
+pub(crate) const CONNECTED: &str = "x-lumen-program";
+
 /// What the service of each connection declared about its tools in a listing the relay saw: tool
 /// name -> declared read-only (`mcp_client::read_only`). A run nobody watches calls only a tool
 /// declared read-only here; a tool never listed since this server started is not. The relay is
@@ -104,8 +107,8 @@ pub(crate) struct Scope {
     pub watched: bool,
 }
 
-/// The one task authority for external services (remote MCP, Vault MCP, browser sessions):
-/// a live personal assistant task, its Code turn, project conversation or manual routine, the
+/// The one task authority for external services (remote MCP, programs of the person's computer,
+/// Vault MCP): a live personal assistant task, its Code turn, project conversation or manual routine, the
 /// automation run it belongs to and its device grants. The relay answers every refusal with
 /// one text; a model tool keeps the specific reason.
 pub(crate) async fn authority(
@@ -121,7 +124,7 @@ pub(crate) async fn authority(
 /// `authority` for the tool connection of a run: a task the person handed services to
 /// (`service_refs`) reaches it too, with the tools of those services, but no remote connection
 /// (`tool_remote::configuration` still asks `authority`). `authority` stays closed to services on
-/// purpose: it is also the gate of the browser session and the Vault MCP tools, and a routine's
+/// purpose: it is also the gate of the Vault MCP tools, and a routine's
 /// background consent for a connection names routines without services (`code_targets_mcp.rs`, the
 /// selection) while editing a routine leaves that selection untouched, so this check is what keeps
 /// the old consent from reaching a routine that was given services since. The rule can go when the
@@ -349,7 +352,20 @@ async fn check(
     {
         return Err(denied());
     }
-    crate::service_config::approved(tx, row["origin"].as_str().ok_or_else(denied)?).await?;
+    match crate::mcp_desktop::Program::of(tx.session.id, &cfg) {
+        // A program on the person's computer: no address to approve, but the computer is still theirs.
+        Some(program) => {
+            if !crate::mcp_desktop::desktops(tx)
+                .await?
+                .contains_key(&program.device)
+            {
+                return Err(denied());
+            }
+        }
+        None => {
+            crate::service_config::approved(tx, row["origin"].as_str().ok_or_else(denied)?).await?
+        }
+    }
     let grant = if ticket.purpose == "vault-mcp" {
         Some(grants::live(db, ticket.connection_id, i64::from(ticket.revision)).await?)
     } else {
@@ -575,6 +591,7 @@ async fn proxy(
     }
     let access = authorize(&db, &ticket).await?;
     access.transaction.commit().await?;
+    let program = crate::mcp_desktop::Program::of(ticket.user_id, &access.config);
     if method == Method::HEAD {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::NO_CONTENT;
@@ -586,6 +603,11 @@ async fn proxy(
                 "x-lumen-grant-expires",
                 HeaderValue::from_str(&grant.expires).map_err(|_| invalid())?,
             );
+        }
+        if program.as_ref().is_some_and(|program| program.connected()) {
+            response
+                .headers_mut()
+                .insert(CONNECTED, HeaderValue::from_static("connected"));
         }
         return Ok(response);
     }
@@ -603,7 +625,14 @@ async fn proxy(
     });
     let cfg = &access.config;
     let mut outgoing = HeaderMap::new();
-    let (url, plaintext, secrets, scope) = if let Some(grant) = access.grant.as_ref() {
+    let (url, plaintext, secrets, scope) = if program.is_some() {
+        (
+            authority.origin.clone(),
+            false,
+            vec![],
+            format!("stored:{id}:{}", ticket.revision),
+        )
+    } else if let Some(grant) = access.grant.as_ref() {
         outgoing.insert(
             axum::http::header::AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {}", grant.token)).map_err(|_| invalid())?,
@@ -656,6 +685,7 @@ async fn proxy(
             task: format!("{}:{}", ticket.task_id, ticket.generation),
         },
         authority,
+        program,
     };
     crate::mcp_transport::relay(
         method,

@@ -87,6 +87,19 @@ fn relay(run: Run, reference: &Value, kind: &str) -> Result<Relay, ApiError> {
 /// The relay's own answer for this task and connection: `Some(expiry)` while a Vault session
 /// grant is live. Any failure reads as "no grant", never as an error of the caller.
 pub(crate) async fn grant(run: Run, reference: &Value, kind: &str) -> Option<String> {
+    let response = head(run, reference, kind).await?;
+    Some(
+        response
+            .headers()
+            .get("x-lumen-grant-expires")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_owned(),
+    )
+}
+
+/// The relay's answer to `HEAD` for this task and connection, if it accepts both.
+async fn head(run: Run, reference: &Value, kind: &str) -> Option<reqwest::Response> {
     let relay = relay(run, reference, kind).ok()?;
     let response = crate::code_preview::runtime_client()
         .head(relay.url)
@@ -95,14 +108,7 @@ pub(crate) async fn grant(run: Run, reference: &Value, kind: &str) -> Option<Str
         .send()
         .await
         .ok()?;
-    (response.status() == StatusCode::NO_CONTENT).then(|| {
-        response
-            .headers()
-            .get("x-lumen-grant-expires")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_owned()
-    })
+    (response.status() == StatusCode::NO_CONTENT).then_some(response)
 }
 
 /// The relay still accepts this task for the connection (its grant, context and revision).
@@ -147,7 +153,7 @@ pub(crate) fn context_allowed(cfg: &Value, scope: &Scope) -> bool {
 /// The saved connection may still be used with tools, and its target still resolves.
 pub(crate) async fn checked(row: &Value, cfg: &Value) -> Result<(), ApiError> {
     if row["revoked"] == true
-        || cfg["kind"] != "remote_mcp"
+        || !service_config::mcp(cfg)
         || cfg["enabled"] != true
         || cfg["allow_tools"] != true
     {
@@ -155,6 +161,10 @@ pub(crate) async fn checked(row: &Value, cfg: &Value) -> Result<(), ApiError> {
             StatusCode::CONFLICT,
             "Diese Remote-MCP-Verbindung ist nicht mehr freigegeben.",
         ));
+    }
+    // A program on the person's computer has no address; the relay proves the computer at every exchange.
+    if cfg["kind"] == crate::mcp_desktop::KIND {
+        return Ok(());
     }
     let origin = row["origin"].as_str().ok_or_else(invalid)?;
     // A Vault reference names only its origin; a stored endpoint must still belong to it.
@@ -195,11 +205,19 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
     let owner = personal(&tx);
     // A run of the Infrastructure app is offered its systems and no other connection.
     let systems = crate::infrastructure::connections(&mut tx, run.task).await?;
+    let computers = crate::mcp_desktop::desktops(&mut tx).await?;
     tx.commit().await?;
     let mut remote = Remote::default();
     for row in rows {
         let cfg = service_config::config(&row)?;
-        if cfg["kind"] != "remote_mcp" || cfg["enabled"] != true || !context_allowed(&cfg, &scope) {
+        if !service_config::mcp(&cfg) || cfg["enabled"] != true || !context_allowed(&cfg, &scope) {
+            continue;
+        }
+        // A program of a computer that is no longer connected to this account is not offered; the
+        // run and its other connections go on.
+        if crate::mcp_desktop::Program::of(run.actor, &cfg)
+            .is_some_and(|program| !computers.contains_key(&program.device))
+        {
             continue;
         }
         let id = row["id"].as_str().ok_or_else(invalid)?;
@@ -321,6 +339,12 @@ pub(crate) async fn status(db: &Database, run: Run) -> Result<Value, ApiError> {
                 .await
                 .filter(|e| !e.is_empty());
             value["grant_expires"] = json!(expires);
+        } else if !value["program"].is_null() {
+            // The mailbox is in the relay's process.
+            let there = head(run, value, "remote-mcp")
+                .await
+                .is_some_and(|r| r.headers().contains_key(crate::mcp_tasks::CONNECTED));
+            value["connected"] = json!(there);
         }
     }
     let mut tx = db.mcp_actor(run.actor).await?;

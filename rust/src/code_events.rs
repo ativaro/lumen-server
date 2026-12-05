@@ -616,7 +616,7 @@ async fn checked(
             let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('revision',s.revision,'service',to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)),'input',(SELECT jsonb_build_object('revision',i.revision,'service_revision',i.service_revision) FROM code_service_inputs i WHERE i.service_id=s.id)) FROM service_access s WHERE s.id=$1 AND s.user_id=lumen_uid() AND NOT s.revoked FOR SHARE")
                 .bind(service).fetch_optional(tx.connection()).await?;
             let row = row.ok_or(missing("Dienstzugang nicht gefunden."))?.0;
-            if crate::service_config::config(&row["service"])?["kind"] == "remote_mcp" {
+            if crate::service_config::mcp(&crate::service_config::config(&row["service"])?) {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "Diese Verbindung verwendet Remote-MCP-Werkzeuge.",

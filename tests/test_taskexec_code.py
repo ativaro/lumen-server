@@ -100,11 +100,10 @@ def test_build_turn_answers_through_its_own_listener_and_keeps_the_provider_key(
     # Without an execution target the turn edits files but runs nothing.
     assert options["permission"] == {"*": "allow", "external_directory": "deny", "lumen_*": "allow", "bash": "deny"}
     assert "No build or test execution target is configured" in options["agent"]["lumen-code"]["prompt"]
-    # The turn has its project's capabilities, external browsers and the bounded wait; nothing else.
+    # The turn has its project's capabilities and the bounded wait; nothing else.
     tools = project["seen"]["tools"]
-    assert {"lumen_code_git", "lumen_code_material_read", "lumen_code_process_start", "lumen_wait",
-            "lumen_browser_start"} <= tools
-    assert not {name for name in tools if not name.startswith(("lumen_code_", "lumen_browser_"))} - {"lumen_wait"}
+    assert {"lumen_code_git", "lumen_code_material_read", "lumen_code_process_start", "lumen_wait"} <= tools
+    assert not {name for name in tools if not name.startswith("lumen_code_")} - {"lumen_wait"}
     message = next(call for call in project["runtime"].calls if call["path"].endswith("/message"))
     assert message["authorization"] == "Bearer " + "synthetic-runtime-token-" * 2
     assert message["body"]["model"] == {"providerID": "synthetic", "modelID": "test"}

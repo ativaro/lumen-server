@@ -1,11 +1,44 @@
 """Synthetic account/device fixtures shared by current Code, tool and automation contracts."""
 import hashlib
+import json
 import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 from gateway_app import app
 from test_auth import account
 from test_mobile_login import phone
+
+@pytest.fixture
+def fake_runtime(monkeypatch):
+    """A synthetic private Code runtime: records every request, `answer(method, path, body)` returns (status, value)."""
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self):
+            assert self.headers['Authorization'] == 'Bearer ' + 'r' * 40
+            raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            body = json.loads(raw) if raw else None
+            self.server.calls.append((self.command, self.path, body))
+            status, value = self.server.answer(self.command, self.path, body)
+            data = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        do_GET = do_POST = do_PATCH = do_DELETE = respond
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.calls = []
+    server.answer = lambda method, path, body: (200, {'items': []} if method == 'GET' else {})
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_URL', 'http://127.0.0.1:' + str(server.server_port))
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN', 'r' * 40)
+    yield server
+    server.shutdown()
+    server.server_close()
+
 
 @pytest.fixture
 def case(isolated_database):

@@ -88,36 +88,18 @@ pub fn router(database: Database) -> Router {
     crate::telemetry::install_statement_counter();
     Router::new()
         .route("/readyz", get(ready))
-        // browsers: R20e isolated browser sessions and paired-desktop browser hosts.
+        // MCP programs on the person's computer: the paired desktop asks and answers.
         .route(
-            "/api/browsers/{kind}/{context_id}",
-            get(crate::browsers::listing)
-                .post(crate::browsers::start)
-                .head(not_allowed),
+            "/bridge/programs/poll",
+            axum::routing::post(crate::mcp_desktop::poll),
         )
         .route(
-            "/api/browsers/{kind}/{context_id}/{identity}",
-            axum::routing::patch(crate::browsers::control).delete(crate::browsers::close),
+            "/bridge/programs/reply",
+            axum::routing::post(crate::mcp_desktop::reply),
         )
         .route(
-            "/api/browsers/{kind}/{context_id}/{identity}/call",
-            axum::routing::post(crate::browsers::manual_call),
-        )
-        .route(
-            "/api/browsers/{kind}/{context_id}/{identity}/view",
-            get(crate::browsers::view).head(not_allowed),
-        )
-        .route(
-            "/bridge/browser/access",
-            axum::routing::post(crate::browsers::access),
-        )
-        .route(
-            "/bridge/browser/poll",
-            axum::routing::post(crate::browsers::poll),
-        )
-        .route(
-            "/bridge/browser/reply",
-            axum::routing::post(crate::browsers::reply),
+            "/api/services/mcp/programs",
+            get(crate::mcp_desktop::listing).head(not_allowed),
         )
         // auth: session creation, renewal, revocation and pairing.
         .route(

@@ -65,7 +65,7 @@ pub(crate) async fn owned(
         ))?
         .0;
     let cfg = service_config::config(&row)?;
-    if cfg["kind"] == "remote_mcp" {
+    if service_config::mcp(&cfg) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Diese Verbindung verwendet Remote-MCP-Werkzeuge.",
@@ -96,7 +96,7 @@ pub(crate) async fn list_values(tx: &mut RequestTransaction) -> Result<Value, Ap
     let mut values = Vec::new();
     for row in rows {
         let cfg = service_config::config(&row.0)?;
-        if cfg["kind"] == "remote_mcp" {
+        if service_config::mcp(&cfg) {
             continue;
         }
         values.push(metadata(&row.0, &cfg)?);
@@ -112,7 +112,7 @@ pub(crate) async fn names(tx: &mut RequestTransaction) -> Result<Value, ApiError
     let mut values = Vec::new();
     for row in rows {
         let cfg = service_config::config(&row.0)?;
-        let mcp = cfg["kind"] == "remote_mcp";
+        let mcp = service_config::mcp(&cfg);
         values.push(
             json!({"name":row.0["title"],"kind":if mcp {"MCP-Verbindung"} else {"Dienstzugang"}}),
         );
@@ -258,9 +258,7 @@ pub(crate) async fn save(
         .map(|(row, _)| service_config::config(&row.0))
         .transpose()?;
     let changed = || ApiError(StatusCode::CONFLICT, "Dienstzugang inzwischen geändert.");
-    if previous
-        .as_ref()
-        .is_some_and(|cfg| cfg["kind"] == "remote_mcp")
+    if previous.as_ref().is_some_and(service_config::mcp)
         || old.as_ref().map_or(body.revision != 0, |(row, _)| {
             row.0["revision"] != body.revision
         })
@@ -344,7 +342,7 @@ pub(crate) async fn replace_secret(
         "Dienstzugang nicht gefunden.",
     ))?;
     let mut value = service_config::config(&row)?;
-    if value["kind"] == "remote_mcp" {
+    if service_config::mcp(&value) {
         return Err(invalid());
     }
     value["token_secret"] = json!(secret);

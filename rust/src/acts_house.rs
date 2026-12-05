@@ -220,6 +220,7 @@ async fn connect(
             task: format!("house:{id}:{}", Uuid::new_v4()),
         },
         authority: authority.clone(),
+        program: None,
     };
     let mut client = Client::new(credential, grants::hub().sessions.clone());
     client.initialize().await?;

@@ -289,7 +289,7 @@ impl Body {
                 permission["bash"] = json!("deny");
             }
             let options = json!({
-                "skills":{"paths":["/runner/skills/lumen-code","/runner/skills/lumen-service-access","/runner/skills/lumen-browser"]},
+                "skills":{"paths":["/runner/skills/lumen-code","/runner/skills/lumen-service-access"]},
                 "permission":permission,
                 "enabled_providers":[provider],
                 "model":model,

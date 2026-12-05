@@ -1444,13 +1444,8 @@ mod tests {
         assert_eq!(canonical(&engine), canonical(&receipt));
         assert_ne!(canonical(&json!({"n":3})), canonical(&json!({"n":3.5})));
         assert_ne!(canonical(&json!({"a":"1"})), canonical(&json!({"a":1})));
-        let row = json!({"id":"r1","name":"lumen_browser_start","arguments":receipt});
-        assert!(repeats(
-            &[json!("r1")],
-            &row,
-            "lumen_browser_start",
-            &engine
-        ));
+        let row = json!({"id":"r1","name":"lumen_computer_run","arguments":receipt});
+        assert!(repeats(&[json!("r1")], &row, "lumen_computer_run", &engine));
     }
 
     #[test]
@@ -1573,24 +1568,24 @@ mod tests {
 
     #[test]
     fn a_repeat_of_a_carried_receipt_is_refused() {
-        let row = json!({"id":"r1","name":"lumen_browser_start","arguments":{"url":"a"}});
+        let row = json!({"id":"r1","name":"lumen_computer_run","arguments":{"url":"a"}});
         let carried = [json!("r1")];
         assert!(repeats(
             &carried,
             &row,
-            "lumen_browser_start",
+            "lumen_computer_run",
             &json!({"url":"a"})
         ));
         assert!(!repeats(
             &carried,
             &row,
-            "lumen_browser_start",
+            "lumen_computer_run",
             &json!({"url":"b"})
         ));
         assert!(!repeats(
             &[],
             &row,
-            "lumen_browser_start",
+            "lumen_computer_run",
             &json!({"url":"a"})
         ));
     }

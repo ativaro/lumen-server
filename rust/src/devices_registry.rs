@@ -40,7 +40,6 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "approvals",
     "system_read",
     "device_control",
-    "browser",
 ];
 /// Areas an owner grants on the data-access page; other capabilities stay untouched.
 const AREAS: &[&str] = &[

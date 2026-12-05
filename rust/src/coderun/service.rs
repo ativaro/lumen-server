@@ -69,14 +69,6 @@ fn refusal(failure: &Failure) -> Response {
     reply(status, &json!({"detail":detail}))
 }
 
-/// A rejected value becomes this status with its own text.
-fn worded(status: u16) -> impl Fn(Failure) -> Failure {
-    move |failure| match failure {
-        Failure::Value(detail) => Failure::Http(status, detail),
-        other => other,
-    }
-}
-
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Outcome<T> + Send + 'static,
 ) -> Outcome<T> {
@@ -294,16 +286,6 @@ async fn handle(
     let parts = path.split('/').map(str::to_owned).collect::<Vec<_>>();
     let part = |index: usize| parts.get(index).map(String::as_str).unwrap_or_default();
     match part(0) {
-        "browser-desktops" => {
-            return desktops(projects, method, &parts, body)
-                .await
-                .map_err(worded(409));
-        }
-        "browsers" => {
-            return browsers(projects, method, &parts, body)
-                .await
-                .map_err(worded(409));
-        }
         "ssh-targets" => {
             return targets(projects, method, &parts, body).await.map_err(
                 |failure| match failure {
@@ -1382,113 +1364,6 @@ fn event_stream(response: reqwest::Response, session: String) -> Body {
     Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receive))
 }
 
-async fn desktops(
-    projects: Arc<Projects>,
-    method: &Method,
-    parts: &[String],
-    body: Body,
-) -> Outcome<Response> {
-    let request = payload(body, Some(json!({}))).await?;
-    let (parts, post) = (parts.to_vec(), *method == Method::POST);
-    let value = blocking(move || {
-        let part = |index: usize| parts.get(index).map(String::as_str).unwrap_or_default();
-        let relay = &projects.browsers.relay;
-        let owner = canonical(part(1))?;
-        if parts.len() == 2 && post {
-            relay.grants(&owner, &request["grants"]);
-            return Ok(json!({}));
-        }
-        let (device, instance) = (canonical(part(2))?, canonical(text(&request, "instance")?)?);
-        match (parts.len(), part(3), post) {
-            (4, "poll", true) => relay.poll(
-                &owner,
-                &device,
-                &instance,
-                &request["grant"],
-                &request["title"],
-            ),
-            (4, "reply", true) => {
-                relay.reply(
-                    &owner,
-                    &device,
-                    &instance,
-                    &canonical(text(&request, "id")?)?,
-                    &request["result"],
-                )?;
-                Ok(json!({}))
-            }
-            _ => Err(http(404, "Desktop-Browseranfrage nicht gefunden.")),
-        }
-    })
-    .await?;
-    Ok(reply(200, &value))
-}
-
-async fn browsers(
-    projects: Arc<Projects>,
-    method: &Method,
-    parts: &[String],
-    body: Body,
-) -> Outcome<Response> {
-    if parts.len() < 3 {
-        return Err(http(404, "Browsersitzung nicht gefunden."));
-    }
-    let missing = || http(404, "Browseraktion nicht gefunden.");
-    let (parts, method) = (parts.to_vec(), method.clone());
-    let listing = parts.len() == 3 && method == Method::GET;
-    if !listing && parts.len() < 4 {
-        return Err(missing());
-    }
-    let request = if listing {
-        Value::Null
-    } else {
-        payload(body, Some(json!({}))).await?
-    };
-    let value = blocking(move || {
-        let part = |index: usize| parts.get(index).map(String::as_str).unwrap_or_default();
-        let (owner, context) = (canonical(part(1))?, canonical(part(2))?);
-        let manager = &projects.browsers;
-        if listing {
-            return manager.listing(&owner, &context);
-        }
-        let identity = canonical(part(3))?;
-        if parts.len() == 4 {
-            if method == Method::POST {
-                return manager.start(&owner, &identity, &context, text(&request, "target")?);
-            }
-            manager.check(&owner, &identity, &context)?;
-            if method == Method::DELETE {
-                manager.close(&owner, &identity)?;
-                return Ok(json!({}));
-            }
-            if method == Method::PATCH {
-                return manager.change(
-                    &owner,
-                    &identity,
-                    &context,
-                    &request["revision"],
-                    &request["paused"],
-                );
-            }
-        }
-        if parts.len() == 5 && part(4) == "call" && method == Method::POST {
-            let empty = json!({});
-            return manager.call(
-                &owner,
-                &identity,
-                &context,
-                text(&request, "method")?,
-                request.get("params").unwrap_or(&empty),
-                request["human"] == true,
-                request["call_id"].as_str(),
-            );
-        }
-        Err(missing())
-    })
-    .await?;
-    Ok(reply(200, &value))
-}
-
 async fn targets(
     projects: Arc<Projects>,
     method: &Method,
@@ -1509,16 +1384,6 @@ async fn targets(
             .ok_or_else(|| http(422, "Ungültiger Verwaltungsauftrag."));
         if method == Method::POST && parts.len() == 1 {
             return Ok((201, registry.create(&request)?));
-        }
-        if parts.len() == 3
-            && part(2) == "browser"
-            && method == Method::POST
-            && keys(&request, &["revision", "program"])
-        {
-            return Ok((
-                200,
-                registry.browser(part(1), revision?, &request["program"])?,
-            ));
         }
         if parts.len() == 3
             && matches!(part(2), "check" | "activate")

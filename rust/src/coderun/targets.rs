@@ -540,7 +540,6 @@ impl Registry {
             "host":stored["id"],
             "config":path,
             "root":stored["root"],
-            "browser":stored.get("browser").cloned().unwrap_or(Value::Null),
         });
         handles.insert(
             key,
@@ -612,12 +611,6 @@ impl Registry {
                     return Err(value("Invalid SSH MCP name"));
                 }
                 validate_program(command)?;
-            }
-            if target
-                .get("browser")
-                .is_some_and(|browser| !browser.is_null())
-            {
-                validate_program(&target["browser"])?;
             }
             result.insert(identity, target);
         }
@@ -714,22 +707,6 @@ impl Registry {
         self.forget(identity);
         Ok(stored["owner"].as_str().unwrap_or_default().to_owned())
     }
-
-    /// Set or clear the browser program of a managed target.
-    pub(crate) fn browser(&self, identity: &str, revision: i64, program: &Value) -> Outcome<Value> {
-        if !program.is_null() {
-            validate_program(program)?;
-        }
-        let mut stored = self.read(identity)?;
-        if stored["revision"] != revision {
-            return Err(value("Der Browserrechner wurde inzwischen geändert."));
-        }
-        stored["browser"] = program.clone();
-        stored["revision"] = json!(revision + 1);
-        self.save(&stored)?;
-        self.forget(identity);
-        Ok(public(&stored))
-    }
 }
 
 fn public(stored: &Value) -> Value {
@@ -737,10 +714,6 @@ fn public(stored: &Value) -> Value {
     for name in FIELDS {
         result.insert(name.into(), stored[name].clone());
     }
-    result.insert(
-        "browser".into(),
-        stored.get("browser").cloned().unwrap_or(Value::Null),
-    );
     Value::Object(result)
 }
 
@@ -999,11 +972,8 @@ mod tests {
             message(registry.create(&extra)),
             "Bitte alle Angaben zum Buildrechner ausfüllen."
         );
-        assert!(
-            validate_program(&json!({"title":"Browser","command":["chromium","--headless"]}))
-                .is_ok()
-        );
-        assert!(validate_program(&json!({"title":"Browser","command":[]})).is_err());
+        assert!(validate_program(&json!({"title":"Echo","command":["echo","--once"]})).is_ok());
+        assert!(validate_program(&json!({"title":"Echo","command":[]})).is_err());
         assert!(host_key("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=").is_some());
         assert_eq!(
             arguments(&json!({"config":"/c","host":"h"}))
@@ -1084,20 +1054,6 @@ mod tests {
         assert_eq!(
             message(registry.check(identity, 2, false)),
             "Der Buildrechner wurde inzwischen geändert."
-        );
-        let updated = registry
-            .browser(
-                identity,
-                1,
-                &json!({"title":"Browser","command":["chromium"]}),
-            )
-            .expect("browser");
-        assert_eq!(
-            (
-                updated["revision"].as_i64(),
-                updated["browser"]["title"].as_str()
-            ),
-            (Some(2), Some("Browser"))
         );
         assert!(
             registry

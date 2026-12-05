@@ -5,6 +5,7 @@ import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote } from "./conversations";
 import { locale, tr } from "./i18n";
+import { connectionPlace } from "./remote-mcp";
 import { LumenHalo } from "./lumen-halo";
 import { ToolActivity, toolLabel } from "./tool-activity";
 import "./infrastructure.css";
@@ -1594,7 +1595,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, s
       {readerRow}{checkRow}{lockRow}</div>
     : <div className="infra-set">
       <div className="infra-set-row"><div><strong>{tr("MCP-Verbindung")} „{system.connection?.title ?? ""}“</strong>
-        <small>{system.connection?.origin} · {tr(system.connection?.usable ? "Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist." : "Verbindung nicht nutzbar")}</small></div>
+        <small>{connectionPlace(system.connection?.origin)} · {tr(system.connection?.usable ? "Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist." : "Verbindung nicht nutzbar")}</small></div>
         <a className="secondary" href="/?app=settings&section=connections">{tr("In den Dienstzugängen ändern")}</a></div></div>}</>;
   else if (pane === "may") body = <>
     <div><h2>{tr("Was Lumen darf")}</h2><p className="muted">{tr("Gilt für")} {system.name} {tr("und alles darunter.")}</p></div>
@@ -2308,7 +2309,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     body = <>{head("Remote-MCP-Verbindung eintragen")}<div className="infra-sheet-body">
       {state.connections.length ? <>
         <label>{tr("Verbindung")}<select value={connection} onChange={e => setConnection(e.target.value)}>
-          {state.connections.map(row => <option key={row.id} value={row.id}>{row.title} · {row.origin}</option>)}</select></label>
+          {state.connections.map(row => <option key={row.id} value={row.id}>{row.title} · {connectionPlace(row.origin)}</option>)}</select></label>
         {fields}
         <p className="muted infra-sources">{tr("Lumen nutzt deine Verbindung. Zugangsdaten gibst du hier nicht ein, und Lumen sieht sie nie.")}</p>
       </> : <p>{tr("Keine freie Verbindung. Lege zuerst unter Einstellungen → Dienstzugänge eine Remote-MCP-Verbindung zu dem System an.")} <a href="/?app=settings&section=connections">{tr("Dienstzugänge öffnen")}</a></p>}

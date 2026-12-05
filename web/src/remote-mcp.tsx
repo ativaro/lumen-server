@@ -25,7 +25,13 @@ type Connection = {
   routine_ids?: string[];
   oauth?: boolean;
   oauth_ready?: boolean;
+  /** A program on the person's computer instead of an endpoint. */
+  program?: { device: string; id: string; name: string; device_name?: string | null };
+  connected?: boolean;
 };
+type Computer = { device: string; device_name: string; connected: boolean; programs: { id: string; name: string }[] };
+/** What to show for a connection's origin: a program on a computer has no address. */
+export const connectionPlace = (origin?: string) => origin?.startsWith("desktop://") ? tr("Programm auf deinem Rechner") : origin;
 const grantFields = { projects: "project_ids", code: "code_ids", routines: "routine_ids" } as const;
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 
@@ -36,7 +42,17 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   const grantTrigger = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [oauth,setOAuth] = useState(false);
-  useEffect(()=>{setOAuth(editor !== 'new' && !!editor?.oauth);},[editor]);
+  const [onComputer,setOnComputer] = useState(false);
+  const [computers,setComputers] = useState<Computer[]|null>(null);
+  useEffect(()=>{setOAuth(editor !== 'new' && !!editor?.oauth);setOnComputer(editor !== 'new' && !!editor?.program);},[editor]);
+  // What the person's computers offer changes while the form is open.
+  useEffect(()=>{
+    if(!editor||!onComputer)return;
+    const controller=new AbortController();
+    const load=()=>void api<Computer[]>("/services/mcp/programs",undefined,undefined,controller.signal).then(setComputers,cause=>{if(!controller.signal.aborted)setError((cause as Error).message);});
+    load();const timer=setInterval(load,5000);
+    return()=>{controller.abort();clearInterval(timer);setComputers(null);};
+  },[editor,onComputer]);
   useEffect(() => { if (!contextEditor && !busy) grantTrigger.current?.focus(); }, [contextEditor, busy]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -45,6 +61,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   const [metadataFresh, setMetadataFresh] = useState(false);
   const refreshRevision = useRef(0);
   const hasVault = items.some(item => item.credential_source === "vault");
+  const hasProgram = items.some(item => item.program);
   const focusedConnection=useRef<string|null>(null);
   useEffect(()=>{
     const id=new URLSearchParams(location.search).get('connection');
@@ -65,7 +82,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   };
   useEffect(() => { void action(refresh); }, [refreshKey]);
   useEffect(() => {
-    if (!hasVault && !pending) return;
+    if (!hasVault && !hasProgram && !pending) return;
     const controller = new AbortController(); let loading = false;
     const load = async () => {
       if (document.hidden || loading) return;
@@ -76,7 +93,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
     const timer = setInterval(() => void load(), 5000);
     document.addEventListener("visibilitychange", load);
     return () => { controller.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", load); };
-  }, [hasVault, pending?.id]);
+  }, [hasVault, hasProgram, pending?.id]);
   useEffect(() => {
     if (!items.some(item => item.credential_source === "vault" && item.grant_expires)) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -95,7 +112,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
     <div className="section-heading">
       <div>
         <h3 id="remote-mcp-heading"><Cable size={18} /> {tr("Remote-MCP-Verbindungen")}</h3>
-        <p>{tr("Verbinde einen Dienst, dessen Werkzeuge Lumen für deine persönlichen Aufträge verwenden darf.")}</p>
+        <p>{tr("Verbinde einen Dienst oder ein Programm auf deinem Rechner, dessen Werkzeuge Lumen für deine persönlichen Aufträge verwenden darf.")}</p>
       </div>
       <button className="secondary" disabled={busy || editor !== null || contextEditor !== null} onClick={() => setEditor("new")}>
         <Plus size={16} /> {tr("Verbindung hinzufügen")}
@@ -114,13 +131,14 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
       const active = metadataFresh && mayHaveGrant;
       return <div key={item.id} id={"mcp-"+item.id} tabIndex={-1}><div className="list-row">
       <Cable size={18} aria-hidden="true" />
-      <span><strong>{item.title}</strong><small>{item.origin}</small>
+      <span><strong>{item.title}</strong><small>{item.program ? <>{tr("Programm auf deinem Rechner")} · {item.program.name} · {item.program.device_name ?? tr("Rechner nicht mehr verbunden")}</> : item.origin}</small>
         {vault && <small>{tr("Zugang aus Lumen Vault")}{item.vault_entry_title && <> · {item.vault_entry_title}</>}</small>}
         <small>{vault ? tr(!metadataFresh ? "Status nicht verfügbar" : active ? "Für diese Sitzung freigegeben" : "Freigabe im Tresor erforderlich") : tr(item.enabled ? "Werkzeugzugriff aktiviert" : "Werkzeugzugriff deaktiviert")}
           {active && <> · {tr("Bis")} {new Date(expires).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</>}
           {!vault && item.has_headers && <> · {tr("Authentifizierungsheader hinterlegt")}</>}
           {item.oauth&&<> · {tr(item.oauth_ready?'Beim Dienst angemeldet':'Anmeldung beim Dienst erforderlich')}</>}
           {item.target_approval_required && <> · {tr("Zielzulassung erforderlich")}</>}
+          {item.program && <> · {tr(item.connected ? "Programm erreichbar" : "Programm gerade nicht erreichbar")}</>}
         </small>
         {(Object.keys(grantFields) as MCPContext[]).map(kind => !!item[grantFields[kind]]?.length && <small key={kind}>{tr(grantLabels[kind])}: {item[grantFields[kind]]!.length}</small>)}
       </span>
@@ -169,19 +187,32 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         setError(tr("Bitte Header als JSON-Objekt mit Textwerten eingeben. Zugangswerte wurden aus dem Formular entfernt."));
         return;
       }
+      const [device, program] = String(data.get("program") ?? "").split(" ");
       void run(async () => {
         await api("/services/mcp", {
           id: current?.id ?? crypto.randomUUID(), revision: current?.revision ?? 0,
           title: String(data.get("title") ?? ""),
-          ...(url ? { url } : {}), ...(oauth ? {headers:{}} : headers !== undefined ? { headers } : {}), oauth,
+          // Without a pick an edited program connection keeps its program.
+          ...(onComputer ? (program ? { program: { device, id: program } } : {}) : {
+            ...(url ? { url } : {}), ...(oauth ? {headers:{}} : headers !== undefined ? { headers } : {}), oauth,
+            allow_plaintext: !oauth && data.has("allow_plaintext") }),
           enabled: data.has("enabled"), allow_tools: data.has("allow_tools"),
-          allow_plaintext: !oauth && data.has("allow_plaintext"),
         });
         setEditor(null);
       });
     }}>
       <h4>{tr(current ? "Remote-MCP-Verbindung bearbeiten" : "Remote-MCP-Verbindung hinzufügen")}</h4>
       <label>{tr("Name")}<input name="title" required maxLength={100} defaultValue={current?.title ?? ""} autoComplete="off" disabled={busy} /></label>
+      <label>{tr("Verbunden wird")}<select value={onComputer ? "computer" : "address"} disabled={busy || !!current} onChange={event => { setOnComputer(event.target.value === "computer"); setError(""); }}>
+        <option value="address">{tr("Dienst unter einer Adresse")}</option><option value="computer">{tr("Programm auf deinem Rechner")}</option></select></label>
+      {onComputer ? <>
+        <label>{tr("Programm")}<select name="program" required={!current} disabled={busy} defaultValue="">
+          <option value="">{current?.program ? current.program.name + " · " + (current.program.device_name ?? tr("Rechner nicht mehr verbunden")) : tr(computers ? "Bitte wählen" : "Wird geladen …")}</option>
+          {computers?.flatMap(computer => computer.programs.map(row => <option key={computer.device + row.id} value={computer.device + " " + row.id}>{row.name} · {computer.device_name}{computer.connected ? "" : " · " + tr("nicht verbunden")}</option>))}
+        </select></label>
+        {computers && !computers.length && <p className="muted" role="status">{tr("Noch kein Programm. Trage es in Lumen Desktop unter Serververbindung → „Programme für Lumen…“ ein; es erscheint hier, solange der Rechner verbunden ist.")}</p>}
+        <p className="muted">{tr("Das Programm läuft auf deinem Rechner mit deinen Rechten, ohne Abschottung. In einem Gespräch, dem du zuschaust, nutzt Lumen seine Werkzeuge ohne „Einmal erlauben“.")}</p>
+      </> : <>
       <label>{tr("Geheimer Endpunkt")}<input name="endpoint" type="password" required={!current} maxLength={4096} autoComplete="new-password" spellCheck={false} disabled={busy}
         placeholder={tr(current ? "Leer lassen, um den hinterlegten Endpunkt zu behalten" : "Vollständige HTTPS-Adresse des Remote-MCP-Dienstes")} /></label>
       <label>{tr('Anmeldemethode')}<select value={oauth?'oauth':'headers'} disabled={busy} onChange={event=>setOAuth(event.target.value==='oauth')}><option value="headers">{tr('Gespeicherter Zugang / Header')}</option><option value="oauth">{tr('Beim Dienst anmelden (OAuth)')}</option></select></label>
@@ -189,9 +220,10 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         placeholder={tr(current ? "Leer lassen, um hinterlegte Header zu behalten" : "Optionales JSON-Objekt mit Headernamen und Werten")} /></label>
       }
       {!oauth&&current?.has_headers && <label className="checkbox-label"><input name="clear_headers" type="checkbox" disabled={busy} />{tr("Hinterlegte Header entfernen")}</label>}
-      <p className="muted">{tr("Das Dienstziel muss von der Serververwaltung zugelassen sein. Es werden nur Remote-Verbindungen unterstützt; lokale Programme werden nicht gestartet.")}</p>
+      <p className="muted">{tr("Das Dienstziel muss von der Serververwaltung zugelassen sein. Der Server selbst startet keine Programme.")}</p>
       <p className="muted">{tr("Endpunkt und Header bleiben vor dem KI-Modell verborgen. Hinterlegte Zugänge werden verschlüsselt gespeichert und können von der Serververwaltung entschlüsselt werden.")}</p>
       {!oauth&&<label className="checkbox-label"><input name="allow_plaintext" type="checkbox" defaultChecked={current?.allow_plaintext ?? false} disabled={busy} />{tr("HTTP ohne Transportverschlüsselung ausdrücklich erlauben; Endpunkt, Header und Dienstinhalte können mitgelesen werden.")}</label>}
+      </>}
       <label className="checkbox-label"><input name="enabled" type="checkbox" defaultChecked={current?.enabled ?? true} disabled={busy} />{tr("Werkzeugzugriff aktivieren")}</label>
       <label className="checkbox-label"><input name="allow_tools" type="checkbox" required disabled={busy} />{tr("Ich erlaube Lumen dauerhaft, alle Werkzeuge dieses Dienstes für meine persönlichen Aufträge zu verwenden, einschließlich Änderungen.")}</label>
       {error && <p role="alert">{error}</p>}

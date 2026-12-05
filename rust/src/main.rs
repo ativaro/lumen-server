@@ -205,6 +205,8 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         _ = terminate.recv() => {},
         _ = interrupt.recv() => {},
     }
+    // A computer's open question for work is answered now; the server would otherwise wait for it.
+    lumen_backend::close_programs();
     let _ = stop.send(());
     let _ = push_stop.send(());
     tokio::time::timeout(Duration::from_secs(10), async {

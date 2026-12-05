@@ -15,8 +15,6 @@ pub mod server_updates; // the admin bridge to the update service and its mainte
 // backups-admin
 mod automation_policy;
 mod backups_admin;
-// browsers
-mod browsers;
 mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;
@@ -157,6 +155,8 @@ mod mail_smtp;
 mod mail_transport;
 mod mcp_client;
 mod mcp_connections;
+mod mcp_desktop;
+pub use mcp_desktop::close as close_programs;
 mod mcp_frames;
 mod mcp_grants;
 mod mcp_household;

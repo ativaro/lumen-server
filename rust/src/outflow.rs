@@ -755,12 +755,11 @@ mod tests {
             assert!(OUTSIDE.contains(&outside), "{outside}");
         }
         // What runs the input of the run can put the address it prints together from what it read:
-        // a line on a system, a page of the browser, the house, a request of the vault, the contacts.
+        // a line on a system, the house, a request of the vault, the contacts.
         for runs in [
             "lumen_computer_run",
             "lumen_computer_status",
             "lumen_infrastructure_run",
-            "lumen_browser_call",
             "lumen_house_read",
             "lumen_service_read",
             "lumen_vault_request_status",
@@ -1071,12 +1070,11 @@ mod tests {
             "https://evil.example/?d=g",
             "https://evil.example/?d=geheim"
         ));
-        // What a line on a system, a page of the browser, the house or a service prints is never seen.
+        // What a line on a system, the house or a service prints is never seen.
         for runs in [
             "lumen_computer_run",
             "lumen_computer_status",
             "lumen_infrastructure_run",
-            "lumen_browser_call",
             "lumen_house_read",
             "lumen_service_read",
         ] {

@@ -313,7 +313,7 @@ def test_slow_engine_metadata_never_blocks_project_operations(runtime):
         assert waiting.result(timeout=10).status_code == 200
 
 
-def test_managed_targets_and_browser_sessions_over_http(runtime):
+def test_managed_targets_over_http(runtime):
     assert runtime.get("/ssh-targets").json() == {"items": []}
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(runtime.root / "host")], check=True)
     key = (runtime.root / "host.pub").read_text()
@@ -329,17 +329,6 @@ def test_managed_targets_and_browser_sessions_over_http(runtime):
     assert runtime.request("DELETE", "/ssh-targets/build-" + "0" * 24, json={"revision": 1}).status_code == 404
     assert runtime.request("DELETE", "/ssh-targets/" + row["id"], json={"revision": 9}).status_code == 422
     assert runtime.request("DELETE", "/ssh-targets/" + row["id"], json={"revision": 1}).json() == {"removed": True}
-    context, session = str(uuid4()), str(uuid4())
-    assert runtime.get(f"/browsers/{owner}/{context}").json() == {"items": [], "providers": []}
-    refused = runtime.post(f"/browsers/{owner}/{context}/{session}", json={"target": "desktop-x"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, "Bitte zuerst einen Browserrechner freigeben.")
-    device, instance = str(uuid4()), str(uuid4())
-    poll = runtime.post(f"/browser-desktops/{owner}/{device}/poll", json={"instance": instance, "grant": "g", "title": "Desktop"})
-    assert poll.json() == {"reset": True}
-    providers = runtime.get(f"/browsers/{owner}/{context}").json()["providers"]
-    assert providers == [{"id": "desktop-" + device.replace("-", ""), "title": "Desktop", "kind": "desktop"}]
-    assert runtime.post(f"/browser-desktops/{owner}", json={"grants": {}}).json() == {}
-    assert runtime.get(f"/browsers/{owner}/{context}").json()["providers"] == []
 
 
 def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
@@ -618,11 +607,6 @@ def test_managed_target_is_checked_released_used_and_removed(ssh_target, monkeyp
         value, output = finished(client, base, started)
         assert (value["exit_code"], output) == (0, "complete")
         assert client.get(base + "/file", params={"path": "result.txt"}).content == b"safe"
-        # The browser program of a build machine is an explicit opt-in bound to the revision.
-        program = {"title": "Browser", "command": ["/home/test/lumen-browser"]}
-        opted = client.post(target + "/browser", json={"revision": 2, "program": program})
-        assert opted.status_code == 200, opted.text
-        assert client.post(target + "/browser", json={"revision": 2, "program": None}).status_code == 422
         assert client.request("DELETE", target, json={"revision": 1}).status_code == 422
         current = client.get("/ssh-targets").json()["items"][0]["revision"]
         assert client.request("DELETE", target, json={"revision": current}).json() == {"removed": True}

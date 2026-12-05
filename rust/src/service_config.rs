@@ -183,6 +183,12 @@ pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
     Ok(value)
 }
 
+/// Whether a saved access is a connection whose tools are the service's own (MCP): to an address, or
+/// to a program on the person's computer.
+pub(crate) fn mcp(cfg: &Value) -> bool {
+    cfg["kind"] == "remote_mcp" || cfg["kind"] == crate::mcp_desktop::KIND
+}
+
 pub(crate) async fn endpoint(value: &str, origin: &str, plaintext: bool) -> Result<(), ApiError> {
     target(value, origin, plaintext).await.map(|_| ())
 }

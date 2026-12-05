@@ -4,7 +4,7 @@ use crate::{
     access::{Device, RequestTransaction},
     api::{ApiError, invalid},
     file_upload::Owner,
-    service_config,
+    mcp_desktop, service_config,
 };
 use axum::{
     Json,
@@ -49,6 +49,16 @@ struct Connection {
     allow_tools: bool,
     #[serde(default)]
     oauth: Option<bool>,
+    /// A program on the person's computer instead of an endpoint.
+    #[serde(default)]
+    program: Option<Pick>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pick {
+    device: Uuid,
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -165,15 +175,19 @@ async fn metadata(
     cfg: &Value,
 ) -> Result<Value, ApiError> {
     let allowed = service_config::allowed(tx).await?;
+    let computer = cfg["kind"] == mcp_desktop::KIND;
     let mut value = json!({"id":row["id"],"title":row["title"],"origin":row["origin"],"revision":row["revision"],
         "enabled":cfg["enabled"],"has_headers":truthy(&cfg["headers"]),
         "allow_tools":cfg["allow_tools"],"allow_plaintext":cfg["allow_plaintext"],
-        "target_approval_required":!allowed.contains(row["origin"].as_str().ok_or_else(invalid)?),
+        "target_approval_required":!computer&&!allowed.contains(row["origin"].as_str().ok_or_else(invalid)?),
         "credential_source":if truthy(&cfg["vault_ref"]){"vault"}else{"stored"},"grant_expires":null,
         "oauth":cfg["oauth"].as_bool().unwrap_or(false),
         "oauth_ready":truthy(&cfg["oauth_data"]["tokens"])});
     for key in ["project_ids", "code_ids", "routine_ids"] {
         value[key] = cfg.get(key).cloned().unwrap_or_else(|| json!([]));
+    }
+    if computer {
+        value["program"] = cfg["program"].clone();
     }
     Ok(value)
 }
@@ -226,6 +240,93 @@ fn unchangeable(error: sqlx::Error) -> ApiError {
     error.into()
 }
 
+/// A connection to an address: the approved endpoint, its headers or its login.
+async fn at_address(
+    tx: &mut RequestTransaction,
+    body: &Connection,
+    previous: &Value,
+) -> Result<(String, Value), ApiError> {
+    let url = body
+        .url
+        .clone()
+        .or_else(|| previous["url"].as_str().map(str::to_owned))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| bad("Bitte einen Remote-MCP-Endpunkt angeben."))?;
+    let same = previous["url"].as_str() == Some(url.as_str());
+    // Transport consent is inherited only for the same endpoint.
+    let plaintext = body
+        .allow_plaintext
+        .unwrap_or_else(|| same && previous["allow_plaintext"] == true);
+    let target = endpoint(tx, &url, plaintext).await?;
+    if truthy(previous)
+        && previous["origin"] != target.as_str()
+        && body.headers.is_none()
+        && truthy(&previous["headers"])
+    {
+        return Err(bad(
+            "Bei geändertem Dienstziel bitte die Authentifizierungsheader erneut angeben.",
+        ));
+    }
+    let headers = match &body.headers {
+        Some(values) => header_values(values.clone())?,
+        None => previous
+            .get("headers")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+    };
+    let oauth = body.oauth.unwrap_or_else(|| previous["oauth"] == true);
+    if oauth && (truthy(&headers) || plaintext) {
+        return Err(bad(
+            "OAuth benötigt HTTPS ohne eigene Authentifizierungsheader.",
+        ));
+    }
+    let cfg = json!({"kind":"remote_mcp","url":url,"headers":headers,"allow_plaintext":plaintext,"oauth":oauth,
+        "oauth_data":if oauth && same {previous.get("oauth_data").cloned().unwrap_or_else(||json!({}))} else {json!({})}});
+    Ok((target, cfg))
+}
+
+/// A connection to a program on the person's computer: no address, header or login, and no approval
+/// of a target, since the server dials nowhere. The program is the picked one as its desktop names it
+/// now, or the saved one.
+async fn on_computer(
+    tx: &mut RequestTransaction,
+    body: &Connection,
+    previous: &Value,
+) -> Result<(String, Value), ApiError> {
+    if body.url.is_some()
+        || body.headers.as_ref().is_some_and(|v| !v.is_empty())
+        || body.oauth == Some(true)
+        || body.allow_plaintext == Some(true)
+    {
+        return Err(invalid());
+    }
+    let program = match &body.program {
+        Some(pick)
+            if previous["program"]["device"] != json!(pick.device)
+                || previous["program"]["id"] != pick.id.as_str() =>
+        {
+            let mut program = json!({"device":pick.device,"id":pick.id});
+            let computers = mcp_desktop::desktops(tx).await?;
+            let name = mcp_desktop::Program::saved(tx.session.id, &program)
+                .filter(|program| computers.contains_key(&program.device))
+                .and_then(|program| program.offered())
+                .ok_or_else(|| {
+                    conflict("Dein Rechner nennt dieses Programm gerade nicht. Bitte die Liste neu laden.")
+                })?;
+            program["name"] = json!(name);
+            program
+        }
+        _ => previous["program"].clone(),
+    };
+    let device = program["device"].as_str().ok_or_else(invalid)?;
+    // `operations` and `always_on`: a release without programs lists the entry as a locked access
+    // without actions.
+    Ok((
+        format!("desktop://{device}"),
+        json!({"kind":mcp_desktop::KIND,"program":program,"headers":{},"allow_plaintext":false,"oauth":false,"operations":[],"always_on":false}),
+    ))
+}
+
 pub(crate) async fn save(
     State(db): State<crate::access::Database>,
     request: Request,
@@ -266,9 +367,15 @@ pub(crate) async fn save(
             "Vault-Verbindungen werden ausschließlich im Tresor erneut freigegeben.",
         ));
     }
-    if truthy(&previous) && previous["kind"] != "remote_mcp" {
+    if truthy(&previous) && !service_config::mcp(&previous) {
         return Err(conflict(
             "Dieser Dienstzugang hat einen anderen Verbindungstyp.",
+        ));
+    }
+    let computer = body.program.is_some() || previous["kind"] == mcp_desktop::KIND;
+    if truthy(&previous) && computer != (previous["kind"] == mcp_desktop::KIND) {
+        return Err(conflict(
+            "Ein Dienst unter einer Adresse und ein Programm auf deinem Rechner sind verschiedene Verbindungen. Bitte eine neue anlegen.",
         ));
     }
     if old
@@ -287,41 +394,11 @@ pub(crate) async fn save(
             "Dieser Dienstzugang ist nicht persönlich zugeordnet.",
         ));
     }
-    let url = body
-        .url
-        .clone()
-        .or_else(|| previous["url"].as_str().map(str::to_owned))
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| bad("Bitte einen Remote-MCP-Endpunkt angeben."))?;
-    let same = previous["url"].as_str() == Some(url.as_str());
-    // Transport consent is inherited only for the same endpoint.
-    let plaintext = body
-        .allow_plaintext
-        .unwrap_or_else(|| same && previous["allow_plaintext"] == true);
-    let target = endpoint(&mut tx, &url, plaintext).await?;
-    if old
-        .as_ref()
-        .is_some_and(|row| row["origin"] != target.as_str())
-        && body.headers.is_none()
-        && truthy(&previous["headers"])
-    {
-        return Err(bad(
-            "Bei geändertem Dienstziel bitte die Authentifizierungsheader erneut angeben.",
-        ));
-    }
-    let headers = match body.headers {
-        Some(values) => header_values(values)?,
-        None => previous
-            .get("headers")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
+    let (target, mut cfg) = if computer {
+        on_computer(&mut tx, &body, &previous).await?
+    } else {
+        at_address(&mut tx, &body, &previous).await?
     };
-    let oauth = body.oauth.unwrap_or_else(|| previous["oauth"] == true);
-    if oauth && (truthy(&headers) || plaintext) {
-        return Err(bad(
-            "OAuth benötigt HTTPS ohne eigene Authentifizierungsheader.",
-        ));
-    }
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(rows!(
         "WHERE user_id=lumen_uid() AND NOT revoked AND id<>$1"
     ))
@@ -331,7 +408,7 @@ pub(crate) async fn save(
     let mut active = 0;
     for SqlJson(row) in &rows {
         let cfg = service_config::config(row)?;
-        if cfg["kind"] != "remote_mcp" {
+        if !service_config::mcp(&cfg) {
             continue;
         }
         if alias(row["id"].as_str().unwrap_or("")) == alias(&body.id.to_string()) {
@@ -347,10 +424,17 @@ pub(crate) async fn save(
             "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.",
         ));
     }
-    let mut cfg = json!({"kind":"remote_mcp","id":body.id,"user_id":user,"data_owner":owner.key(),
-        "revision":body.revision+1,"origin":target,"url":url,"headers":headers,"enabled":body.enabled,
-        "allow_tools":true,"allow_plaintext":plaintext,"oauth":oauth,
-        "oauth_data":if oauth && same {previous.get("oauth_data").cloned().unwrap_or_else(||json!({}))} else {json!({})}});
+    for (key, value) in [
+        ("id", json!(body.id)),
+        ("user_id", json!(user)),
+        ("data_owner", json!(owner.key())),
+        ("revision", json!(body.revision + 1)),
+        ("origin", json!(target)),
+        ("enabled", json!(body.enabled)),
+        ("allow_tools", json!(true)),
+    ] {
+        cfg[key] = value;
+    }
     for key in ["project_ids", "code_ids", "routine_ids"] {
         cfg[key] = previous.get(key).cloned().unwrap_or_else(|| json!([]));
     }
@@ -470,7 +554,7 @@ async fn delegate(
         ))?
         .0;
     let mut cfg = service_config::config(&row)?;
-    if cfg["kind"] != "remote_mcp" || row["data_owner"] != owner.as_str() {
+    if !service_config::mcp(&cfg) || row["data_owner"] != owner.as_str() {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Diese Verbindung gehört nicht zum persönlichen Dienstzugang.",

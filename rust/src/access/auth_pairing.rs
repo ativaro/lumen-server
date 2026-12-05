@@ -40,7 +40,6 @@ const CAPABILITIES: &[&str] = &[
     "approvals",
     "system_read",
     "device_control",
-    "browser",
 ];
 
 /// `None` when absent; JSON null is accepted only where the previous contract allowed it.
