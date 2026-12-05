@@ -27,6 +27,19 @@ pub(crate) async fn lumens_text(tx: &mut RequestTransaction, task: Uuid) -> Resu
     )
 }
 
+/// The data owners whose rows a run that writes for `$destination` may show: those the person reaches whose members
+/// include everyone who reads the destination. So a run for a project or a shared area shows nothing of the person's own.
+macro_rules! shown_to {
+    ($destination:literal) => {
+        concat!(
+            "(SELECT owner FROM (SELECT lumen_data_destinations() AS owner) source WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(",
+            $destination,
+            "::text::lumen_data_owner) recipient WHERE NOT EXISTS (SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id)))"
+        )
+    };
+}
+pub(crate) use shown_to;
+
 /// The one read condition of the standard lists of tasks and conversations (`$t` names the table or its
 /// alias): a run is left out when Lumen began it on its own (`tasks.asked` is false: a clock, an event, a
 /// wake, a routine) and it completed, or when another run handed it work (`tasks.delegated_by`: a subtask is a

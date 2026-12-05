@@ -18,6 +18,7 @@ enum View {
     Turn,
     Calls,
     Call,
+    Search,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +29,133 @@ struct Arguments {
     before: Option<Uuid>,
     #[serde(default)]
     offset: usize,
+    /// Another conversation of the person, as `view=search` names it; without it this one.
+    conversation: Option<Uuid>,
+    query: Option<String>,
+    since: Option<String>,
 }
+/// How many conversations one page of a search names, and how many it opens at most to find them.
+const FOUND: usize = 10;
+const OPENED: usize = 30;
+/// A turn of another conversation that a run may be shown (`$1` is what the run writes for): what the task list
+/// shows it (`lumen_tasks_list`), and of that the conversations.
+macro_rules! elsewhere {
+    () => {
+        concat!(
+            "t.kind='assistant' AND NOT t.dismissed AND ",
+            crate::task_read::listed!("t"),
+            " AND t.data_owner IN ",
+            crate::task_read::shown_to!("$1")
+        )
+    };
+}
+fn unreadable() -> ApiError {
+    ApiError(
+        StatusCode::NOT_FOUND,
+        "Dieses Gespräch oder dieser Beitrag ist für diesen Auftrag nicht lesbar.",
+    )
+}
+/// Whether a turn of another conversation may be shown to the running task: the same fences and source checks as a
+/// quoted turn of its own conversation, each turn for itself. One that was locked or lost a source hides itself alone.
+async fn open(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    turn: &Value,
+) -> Result<bool, ApiError> {
+    let id = uuid(&turn["id"])?;
+    sqlx::query("SAVEPOINT quoted")
+        .execute(tx.connection())
+        .await?;
+    let checked = async {
+        crate::task_control::original(db, tx, id, turn, db.origin(), false).await?;
+        crate::proposal_sources::conversation(db, tx, current, std::slice::from_ref(turn)).await
+    }
+    .await;
+    let shown = match checked {
+        Ok(()) => true,
+        Err(error) if error.0.is_client_error() && error.0 != StatusCode::TOO_MANY_REQUESTS => {
+            sqlx::query("ROLLBACK TO SAVEPOINT quoted")
+                .execute(tx.connection())
+                .await?;
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    sqlx::query("RELEASE SAVEPOINT quoted")
+        .execute(tx.connection())
+        .await?;
+    Ok(shown)
+}
+fn evidence_of(turn: &Value) -> Value {
+    json!({"id":turn["id"],"revision":turn["context_revision"],"generation":turn["generation"]})
+}
+
+/// The person's other conversations, one row each: with words those whose turns hold any of them, the one with
+/// more and longer words first; without words the newest. Text search in the database; the word's first six
+/// letters count, so that an ending does not hide it.
+// reads every turn the run may see; add a trigram index if a long history makes this slow.
+async fn search(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    args: &Arguments,
+) -> Result<Value, ApiError> {
+    let query = args
+        .query
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if query.chars().count() > 500 {
+        return Err(invalid());
+    }
+    let mut words: BTreeSet<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() > 1)
+        .map(|word| word.chars().take(6).collect())
+        .collect();
+    if words.is_empty() && !query.is_empty() {
+        words.insert(query);
+    }
+    if let Some(since) = &args.since
+        && since.parse::<jiff::Timestamp>().is_err()
+        && since.parse::<jiff::civil::Date>().is_err()
+    {
+        return Err(invalid());
+    }
+    let destination = crate::photo_publish::owner(current)?.sql();
+    let rows: Vec<Json<Value>> = sqlx::query_scalar(concat!(
+        "WITH hits AS (SELECT t.id,t.conversation_id,t.created,(SELECT coalesce(sum(length(w)),0) FROM unnest($3::text[]) w WHERE strpos(lower(concat_ws(' ',t.title,t.prompt,t.result)),w)>0) AS score FROM tasks t WHERE ",
+        elsewhere!(),
+        " AND t.conversation_id<>$2 AND ($4::text IS NULL OR t.created>=$4::text::timestamptz)),",
+        " best AS (SELECT DISTINCT ON(conversation_id) id,created,score FROM hits WHERE score>0 OR cardinality($3::text[])=0 ORDER BY conversation_id,score DESC,created DESC,id DESC)",
+        " SELECT to_jsonb(t) FROM best b JOIN tasks t ON t.id=b.id ORDER BY b.score DESC,b.created DESC,b.id DESC OFFSET $5 LIMIT $6"
+    ))
+    .bind(destination)
+    .bind(uuid(&current["conversation_id"])?)
+    .bind(words.into_iter().take(20).collect::<Vec<_>>())
+    .bind(args.since.as_deref())
+    .bind(args.offset as i64)
+    .bind(OPENED as i64 + 1)
+    .fetch_all(tx.connection())
+    .await?;
+    let (mut items, mut evidence, mut looked) = (Vec::new(), Vec::new(), 0);
+    for Json(turn) in rows.iter().take(OPENED) {
+        if items.len() == FOUND {
+            break;
+        }
+        looked += 1;
+        if !open(db, tx, current, turn).await? {
+            continue;
+        }
+        evidence.push(evidence_of(turn));
+        items.push(json!({"conversation":turn["conversation_id"],"id":turn["id"],"title":turn["title"],"created":turn["created"],"prompt":excerpt(&turn["prompt"],300),"result":excerpt(&turn["result"],500)}));
+    }
+    let next = (rows.len() > looked).then(|| args.offset + looked);
+    Ok(json!({"items":items,"next":next,"evidence":{"turns":evidence}}))
+}
+
 fn missing() -> ApiError {
     ApiError(
         StatusCode::NOT_FOUND,
@@ -123,22 +250,42 @@ fn uncertain(row: &Value) -> bool {
     row["state"] == "started" || row["result"]["uncertain"] == true
 }
 
-fn query(
-    calls: bool,
+/// The turns a call reads: this conversation up to the running turn, or another one up to its newest listed turn.
+struct Span {
     conversation: Uuid,
-    destination: &str,
-    created: &str,
+    destination: String,
+    created: String,
     task: Uuid,
-) -> sqlx::QueryBuilder<sqlx::Postgres> {
+    own: bool,
+}
+fn span(turn: &Value, own: bool) -> Result<Span, ApiError> {
+    Ok(Span {
+        conversation: uuid(&turn["conversation_id"])?,
+        destination: crate::photo_publish::owner(turn)?.sql(),
+        created: turn["created"].as_str().ok_or_else(invalid)?.to_owned(),
+        task: uuid(&turn["id"])?,
+        own,
+    })
+}
+
+fn query(calls: bool, span: &Span) -> sqlx::QueryBuilder<sqlx::Postgres> {
     let mut query = sqlx::QueryBuilder::new(if calls {
         "SELECT to_jsonb(c) FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id"
     } else {
         "SELECT to_jsonb(t) FROM tasks t"
     });
-    query.push(" WHERE t.conversation_id=").push_bind(conversation)
-        .push(" AND t.data_owner=").push_bind(destination).push("::text::lumen_data_owner AND NOT t.dismissed AND t.kind='assistant' AND (t.created,t.id)<=(")
-        .push_bind(created).push("::text::timestamptz,").push_bind(task).push(")");
+    query.push(" WHERE t.conversation_id=").push_bind(span.conversation)
+        .push(" AND t.data_owner=").push_bind(span.destination.clone()).push("::text::lumen_data_owner AND NOT t.dismissed AND t.kind='assistant' AND (t.created,t.id)<=(")
+        .push_bind(span.created.clone()).push("::text::timestamptz,").push_bind(span.task).push(")");
     query
+}
+/// A row lock needs the right to write, which a reader of another conversation need not have.
+fn locked(span: &Span, calls: bool) -> &'static str {
+    match (span.own, calls) {
+        (false, _) => "",
+        (true, true) => " FOR SHARE OF c,t",
+        (true, false) => " FOR SHARE OF t",
+    }
 }
 
 pub(crate) async fn execute(
@@ -150,9 +297,12 @@ pub(crate) async fn execute(
     let args: Arguments = serde_json::from_value(arguments).map_err(|_| invalid())?;
     let detail = matches!(args.view, View::Turn | View::Call);
     let calls = matches!(args.view, View::Calls | View::Call);
+    let searching = args.view == View::Search;
     if detail != args.id.is_some()
-        || detail && args.before.is_some()
-        || !detail && args.offset != 0
+        || (detail || searching) && args.before.is_some()
+        || !detail && !searching && args.offset != 0
+        || searching && args.conversation.is_some()
+        || !searching && (args.query.is_some() || args.since.is_some())
         || args.offset > 4 * 1024 * 1024
     {
         return Err(invalid());
@@ -164,33 +314,61 @@ pub(crate) async fn execute(
         ));
     }
     let alias = if calls { "c" } else { "t" };
-    let conversation = uuid(&current["conversation_id"])?;
-    let destination = crate::photo_publish::owner(current)?.sql();
-    let created = current["created"].as_str().ok_or_else(invalid)?;
-    let task = uuid(&current["id"])?;
+    let other = args
+        .conversation
+        .filter(|id| current["conversation_id"] != id.to_string());
+    if (searching || other.is_some())
+        && crate::project_chat::shared(tx, uuid(&current["id"])?).await?
+    {
+        // As the task list: a conversation others read shows nothing of other conversations.
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Ein Gespräch, das andere mitlesen, durchsucht und öffnet keine anderen Gespräche.",
+        ));
+    }
+    if searching || other.is_some() {
+        // The running task's own sources first: what fails below is then the other conversation's.
+        crate::proposal_sources::conversation(db, tx, current, &[]).await?;
+    }
+    if searching {
+        return search(db, tx, current, &args).await;
+    }
+    let span = match other {
+        None => span(current, true)?,
+        Some(conversation) => {
+            let newest: Json<Value> = sqlx::query_scalar(concat!(
+                "SELECT to_jsonb(t) FROM tasks t WHERE ",
+                elsewhere!(),
+                " AND t.conversation_id=$2 ORDER BY t.created DESC,t.id DESC LIMIT 1"
+            ))
+            .bind(crate::photo_publish::owner(current)?.sql())
+            .bind(conversation)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or_else(unreadable)?;
+            span(&newest.0, false)?
+        }
+    };
+    let gone = if span.own { missing } else { unreadable };
     let cursor = if let Some(before) = args.before {
-        let mut query = query(calls, conversation, &destination, created, task);
+        let mut query = query(calls, &span);
         query
             .push(" AND ")
             .push(alias)
             .push(".id=")
             .push_bind(before)
-            .push(if calls {
-                " FOR SHARE OF c,t"
-            } else {
-                " FOR SHARE OF t"
-            });
+            .push(locked(&span, calls));
         let row: Json<Value> = query
             .build_query_scalar()
             .fetch_optional(tx.connection())
             .await?
-            .ok_or_else(missing)?;
+            .ok_or_else(gone)?;
         Some(row.0)
     } else {
         None
     };
     let limit: i64 = if calls { 20 } else { 10 };
-    let mut query = query(calls, conversation, &destination, created, task);
+    let mut query = query(calls, &span);
     if let Some(id) = args.id {
         query.push(" AND ").push(alias).push(".id=").push_bind(id);
     }
@@ -213,17 +391,13 @@ pub(crate) async fn execute(
         .push(alias)
         .push(".id DESC LIMIT ")
         .push_bind(if detail { 1 } else { limit + 1 });
-    query.push(if calls {
-        " FOR SHARE OF c,t"
-    } else {
-        " FOR SHARE OF t"
-    });
+    query.push(locked(&span, calls));
     let mut rows: Vec<Json<Value>> = query
         .build_query_scalar()
         .fetch_all(tx.connection())
         .await?;
     if detail && rows.is_empty() {
-        return Err(missing());
+        return Err(gone());
     }
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
@@ -232,42 +406,61 @@ pub(crate) async fn execute(
         .map(|r| uuid(&r.0[if calls { "task_id" } else { "id" }]))
         .collect::<Result<Vec<_>, _>>()?;
     let turns: Vec<Json<Value>> = if calls {
-        sqlx::query_scalar(
-            "SELECT to_jsonb(t) FROM tasks t WHERE id=ANY($1) ORDER BY created,id FOR SHARE",
-        )
+        sqlx::query_scalar(if span.own {
+            "SELECT to_jsonb(t) FROM tasks t WHERE id=ANY($1) ORDER BY created,id FOR SHARE"
+        } else {
+            "SELECT to_jsonb(t) FROM tasks t WHERE id=ANY($1) ORDER BY created,id"
+        })
         .bind(&identities)
         .fetch_all(tx.connection())
         .await?
     } else {
         rows.clone()
     };
-    let selection = crate::conversation_context::load(tx, current).await?;
-    let selected = selection
-        .rows
-        .iter()
-        .map(|r| uuid(&r["id"]))
-        .collect::<Result<BTreeSet<_>, _>>()?;
     let mut readable = BTreeSet::new();
-    let mut other = Vec::new();
     let mut evidence = Vec::new();
-    for Json(turn) in &turns {
-        let id = uuid(&turn["id"])?;
-        crate::task_control::original(db, tx, id, turn, db.origin(), false).await?;
-        if detail || selection.boundary.is_none() || selected.contains(&id) {
-            readable.insert(id);
-            evidence.push(json!({"id":id,"revision":turn["context_revision"],"generation":turn["generation"]}));
-            if !selected.contains(&id) {
-                other.push(turn.clone());
+    let mut boundary = None;
+    if span.own {
+        let selection = crate::conversation_context::load(tx, current).await?;
+        let selected = selection
+            .rows
+            .iter()
+            .map(|r| uuid(&r["id"]))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let mut quoted = Vec::new();
+        for Json(turn) in &turns {
+            let id = uuid(&turn["id"])?;
+            crate::task_control::original(db, tx, id, turn, db.origin(), false).await?;
+            if detail || selection.boundary.is_none() || selected.contains(&id) {
+                readable.insert(id);
+                evidence.push(evidence_of(turn));
+                if !selected.contains(&id) {
+                    quoted.push(turn.clone());
+                }
             }
         }
-    }
-    if !readable.is_empty() {
-        crate::proposal_sources::conversation(db, tx, current, &other).await?;
+        if !readable.is_empty() {
+            crate::proposal_sources::conversation(db, tx, current, &quoted).await?;
+        }
+        boundary = selection.boundary;
+    } else {
+        for Json(turn) in &turns {
+            if open(db, tx, current, turn).await? {
+                readable.insert(uuid(&turn["id"])?);
+                evidence.push(evidence_of(turn));
+            }
+        }
+        if detail && readable.is_empty() {
+            return Err(unreadable());
+        }
     }
     if !detail {
         let mut items = Vec::with_capacity(rows.len());
         for Json(row) in &rows {
             if calls {
+                if !span.own && !readable.contains(&uuid(&row["task_id"])?) {
+                    continue;
+                }
                 if row["source_revisions"].get("_remote_mcp").is_some() {
                     crate::mcp_tasks::receipt(db, tx, current, row).await?;
                 }
@@ -275,11 +468,16 @@ pub(crate) async fn execute(
             } else if readable.contains(&uuid(&row["id"])?) {
                 items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"prompt":excerpt(&row["prompt"],400),"result":excerpt(&row["result"],600)}));
             } else {
-                items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"content_available":false,"reason":"Earlier source context was replaced."}));
+                let reason = if span.own {
+                    "Earlier source context was replaced."
+                } else {
+                    "What this turn read is no longer released."
+                };
+                items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"content_available":false,"reason":reason}));
             }
         }
         return Ok(
-            json!({"items":items,"next":if more {rows.last().map(|r|r.0["id"].clone())} else {None},"evidence":{"turns":evidence},"source_boundary":selection.boundary}),
+            json!({"items":items,"next":if more {rows.last().map(|r|r.0["id"].clone())} else {None},"evidence":{"turns":evidence},"source_boundary":boundary}),
         );
     }
     let row = &rows[0].0;

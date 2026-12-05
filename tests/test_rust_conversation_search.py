@@ -1,0 +1,196 @@
+"""`lumen_conversation_read` finds and reads the person's other conversations (`rust/src/conversation_read.rs`):
+with the rights of the task list, turn by turn under the same source checks as in the own conversation. What was
+removed or locked stays away, and a run for others sees nothing of the person's own."""
+from datetime import date, timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from psycopg.types.json import Jsonb
+
+from database import connection
+from rust_tool_fixture import drive_tools as drive_tools, invoke, running
+from test_account_sync import share
+from test_auth import account
+from test_conversation_continuity import turn
+from test_memory_guides import allow, propose, switched_on, working
+from test_memory_in_every_run import executed, model  # noqa: F401  (fixture)
+from test_projects import collection
+from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
+from test_taskexec import note, submit
+from test_taskexec_routine import due, run
+from test_taskexec_tools import call, value
+
+
+@pytest.fixture(autouse=True)
+def isolated(isolated_database, drive_tools):
+    return drive_tools
+
+
+def read(task, **arguments):
+    return invoke(task, "lumen_conversation_read", arguments)
+
+
+def search(task, **arguments):
+    return read(task, view="search", **arguments)
+
+
+def found(task, **arguments):
+    return [item["conversation"] for item in search(task, **arguments)["items"]]
+
+
+def refused(status, task, **arguments):
+    with pytest.raises(HTTPException) as error:
+        read(task, **arguments)
+    assert error.value.status_code == status, error.value.detail
+
+
+def talk(saved):
+    return str(saved["conversation_id"])
+
+
+def test_other_conversations_are_found_by_words_and_read():
+    owner, user = account()
+    old = turn(owner, "Wie lautet der Zählerstand vom Lindenweg?", result="Der Zählerstand ist 4711.")
+    follow = turn(owner, "Und das Datum?", parent=old["id"], result="Abgelesen am 3. Mai.")
+    soup = turn(owner, "Rezept für Kürbissuppe", result="Kürbis, Ingwer, Kokosmilch.")
+    receipt = uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,sources,source_revisions,state,finished) "
+                   "VALUES(%s,%s,%s,%s,'lumen_tasks_list','{}',%s,'[]','{}','completed',now())",
+                   (receipt, old["id"], old["data_owner"], old["actor_id"], Jsonb([dict(title="Ablesung")])))
+    task = running(owner, user)
+    answer = search(task, query="zählerstand LINDENWEG")
+    assert [(item["conversation"], item["id"]) for item in answer["items"]] == [(talk(old), str(old["id"]))]
+    assert "4711" in answer["items"][0]["result"] and answer["next"] is None
+    # Any of the words counts, the conversation with more of them first; a word's beginning counts as well.
+    assert found(task, query="Zählerstände Kürbissuppe Lindenweg") == [talk(old), talk(soup)]
+    assert found(task, query="Giraffe") == []
+    # Without words: the newest first, one row per conversation, and never this one.
+    listed = search(task)["items"]
+    assert [item["conversation"] for item in listed] == [talk(soup), talk(old)]
+    assert listed[1]["id"] == str(follow["id"])
+    # From a day on.
+    with connection() as db:
+        db.execute("UPDATE tasks SET created=created-interval '40 days' WHERE conversation_id=%s", (old["conversation_id"],))
+    week = (date.today() - timedelta(days=7)).isoformat()
+    assert found(task, since=week) == [talk(soup)] and found(task, since=week, query="Zählerstand") == []
+    refused(422, task, view="search", since="neulich")
+    # A found conversation is read like the own one: its turns, one in full, its calls and one receipt.
+    turns = read(task, view="turns", conversation=talk(old))["items"]
+    assert [item["id"] for item in turns] == [str(follow["id"]), str(old["id"])]
+    whole = read(task, view="turn", conversation=talk(old), id=str(old["id"]))
+    assert "Der Zählerstand ist 4711." in whole["text"]
+    assert [item["id"] for item in read(task, view="calls", conversation=talk(old))["items"]] == [str(receipt)]
+    assert "Ablesung" in read(task, view="call", conversation=talk(old), id=str(receipt))["text"]
+    # Without `conversation` the tool reads this conversation alone, as before.
+    refused(404, task, view="turn", id=str(old["id"]))
+    refused(404, task, view="turn", conversation=talk(soup), id=str(old["id"]))
+    refused(422, task, view="turns", query="Zählerstand")
+
+
+def test_the_pages_of_a_search_go_on():
+    owner, user = account()
+    made = [talk(turn(owner, f"Dichtung {number} pruefen")) for number in range(12)]
+    task = running(owner, user)
+    first = search(task, query="Dichtung")
+    second = search(task, query="Dichtung", offset=first["next"])
+    assert len(first["items"]) == 10 and second["next"] is None
+    assert sorted(item["conversation"] for item in first["items"] + second["items"]) == sorted(made)
+
+
+def test_the_rights_are_those_of_the_task_list():
+    owner, user = account()
+    other, _ = account()
+    _, member = account()
+    mine = turn(owner, "Den Schlüssel hat Kranich", result="Notiert.")
+    theirs = turn(other, "Kranich und sein Schlüssel", result="Fremd.")
+    # A run Lumen began on its own that told the person nothing stays out, as in the lists.
+    silent = turn(owner, "Kranich still", result="Nichts.")
+    board = turn(owner, "Kranich im Verein", result="Vereinsabend.")
+    shared = share(user, member)
+    with connection() as db:
+        db.execute("UPDATE tasks SET asked=false WHERE id=%s", (silent["id"],))
+        db.execute("UPDATE tasks SET data_owner=%s WHERE id=%s", (shared, board["id"]))
+    task = running(owner, user)
+    assert sorted(found(task, query="Kranich")) == sorted([talk(mine), talk(board)])
+    refused(404, task, view="turns", conversation=talk(theirs))
+    refused(404, task, view="turns", conversation=talk(silent))
+    # A run for others sees nothing of the person's own: only what everybody there may see.
+    group = running(owner, user, destination=shared)
+    assert found(group, query="Kranich") == [talk(board)] and talk(mine) not in found(group)
+    refused(404, group, view="turns", conversation=talk(mine))
+    refused(404, group, view="turn", conversation=talk(mine), id=str(mine["id"]))
+    # A project conversation, which the members read, searches nothing and opens nothing else.
+    project = collection(owner, "Haus")
+    asked = owner.post(f"/api/project-collections/{project['id']}/questions",
+                       json=dict(request_id=str(uuid4()), revision=project["revision"], question="Was steht an?",
+                                 project_chat=True, sources=[]))
+    assert asked.status_code == 200, asked.text
+    with connection() as db:
+        chat = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",
+                          (asked.json()["task"]["id"],)).fetchone()
+    refused(403, chat, view="search", query="Kranich")
+    refused(403, chat, view="turns", conversation=talk(mine))
+    assert read(chat)["items"]
+
+
+def test_removed_and_locked_stays_away():
+    owner, user = account()
+    switched_on(owner)
+    source = note(owner, "Plan", "Wacholder ins Beet.", ai_allowed=True)
+    memory = owner.post("/api/documents", json=dict(kind="memory", title="Wacholder", body="Mag Wacholder.", confirmed=True)).json()
+    gone = turn(owner, "Wacholder eins", result="Antwort eins")
+    locked = turn(owner, "Wacholder zwei", result="Antwort zwei",
+                  attachments=[dict(id=source["id"], kind="note", mode="reference", revision=1)])
+    forgotten = turn(owner, "Wacholder drei", result="Antwort drei")
+    kept = turn(owner, "Wacholder vier", result="Antwort vier")
+    with connection() as db:
+        db.execute("UPDATE tasks SET context_sources=%s WHERE id=%s", (Jsonb([dict(id=memory["id"], revision=1)]), forgotten["id"]))
+    task = running(owner, user)
+    assert sorted(found(task, query="Wacholder")) == sorted(map(talk, (gone, locked, forgotten, kept)))
+    task = running(owner, user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (gone["id"],))
+    reply = owner.patch("/api/documents/" + source["id"], json=dict(revision=1, title="Plan", body=source["body"], ai_allowed=False))
+    assert reply.status_code == 200, reply.text
+    owner.delete("/api/documents/" + memory["id"], params=dict(revision=1)).raise_for_status()
+    assert found(task, query="Wacholder") == [talk(kept)] and found(task) == [talk(kept)]
+    refused(404, task, view="turns", conversation=talk(gone))
+    for hidden in (locked, forgotten):
+        (item,) = read(task, view="turns", conversation=talk(hidden))["items"]
+        assert item["content_available"] is False and "prompt" not in item and "result" not in item
+        refused(404, task, view="turn", conversation=talk(hidden), id=str(hidden["id"]))
+        assert read(task, view="calls", conversation=talk(hidden))["items"] == []
+
+
+def test_a_routine_learns_from_other_conversations_and_goes_on(model):
+    client, user = account()
+    switched_on(client)
+    old = turn(client, "Richte die Kasse ein. Nein, so war es falsch.", result="Korrigiert: erst der Bon, dann die Lade.")
+    seen = {}
+
+    def work(task, context, check):
+        if seen:
+            return
+        seen["found"] = value(call(task["_native"], "lumen_conversation_read", dict(view="search", query="Kasse"), 2))
+        item = seen["found"]["items"][0]
+        seen["read"] = value(call(task["_native"], "lumen_conversation_read",
+                                  dict(view="turn", conversation=item["conversation"], id=item["id"]), 3))
+        # Each later step rechecks what the run has read, also of the other conversation.
+        seen["first"] = value(propose(task, 4, title="Kasse einrichten", body="Erst der Bon, dann die Lade.", kind="solution"))
+        seen["second"] = value(propose(task, 5, title="Kasse pruefen", body="Danach den Bon pruefen.", kind="solution"))
+
+    working(model, work)
+    done = run(due(client, dict(name="Rückschau", kind="assistant", prompt="Sieh die Gespräche durch.")))
+    assert done["state"] == "completed", done["error"]
+    assert "erst der Bon" in seen["read"]["text"]
+    assert allow(client, seen["first"])["memory_meta"]["kind"] == "solution"
+    # The person goes on in the conversation of the Rückschau: what it read of the other one is rechecked and holds.
+    follow = executed(submit(client, "Danke", parent_id=str(done["id"]), tools=True))
+    assert follow["state"] == "completed", follow["error"]
+    # Once the person removed that conversation, it is no source any more, as every removed source.
+    with connection() as db:
+        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (old["id"],))
+    later = executed(submit(client, "Und nun?", parent_id=str(follow["id"]), tools=True))
+    assert later["state"] == "failed", later["state"]

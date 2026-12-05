@@ -12,7 +12,7 @@ const names: Record<string, string> = {
   lumen_memory_list: "Erinnerungen lesen", lumen_notes_propose_edit: "Notizänderung vorbereiten", lumen_notes_propose_connections: "Zusammenhänge vorschlagen",
   lumen_memory_propose: "Erinnerung vorschlagen", lumen_files_search: "Dateien suchen",
   lumen_files_read: "Anhang lesen", lumen_files_versions: "Dateiversionen prüfen",
-  lumen_tasks_list: "Aufträge prüfen", lumen_conversation_read: "Gesprächsverlauf lesen", lumen_project_read: "Projekt lesen",
+  lumen_tasks_list: "Aufträge prüfen", lumen_conversation_read: "Gespräche durchsuchen und lesen", lumen_project_read: "Projekt lesen",
   lumen_project_create_item: "Projektentwurf anlegen", lumen_routines_list: "Routinen prüfen",
   lumen_routine_preview: "Zeitplan prüfen", lumen_routine_prepare: "Routine vorbereiten", lumen_wake: "Wecken setzen", lumen_subtask: "Teilauftrag übergeben",
   lumen_computer_run: "Befehl auf Lumens Rechner ausführen", lumen_computer_status: "Befehl auf Lumens Rechner prüfen", lumen_computer_stop: "Befehl auf Lumens Rechner beenden",

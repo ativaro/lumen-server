@@ -456,8 +456,18 @@ async fn reads(
                 .await?;
             } else if key == "_conversation" {
                 for reference in value.as_array().ok_or_else(invalid)? {
-                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id=origin.conversation_id AND t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id)").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
+                    // A turn of the same conversation up to this one, or one of another conversation that the run
+                    // found (`conversation_read`): never in a conversation others read, and only of an owner whom
+                    // all readers of the destination belong to.
+                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
+                    if source["elsewhere"] == true {
+                        if scope.shared {
+                            return Err(denied());
+                        }
+                        let owner = crate::photo_publish::owner(&source)?;
+                        crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;
+                    }
                     if source["context_revision"] != reference["revision"]
                         || source["generation"] != reference["generation"]
                     {
