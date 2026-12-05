@@ -165,6 +165,25 @@ async page => {
   if(page.lumenShot)await page.lumenShot('herzschlag-routine-1440');
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
   await main.getByRole('button',{name:'Neue Routine'}).click();
+  // The template Rückschau: every evening, over the conversations since the last one.
+  await main.getByRole('button',{name:/Rückschau/}).click();
+  assert(await main.getByRole('button',{name:'Jeden Abend · 21 Uhr'}).getAttribute('aria-pressed')==='true','The Rückschau starts every evening');
+  assert(!(await main.getByRole('checkbox',{name:/Nur wenn es Neues gibt/}).isChecked()),'Its conversations are no event: it starts every evening');
+  const back=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
+  for(const part of ['seit deiner letzten Rückschau','schlage eine Anleitung vor oder ändere die passende','montags alle Anleitungen','Doppelte zu einer zusammenführen','Überholtes ändern','Erlauben'])assert(back.includes(part),'The task of the Rückschau names: '+part);
+  assert((await main.innerText()).includes('„Anleitungen vorschlagen und wiederverwenden“'),'The template says which switch guides need');
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the Rückschau at '+width);
+    if(page.lumenShot)await page.lumenShot('rueckschau-'+width);
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  await main.getByRole('button',{name:'Nur speichern, pausiert'}).click();
+  await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
+  const review=posts.at(-1);
+  assert(review.name==='Rückschau'&&review.trigger==='schedule'&&review.cron==='0 21 * * *'&&review.only_new===false&&patches.length===before,'The Rückschau is saved as an ordinary routine, switched off: '+JSON.stringify(review));
+  await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
+  await main.getByRole('button',{name:'Neue Routine'}).click();
   // A daily budget of one leaves nothing to the wakes, and the list says so; with eight it says nothing.
   assert(!(await page.locator('#main-content').innerText()).includes('erlaubt nur einen Lauf am Tag'),'No budget note with a budget of eight');
   budgetLimit=1;
