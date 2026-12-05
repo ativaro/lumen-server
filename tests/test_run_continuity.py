@@ -1398,15 +1398,15 @@ def test_a_lost_write_with_an_unclear_outcome_is_named_as_unclear(isolated_datab
     assert trace(task["id"])["resume"]["carried"] == [str(identity)]
 
 
-def test_a_lost_browser_call_is_not_made_again(isolated_database, rust_server):
+def test_a_lost_command_on_lumens_computer_is_not_made_again(isolated_database, rust_server):
     import tool_dispatch
 
     client, user = account()
     task = native_worker.running_task(user, generation=2)
-    arguments = {"target": "synthetic"}
+    arguments = {"command": "synthetic"}
     with connection(user["id"]) as db:
         db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished) "
-                   "VALUES(%s,%s,%s,%s,'lumen_browser_start',%s,%s,'completed',now())",
-                   (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"session_id": "x"})))
+                   "VALUES(%s,%s,%s,%s,'lumen_computer_run',%s,%s,'completed',now())",
+                   (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"job": "x"})))
     assert tool_dispatch._dispatch(task, "resume", messages=session()) == []
-    assert tool_dispatch.call(task, "lumen_browser_start", arguments, 7)["isError"] and len(receipts(task["id"])) == 1
+    assert tool_dispatch.call(task, "lumen_computer_run", arguments, 7)["isError"] and len(receipts(task["id"])) == 1

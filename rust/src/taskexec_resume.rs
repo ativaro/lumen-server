@@ -1642,14 +1642,14 @@ mod tests {
         assert!(gone(other, &receipts).is_empty());
         // A write that answered with an error of its own is shown by its failed step.
         let own = [receipt(
-            "lumen_browser_call",
+            "lumen_computer_run",
             "completed",
             json!({"t":1}),
             json!({"isError":true}),
         )];
         assert!(
             gone(
-                vec![step("lumen_lumen_browser_call", "error", json!({"t":1}))],
+                vec![step("lumen_lumen_computer_run", "error", json!({"t":1}))],
                 &own
             )
             .is_empty()
