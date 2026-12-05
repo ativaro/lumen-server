@@ -163,6 +163,7 @@ def test_a_code_turn_is_announced_like_every_answer(api, project):
     phone, _ = enrolled(api, project["user"])
     asked = code_turn(dict(project, client=phone))
     assert asked["state"] == "completed", asked["error"]
-    # The turn she asked in the browser adds nothing.
+    # The turn she asked in the browser adds nothing. (The stand-in reaches the listener of the first „open“ it saw.)
+    project["runtime"].calls.clear()
     assert code_turn(project)["state"] == "completed"
     assert [row["source_key"] for row in notices(project["user"])] == ["task-result:" + str(asked["id"])]
