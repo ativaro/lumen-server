@@ -373,6 +373,19 @@ impl ToolCall {
         }
         Ok(())
     }
+    /// Whether the caller may read with `tool`: a paired desktop or a phone only with that tool's own
+    /// device grant, as when it calls the tool itself.
+    pub(crate) fn allows(&self, tool: &str) -> bool {
+        let Ok((capability, _, mobile)) = specification(tool) else {
+            return false;
+        };
+        let held = |c: &str| self.request.session.capabilities.iter().any(|v| v == c);
+        match self.request.session.device {
+            Device::Browser | Device::Worker => true,
+            Device::Mobile(_) => !mobile.is_empty() && mobile.iter().all(|c| held(c)),
+            Device::Paired(_) | Device::Desktop { .. } => held(capability),
+        }
+    }
     pub(crate) fn task_id(&self) -> Option<Uuid> {
         self.task
     }

@@ -7,7 +7,7 @@ import "./tool-activity.css";
 const names: Record<string, string> = {
   lumen_code_files:"Projektdateien prüfen", lumen_code_file_read:"Code lesen", lumen_code_file_write:"Prüffassung schreiben",
   lumen_code_file_replace:"Textstelle ändern", lumen_code_file_delete:"Datei aus Prüffassung entfernen", lumen_code_diff:"Änderungen vergleichen",
-  lumen_notes_search: "Notizen suchen", lumen_notes_read: "Notiz lesen",
+  lumen_notes_search: "Notizen und Projekte suchen", lumen_notes_read: "Notiz lesen",
   lumen_memory_read: "Erinnerung öffnen", lumen_memory_forget: "Vergessen vorbereiten",
   lumen_memory_list: "Erinnerungen lesen", lumen_notes_propose_edit: "Notizänderung vorbereiten", lumen_notes_propose_connections: "Zusammenhänge vorschlagen",
   lumen_memory_propose: "Erinnerung vorschlagen", lumen_files_search: "Dateien suchen",

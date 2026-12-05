@@ -4,7 +4,7 @@
 //! whether a mail needs a reaction is what the existing mail check stored, and what matters is the
 //! model's decision. Read-only, personal conversations and routines only.
 use crate::{
-    access::{Database, Device, RequestTransaction, ToolCall},
+    access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
 };
 use axum::http::StatusCode;
@@ -60,20 +60,6 @@ struct Window {
     day: Date,
 }
 
-/// Whether the caller may read with `tool`: a paired desktop or a phone only with that tool's own
-/// device grant, as when it calls the tool itself.
-fn allowed(call: &ToolCall, tool: &str) -> bool {
-    let Ok((capability, _, mobile)) = ToolCall::specification(tool) else {
-        return false;
-    };
-    let held = |c: &str| call.request.session.capabilities.iter().any(|v| v == c);
-    match call.request.session.device {
-        Device::Browser | Device::Worker => true,
-        Device::Mobile(_) => !mobile.is_empty() && mobile.iter().all(|c| held(c)),
-        Device::Paired(_) | Device::Desktop { .. } => held(capability),
-    }
-}
-
 /// The tools whose rights an area reads with; an area appears when any of them is allowed.
 fn readers(area: &str) -> &'static [&'static str] {
     match area {
@@ -96,7 +82,7 @@ fn readers(area: &str) -> &'static [&'static str] {
 }
 
 fn readable(call: &ToolCall, area: &str) -> bool {
-    readers(area).iter().any(|tool| allowed(call, tool))
+    readers(area).iter().any(|tool| call.allows(tool))
 }
 
 /// The start of a day in the caller's zone.
@@ -313,12 +299,12 @@ async fn calendar(call: &mut ToolCall, w: &Window, today: &mut Today) -> Result<
 async fn tasks(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let (today, day) = (w.today.to_string(), w.day.to_string());
     let mut rows = Vec::new();
-    if allowed(call, "lumen_inbox_tasks") {
+    if call.allows("lumen_inbox_tasks") {
         crate::inbox_metadata::lock(&mut call.request).await?;
         rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'due',due,'overdue',due<$1::date,'from','Inbox') FROM inbox_tasks WHERE owner_id=lumen_uid() AND NOT done AND NOT trashed AND due<=$2::date ORDER BY due,id LIMIT 200")
             .bind(&today).bind(&day).fetch_all(call.request.connection()).await?));
     }
-    if allowed(call, "lumen_project_tasks") {
+    if call.allows("lumen_project_tasks") {
         rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',i.title,'due',i.due,'overdue',i.due<$1::date,'from',c.title) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND NOT i.done AND NOT i.archived AND NOT c.archived AND i.due<=$2::date ORDER BY i.due,i.id LIMIT 200")
             .bind(&today).bind(&day).fetch_all(call.request.connection()).await?));
     }
@@ -455,16 +441,16 @@ async fn runs(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let since = w.since.to_string();
     let mut rows = Vec::new();
-    if allowed(call, "lumen_inbox_tasks") {
+    if call.allows("lumen_inbox_tasks") {
         crate::inbox_metadata::lock(&mut call.request).await?;
         rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','task','title',title,'from','Inbox','at',updated) FROM inbox_tasks WHERE owner_id=lumen_uid() AND done AND NOT trashed AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
-    if allowed(call, "lumen_project_tasks") {
+    if call.allows("lumen_project_tasks") {
         rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','task','title',i.title,'from',c.title,'at',i.updated) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND i.done AND NOT i.archived AND NOT c.archived AND i.updated>$1::text::timestamptz ORDER BY i.updated DESC,i.id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
-    if allowed(call, "lumen_notifications_list") {
+    if call.allows("lumen_notifications_list") {
         rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','lumen','title',title,'area',area,'asked',asked,'taken_back',state='undone','at',coalesce(decided,created)) FROM acts WHERE user_id=lumen_uid() AND state IN ('done','undone') AND coalesce(decided,created)>$1::text::timestamptz ORDER BY coalesce(decided,created) DESC,id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }

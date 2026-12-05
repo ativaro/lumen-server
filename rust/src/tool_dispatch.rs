@@ -936,12 +936,20 @@ impl Tools {
         }
         let rows = || result.as_array().into_iter().flatten();
         let (refs, expected): (Vec<String>, Vec<(String, Value)>) = match name {
-            "lumen_notes_search" | "lumen_memory_list" => (
-                rows().filter_map(|row| text(&row["id"])).collect(),
-                rows()
-                    .filter_map(|row| Some((text(&row["id"])?, row["revision"].clone())))
-                    .collect(),
-            ),
+            "lumen_notes_search" | "lumen_memory_list" => {
+                // The project hits of the notes search are no notes: none of them is a bound source.
+                let notes = || {
+                    rows().filter(|row| {
+                        !matches!(row["kind"].as_str(), Some("project" | "project_task"))
+                    })
+                };
+                (
+                    notes().filter_map(|row| text(&row["id"])).collect(),
+                    notes()
+                        .filter_map(|row| Some((text(&row["id"])?, row["revision"].clone())))
+                        .collect(),
+                )
+            }
             "lumen_notes_read" | "lumen_memory_read" => (
                 text(&result["id"]).into_iter().collect(),
                 text(&result["id"])
