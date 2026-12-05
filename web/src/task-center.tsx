@@ -514,7 +514,7 @@ export function TaskCenter({
                   )}
               </div>
             )}
-            <ToolActivity key={selected.id} task={selected} openPart={openTask} />
+            <ToolActivity key={"tools-"+selected.id} task={selected} openPart={openTask} />
             <MemorySources key={"sources-"+selected.id} task={selected} />
             {selected.error && (
               <p role="alert" className="error">
@@ -570,7 +570,7 @@ export function TaskCenter({
               </div>
             )}
           {selected.has_computer_effects && <ComputerEffects key={"effects-"+selected.id} task={selected.id} revision={selected.revision} writable={writable}/>}
-          {selected.state === "waiting_approval" && <ToolApprovals key={selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects} waitsForService={selected.waits_for_service}/>}
+          {selected.state === "waiting_approval" && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects} waitsForService={selected.waits_for_service}/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">
