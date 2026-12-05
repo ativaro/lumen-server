@@ -246,7 +246,6 @@ pub(crate) async fn learn(db: &Database, task: &Value) -> Result<(), ApiError> {
             .cloned()
             .unwrap_or_default(),
         previous,
-        prepared["proof"]["settings"]["solutions"] == true,
     );
     let state = match session {
         Ok(session) => {

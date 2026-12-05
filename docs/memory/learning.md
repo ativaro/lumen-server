@@ -1,12 +1,26 @@
 # Lernen und Freigaben
 
-Desktop und Server verwenden denselben `memory_learning.py`-Vertrag. Das konfigurierte
-Sprachmodell entscheidet semantisch in der Sprache der Unterhaltung. Der Speicher
-prüft höchstens drei Vorschläge, exakte Belege aus der Nutzernachricht, Größen,
-zulässige Ziele und bei Lösungen den Bezug auf die vorherige abgeschlossene Antwort.
-Es gibt keine sprachabhängigen Schlüsselwortlisten.
+## Eigene Anleitungen
 
-Vier getrennte Einstellungen: verwenden, lernen, bestätigte Lösungen wiederverwenden,
+Eine Anleitung ist eine Erinnerung der Art `solution`: Titel der Aufgabe, erste Zeile
+„Gilt, wenn …“, darunter die Schritte, die funktioniert haben. Es gibt dafür einen Weg:
+`lumen_memory_propose` mit `kind: "solution"` im Lauf selbst. Sind Gedächtnis, Lernen und
+Anleitungen eingeschaltet und hat der Lauf das Werkzeug (nicht im Teilauftrag, nicht wo
+die Rechte des Laufs es nehmen), sagt ihm die allgemeine Anweisung, vor der Abschlussantwort
+nach mehrstufiger gelungener Arbeit, nach einem Irrweg mit gefundenem Weg oder nach einer
+Korrektur eine Anleitung vorzuschlagen oder die mitgegebene passende zu ändern
+(`GUIDES` in `rust/src/taskexec_engine.rs`). Es folgt kein weiterer Lauf. Die Anleitung gilt
+erst nach dem Erlauben und kommt dann beim Start mit ihrem Text mit. Ist „Anleitungen“
+aus, wird eine neue abgelehnt und keine gelesen oder mitgegeben.
+
+## Der nachgelagerte Lerner
+
+Das konfigurierte Sprachmodell entscheidet semantisch in der Sprache der Unterhaltung. Der
+Speicher prüft höchstens drei Vorschläge, exakte Belege aus der Nutzernachricht, Größen und
+zulässige Ziele. Anleitungen schreibt und ändert er nicht. Es gibt keine sprachabhängigen
+Schlüsselwortlisten.
+
+Vier getrennte Einstellungen: verwenden, lernen, Anleitungen wiederverwenden,
 automatisch übernehmen. Alte Desktop-Einstellungen behalten ihr Verhalten; neue
 Server-Lernfunktionen beginnen ausgeschaltet und mit Vorschau statt Autoübernahme.
 Server-Einstellungen sind pro Konto, revisionsgebunden und ändern keine Syncrechte.
@@ -30,7 +44,8 @@ Es gibt keinen automatischen Wiederholungsversuch und keinen Chat-Altimport.
 
 Im bewussten ungekoppelten Betrieb bleibt der vorhandene lokale Lernweg bestehen.
 Die Optionen für Lösungswiederverwendung und automatische Übernahme auf Desktop
-betreffen diesen lokalen Betrieb; gekoppelt entscheidet die Kontofreigabe.
+betreffen diesen lokalen Betrieb, dessen eigener Lernweg bis zur nächsten Desktop-Version
+unverändert ist; gekoppelt entscheidet die Kontofreigabe.
 
 Desktop-Prüfvorschläge liegen begrenzt (30) lokal und werden in Lumen Wissen geprüft.
 Server verwendet die bestehenden unveränderlichen Vorschläge beim jeweiligen Auftrag.

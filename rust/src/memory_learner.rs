@@ -168,10 +168,11 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
     }
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',body,'revision',revision,'memory_meta',memory_meta) FROM documents WHERE kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 40")
         .fetch_all(tx.connection()).await?;
+    // A guide is written in the run that did the work (`memory_tool`); this pass neither writes nor changes one.
     let rows: Vec<_> = rows
         .into_iter()
         .map(|r| r.0)
-        .filter(|r| settings["solutions"] == true || r["memory_meta"]["kind"] != "solution")
+        .filter(|r| r["memory_meta"]["kind"] != "solution")
         .collect();
     let previous = if receipt {
         None
@@ -353,7 +354,6 @@ async fn store(
     };
     let items = crate::learning_session::accepted(
         json!({"user_message":task["prompt"],"existing":candidates(&rows),"previous_answer":previous}),
-        submission.proof.settings["solutions"] == true,
         submission.items,
     )?;
     let mut saved = 0;
@@ -409,7 +409,6 @@ async fn store(
                     evidence: item["evidence"].as_str().ok_or_else(invalid)?.into(),
                     automatic: true,
                     correction: item["correction"] == true,
-                    verification: item["verification"].as_str().ok_or_else(invalid)?.into(),
                     source: format!("Lumen conversation {}", input.task),
                     ..Default::default()
                 }),

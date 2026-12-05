@@ -29,7 +29,7 @@
         },
         "text": {
          "type": "string",
-         "maxLength": 1600
+         "maxLength": 800
         },
         "evidence": {
          "type": "string",
@@ -39,17 +39,12 @@
          "type": "string",
          "maxLength": 1000
         },
-        "source_answer": {
-         "type": "string",
-         "maxLength": 200
-        },
         "kind": {
          "type": "string",
          "enum": [
           "preference",
           "fact",
-          "decision",
-          "solution"
+          "decision"
          ]
         },
         "scope": {
@@ -61,9 +56,6 @@
         },
         "correction": {
          "type": "boolean"
-        },
-        "confirmed": {
-         "type": "boolean"
         }
        },
        "required": [
@@ -71,11 +63,9 @@
         "text",
         "evidence",
         "path",
-        "source_answer",
         "kind",
         "scope",
-        "correction",
-        "confirmed"
+        "correction"
        ]
       }
      }

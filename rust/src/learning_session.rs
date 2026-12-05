@@ -14,7 +14,6 @@ struct Context {
 #[serde(deny_unknown_fields)]
 struct State {
     context: Context,
-    solutions: bool,
     read: bool,
     calls: u64,
     items: Option<Vec<Item>>,
@@ -27,11 +26,9 @@ struct Item {
     text: String,
     evidence: String,
     path: String,
-    source_answer: String,
     kind: String,
     scope: String,
     correction: bool,
-    confirmed: bool,
 }
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -39,7 +36,6 @@ enum Input {
     New {
         parent: i32,
         context: Context,
-        solutions: bool,
     },
     Call {
         parent: i32,
@@ -84,15 +80,12 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
     }
     let mut accepted = Vec::new();
     for item in &items {
-        if !matches!(
-            item.kind.as_str(),
-            "preference" | "fact" | "decision" | "solution"
-        ) || !matches!(item.scope.as_str(), "global" | "project")
+        if !matches!(item.kind.as_str(), "preference" | "fact" | "decision")
+            || !matches!(item.scope.as_str(), "global" | "project")
             || !valid_text(&item.title, 120)
-            || !valid_text(&item.text, if item.kind == "solution" { 1600 } else { 800 })
+            || !valid_text(&item.text, 800)
             || !valid_text(&item.evidence, 500)
             || !valid_text(&item.path, 1000)
-            || !valid_text(&item.source_answer, 200)
             || item
                 .title
                 .trim_matches(lumen_memory::unicode::whitespace)
@@ -109,19 +102,6 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
         {
             return Err("Invalid learning evidence");
         }
-        if item.kind == "solution" {
-            let context = &state.context.previous_answer;
-            if !state.solutions
-                || !item.confirmed
-                || context["id"].as_str().is_none_or(str::is_empty)
-                || context["id"] != item.source_answer
-                || context["answer"]
-                    .as_str()
-                    .is_none_or(|v| v.is_empty() || v.chars().count() > 8000)
-            {
-                return Err("Invalid learning evidence");
-            }
-        }
         if !item.path.is_empty()
             && !state
                 .context
@@ -131,14 +111,14 @@ fn call(state: &mut State, name: &str, arguments: Value) -> Result<Value, &'stat
         {
             return Err("Existing memory is not an automatic candidate");
         }
-        accepted.push(json!({"title":item.title,"text":item.text,"evidence":item.evidence,"path":item.path,"kind":item.kind,"scope":item.scope,"correction":item.kind!="solution" && item.correction,"verification":if item.kind=="solution"{"user"}else{""}}));
+        accepted.push(json!({"title":item.title,"text":item.text,"evidence":item.evidence,"path":item.path,"kind":item.kind,"scope":item.scope,"correction":item.correction}));
     }
     state.items = Some(items);
     state.accepted = Some(accepted);
     Ok(json!({"submitted":state.items.as_ref().map_or(0,Vec::len),"state":"pending_validation"}))
 }
 
-fn opened(context: Context, solutions: bool) -> Result<State, &'static str> {
+fn opened(context: Context) -> Result<State, &'static str> {
     if context
         .user_message
         .trim_matches(lumen_memory::unicode::whitespace)
@@ -150,7 +130,6 @@ fn opened(context: Context, solutions: bool) -> Result<State, &'static str> {
     }
     Ok(State {
         context,
-        solutions,
         read: false,
         calls: 0,
         items: None,
@@ -165,14 +144,13 @@ impl Session {
         user_message: &str,
         existing: Vec<Value>,
         previous_answer: Value,
-        solutions: bool,
     ) -> Result<Self, &'static str> {
         let context = Context {
             user_message: user_message.to_owned(),
             existing,
             previous_answer,
         };
-        opened(context, solutions).map(Self)
+        opened(context).map(Self)
     }
     pub(crate) fn call(&mut self, name: &str, arguments: Value) -> Result<Value, &'static str> {
         call(&mut self.0, name, arguments)
@@ -185,14 +163,9 @@ impl Session {
     }
 }
 
-pub(crate) fn accepted(
-    context: Value,
-    solutions: bool,
-    items: Value,
-) -> Result<Vec<Value>, crate::api::ApiError> {
+pub(crate) fn accepted(context: Value, items: Value) -> Result<Vec<Value>, crate::api::ApiError> {
     let mut state = State {
         context: serde_json::from_value(context).map_err(|_| crate::api::invalid())?,
-        solutions,
         read: true,
         calls: 0,
         items: None,
@@ -221,9 +194,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("Invalid learning parent");
         }
         match input {
-            Input::New {
-                context, solutions, ..
-            } => Ok(json!({"state":opened(context, solutions)?})),
+            Input::New { context, .. } => Ok(json!({"state":opened(context)?})),
             Input::Call {
                 mut state,
                 name,

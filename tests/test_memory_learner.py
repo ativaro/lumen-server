@@ -13,7 +13,7 @@ def submit(task, items):
     assert {t['name'] for t in listing}=={'lumen_memory_learning_context','lumen_memory_learn'}
     result=rpc(native,'tools/call',dict(name='lumen_memory_learning_context',arguments={}),2).json()['result']
     assert not result.get('isError'),result
-    result=rpc(native,'tools/call',dict(name='lumen_memory_learn',arguments=dict(memories=[dict(path='',source_answer='',confirmed=False,correction=False,**item) if 'path' not in item else dict(source_answer='',confirmed=False,**item) for item in items])),3).json()['result']
+    result=rpc(native,'tools/call',dict(name='lumen_memory_learn',arguments=dict(memories=[dict(path='',correction=False,**item) if 'path' not in item else item for item in items])),3).json()['result']
     if result.get('isError'):raise ValueError('Learning rejected')
     return 'Tool submission completed'
 
