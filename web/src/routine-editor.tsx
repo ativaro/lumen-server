@@ -56,6 +56,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
     at: simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "09:00", days: simple ? cron[4] : "*",
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
     timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    only_new: routine?.only_new ?? false,
   });
   const [sources, setSources] = useState(new Set(routine?.source_ids ?? []));
   const [serviceIds, setServiceIds] = useState(new Set((routine?.service_refs ?? []).map(ref => ref.id)));
@@ -99,6 +100,8 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
   }, [saved]);
 
   const external = form.trigger === "external";
+  // Only a start by the clock has occurrences that can be left out.
+  const clock = ["schedule", "interval"].includes(form.trigger);
   const mayGrant = serviceIds.size === 0;
   const used = mayGrant ? connections.filter(c => chosen.has(c.id)) : [];
   const body = () => {
@@ -106,7 +109,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
     return {
       name: form.name.trim(), prompt: form.prompt.trim(), trigger: form.trigger,
       interval_minutes: Number(form.interval), cron: form.custom ? form.cron : `${minute} ${hour} * * ${form.days}`,
-      timezone: form.timezone,
+      timezone: form.timezone, only_new: form.only_new,
       source_ids: [...sources], service_ids: [...serviceIds],
     };
   };
@@ -117,7 +120,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
     used.length > 0 && !consent && "deine Zustimmung zur Freigabe",
   ].filter(Boolean) as string[];
   // Which start button is pressed: one of the prepared times only while the form still says exactly that.
-  const start = !["schedule", "interval"].includes(form.trigger) ? form.trigger
+  const start = !clock ? form.trigger
     : !form.other && form.trigger === "schedule" && form.custom && form.cron === daytime ? "daytime"
     : form.other || form.custom || form.trigger === "interval" ? "other"
     : Object.keys(clocks).find(id => clocks[id][0] === form.at && clocks[id][1] === form.days) ?? "other";
@@ -125,6 +128,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
     : form.trigger !== "schedule" ? tr(label(starts, form.trigger))
     : start === "daytime" ? tr(label(starts, start))
     : form.custom ? form.cron : tr(label(days, form.days)) + ", " + form.at;
+  const skips = clock && form.only_new ? " · " + tr("nur wenn es Neues gibt") : "";
   const use = (title: string, patch: Partial<typeof form>) => { set(patch); setPicked(tr(title)); };
   const hint = templates.find(row => tr(row[0]) === picked)?.[4];
   const slug = "lumen_" + (form.name.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
@@ -204,7 +208,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
           <h2>{tr("Vorlagen")}</h2>
           <div className="routine-cards">
             {templates.map(([title, text, begin, prompt]) => (
-              <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), ...startPatch(begin) })}>
+              <button key={title} type="button" onClick={() => use(title, { name: prompt && tr(title), prompt: prompt && tr(prompt), ...startPatch(begin), only_new: title === "Herzschlag" })}>
                 <small>{tr(prompt ? kicker(begin) : "Frei")}</small><strong>{tr(title)}</strong><span>{tr(text)}</span>
               </button>
             ))}
@@ -268,6 +272,12 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
                 {preview.length > 0 && <p role="status">{preview.map(time => new Date(time).toLocaleString()).join(" · ")}</p>}
               </div>
               )}
+            {clock && (
+              <label className="routine-flow-choice">
+                <input type="checkbox" checked={form.only_new} onChange={event => set({ only_new: event.target.checked })} />
+                <span><strong>{tr("Nur wenn es Neues gibt")}</strong><small>{tr("Der erste Start eines Tages läuft immer. Danach nur, wenn seit dem letzten Lauf etwas Neues kam: in Projekten, Notizen, Dateien, Kalender oder Mail.")}</small></span>
+              </label>
+            )}
 
             <h2 id="routine-flow-prompt">{tr("Was soll Lumen tun?")}</h2>
             <textarea aria-labelledby="routine-flow-prompt" value={form.prompt} maxLength={20000} rows={4} onChange={event => set({ prompt: event.target.value })}
@@ -400,7 +410,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
       <aside className="routine-flow-summary" aria-label={tr("Zusammenfassung")}>
         <p className="eyebrow">{tr("SO LÄUFT ES AB")}</p>
         <dl>
-          <dt>{tr("Start")}</dt><dd>{startText}</dd>
+          <dt>{tr("Start")}</dt><dd>{startText}{skips}</dd>
           <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{form.prompt}</span></dd>
           <dt>{tr("Darf benutzen")}</dt><dd>{used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
           <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet, external)}</dd>

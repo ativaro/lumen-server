@@ -34,6 +34,25 @@ async fn snapshot(
         pending.into_iter().map(|v| v.0).collect(),
     )))
 }
+/// The mail of a fresh look at a folder that really arrived: in the inbox, a number above every one the look before
+/// saw, in a mailbox that still numbers the same way. The first filling of a folder (no look before), a new
+/// numbering and a later look at the same mail are none.
+// the inbox only; a rule of the mail server that delivers straight into another folder tells nobody.
+// Add the special use of folders (RFC 6154) if that is needed.
+fn arrived<'a>(previous: &Value, validity: i64, mail: &'a Value) -> Vec<&'a Value> {
+    let Some(seen) = previous["uids"]
+        .as_object()
+        .filter(|_| previous["folder"] == "INBOX" && previous["validity"] == validity)
+    else {
+        return vec![];
+    };
+    let highest = seen.keys().filter_map(|uid| uid.parse::<i64>().ok()).max();
+    mail.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|mail| mail["uid"].as_i64() > highest.or(Some(0)))
+        .collect()
+}
 pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<bool, ApiError> {
     let Some((id, actor)) = db.inbox_sync_candidate(selected).await? else {
         return Ok(false);
@@ -162,6 +181,14 @@ pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<boo
                 .as_str()
                 .and_then(|v| v.parse::<i64>().ok())
                 .ok_or_else(invalid)?;
+            for mail in arrived(previous, validity, &result["messages"]) {
+                crate::events::account(
+                    &mut tx,
+                    "mail.received",
+                    json!({"id":mail["reference_id"],"account":id}),
+                )
+                .await?;
+            }
             sqlx::query("UPDATE inbox_sync_folders SET uids=$3,validity=$4,checked_at=now() WHERE account_id=$1 AND folder=$2").bind(id).bind(folder).bind(SqlJson(Value::Object(uids))).bind(validity).execute(tx.connection()).await?;
             let missing:(Option<i64>,Option<i64>)=sqlx::query_as("SELECT min(k.uid::bigint),max(k.uid::bigint) FROM inbox_sync_folders f CROSS JOIN LATERAL jsonb_object_keys(f.uids) k(uid) LEFT JOIN inbox_message_states m ON m.account_id=f.account_id AND m.folder=f.folder AND m.validity=f.validity AND m.uid=k.uid::bigint WHERE f.account_id=$1 AND f.folder=$2 AND m.id IS NULL").bind(id).bind(folder).fetch_one(tx.connection()).await?;
             (missing.1.map(|v| v + 1), missing.0)
@@ -231,4 +258,29 @@ async fn failure(
     crate::events::account(&mut tx, "inbox.changed", json!({"id":id})).await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_higher_number_in_the_same_inbox_arrived() {
+        let mail = json!([{"uid":6},{"uid":4},{"uid":3}]);
+        let looked = json!({"folder":"INBOX","validity":7,"uids":{"2":true,"4":true}});
+        let numbers = |previous: &Value, validity| {
+            arrived(previous, validity, &mail)
+                .iter()
+                .map(|mail| mail["uid"].as_i64().unwrap_or(0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(&looked, 7), [6]);
+        // A new numbering, another folder and the first filling tell nothing; an empty inbox before tells all.
+        assert!(numbers(&looked, 8).is_empty());
+        assert!(numbers(&json!({"folder":"Archive","validity":7,"uids":{}}), 7).is_empty());
+        assert!(numbers(&json!({"folder":"INBOX","validity":null,"uids":null}), 7).is_empty());
+        assert_eq!(
+            numbers(&json!({"folder":"INBOX","validity":7,"uids":{}}), 7),
+            [6, 4, 3]
+        );
+    }
 }

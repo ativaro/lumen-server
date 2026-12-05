@@ -173,6 +173,17 @@ Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 Ein Wecken mit `on: external` braucht Adresse und Schlüssel; die Person richtet sie in der Liste ein
 (**Schlüssel einrichten**). Bis dahin kommt kein Ereignis an.
 
+## Nur wenn es Neues gibt (05.12.2026)
+
+Eine Routine mit Takt oder Zeitplan kann „nur wenn es Neues gibt“ starten (`routines.only_new`, Migration 278;
+`routine_jobs::news`). Vor dem Start fragt der Server ohne Modelllauf die Ereignisse seit dem letzten Lauf, die die
+Person sieht: `document.changed` (ohne Gedächtnis), `file.created`, `file.updated`, `project.changed`,
+`calendar.changed` und `mail.received` (nur Post, die im Eingang wirklich neu ankam, nicht die Erstbefüllung und
+nicht jeder Abgleich). Was die Routine selbst bewirkt hat (`automation_origin`), zählt nicht. Ohne Neues entsteht
+kein Auftrag und kein Platz im Budget wird belegt. Der erste Start eines Tages (Zeitzone der Routine) läuft immer,
+ebenso der nach einem gescheiterten Lauf. Was neu ist (Art und Kennungen, höchstens 50) steht als Daten unter dem
+Auftragstext. Speichert ein Programm eine Routine ohne das Feld, bleibt der Haken erhalten.
+
 ## API and deployment
 
 Collection metadata uses current account RLS, session/CSRF and independent

@@ -6766,7 +6766,7 @@
       "reads_private": true,
       "effect": "proposes",
       "area": "tasks",
-      "description": "Save a PAUSED assistant routine with approved note sources. trigger: schedule (cron, timezone), external (an outside service such as a home automation reports an event; the user gets address and key on the routine's page), document.changed or file.created. User enables it in Routines after review. No automatic activation; never claim an active reminder.",
+      "description": "Save a PAUSED assistant routine with approved note sources. trigger: schedule (cron, timezone), external (an outside service such as a home automation reports an event; the user gets address and key on the routine's page), document.changed or file.created. only_new (with schedule): leave out a start when nothing new arrived since the last run in notes, files, projects, calendars or mail; the first start of a day always runs. User enables it in Routines after review. No automatic activation; never claim an active reminder.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6814,6 +6814,11 @@
             "maxItems": 20,
             "title": "Source Ids",
             "type": "array"
+          },
+          "only_new": {
+            "default": false,
+            "title": "Only New",
+            "type": "boolean"
           }
         },
         "required": [

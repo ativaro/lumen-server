@@ -14,7 +14,7 @@ export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
   id: string; name: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
   timezone: string; source_ids: string[]; service_refs: { id: string }[];
-  enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean;
+  enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean; only_new?: boolean;
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
@@ -44,6 +44,10 @@ export const daytime = "0 8-21 * * *";
 export const isEvent = (routine: Routine) => routine.trigger === "external" && !routine.code_plan?.clock;
 
 export function startLabel(routine: Routine): [string, string] {
+  const [kind, text] = begins(routine);
+  return [kind, routine.only_new && ["schedule", "interval"].includes(routine.trigger) ? text + " · " + tr("nur wenn es Neues gibt") : text];
+}
+function begins(routine: Routine): [string, string] {
   if (routine.code_plan?.clock) return [tr("Zeitplan"), clockLabel(routine.code_plan as never)];
   if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
   if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];

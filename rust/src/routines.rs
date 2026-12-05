@@ -29,6 +29,10 @@ struct Routine {
     timezone: String,
     service_ids: Vec<Uuid>,
     source_ids: Vec<Uuid>,
+    /// „Nur wenn es Neues gibt“ (`routine_jobs::news`). Without the field a saved routine keeps what it has: a
+    /// program that does not know it takes nothing away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only_new: Option<bool>,
 }
 impl Default for Routine {
     fn default() -> Self {
@@ -42,6 +46,7 @@ impl Default for Routine {
             timezone: "Europe/Zurich".into(),
             service_ids: vec![],
             source_ids: vec![],
+            only_new: None,
         }
     }
 }
@@ -311,12 +316,12 @@ async fn save_value(
     }
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new) WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false)) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -333,6 +338,7 @@ async fn save_value(
         .bind(&body.timezone)
         .bind(SqlJson(json!(body.source_ids)))
         .bind(SqlJson(refs))
+        .bind(body.only_new)
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
@@ -858,6 +864,7 @@ pub(crate) async fn control_tool(
                     "cron",
                     "timezone",
                     "source_ids",
+                    "only_new",
                 ]
             } else {
                 &["name", "prompt", "cron", "timezone"]

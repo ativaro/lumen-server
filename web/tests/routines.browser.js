@@ -141,6 +141,13 @@ async page => {
   const beat=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
   for(const part of ['fällige Aufgaben in meinen Projekten','wichtige neue Mails','Termine heute und morgen','fehlgeschlagene Aufträge','Notiz „Herzschlag“','melde nichts zweimal','Schicke nur dann eine Mitteilung'])assert(beat.includes(part),'The task of the Herzschlag names: '+part);
   assert((await main.innerText()).includes('„Zusätzlich aufs Handy“'),'The template says where its notices reach the phone');
+  const onlyNew=main.getByRole('checkbox',{name:/Nur wenn es Neues gibt/});
+  assert(await onlyNew.isChecked(),'The Herzschlag starts only when there is something new');
+  assert((await main.getByRole('complementary',{name:'Zusammenfassung'}).innerText()).includes('nur wenn es Neues gibt'),'The summary says so');
+  await main.getByRole('button',{name:'Wenn mein Haus etwas meldet'}).click();
+  assert(await onlyNew.count()===0,'A start by an event has nothing to skip');
+  await main.getByRole('button',{name:'Stündlich · 8 bis 21 Uhr'}).click();
+  assert(await onlyNew.isChecked(),'The choice is kept while the start is changed');
   const before=patches.length;
   for(const width of [1440,390]){
     await page.setViewportSize({width,height:900});
@@ -151,9 +158,11 @@ async page => {
   await main.getByRole('button',{name:'Nur speichern, pausiert'}).click();
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   const saved=posts.at(-1);
-  assert(saved.name==='Herzschlag'&&saved.trigger==='schedule'&&saved.cron==='0 8-21 * * *'&&saved.prompt===beat,'The Herzschlag is saved as an ordinary routine: '+JSON.stringify(saved));
+  assert(saved.name==='Herzschlag'&&saved.trigger==='schedule'&&saved.cron==='0 8-21 * * *'&&saved.prompt===beat&&saved.only_new===true,'The Herzschlag is saved as an ordinary routine: '+JSON.stringify(saved));
+  assert(posts[0].only_new===false,'Another routine starts every time unless the person chooses otherwise');
   assert(patches.length===before,'Nothing is switched on by the template');
-  await main.getByText('Stündlich · 8 bis 21 Uhr').first().waitFor();
+  await main.getByText('Stündlich · 8 bis 21 Uhr · nur wenn es Neues gibt').first().waitFor();
+  if(page.lumenShot)await page.lumenShot('herzschlag-routine-1440');
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
   await main.getByRole('button',{name:'Neue Routine'}).click();
   // A daily budget of one leaves nothing to the wakes, and the list says so; with eight it says nothing.
