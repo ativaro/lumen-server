@@ -310,7 +310,9 @@ from test_browsers import fake_runtime as fake_runtime  # noqa: E402,F401
 
 
 def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch, fake_runtime):
-    # The browser runtime is external; the native tools reach a synthetic one, all checks stay real.
+    # The browser runtime and Lumen's computer are services of their own; the native tools reach a synthetic one,
+    # all checks stay real (the computer itself: tests/test_own_computer.py).
+    monkeypatch.setenv('LUMEN_COMPUTER_URL', 'http://127.0.0.1:' + str(fake_runtime.server_port))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
