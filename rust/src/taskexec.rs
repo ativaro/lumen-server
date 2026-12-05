@@ -1003,6 +1003,7 @@ impl Body {
                 .execute(tx.connection())
                 .await?;
         }
+        self.answered(&mut tx, &task).await.map_err(hidden)?;
         crate::drive_edit::event(
             &mut tx,
             &self.owner,
@@ -1016,6 +1017,54 @@ impl Body {
             .map_err(hidden)?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// The answer to what the person asked is announced where she asked from, if that device can receive hints:
+    /// the ordinary result notice, by her delivery choice and quiet time. A start of Lumen's own (clock, wake,
+    /// routine, subtask) stays quiet, and a run that told her something itself says it once.
+    async fn answered(&self, tx: &mut RequestTransaction, task: &Value) -> Result<(), ApiError> {
+        if task["kind"] != "assistant"
+            || task["asked"] != true
+            || !task["routine_id"].is_null()
+            || quiet(task)
+        {
+            return Ok(());
+        }
+        let announce: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_mobile_notification_recipients() WHERE device_id=$1::text::uuid) AND NOT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$2)")
+            .bind(task["tool_device_id"].as_str())
+            .bind(format!("task-message:{}", self.id))
+            .fetch_one(tx.connection())
+            .await?;
+        if !announce {
+            return Ok(());
+        }
+        // A conversation about a mail is named after it, and a mail may have no subject.
+        let title: String = task["title"]
+            .as_str()
+            .filter(|title| !title.is_empty())
+            .unwrap_or("Dein Auftrag")
+            .chars()
+            .take(300)
+            .collect();
+        let prefs = notification_delivery::settings(tx).await?;
+        notification_delivery::publish_in(
+            tx,
+            Notice {
+                task_id: Some(self.id),
+                title: &title,
+                body: "Die Antwort steht im Gespräch.",
+                kind: "result",
+                key: &format!("task-result:{}", self.id),
+                origin: json!({"kind":"task","id":self.id}),
+                attention: false,
+                proactive: false,
+                visible: jiff::Timestamp::now(),
+            },
+            &prefs,
+            &self.owner,
+        )
+        .await?;
+        Ok(())
     }
 
     /// Pause for what the run waits for: the user's approval of a proposed service operation (said once), or a
@@ -1060,7 +1109,7 @@ impl Body {
                     "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
                 );
                 if kind == "tool_approval" {
-                    body.push_str(" Öffne Lumen im Browser und prüfe dort den Auftrag.");
+                    body.push_str(" Prüfe den Auftrag in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge.");
                 }
                 crate::notification_delivery::publish_in(
                     &mut tx,
