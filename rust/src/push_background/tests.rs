@@ -111,6 +111,7 @@ async fn database_delivery_contract() {
             let (headers, _, body) = captured.try_recv().unwrap();
             let payload: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(payload["lumen_notification_id"], id.to_string());
+            assert_eq!(payload["aps"]["sound"], "default");
             assert!(!String::from_utf8(body).unwrap().contains("Private"));
             if case == "digest" {
                 assert!(
@@ -200,6 +201,7 @@ async fn vault_hint_contract() {
                 payload[format!("lumen_vault_{kind}_request")],
                 id.to_string()
             );
+            assert_eq!(payload["aps"]["sound"], "default");
             assert!(!String::from_utf8(body).unwrap().contains("Synthetic API"));
             assert!(sender.sent.contains_key(&(id, kind.to_owned())));
         }

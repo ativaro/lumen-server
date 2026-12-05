@@ -96,7 +96,7 @@ async fn notify(
         } else {
             format!("lumen-notification-{id}")
         };
-        let result=transport.send(&token,&json!({"aps":{"alert":"Lumen: Neue Mitteilungen warten auf dich."},"lumen_notification_id":id.to_string(),"lumen_origin":db.origin().trim_end_matches('/').to_lowercase()}),initial["expires"].as_i64().unwrap_or(0),&collapse).await;
+        let result=transport.send(&token,&json!({"aps":{"alert":"Lumen: Neue Mitteilungen warten auf dich.","sound":"default"},"lumen_notification_id":id.to_string(),"lumen_origin":db.origin().trim_end_matches('/').to_lowercase()}),initial["expires"].as_i64().unwrap_or(0),&collapse).await;
         tx.commit().await?;
         match result {
             Delivery::Accepted => accepted = true,
@@ -173,7 +173,7 @@ async fn vault(
                 "Lumen: Eine Vault-Werkzeuganfrage wartet auf Freigabe.",
             )
         };
-        let mut payload = json!({"aps":{"alert":message}});
+        let mut payload = json!({"aps":{"alert":message,"sound":"default"}});
         payload[field] = json!(id);
         let result = transport
             .send(

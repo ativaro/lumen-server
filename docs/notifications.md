@@ -210,6 +210,8 @@ Push braucht zusätzlich eine aktuelle Gerätefreigabe, Sitzungsbindung und eine
 OS-/App-Registrierung. Er enthält ausschließlich einen allgemeinen Hinweis, Meldungs-ID
 und die öffentliche Server-Origin, keinen privaten Titel oder Inhalt. Mobile öffnet eine
 Meldung nur am bereits gekoppelten passenden Server und lädt sie authentifiziert neu.
+Jeder Hinweis, auch der des Tresors, kommt mit dem Standardton (`sound: default`); ob er
+klingt, entscheiden die Mitteilungseinstellungen des iPhones.
 Vault-Push behält seine zusätzliche Vault-Fähigkeit und seine eigenen Freigaben.
 Desktop beachtet weiter KDE-DND, Sperrbildschirm, Spiele, Vollbild, Spiegelung und
 Quellregeln. Zustellung und Ruhezeit im Server betreffen zusätzliche Handy-Hinweise.
