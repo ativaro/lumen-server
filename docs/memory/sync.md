@@ -95,8 +95,8 @@ selected notes and personal-memory sync are configured immediately. Projects,
 Drive folders, vaults and backup plans still require their existing content/target
 selection; selecting the capability does not invent a destination.
 
-Knowledge offers About you, Corrections, Solutions, Preferences, Facts and
-Decisions. Filters run before pagination. Memory kind travels in both directions;
+Knowledge offers About you, Corrections, Guides (kind `solution`; the desktop says
+Solutions until its next version), Preferences, Facts and Decisions. Filters run before pagination. Memory kind travels in both directions;
 correction metadata is negotiated with `memory_categories_v1` for older servers.
 Replication still does not grant AI consent or copy private project memory into
 the personal account. Learning/use preferences remain separate and user-specific.
