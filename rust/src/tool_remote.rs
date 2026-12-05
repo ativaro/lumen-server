@@ -205,7 +205,7 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
     let owner = personal(&tx);
     // A run of the Infrastructure app is offered its systems and no other connection.
     let systems = crate::infrastructure::connections(&mut tx, run.task).await?;
-    let computers = crate::mcp_desktop::desktops(&mut tx).await?;
+    let computers = crate::mcp_desktop::desktops_of(&mut tx, &rows).await?;
     tx.commit().await?;
     let mut remote = Remote::default();
     for row in rows {

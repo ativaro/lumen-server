@@ -198,6 +198,22 @@ impl Program {
     }
 }
 
+/// `desktops`, asked only when one of these saved accesses is a program (`origin` desktop://), so
+/// that accounts without programs ask nothing more.
+pub(crate) async fn desktops_of(
+    tx: &mut RequestTransaction,
+    rows: &[Value],
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    if rows.iter().any(|row| {
+        row["origin"]
+            .as_str()
+            .is_some_and(|origin| origin.starts_with("desktop://"))
+    }) {
+        return desktops(tx).await;
+    }
+    Ok(HashMap::new())
+}
+
 /// The person's paired desktops that are not revoked, by name.
 pub(crate) async fn desktops(
     tx: &mut RequestTransaction,

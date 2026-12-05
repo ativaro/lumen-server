@@ -41,9 +41,10 @@ pub(crate) async fn metadata(tx: &mut RequestTransaction) -> Result<Vec<Value>, 
         ));
     }
     let allowed = service_config::allowed(tx).await?;
-    let computers = crate::mcp_desktop::desktops(tx).await?;
+    let rows: Vec<Value> = rows.into_iter().map(|row| row.0).collect();
+    let computers = crate::mcp_desktop::desktops_of(tx, &rows).await?;
     let mut values = Vec::new();
-    for SqlJson(row) in rows {
+    for row in rows {
         let cfg = service_config::config(&row)?;
         if !service_config::mcp(&cfg) {
             continue;
