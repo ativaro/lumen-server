@@ -62,7 +62,7 @@ async page => {
   await page.getByRole('button', { name: 'Kopiert', exact: true }).waitFor();
   const more = page.locator('.conversation-more');
   await more.locator('summary').click();
-  assert(await more.getByRole('button', { name: 'Als Lösungsweg lernen …', exact: true }).isVisible(), 'Learning action lost');
+  assert(await more.getByRole('button', { name: 'Als Anleitung speichern …', exact: true }).isVisible(), 'Learning action lost');
   assert(await more.getByRole('button', { name: 'Als Werkzeug speichern', exact: true }).isVisible(), 'Save tool action lost');
   await more.locator('summary').press('Escape');
   assert(await more.getAttribute('open') === null, 'Escape must close message actions');

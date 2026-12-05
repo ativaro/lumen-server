@@ -38,22 +38,22 @@ export function LearnSolution({ task }: { task: Task }) {
   }
   return <>
     <button ref={trigger} className="text-button" disabled={saved} onClick={() => setOpen(true)}>
-      <BookCheck size={16}/>{tr(saved ? "Lösungsweg gespeichert" : "Als Lösungsweg lernen …")}
+      <BookCheck size={16}/>{tr(saved ? "Anleitung gespeichert" : "Als Anleitung speichern …")}
     </button>
     <dialog ref={dialog} className="learn-solution-dialog" aria-labelledby="learn-solution-title"
       onCancel={e => { e.preventDefault(); close(); }} onClose={() => setOpen(false)}>
-      <header><h2 id="learn-solution-title">{tr("Lumen · Lösungsweg lernen")}</h2>
+      <header><h2 id="learn-solution-title">{tr("Lumen · Anleitung speichern")}</h2>
         <button aria-label={tr("Schließen")} disabled={busy} onClick={close}><X size={18}/></button></header>
-      <p>{tr("Prüfe den Lösungsweg: Wann hilft er, was wird benötigt, welche Schritte haben funktioniert? Entferne Zugangsdaten und einmalige Details.")}</p>
-      <label>{tr("Name des Lösungswegs")}<input autoFocus value={title} maxLength={120} disabled={busy || !!proposal} onChange={e => setTitle(e.target.value)}/></label>
-      <label>{tr("Lösungsweg")}<textarea rows={12} value={text} maxLength={16000} disabled={busy || !!proposal} onChange={e => setText(e.target.value)}/></label>
+      <p>{tr("Prüfe die Anleitung: Wann gilt sie, was wird benötigt, welche Schritte haben funktioniert? Entferne Zugangsdaten und einmalige Details.")}</p>
+      <label>{tr("Name der Anleitung")}<input autoFocus value={title} maxLength={120} disabled={busy || !!proposal} onChange={e => setTitle(e.target.value)}/></label>
+      <label>{tr("Anleitung")}<textarea rows={12} value={text} maxLength={16000} disabled={busy || !!proposal} onChange={e => setText(e.target.value)}/></label>
       <label className="check"><input type="checkbox" checked={confirmed} disabled={busy || !!proposal} onChange={e => setConfirmed(e.target.checked)}/>
-        {tr("Ich habe diesen Lösungsweg geprüft und erfolgreich verwendet.")}</label>
-      <p className="muted">{tr("Lumen kann ihn bei aktiviertem Gedächtnis wiederverwenden. Sync-Einstellungen und Freigaben für Werkzeuge gelten weiterhin. Bearbeiten und Vergessen findest du im Lumen-Gedächtnis.")}</p>
+        {tr("Ich habe diese Anleitung geprüft und erfolgreich verwendet.")}</label>
+      <p className="muted">{tr("Lumen kann sie bei aktiviertem Gedächtnis wiederverwenden. Sync-Einstellungen und Freigaben für Werkzeuge gelten weiterhin. Bearbeiten und Vergessen findest du im Lumen-Gedächtnis.")}</p>
       {error && <p role="alert" className="error">{error}</p>}
       <footer><button disabled={busy} onClick={close}>{tr("Schließen")}</button>
         <button className="primary" disabled={busy || !confirmed || !title.trim() || !text.trim()} onClick={() => void save()}>
-          {tr(busy ? "Wird gespeichert …" : "Lösungsweg speichern")}</button></footer>
+          {tr(busy ? "Wird gespeichert …" : "Anleitung speichern")}</button></footer>
     </dialog>
   </>;
 }

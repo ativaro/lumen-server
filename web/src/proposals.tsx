@@ -10,7 +10,9 @@ export type Change = {
   operation: "remember" | "forget";
   title: string;
   body: string;
-  before: { title?: string; body?: string; kind?: string; revision?: number; decision?: {action: string; at: string}; review?: { reason: string; audience_expanded?: boolean; targets: {id: string; title: string; revision: number}[] } };
+  /** `kind` of the memory: what the proposal sets (`memory_meta`), else what the entry is (`before.memory_kind`). */
+  memory_meta?: { kind?: string };
+  before: { title?: string; body?: string; kind?: string; memory_kind?: string; revision?: number; decision?: {action: string; at: string}; review?: { reason: string; audience_expanded?: boolean; targets: {id: string; title: string; revision: number}[] } };
   created: string;
   task_id: string;
   state: string;
@@ -47,8 +49,9 @@ export function ChangeCards({ rows, writable, navigation, decided }: {
   };
   return (
     <>
-      {rows.map((row) => (
-        <article className="panel" key={row.id}>
+      {rows.map((row) => {
+        const guide = (row.memory_meta?.kind ?? row.before.memory_kind) === "solution";
+        return <article className="panel" key={row.id}>
           <div className="section-title">
             <h3>
               {row.document_id ? (
@@ -56,13 +59,13 @@ export function ChangeCards({ rows, writable, navigation, decided }: {
               ) : (
                 <Brain size={18} />
               )}{" "}
-              {row.operation === "forget" ? tr("Erinnerung vergessen") : row.document_id
+              {row.operation === "forget" ? tr(guide ? "Anleitung vergessen" : "Erinnerung vergessen") : row.document_id
                 ? tr(
-                    row.before.kind === "memory"
+                    guide ? "Anleitung ändern" : row.before.kind === "memory"
                       ? "Erinnerung aktualisieren"
                       : "Notiz überarbeiten",
                   )
-                : tr("Für Lumen merken")}
+                : tr(guide ? "Anleitung speichern" : "Für Lumen merken")}
             </h3>
             <small>
               {row.state === "applied"
@@ -115,8 +118,8 @@ export function ChangeCards({ rows, writable, navigation, decided }: {
               </button>
             </div>
           )}
-        </article>
-      ))}
+        </article>;
+      })}
     </>
   );
 }

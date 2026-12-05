@@ -1,5 +1,6 @@
 // „Erinnerungen prüfen“: the open proposals for the memory stand in the dialog on the card of the task view, with
 // „Einmal erlauben“ and „Ablehnen“, at 1440 and 390 pixels. A proposal for an older state says so on its own card.
+// A guide says that it is one, new or changed.
 async page => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Loopback fixture required');
@@ -12,6 +13,11 @@ async page => {
     before: {kind: 'memory', title: 'Router', body: 'Der Router steht im Flur.', revision: 2}});
   const bike = row('p-fahrrad', 't-routine', 'Fahrrad', '', {operation: 'forget', document_id: 'm-fahrrad',
     before: {kind: 'memory', title: 'Fahrrad', body: 'Das Fahrrad steht im Keller.', revision: 1}});
+  const steps = 'Gilt, wenn aus Notizen zum Umzug ein Projekt mit Aufgaben entstehen soll.\n1. Notizen suchen und lesen.\n2. Projekt anlegen.\n3. Aufgaben nach Fälligkeit ordnen, ohne Fälligkeit zuletzt.';
+  const guide = row('p-anleitung', 't-gespraech', 'Aus Umzugsnotizen ein Projekt machen', steps, {memory_meta: {kind: 'solution'}});
+  // A change that does not name the kind: the entry it changes is a guide.
+  const better = row('p-anleitung-neu', 't-routine', 'Wochenplan aus Notizen', steps + '\n4. Am Ende die offenen Punkte nennen.', {document_id: 'm-plan-anleitung', memory_meta: {},
+    before: {kind: 'memory', memory_kind: 'solution', title: 'Wochenplan aus Notizen', body: steps, revision: 3}});
   const unconfirmed = {id: 'm-sync', revision: 1, title: 'Kaffee', body: 'Ich trinke ihn ohne Zucker.', memory_meta: {}};
   // The same card at a task: a note proposal, allowed and taken back.
   const task = {id: '40000000-0000-4000-8000-000000000003', conversation_id: '40000000-0000-4000-8000-000000000003', title: 'Plan kürzen', kind: 'assistant',
@@ -64,17 +70,17 @@ async page => {
   const narrow = dialog => dialog.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= window.innerWidth);
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({width, height});
-    proposals = [dentist, router, bike]; posted = [];
+    proposals = [dentist, router, bike, guide, better]; posted = [];
     await page.goto(origin + '/?app=memory');
-    await page.getByText('3 Vorschläge warten auf deine Erlaubnis', {exact: true}).waitFor();
+    await page.getByText('5 Vorschläge warten auf deine Erlaubnis', {exact: true}).waitFor();
     await page.evaluate(() => document.fonts.ready);
     await shot('seite-' + width);
     await page.getByRole('button', {name: 'Erinnerungen prüfen', exact: true}).click();
     const dialog = page.getByRole('dialog', {name: 'Erinnerungen prüfen', exact: true});
     const cards = dialog.locator('.proposals article');
-    await cards.nth(2).waitFor();
-    assert(await cards.count() === 3, 'Not every open proposal stands in the dialog');
-    for (const [index, heading] of ['Für Lumen merken', 'Erinnerung aktualisieren', 'Erinnerung vergessen'].entries()) {
+    await cards.nth(4).waitFor();
+    assert(await cards.count() === 5, 'Not every open proposal stands in the dialog');
+    for (const [index, heading] of ['Für Lumen merken', 'Erinnerung aktualisieren', 'Erinnerung vergessen', 'Anleitung speichern', 'Anleitung ändern'].entries()) {
       const card = cards.nth(index);
       await card.getByRole('heading', {name: heading}).waitFor();
       await card.getByText('Wartet auf deine Erlaubnis', {exact: true}).waitFor();
@@ -82,6 +88,12 @@ async page => {
       await reachable(card.getByRole('button', {name: 'Ablehnen', exact: true}), 'Decline is out of reach at ' + width);
     }
     assert(await narrow(dialog), 'Something scrolls sideways at ' + width);
+    // The steps of a guide stand line by line.
+    assert(await cards.nth(3).locator('.proposal-text').last().evaluate(el => getComputedStyle(el).whiteSpace === 'pre-wrap' && el.innerText.split('\n').length === 4), 'The steps of a guide run together at ' + width);
+    await cards.nth(3).scrollIntoViewIfNeeded();
+    await shot('anleitung-' + width);
+    await cards.nth(4).scrollIntoViewIfNeeded();
+    await shot('anleitung-aendern-' + width);
     await dialog.evaluate(el => el.scrollTop = 0);
     await shot('dialog-' + width);
     if (width === 1440) {
@@ -103,11 +115,14 @@ async page => {
     assert(await dialog.getByRole('alert').count() === 0, 'The reason of the declined card stayed');
     await cards.nth(0).getByRole('button', {name: 'Einmal erlauben', exact: true}).click();
     await dialog.getByText('Erlaubt.', {exact: true}).waitFor();
-    await cards.nth(0).getByRole('button', {name: 'Einmal erlauben', exact: true}).click();
+    for (const heading of ['Erinnerung vergessen', 'Anleitung speichern', 'Anleitung ändern']) {
+      await cards.nth(0).getByRole('heading', {name: heading}).waitFor();
+      await cards.nth(0).getByRole('button', {name: 'Einmal erlauben', exact: true}).click();
+    }
     await dialog.getByText('Keine Vorschläge warten auf deine Erlaubnis.', {exact: true}).waitFor();
     await dialog.evaluate(el => el.scrollTop = 0);
     await shot('leer-' + width);
-    assert(JSON.stringify(posted) === JSON.stringify([['p-router', 'approve'], ['p-router', 'declined'], ['p-zahnarzt', 'approve'], ['p-fahrrad', 'approve']]), 'Wrong decisions ' + JSON.stringify(posted));
+    assert(JSON.stringify(posted) === JSON.stringify([['p-router', 'approve'], ['p-router', 'declined'], ['p-zahnarzt', 'approve'], ['p-fahrrad', 'approve'], ['p-anleitung', 'approve'], ['p-anleitung-neu', 'approve']]), 'Wrong decisions ' + JSON.stringify(posted));
     await dialog.getByRole('button', {name: 'Schließen', exact: true}).click();
     await dialog.waitFor({state: 'hidden'});
   }
@@ -129,14 +144,16 @@ async page => {
     assert(JSON.stringify(posted) === JSON.stringify([['p-notiz', 'approve'], ['p-notiz', 'undo']]), 'Wrong decisions at the task ' + JSON.stringify(posted));
   }
   // English.
-  proposals = [router]; posted = [];
+  proposals = [router, guide, better]; posted = [];
   await page.evaluate(() => localStorage.setItem('lumen-language', 'en'));
   await page.setViewportSize({width: 390, height: 844});
   await page.goto(origin + '/?app=memory');
-  await page.getByText('1 suggestion is waiting for your permission', {exact: true}).waitFor();
+  await page.getByText('3 suggestions are waiting for your permission', {exact: true}).waitFor();
   await page.getByRole('button', {name: 'Review memories', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: 'Review memories', exact: true});
-  await dialog.getByRole('button', {name: 'Allow once', exact: true}).click();
+  await dialog.getByRole('heading', {name: 'Save guide'}).waitFor();
+  await dialog.getByRole('heading', {name: 'Update guide'}).waitFor();
+  await dialog.getByRole('button', {name: 'Allow once', exact: true}).first().click();
   await dialog.getByText('The memory was changed, deleted or withdrawn from Lumen since this suggestion. It can no longer be allowed. Decline it and ask Lumen for a new one if needed.', {exact: true}).waitFor();
   await shot('veraltet-390-en');
   return {passed: true, mocked: true, widths: [1440, 390]};

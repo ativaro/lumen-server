@@ -36,7 +36,7 @@ import { KnowledgePermissions } from "./knowledge-permissions";
 import { MemoryPreferences } from "./memory-preferences";
 import { MemoryReview } from "./memory-review";
 import { Menu, menuBelow, type MenuTarget } from "./menu";
-const memoryCategories: Record<string, string> = {profile: "Über dich", correction: "Korrekturen", solution: "Lösungswege", preference: "Vorlieben", fact: "Fakten", decision: "Entscheidungen"};
+const memoryCategories: Record<string, string> = {profile: "Über dich", correction: "Korrekturen", solution: "Anleitungen", preference: "Vorlieben", fact: "Fakten", decision: "Entscheidungen"};
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Point = { line: number; text: string };
 type Collection = { name: string; count: number; can_write?: boolean };

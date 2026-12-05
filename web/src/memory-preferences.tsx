@@ -13,7 +13,7 @@ type Learning = { state: string; saved?: number; pending?: number; task_id?: str
 const fields = [
   ["enabled", "Gedächtnis verwenden"],
   ["learn", "Aus Gesprächen lernen"],
-  ["solutions", "Bestätigte Lösungen wiederverwenden"],
+  ["solutions", "Anleitungen vorschlagen und wiederverwenden"],
   ["automatic", "Gelernte Erinnerungen automatisch übernehmen"],
 ] as const;
 
@@ -157,14 +157,14 @@ export function MemoryPreferences({
               </p>
               <p>
                 {tr(
-                  "Ohne automatische Übernahme erscheinen Lernvorschläge beim jeweiligen Auftrag. Manuelle Einträge werden nicht automatisch überschrieben. Lösungen erlauben keine automatische Ausführung.",
+                  "Ohne automatische Übernahme erscheinen Lernvorschläge beim jeweiligen Auftrag. Manuelle Einträge werden nicht automatisch überschrieben. Anleitungen gelten erst, wenn du sie erlaubst, und erlauben keine automatische Ausführung.",
                 )}
               </p>
             </details>
           ) : (
             <p>
               {tr(
-                "Ohne automatische Übernahme erscheinen Lernvorschläge beim jeweiligen Auftrag. Manuelle Einträge werden nicht automatisch überschrieben. Lösungen erlauben keine automatische Ausführung.",
+                "Ohne automatische Übernahme erscheinen Lernvorschläge beim jeweiligen Auftrag. Manuelle Einträge werden nicht automatisch überschrieben. Anleitungen gelten erst, wenn du sie erlaubst, und erlauben keine automatische Ausführung.",
               )}
             </p>
           )}
