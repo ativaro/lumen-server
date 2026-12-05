@@ -147,6 +147,7 @@ def test_a_program_is_an_ordinary_service_and_a_run_reaches_it_with_a_receipt(mo
         def respond(task, context, check, progress):
             native = task["_native"]
             (alias, remote), = native["remote_mcp"].items()
+            seen["timeout"] = remote.get("timeout")
             headers = {**remote["headers"], "Accept": "application/json, text/event-stream"}
 
             def send(**body):
@@ -165,7 +166,7 @@ def test_a_program_is_an_ordinary_service_and_a_run_reaches_it_with_a_receipt(mo
         identity = submit(owner, tools=True)
         step, task = run(identity)
         assert task["state"] == "completed", task["error"]
-        assert seen["opened"]["result"]["protocolVersion"] == "2025-11-25"
+        assert seen["opened"]["result"]["protocolVersion"] == "2025-11-25" and seen["timeout"] == 130_000
         # Notifications are answered here, there is no stream; only requests reach the computer, each once.
         assert (seen["noted"], seen["stream"]) == (202, 405)
         assert [tool["name"] for tool in seen["listed"]["result"]["tools"]] == ["read_page", "click"]

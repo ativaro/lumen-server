@@ -21,6 +21,10 @@ const CHANGED: ApiError = ApiError(
     "Remote-MCP-Verbindung inzwischen geändert oder widerrufen.",
 );
 const MAPPING: ApiError = ApiError(StatusCode::CONFLICT, "Ungültige Remote-MCP-Zuordnung.");
+/// The `timeout` of a connection's engine entry, in milliseconds. Without one the engine gives up on a tool after
+/// the 60 seconds of its MCP SDK. The relay ends an exchange itself after `EXCHANGE`; the engine waits a little
+/// longer, so that it hears that answer.
+const ENGINE_WAIT: u64 = (crate::mcp_transport::EXCHANGE.as_secs() + 10) * 1000;
 
 /// The task run a connection is used by.
 #[derive(Clone, Copy)]
@@ -261,7 +265,7 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
             .insert(id.to_owned(), relay(run, &reference, kind)?);
         remote.entries.insert(
             alias(id),
-            json!({"type":"remote","url":format!("{kind}:{id}"),"headers":{},"enabled":true,"oauth":false}),
+            json!({"type":"remote","url":format!("{kind}:{id}"),"headers":{},"enabled":true,"oauth":false,"timeout":ENGINE_WAIT}),
         );
         remote.refs.push(reference);
     }

@@ -9,6 +9,9 @@ use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
+/// The longest one exchange through the relay may take, whatever it reaches.
+pub(crate) const EXCHANGE: Duration = Duration::from_secs(120);
+
 pub(crate) trait Authority: Send + Sync + 'static {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>>;
     fn start(&self, request: Value) -> BoxFuture<'_, Result<(), ApiError>>;
@@ -52,7 +55,7 @@ impl Watch {
     pub(crate) fn new(authority: Arc<dyn Authority>) -> Self {
         Self {
             authority,
-            deadline: Instant::now() + Duration::from_secs(120),
+            deadline: Instant::now() + EXCHANGE,
             next_check: Instant::now(),
         }
     }
@@ -393,7 +396,7 @@ pub(crate) async fn relay(
         .retry(reqwest::retry::never())
         .http1_only()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
+        .timeout(EXCHANGE)
         .resolve_to_addrs(host, &addresses)
         .build()
         .map_err(|_| upstream())?;

@@ -613,6 +613,8 @@ def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monk
     assert alias == "m_" + service["id"].replace("-", "")[:12]
     assert entry["url"].startswith("http://127.0.0.1:") and entry["url"].endswith("/remote/" + service["id"])
     assert "synthetic-mcp-secret" not in json.dumps(entry)
+    # Without it the engine gives up after 60 s; the relay allows an exchange 120 s (`mcp_transport::EXCHANGE`).
+    assert entry["timeout"] == 130_000
     assert seen["listed"].status_code == 200, seen["listed"].text
     assert "read_state" in seen["listed"].text and "synthetic-mcp-secret" not in seen["listed"].text
     assert [row["id"] for row in seen["status"]] == [service["id"]] and seen["status"][0]["credential_source"] == "stored"

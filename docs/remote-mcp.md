@@ -62,7 +62,8 @@ der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
 Ein MCP-Programm, das über die Standardeingabe spricht, trägst du am Rechner in Lumen Desktop unter
 Serververbindung → „Programme für Lumen…“ ein. Unter Dienstzugänge wählst du dann „Programm auf deinem Rechner“. Die
 Verbindung ist ein gewöhnlicher Dienst: dieselben Rechte, Projekt-, Code- und Hintergrundfreigaben, Belege und Grenzen
-(120 Sekunden und 1 MiB je Antwort). Sie braucht keine Zielzulassung, denn der Server wählt nirgends hin. Eingetragene
+(120 Sekunden und 1 MiB je Antwort; die Engine wartet 130 Sekunden auf diese Antwort). Sie braucht keine
+Zielzulassung, denn der Server wählt nirgends hin. Eingetragene
 Programme laufen ohne Abschottung mit deinen Rechten; in einem Gespräch, dem du zuschaust, nutzt Lumen sie ohne
 „Einmal erlauben“.
 
