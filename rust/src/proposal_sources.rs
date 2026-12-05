@@ -458,11 +458,15 @@ async fn reads(
                 for reference in value.as_array().ok_or_else(invalid)? {
                     // A turn of the same conversation up to this one, or one of another conversation that the run
                     // found (`conversation_read`): never in a conversation others read, and only of an owner whom
-                    // all readers of the destination belong to.
-                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
+                    // all readers of the destination belong to. The other conversation's turn was judged whole
+                    // when it was read (`elsewhere`); from then on it has to stand: there, unchanged, and nothing
+                    // it was given or read deleted or locked (`gone`). Judging it whole at every later check
+                    // would follow what it had read itself, and so on through the history, until runs failed
+                    // waiting for their own checks.
+                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'gone',t.conversation_id<>origin.conversation_id AND EXISTS(SELECT 1 FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed)))) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
                     if source["elsewhere"] == true {
-                        if scope.shared {
+                        if scope.shared || source["gone"] == true {
                             return Err(denied());
                         }
                         let owner = crate::photo_publish::owner(&source)?;
@@ -494,7 +498,9 @@ async fn reads(
                         crate::task_read::result_area(tx, id(&source["id"])?, db.origin(), "tasks")
                             .await?;
                     }
-                    quoted.push(source);
+                    if source["elsewhere"] != true {
+                        quoted.push(source);
+                    }
                 }
             } else if let Some(reference) = key.strip_prefix("project-source:") {
                 project_source(db, tx, current, task_id, reference, value).await?;
@@ -711,6 +717,16 @@ pub(crate) async fn conversation(
     staged(db, tx, current, other, &AtomicBool::new(false)).await
 }
 
+/// A turn of another conversation, judged whole for the running task without judging that task again.
+pub(crate) async fn elsewhere(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    turn: &Value,
+) -> Result<(), ApiError> {
+    judged(db, tx, current, &[turn], &AtomicBool::new(false)).await
+}
+
 /// taskexec: `receipts` is set while a failure concerns a recorded tool receipt, not a source
 /// inherited from the conversation; the task body reports the two differently.
 pub(crate) async fn staged(
@@ -718,6 +734,18 @@ pub(crate) async fn staged(
     tx: &mut RequestTransaction,
     current: &Value,
     other: &[Value],
+    receipts: &AtomicBool,
+) -> Result<(), ApiError> {
+    let tasks: Vec<&Value> = std::iter::once(current).chain(other).collect();
+    judged(db, tx, current, &tasks, receipts).await
+}
+
+/// The sources of `tasks` under the authority of the running task.
+async fn judged(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    tasks: &[&Value],
     receipts: &AtomicBool,
 ) -> Result<(), ApiError> {
     let device = current["tool_device_id"]
@@ -744,8 +772,7 @@ pub(crate) async fn staged(
     }
     let destination = crate::photo_publish::owner(current)?;
     let result = async {
-        context(db, tx, current, device, &destination, current, receipts).await?;
-        for task in other {
+        for task in tasks {
             context(db, tx, task, device, &destination, current, receipts).await?;
         }
         Ok(())

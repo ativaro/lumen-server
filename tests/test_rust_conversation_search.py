@@ -194,3 +194,48 @@ def test_a_routine_learns_from_other_conversations_and_goes_on(model):
         db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (old["id"],))
     later = executed(submit(client, "Und nun?", parent_id=str(follow["id"]), tools=True))
     assert later["state"] == "failed", later["state"]
+
+
+def asking(model, client, prompt, query, seen):
+    """A conversation whose run searches for `query`, reads the first hit and answers."""
+    def work(task, context, check):
+        if prompt in seen:
+            return
+        found = value(call(task["_native"], "lumen_conversation_read", dict(view="search", query=query), 2))["items"]
+        assert found, query
+        item = found[0]
+        seen[prompt] = value(call(task["_native"], "lumen_conversation_read",
+                                  dict(view="turn", conversation=item["conversation"], id=item["id"]), 3))
+
+    working(model, work)
+    done = executed(submit(client, prompt, tools=True))
+    assert done["state"] == "completed", done["error"]
+    return done
+
+
+def test_the_recheck_follows_a_found_conversation_and_not_what_that_one_had_found(model):
+    """A run that read a conversation which had itself read another one is not judged through the whole history:
+    each later check would grow with every search ever made, until runs failed waiting for their own checks."""
+    client, user = account()
+    switched_on(client)
+    memory = client.post("/api/documents", json=dict(kind="memory", title="Hecke", body="Mag Hecken.", confirmed=True)).json()
+    third = turn(client, "Die Zypresse steht im Hof", result="Notiert.")
+    seen = {}
+    middle = asking(model, client, "Mittelstufe nachschlagen", "Zypresse", seen)
+    last = asking(model, client, "Letzte Stufe", "Mittelstufe", seen)
+
+    def follow(parent):
+        model.during = None
+        return executed(submit(client, "Weiter", parent_id=str(parent["id"]), tools=True))
+
+    with connection() as db:
+        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (third["id"],))
+    # The conversation that read the removed one is over; the one that only read that conversation goes on.
+    assert follow(middle)["state"] == "failed"
+    after = follow(last)
+    assert after["state"] == "completed", after["error"]
+    # What the read turn was given and is deleted since ends it, as it ends the turn's own conversation.
+    with connection() as db:
+        db.execute("UPDATE tasks SET context_sources=%s WHERE id=%s", (Jsonb([dict(id=memory["id"], revision=1)]), middle["id"]))
+    client.delete("/api/documents/" + memory["id"], params=dict(revision=1)).raise_for_status()
+    assert follow(after)["state"] == "failed"

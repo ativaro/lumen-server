@@ -69,7 +69,7 @@ async fn open(
         .await?;
     let checked = async {
         crate::task_control::original(db, tx, id, turn, db.origin(), false).await?;
-        crate::proposal_sources::conversation(db, tx, current, std::slice::from_ref(turn)).await
+        crate::proposal_sources::elsewhere(db, tx, current, turn).await
     }
     .await;
     let shown = match checked {

@@ -112,8 +112,12 @@ person's other conversations (words in title, question and answer, searched in t
 database; one row per conversation) and reads a found one (`conversation`): what the
 task list shows this run, never from a conversation others read, and a run for a
 shared area sees nothing of the person's own. Each turn of another conversation passes
-the same checks on its own; one that was removed, or whose source was locked, deleted
-or changed since, stays away. The shared source checker
+the same checks on its own when it is read; one that was removed, or whose source was
+locked, deleted or changed since, stays away. Later checks of the run only ask that
+such a turn still stands (not removed, unchanged, nothing it was given or read deleted
+or locked) and do not follow what it had found itself: judged through the whole
+history, a run that read earlier searches waited for its own checks until it failed.
+The shared source checker
 revalidates source versions, project membership, selected context boundaries,
 quoted turns and current MCP grants before decrypting receipt contents. A source
 refresh leaves old turn metadata discoverable but cannot restore its old text.
