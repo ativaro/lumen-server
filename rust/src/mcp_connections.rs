@@ -25,7 +25,9 @@ pub(crate) async fn list(
     tx.commit().await?;
     for value in &mut result {
         if let Some(program) = crate::mcp_desktop::Program::saved(user, &value["program"]) {
-            value["connected"] = json!(program.connected());
+            // A computer removed from the account is not connected, however lately it asked.
+            let hers = !value["program"]["device_name"].is_null();
+            value["connected"] = json!(hers && program.connected());
         }
     }
     Ok(Json(json!(result)))
