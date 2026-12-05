@@ -157,7 +157,7 @@ def test_seven_days_worker_restart_and_expiry(rust_server, monkeypatch, tmp_path
         assert row["decision_generation"]==gen
         assert timedelta(days=7)-timedelta(minutes=2)<row["ttl"]<=timedelta(days=7)
         notice=db.execute("SELECT body FROM notifications WHERE task_id=%s",(identity,)).fetchone()
-        assert "Browser" in notice["body"]
+        assert "Browser" in notice["body"] and "am iPhone unter Einstellungen → Technische Aufträge" in notice["body"]
         db.execute("UPDATE assistant_tool_calls SET decision_expires=now()-interval '1 second' WHERE id=%s",(result["request_id"],))
     assert rust_server.post(url(task,result),headers=auth(browser),json={"allow":True}).status_code==409
     assert step("requests")["declined"]==1

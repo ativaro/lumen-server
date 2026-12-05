@@ -376,6 +376,7 @@ impl Body {
             if changed.is_none() {
                 return Err(shown("Der Code-Auftrag wurde inzwischen beendet."));
             }
+            self.answered(&mut tx, &task).await.map_err(hidden)?;
             crate::drive_edit::event(&mut tx, &self.owner, "task.completed", json!({"id":self.id}))
                 .await
                 .map_err(hidden)?;

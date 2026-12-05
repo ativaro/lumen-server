@@ -214,6 +214,16 @@ Vault-Push behält seine zusätzliche Vault-Fähigkeit und seine eigenen Freigab
 Desktop beachtet weiter KDE-DND, Sperrbildschirm, Spiele, Vollbild, Spiegelung und
 Quellregeln. Zustellung und Ruhezeit im Server betreffen zusätzliche Handy-Hinweise.
 
+**Die Antwort meldet sich dort, wo gefragt wurde.** Am Ende eines Laufs (`taskexec.rs`,
+`answered`; auch am Ende eines Code-Beitrags) entsteht in derselben Transaktion wie die Antwort
+eine gewöhnliche Mitteilung der Art `result` („Die Antwort steht im Gespräch.“, Titel =
+Auftragstitel, Verweis auf den Auftrag, Schlüssel `task-result:{id}`), wenn die Person den Auftrag
+(`assistant`, `tasks.asked`) von einem Gerät gestellt hat, das Hinweise empfangen kann
+(`lumen_mobile_notification_recipients`). Keine zusätzliche Mitteilung gibt es für Wecken,
+Routinen, Teilaufträge, stille Läufe, den Browser und für einen Lauf, der selbst etwas mit
+`lumen_notification_send` gemeldet hat. Zustellungswahl und Ruhezeit gelten unverändert; wie
+jeder Hinweis geht er an alle berechtigten Geräte der Person.
+
 Neue Assistenten-/MCP-Funktion `lumen_notification_send`: gewünschte Hintergrundergebnisse,
 benötigte Rückfragen, Vorschläge und Probleme. Entscheidungen werden ausschließlich aus
 einer echten ausstehenden Aktion erzeugt. Der Assistent darf weder eine Freigabe erfinden
