@@ -12,6 +12,7 @@ use crate::{
     api::{ApiError, invalid},
     automation_policy as policy,
     file_upload::Owner,
+    notification_delivery::Delivery,
 };
 use axum::http::StatusCode;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
@@ -658,11 +659,22 @@ async fn foreign_notice(
     Ok(())
 }
 
-/// Der Satz, den das Modell der Person sagen kann.
-fn answer(row: &Value, zone: &str, headline: &str) -> Value {
-    let next = policy::time(row, "next_run").ok().flatten();
+/// Der Satz, den das Modell der Person sagen kann. Liegt der nächste Start in ihrer Ruhezeit, nennt er den
+/// tatsächlichen: Dort hält die Uhr das Wecken bis zu deren Ende (`gate`); die Zeile behält den gewünschten.
+fn answer(row: &Value, prefs: &Delivery, headline: &str) -> Result<Value, ApiError> {
+    let (from, to, zone) = prefs.quiet();
+    let wanted = policy::time(row, "next_run").ok().flatten();
+    let next = wanted
+        .map(|at| crate::notification_delivery::quiet(zone, from, to, at))
+        .transpose()?;
     let until = policy::time(row, "until").ok().flatten();
+    let moved = wanted.filter(|at| next != Some(*at));
+    // An end date before the moved start ends the wake first (`gate`).
+    let never = moved.is_some() && until.zip(next).is_some_and(|(until, next)| until <= next);
     let mut text = match next {
+        Some(_) if never => format!(
+            "{headline} Es startet so nicht, weil es vor dem Ende der Ruhezeit endet. Setze das Enddatum später oder wähle eine andere Zeit."
+        ),
         Some(next) => format!(
             "{headline} Lumen meldet sich wieder am {} ({zone}), {}.",
             local(next, zone),
@@ -670,13 +682,25 @@ fn answer(row: &Value, zone: &str, headline: &str) -> Value {
         ),
         None => format!("{headline} Lumen meldet sich wieder, {}.", when(row, zone)),
     };
+    if let Some(wanted) = moved {
+        text += &format!(
+            " Gewünscht war der {} ({zone}). Das liegt in der Ruhezeit der Person ({from} bis {to} Uhr), die den Start auf deren Ende verschiebt.",
+            local(wanted, zone)
+        );
+    }
     if let Some(until) = until {
         text += &format!(" Das Wecken endet am {} ({zone}).", local(until, zone));
     }
     if row["trigger"] == "external" {
         text += " Adresse und Schlüssel für das Ereignis richtet die Person unter Routinen → Von Lumen gesetzt ein; bis dahin kommt kein Ereignis an.";
     }
-    json!({"id":row["id"],"text":text,"next_run":row["next_run"],"until":row["until"],"once":row["once"],"conversation_id":row["wake_conversation"]})
+    let next_run = match moved {
+        Some(_) => json!(next.filter(|_| !never).map(|at| at.to_string())),
+        None => row["next_run"].clone(),
+    };
+    Ok(
+        json!({"id":row["id"],"text":text,"next_run":next_run,"until":row["until"],"once":row["once"],"conversation_id":row["wake_conversation"]}),
+    )
 }
 
 /// Das eigene Wecken dieses Gesprächs, gesperrt.
@@ -766,7 +790,7 @@ pub(crate) async fn tool(
             .fetch_optional(call.request.connection())
             .await?;
             if let Some(Json(row)) = known {
-                return Ok(answer(&row, &zone, "Das Wecken ist gesetzt."));
+                return answer(&row, &prefs, "Das Wecken ist gesetzt.");
             }
             let (active, all): (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE ended IS NULL),count(*) FROM routines WHERE origin='lumen' AND user_id=lumen_uid()")
                 .fetch_one(call.request.connection()).await?;
@@ -803,7 +827,7 @@ pub(crate) async fn tool(
             if foreign {
                 foreign_notice(&mut call.request, task, id, text, now).await?;
             }
-            Ok(answer(&row.0, &zone, "Das Wecken ist gesetzt."))
+            answer(&row.0, &prefs, "Das Wecken ist gesetzt.")
         }
         "change" => {
             let id = input.id.ok_or_else(invalid)?;
@@ -853,7 +877,7 @@ pub(crate) async fn tool(
             if let (true, Some(text)) = (foreign, &input.auftrag) {
                 foreign_notice(&mut call.request, task, id, text, now).await?;
             }
-            Ok(answer(&changed.0, &zone, "Das Wecken ist geändert."))
+            answer(&changed.0, &prefs, "Das Wecken ist geändert.")
         }
         "end" => {
             let id = input.id.ok_or_else(invalid)?;

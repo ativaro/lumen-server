@@ -212,6 +212,31 @@ def test_a_wake_in_the_quiet_time_starts_after_it_but_the_routine_of_the_person_
     assert len(tasks_of(made["id"])) == 1
 
 
+def test_the_answer_names_the_real_start_when_the_quiet_time_moves_it():
+    client, user = account()
+    turn = conversation(client, user)
+    start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(hours=2)
+    end, wanted = start + timedelta(hours=1), start + timedelta(minutes=30)
+    quiet_time(user, start.hour, end.hour, "UTC")
+
+    def shown(at):
+        return at.strftime("%d.%m.%Y um %H:%M")
+
+    made = wake(turn, at=wanted.isoformat())
+    assert f"Lumen meldet sich wieder am {shown(end)} (UTC), einmalig." in made["text"], made
+    assert shown(wanted) in made["text"] and "Ruhezeit" in made["text"] and "verschiebt" in made["text"]
+    assert datetime.fromisoformat(made["next_run"]) == end
+    # The quiet time itself is applied where due runs start, as before: the row keeps the wanted moment.
+    assert row(made["id"])["next_run"] == wanted
+    changed = invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "titel": "Anders"})
+    assert shown(end) in changed["text"] and "Ruhezeit" in changed["text"]
+    outside = wake(turn, at=(end + timedelta(minutes=30)).isoformat(), auftrag="Danach.")
+    assert "Ruhezeit" not in outside["text"] and datetime.fromisoformat(outside["next_run"]) == end + timedelta(minutes=30)
+    # An end date inside the same quiet time: this wake ends before it may start.
+    never = wake(turn, at=wanted.isoformat(), bis=(wanted + timedelta(minutes=10)).isoformat(), auftrag="Nie.")
+    assert "startet so nicht" in never["text"] and "meldet sich wieder" not in never["text"] and never["next_run"] is None
+
+
 def test_a_spent_budget_holds_a_wake_back_and_it_stays_until_the_budget_returns():
     client, user = account()
     turn = conversation(client, user)
