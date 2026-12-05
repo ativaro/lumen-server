@@ -75,7 +75,8 @@ class Desk:
 
 def computer(name="Rechner"):
     owner, user = account()
-    device = owner.post("/api/devices", json={"name": name, "capabilities": ["desktop"]})
+    # Offering programs needs no right of the device beyond being the person's paired desktop.
+    device = owner.post("/api/devices", json={"name": name, "capabilities": ["tasks"]})
     assert device.status_code == 200, device.text
     return owner, user, device.json()
 

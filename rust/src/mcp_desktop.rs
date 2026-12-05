@@ -231,9 +231,10 @@ pub(crate) async fn desktops(
     Ok(rows.into_iter().collect())
 }
 
-/// Only a paired desktop itself, with its device token.
+/// Only a paired desktop itself, with its device token. Offering programs needs no further right of
+/// the device: the person chooses and allows each program when connecting it.
 async fn paired(db: &Database, headers: &HeaderMap) -> Result<Key, ApiError> {
-    let mut tx = db.begin_device(headers, "desktop").await?;
+    let mut tx = db.begin_paired(headers, None).await?;
     let Device::Paired(device) = tx.session.device else {
         return Err(NOT_A_DESKTOP);
     };
