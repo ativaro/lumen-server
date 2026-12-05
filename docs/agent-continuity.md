@@ -270,6 +270,24 @@ every such step is closed with what the receipts say (`taskexec_resume::settle`)
 `tests/test_run_continuity.py` runs this on the real receipts: a write that went out once reaches
 the service once, however the continuation asks for it again, and a different call goes out.
 
+### A session that lost its newest steps
+
+A hard stop of the machine (or older files put back) can leave a session from before a write, with
+no step of it at all, while the receipt on the server survives. Until 5 December 2026 the continuation said nothing then, and
+the model made the write again.
+
+- `taskexec_resume::unshown` matches the receipts of the writing calls (a tool that writes, or a
+  connection to another service), carried out or unclear, one to one against the steps of the
+  session. A step that failed shows only a receipt that failed or is unclear, so an earlier refused
+  attempt cannot stand for the same write that is gone. A step with a result whose arguments the
+  engine wrote another way still shows a receipt of its tool. A compacted session keeps its steps.
+- Each receipt that no step shows is named in the next message (tool, receipt, carried out or
+  unclear, arguments and result as the server recorded them, as data; a remote call keeps no
+  arguments) and marked in `engine_trace.resume.carried`, with or without open steps. Nothing is
+  held, and no table is added.
+- A handoff-only call that was carried out is left out: it keeps no result.
+- It cannot know more than the receipts: what the model said or planned in the lost steps is gone.
+
 ### The service tools of the run (stage 2, 1 December 2026)
 
 A task the person handed services to is an ordinary run: `Body::connected` lets `service_refs`

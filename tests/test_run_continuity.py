@@ -1263,3 +1263,150 @@ def test_a_request_that_stayed_executing_is_closed_as_unclear_and_never_sent_aga
     assert state == dict(call="uncertain", task="queued", generation=task["generation"] + 1)
     assert native_worker.step("requests")["unclear"] == 0 and not peer.get("service_writes")
 
+
+
+# ---------------------------------------------------------------------------------------------
+# A session that lost its newest state: the receipts know writes that no step of it shows
+# ---------------------------------------------------------------------------------------------
+
+
+def shown(tool, output, /, **input):
+    """A tool step with its result as the engine keeps it."""
+    part = step(tool, "completed", **input)
+    part["state"]["output"] = output
+    return part
+
+
+def compacted(*parts):
+    """The session after the engine compacted it: the steps stay, their output marked as pruned, and a
+    summary follows as messages of its own."""
+    for part in parts:
+        part["state"].setdefault("time", {})["compacted"] = 1796082562000
+    return [*session(*parts),
+            {"info": {"id": "msg_22edc57a2001AAAAAAAAAAAAAA", "role": "user"}, "parts": [{"type": "compaction", "auto": True}]},
+            {"info": {"id": "msg_22edc57a3001AAAAAAAAAAAAAA", "role": "assistant", "summary": True},
+             "parts": [{"type": "text", "text": "Summary of the earlier work"}]}]
+
+
+@modern
+def test_a_write_the_session_lost_is_named_and_not_made_again(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """A hard stop brought back a session from before the writes: no step shows them, the receipts do."""
+    import tool_dispatch
+
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    seen = {}
+    write = dict(value=1)
+    note = {"title": "Synthetic lost note", "body": "Make a note"}
+
+    def first(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        seen["alias"] = alias
+        open_connection(entry)
+        seen["note"] = value(call(task["_native"], "lumen_notes_create", note, 7))
+        value(call(task["_native"], "lumen_notes_search", {"query": "a"}, 8))
+        seen["first"] = remote(entry, "write_state", write, 2)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", first)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "completed" and seen["first"].status_code == 200
+    created, _, sent = receipts(identity)
+    running(identity, 2, 1)
+    task = {"id": identity, "generation": 2}
+    # The older state of the session: the task is there, none of the calls.
+    assert tool_dispatch._dispatch(task, "resume", messages=session()) == []
+    assert trace(identity)["resume"]["carried"] == [str(created["id"]), str(sent["id"])]
+    told = tool_dispatch._dispatch(task, "unshown", messages=session())
+    assert f"lumen_notes_create (receipt {created['id']}): carried out." in told, told
+    assert "Synthetic lost note" in told and seen["note"]["id"] in told
+    assert f"m_{seen['alias'][2:]}_write_state (receipt {sent['id']}): carried out." in told, told
+    assert "Written" in told and "lumen_notes_search" not in told
+    # Both are refused when asked for again; another request goes out.
+    queued(identity)
+    keep(folder(tmp_path, user, identity))
+
+    def second(task, context, check, progress):
+        (_, entry), = task["_native"]["remote_mcp"].items()
+        open_connection(entry)
+        seen["note_again"] = call(task["_native"], "lumen_notes_create", note, 7)
+        seen["repeated"] = remote(entry, "write_state", write, 2)
+        seen["other"] = remote(entry, "write_state", dict(value=2), 3)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", second)
+    native_worker.execute(identity, generation=2)
+    assert settle(identity)["state"] == "completed", settle(identity)["error"]
+    assert seen["note_again"]["isError"] and str(created["id"]) in seen["note_again"]["content"][0]["text"]
+    assert seen["repeated"].status_code == 409 and seen["other"].status_code == 200
+    assert peer["writes"] == [write, dict(value=2)]
+
+
+@modern
+def test_a_session_that_still_shows_its_writes_is_told_nothing(monkeypatch, tmp_path, peer, isolated_database, rust_server):
+    """Kept or compacted, the session shows its steps: no write is named as missing, none is marked."""
+    import tool_dispatch
+
+    owner, user, identity, open_connection = remote_run(monkeypatch, tmp_path, peer, rust_server)
+    seen = {}
+    write = dict(value=1)
+    note = {"title": "Synthetic kept note", "body": "Make a note"}
+
+    def first(task, context, check, progress):
+        (alias, entry), = task["_native"]["remote_mcp"].items()
+        seen["alias"] = alias
+        open_connection(entry)
+        seen["note"] = call(task["_native"], "lumen_notes_create", note, 7)["content"][0]["text"]
+        seen["again"] = call(task["_native"], "lumen_notes_create", note, 9)["content"][0]["text"]
+        remote(entry, "write_state", write, 2)
+        remote(entry, "write_state", write, 3)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "run", first)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "completed"
+    running(identity, 2, 1)
+    task = {"id": identity, "generation": 2}
+    tool = f"{seen['alias']}_write_state"
+    refused = step("lumen_lumen_notes_create", "error", **note)  # as the engine keeps a refusal
+    refused["state"]["error"] = seen["again"]
+
+    def parts():
+        return [shown("lumen_lumen_notes_create", seen["note"], **note), refused,
+                shown(tool, "Written", **write), shown(tool, "Written", **write)]
+
+    for messages in (session(*parts()), compacted(*parts())):
+        assert tool_dispatch._dispatch(task, "unshown", messages=messages) == ""
+        assert tool_dispatch._dispatch(task, "resume", messages=messages) == []
+    assert "carried" not in trace(identity)["resume"]
+    # One of the two identical writes is gone: one is named.
+    told = tool_dispatch._dispatch(task, "unshown", messages=session(*parts()[:3]))
+    assert told.count("_write_state (receipt ") == 1 and "lumen_notes_create" not in told, told
+
+
+def test_a_lost_write_with_an_unclear_outcome_is_named_as_unclear(isolated_database, rust_server):
+    import tool_dispatch
+
+    client, user = account()
+    task = native_worker.running_task(user, generation=2)
+    identity = uuid4()
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state) VALUES(%s,%s,%s,%s,'lumen_notes_create',%s,'started')",
+                   (identity, task["id"], task["data_owner"], user["id"], Jsonb({"title": "Synthetic doubt"})))
+    told = tool_dispatch._dispatch(task, "unshown", messages=session())
+    assert f"lumen_notes_create (receipt {identity}): outcome unclear" in told and "Synthetic doubt" in told, told
+    assert "call no tool" in told and "): carried out." not in told
+    assert trace(task["id"])["resume"]["carried"] == [str(identity)]
+
+
+def test_a_lost_browser_call_is_not_made_again(isolated_database, rust_server):
+    import tool_dispatch
+
+    client, user = account()
+    task = native_worker.running_task(user, generation=2)
+    arguments = {"target": "synthetic"}
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished) "
+                   "VALUES(%s,%s,%s,%s,'lumen_browser_start',%s,%s,'completed',now())",
+                   (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"session_id": "x"})))
+    assert tool_dispatch._dispatch(task, "resume", messages=session()) == []
+    assert tool_dispatch.call(task, "lumen_browser_start", arguments, 7)["isError"] and len(receipts(task["id"])) == 1

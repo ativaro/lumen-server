@@ -1619,13 +1619,17 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
     match request["operation"].as_str().unwrap_or("") {
         "catalogue" => tools.catalogue().await,
         "history" => tools.history().await.map(Value::from),
-        // The tool steps of an engine session that a restart left open, closed as the continuation
-        // closes them (`taskexec_resume::settle`): the parts the engine is to store.
-        "resume" => {
+        // What a continuation does with an engine session (`taskexec_resume::settle`): `resume` gives
+        // the parts the engine is to store, for the tool steps that a restart left open; `unshown` what
+        // the next message adds about writing calls that no step of the session shows.
+        operation @ ("resume" | "unshown") => {
             let messages = request["messages"].as_array().ok_or(BAD)?;
             crate::taskexec_resume::settle(db, actor, id, generation, messages)
                 .await
-                .map(Value::from)
+                .map(|(parts, missing)| match operation {
+                    "resume" => Value::from(parts),
+                    _ => Value::from(missing),
+                })
                 .map_err(|_| {
                     ApiError(
                         StatusCode::CONFLICT,
