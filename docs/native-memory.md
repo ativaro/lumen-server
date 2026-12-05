@@ -60,7 +60,8 @@ Quellauftrag. Doppelte Bestätigung, konkurrierende Änderung oder entzogene Fre
 verhindern die Übernahme. Ein unklarer Schreibausgang stoppt den Lauf und seine
 automatische Wiederholung.
 
-`web/src/proposals.tsx` zeigt diese Änderung als „Erinnerung aktualisieren“ mit
+`web/src/proposals.tsx` zeigt diese Änderung als „Erinnerung aktualisieren“ (bei einer
+Anleitung „Anleitung ändern“, eine neue als „Anleitung speichern“) mit
 vorherigem und vorgeschlagenem Inhalt. Nur „Einmal erlauben“ speichert sie. Dieselbe
 Karte steht am Auftrag und, für alle offenen Merkvorschläge der Person, im Dialog
 „Erinnerungen prüfen“ (`GET /api/memory/review`). Jeder Vorschlag, auch zu einer Notiz,
