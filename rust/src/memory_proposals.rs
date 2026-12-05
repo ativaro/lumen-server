@@ -147,7 +147,7 @@ pub(crate) async fn create(
         ));
     }
     let mut before = if let Some(id) = body.document_id {
-        let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'revision',revision,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed) FROM documents WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND NOT deleted AND kind IN ('note','memory')")
+        let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'revision',revision,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed)||CASE WHEN kind='memory' THEN jsonb_build_object('memory_kind',coalesce(memory_meta->>'kind','fact')) ELSE '{}'::jsonb END FROM documents WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND NOT deleted AND kind IN ('note','memory')")
             .bind(id).bind(target.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Freigegebener Eintrag nicht gefunden."))?;
         let row = row.0;
         if if row["kind"] == "note" {

@@ -838,6 +838,7 @@ impl Body {
             url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
             token,
             port: listener.host.port,
+            guides: tools.proposes_guides().await.map_err(hidden)?,
             task: Some(self.id),
             resume: session,
             remote_mcp: remote.entries,

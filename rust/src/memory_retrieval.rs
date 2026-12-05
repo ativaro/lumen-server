@@ -265,6 +265,9 @@ async fn selected(
     }
     let mut rows: HashMap<_, _> = rows.into_iter().map(|(id, v, b)| (id, (v.0, b))).collect();
     let query = selection.query.to_owned();
+    // A memory given along to a run comes with its text: the excerpt of the search model spans about 126 tokens,
+    // and a guide cut to that has lost its steps.
+    let whole = kind == Kind::Memory && matches!(selection.shape, Shape::Prompt);
     let result = tokio::task::spawn_blocking(move || {
         let mut result = Vec::new();
         for index in selected {
@@ -274,7 +277,8 @@ async fn selected(
                     continue;
                 }
                 let mut row = crate::file_read::public(row);
-                if let Some(snippet) = excerpts.get(&entry.key).filter(|v| !v.is_empty()) {
+                if let Some(snippet) = excerpts.get(&entry.key).filter(|v| !whole && !v.is_empty())
+                {
                     let contains = body
                         .as_ref()
                         .map(|body| lumen_memory::mentions(body, &query))

@@ -635,6 +635,20 @@ impl Tools {
         Ok(())
     }
 
+    /// Whether this run is told to propose guides (Zielbild, Punkt 7): the person's memory, learning and guides are
+    /// on, and the run has the memory's writing tool by the rules every tool follows.
+    pub(crate) async fn proposes_guides(&self) -> Result<bool, ApiError> {
+        let mut tx = self.actor().await?;
+        let settings = crate::memory_preferences::load(&mut tx).await?;
+        Ok(["enabled", "learn", "solutions"]
+            .iter()
+            .all(|key| settings[key] == true)
+            && self
+                .permitted(&mut tx, "lumen_memory_propose")
+                .await
+                .is_ok())
+    }
+
     pub(crate) async fn catalogue(&self) -> Result<Value, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;

@@ -77,8 +77,10 @@ neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weiterg
 Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
 Auftragsdaten getrennt. Jeder Lauf bekommt beim Start die Erinnerungen, die zu seinem
 Auftrag passen (höchstens sechs, zusammen höchstens 12 000 Zeichen, `MEMORY_CHARS` in
-`rust/src/taskexec.rs`), und hat daneben die Gedächtnis-Werkzeuge; pauschal vorangestellt
-wird nichts. Es gelten die Rechte des Laufs: nichts bei ausgeschaltetem Gedächtnis, ohne
+`rust/src/taskexec.rs`; je Erinnerung ihr Text bis 1 900 Zeichen, nicht der Ausschnitt des
+Suchmodells), und hat daneben die Gedächtnis-Werkzeuge; pauschal vorangestellt
+wird nichts. Eine Anleitung ist eine Erinnerung der Art `solution`
+([Server-Lernen](memory/learning.md#eigene-anleitungen)). Es gelten die Rechte des Laufs: nichts bei ausgeschaltetem Gedächtnis, ohne
 Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgesprächen und
 Projektläufen und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebenes zählt für
 die Abfluss-Leitplanke als gelesenes Privates ([Handeln](acts.md)). Eine nur geänderte
