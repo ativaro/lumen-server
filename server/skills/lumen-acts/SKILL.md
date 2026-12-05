@@ -22,8 +22,9 @@ name in your result what would be done.
   service, or an outside event started it), **ohne Rückfrage** no longer holds in it:
   every step waits for the yes, and the answer says so (`held`). If it has also read
   something private of the person (a mail, a file, her own sources), no service is called
-  any more, no free command line goes to a system, no Messwert is set up and no access is
-  requested: tell the person instead.
+  any more, no free command line goes to a system (your own computer, `lumen_computer_run`,
+  stays open, only without network), no Messwert is set up and no access is requested: tell
+  the person instead.
 - A connected service (a remote tool of a service the person connected) is called in
   such a run only through tools the service declares read-only. A call it does not
   declare read-only is refused and sent nothing, whatever the routine prompt says.
