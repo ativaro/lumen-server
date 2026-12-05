@@ -4,7 +4,7 @@ import { Check, X, FilePenLine, Brain } from "lucide-react";
 import { api } from "./api";
 import "./proposal-review.css";
 
-type Change = {
+export type Change = {
   id: string;
   document_id: string | null;
   operation: "remember" | "forget";
@@ -17,65 +17,36 @@ type Change = {
   expired: boolean;
   applied_automatically: boolean;
 };
-export function TaskChanges({
-  taskId,
-  writable,
-  navigation = true,
-  changed,
-}: {
-  taskId: string;
+
+/** The one card of a proposal, wherever it is decided: at its task and in „Erinnerungen prüfen“. Why a decision
+ * failed stands on the card itself, until the next decision on it. */
+export function ChangeCards({ rows, writable, navigation, decided }: {
+  rows: Change[];
   writable: boolean;
-  navigation?: boolean;
-  /** Called after a decision changed the stored entry (applied or undone). */
-  changed?: () => void;
+  navigation: boolean;
+  /** Reload after a decision that went through. */
+  decided: (done: "allowed" | "declined" | "undone") => Promise<void>;
 }) {
-  const [rows, setRows] = useState<Change[]>([]),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState("");
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      api<Change[]>("/tasks/" + taskId + "/proposals")
-        .then((data) => {
-          if (active) {
-            setRows(data);
-            setError("");
-          }
-        })
-        .catch((e) => {
-          if (active) setError(e.message);
-        });
-    load();
-    const timer = window.setInterval(load, 4000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
-  const decide = async (row: Change, approve: boolean) => {
+  const [busy, setBusy] = useState(""),
+    [failed, setFailed] = useState({ id: "", text: "" });
+  const act = async (row: Change, done: "allowed" | "declined" | "undone") => {
     setBusy(row.id);
-    setError("");
+    setFailed({ id: "", text: "" });
     try {
       await api(
-        "/proposals/" + row.id + (approve ? "/approve" : ""),
-        approve ? {} : undefined,
-        approve ? "POST" : "DELETE",
+        "/proposals/" + row.id + (done === "allowed" ? "/approve" : done === "undone" ? "/undo" : ""),
+        done === "declined" ? undefined : {},
+        done === "declined" ? "DELETE" : "POST",
       );
-      setRows(await api("/tasks/" + taskId + "/proposals"));
-      if (approve) changed?.();
+      await decided(done);
     } catch (e) {
-      setError((e as Error).message);
+      setFailed({ id: row.id, text: (e as Error).message });
     } finally {
       setBusy("");
     }
   };
   return (
-    <section className="proposals" aria-label={tr("Änderungsvorschläge")}>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+    <>
       {rows.map((row) => (
         <article className="panel" key={row.id}>
           <div className="section-title">
@@ -100,7 +71,7 @@ export function TaskChanges({
                   ? tr("Abgelehnt")
                   : row.expired
                     ? tr("Abgelaufen")
-                    : tr("Wartet auf deine Freigabe")}
+                    : tr("Wartet auf deine Erlaubnis")}
             </small>
           </div>
           {row.before.review?.audience_expanded && row.state === "pending" && <p role="note">
@@ -125,24 +96,20 @@ export function TaskChanges({
               {!navigation && <p className="muted">{tr("Verknüpfte Notizen kannst du in Lumen Notes öffnen.")}</p>}
               <p className="muted">{tr("Verknüpfungen, keine Kopien. Die Freigaben der Originale bleiben unverändert.")}</p></>}
           </details>
+          {failed.id === row.id && <p className="error" role="alert">{failed.text}</p>}
           {row.state === "applied" && row.before.kind === "note" && writable && <button disabled={!!busy}
-            onClick={async () => {
-              setBusy(row.id); setError("");
-              try { await api("/proposals/"+row.id+"/undo", {}); setRows(await api("/tasks/"+taskId+"/proposals")); changed?.(); }
-              catch (e) { setError((e as Error).message); }
-              finally { setBusy(""); }
-            }}>{tr("Änderung rückgängig machen")}</button>}
+            onClick={() => act(row, "undone")}>{tr("Änderung rückgängig machen")}</button>}
           {row.state === "pending" && !row.expired && writable && (
             <div className="inline-actions">
               <button
                 className="primary"
                 disabled={!!busy}
-                onClick={() => decide(row, true)}
+                onClick={() => act(row, "allowed")}
               >
                 <Check size={16} />
-                {tr(row.operation === "forget" ? "Erinnerung vergessen" : "Genau so übernehmen")}
+                {tr("Einmal erlauben")}
               </button>
-              <button disabled={!!busy} onClick={() => decide(row, false)}>
+              <button disabled={!!busy} onClick={() => act(row, "declined")}>
                 <X size={16} />
                 {tr("Ablehnen")}
               </button>
@@ -150,6 +117,55 @@ export function TaskChanges({
           )}
         </article>
       ))}
+    </>
+  );
+}
+
+export function TaskChanges({
+  taskId,
+  writable,
+  navigation = true,
+  changed,
+}: {
+  taskId: string;
+  writable: boolean;
+  navigation?: boolean;
+  /** Called after a decision changed the stored entry (applied or undone). */
+  changed?: () => void;
+}) {
+  const [rows, setRows] = useState<Change[]>([]),
+    [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    const load = () =>
+      api<Change[]>("/tasks/" + taskId + "/proposals")
+        .then((data) => {
+          if (active) {
+            setRows(data);
+            setError("");
+          }
+        })
+        .catch((e) => {
+          if (active) setError(e.message);
+        });
+    load();
+    const timer = window.setInterval(load, 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [taskId]);
+  return (
+    <section className="proposals" aria-label={tr("Änderungsvorschläge")}>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <ChangeCards rows={rows} writable={writable} navigation={navigation} decided={async (done) => {
+        setRows(await api("/tasks/" + taskId + "/proposals"));
+        if (done !== "declined") changed?.();
+      }} />
     </section>
   );
 }

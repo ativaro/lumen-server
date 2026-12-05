@@ -53,7 +53,7 @@ def test_native_review_and_atomic_memory_consent(rust_server):
     assert not owner.get('/api/documents/' + docs[0]['id']).json()['confirmed']
     assert rust_server.post('/api/memory/permissions', headers=auth(owner), json=body).json() == {'changed': 2}
     result = rust_server.get(url, headers=auth(owner)).json()
-    assert result == dict(available=2, pending=0, items=[], enabled=True)
+    assert result == dict(available=2, pending=0, items=[], enabled=True, waiting=0, proposals=[])
     assert rust_server.post('/api/memory/permissions', headers=auth(owner),
                             json=dict(items=[refs[0], refs[0]], confirmed=False)).status_code == 422
 

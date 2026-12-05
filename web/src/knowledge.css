@@ -120,7 +120,7 @@ button.knowledge-location:hover:not(:disabled), button.knowledge-location[aria-e
 .memory-readiness { display: flex; align-items: center; gap: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 16px 0; }
 .memory-readiness > div { flex: 1; min-width: 0; }
 .memory-readiness p { color: var(--muted); margin: 4px 0 0; font-size: 13px; }
-.memory-review-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+.memory-review-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box; color: inherit; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
 .memory-review-dialog::backdrop { background: #0009; }
 .memory-review-dialog header, .memory-review-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .memory-review-dialog h2 { margin: 0; font-size: 20px; }
@@ -133,6 +133,15 @@ button.knowledge-location:hover:not(:disabled), button.knowledge-location[aria-e
 .memory-review-list summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .memory-review-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-review-list strong { overflow-wrap: anywhere; min-width: 0; }
+.memory-review-dialog h3 { margin: 20px 0 4px; font-size: 16px; font-weight: 500; }
+.memory-review-dialog p.muted { margin: 4px 0 8px; }
+/* The proposals stand on the dialog's surface, parted by lines like the memories below them. */
+.memory-review-dialog .proposals { display: block; margin: 0; }
+.memory-review-dialog .proposals .panel { margin: 0; padding: 16px 0; background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; }
+.memory-review-dialog .proposals .section-title { flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+.memory-review-dialog .proposals .section-title h3 { margin: 0; font-size: 14px; }
+.memory-review-dialog .proposal-comparison { border-radius: var(--radius); }
+.memory-review-dialog .proposals button { min-height: 44px; }
 @media (max-width: 620px) {
   .memory-readiness { flex-wrap: wrap; gap: 12px; }
   .memory-readiness > button { width: 100%; }

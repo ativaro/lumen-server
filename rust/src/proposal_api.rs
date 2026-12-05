@@ -62,18 +62,28 @@ pub(crate) async fn listing(
     }
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('expired',expires<=clock_timestamp()) FROM proposals p WHERE task_id=$1 ORDER BY created,id")
         .bind(task).fetch_all(tx.connection()).await?;
+    let result = readable(&db, &mut tx, rows, |status| status == StatusCode::FORBIDDEN).await?;
+    tx.commit().await?;
+    Ok(Json(json!(result)))
+}
+/// Of these proposals those this session may read at their task, as that task's view shows them. A refusal that
+/// `hidden` names leaves its proposal out; any other ends the read.
+async fn readable(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    rows: Vec<SqlJson<Value>>,
+    hidden: fn(StatusCode) -> bool,
+) -> Result<Vec<Value>, ApiError> {
     let mut result = Vec::new();
     for row in rows {
         sqlx::query("SAVEPOINT proposal_visibility")
             .execute(tx.connection())
             .await?;
-        let visible =
-            crate::proposal_decision::authorize(&db, &mut tx, task, &row.0, false, false).await;
-        match visible {
-            Ok(_) => {
-                result.push(crate::file_read::public(row.0));
-            }
-            Err(error) if error.0 == StatusCode::FORBIDDEN => {
+        let task = identity(&row.0["task_id"])?;
+        // one guard per proposal, as the task view asks it; a person has few open ones.
+        match crate::proposal_decision::authorize(db, tx, task, &row.0, false, false).await {
+            Ok(_) => result.push(crate::file_read::public(row.0)),
+            Err(error) if hidden(error.0) => {
                 sqlx::query("ROLLBACK TO SAVEPOINT proposal_visibility")
                     .execute(tx.connection())
                     .await?;
@@ -84,8 +94,17 @@ pub(crate) async fn listing(
             .execute(tx.connection())
             .await?;
     }
-    tx.commit().await?;
-    Ok(Json(json!(result)))
+    Ok(result)
+}
+/// Every open proposal for the memory, whatever run made it, the one that lapses first first: the list of „Erinnerungen
+/// prüfen“. One that cannot be read at its own task is left out and does not take the others with it.
+pub(crate) async fn open_memory(
+    db: &Database,
+    tx: &mut RequestTransaction,
+) -> Result<Vec<Value>, ApiError> {
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('expired',false) FROM proposals p WHERE state='pending' AND expires>clock_timestamp() AND coalesce(before->>'kind','memory')='memory' ORDER BY expires,id LIMIT 100")
+        .fetch_all(tx.connection()).await?;
+    readable(db, tx, rows, |status| status.is_client_error()).await
 }
 pub(crate) async fn create(
     State(db): State<Database>,

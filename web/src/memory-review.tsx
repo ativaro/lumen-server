@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Brain, ShieldCheck, X } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { ChangeCards, type Change } from "./proposals";
 
 type Entry = { id: string; revision: number; title: string; body: string };
-type Review = { available: number; pending: number; enabled: boolean; items: Entry[] };
+/** `proposals` are the open proposals of Lumen for the memory; `waiting` counts them, also in the polled short form. */
+type Review = { available: number; pending: number; enabled: boolean; items: Entry[]; waiting: number; proposals: Change[] };
 
 export function MemoryReview({ disabled, changed }: { disabled: boolean; changed: () => void }) {
   const [data, setData] = useState<Review | null>(null);
@@ -37,6 +39,12 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
     else dialog.current?.close();
   }, [open]);
   function close() { if (!busy) { setOpen(false); trigger.current?.focus(); } }
+  async function decided(done: "allowed" | "declined" | "undone") {
+    setSelected([]);
+    setData(await api<Review>("/memory/review"));
+    setNotice(tr(done === "allowed" ? "Erlaubt." : "Abgelehnt."));
+    if (done === "allowed") changed();
+  }
   async function approve() {
     if (!data || !selected.length) return;
     setBusy(true); setError("");
@@ -53,6 +61,7 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
       <Brain size={20} aria-hidden="true" />
       <div><strong>{tr("Dein Gedächtnis auf dem Server")}</strong>
         <p>{data ? `${data.available} ${tr("freigegeben")} · ${data.pending} ${tr("noch nicht freigegeben")}` : tr("Wird geladen …")}</p>
+        {!!data?.waiting && <p>{data.waiting} {tr(data.waiting === 1 ? "Vorschlag wartet auf deine Erlaubnis" : "Vorschläge warten auf deine Erlaubnis")}</p>}
         {data && !data.enabled && <p>{tr("Gedächtnis verwenden ist ausgeschaltet.")}</p>}
       </div>
       <button ref={trigger} disabled={disabled || busy} onClick={() => { setNotice(""); setOpen(true); void refresh(); }}>
@@ -62,13 +71,20 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
     {!open && error && <p role="alert">{error}</p>}
     <dialog ref={dialog} className="memory-review-dialog" aria-labelledby="memory-review-title"
       onCancel={e => { e.preventDefault(); close(); }} onClose={() => setOpen(false)}>
-      <header><h2 id="memory-review-title">{tr("Lumen Gedächtnis · Freigaben")}</h2>
+      <header><h2 id="memory-review-title">{tr("Erinnerungen prüfen")}</h2>
         <button aria-label={tr("Schließen")} disabled={busy} onClick={close}><X size={18} /></button></header>
-      <p>{tr("Diese Erinnerungen sind gespeichert, werden aber noch nicht für Antworten verwendet. Wähle die Inhalte, die Lumen auf dem Server nutzen darf.")}</p>
-      <p className="muted">{tr("Die Auswahl gilt für die angezeigten Fassungen. Änderungen von einem anderen Gerät müssen erneut geprüft werden. Lokale Freigaben bleiben unabhängig.")}</p>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {busy && <p role="status">{tr("Wird geladen …")}</p>}
+      {data && <section className="proposals" aria-labelledby="memory-proposals-title">
+        <h3 id="memory-proposals-title">{tr("Vorschläge von Lumen")}</h3>
+        <p className="muted">{tr("Nichts davon gilt, bevor du es erlaubst. Ein Vorschlag wartet sieben Tage.")}</p>
+        {!data.waiting && <p>{tr("Keine Vorschläge warten auf deine Erlaubnis.")}</p>}
+        <ChangeCards rows={data.proposals} writable navigation decided={decided} />
+      </section>}
+      <h3>{tr("Gespeicherte Erinnerungen")}</h3>
+      <p>{tr("Diese Erinnerungen sind gespeichert, werden aber noch nicht für Antworten verwendet. Wähle die Inhalte, die Lumen auf dem Server nutzen darf.")}</p>
+      <p className="muted">{tr("Die Auswahl gilt für die angezeigten Fassungen. Änderungen von einem anderen Gerät müssen erneut geprüft werden. Lokale Freigaben bleiben unabhängig.")}</p>
       {data && <fieldset disabled={busy}>
         <legend>{tr("Noch nicht für Lumen freigegeben")}</legend>
         {!!data.items.length && <label className="check"><input type="checkbox"

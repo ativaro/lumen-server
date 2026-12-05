@@ -61,7 +61,10 @@ verhindern die Übernahme. Ein unklarer Schreibausgang stoppt den Lauf und seine
 automatische Wiederholung.
 
 `web/src/proposals.tsx` zeigt diese Änderung als „Erinnerung aktualisieren“ mit
-vorherigem und vorgeschlagenem Inhalt. Nur „Genau so übernehmen“ speichert sie.
+vorherigem und vorgeschlagenem Inhalt. Nur „Einmal erlauben“ speichert sie. Dieselbe
+Karte steht am Auftrag und, für alle offenen Merkvorschläge der Person, im Dialog
+„Erinnerungen prüfen“ (`GET /api/memory/review`). Jeder Vorschlag, auch zu einer Notiz,
+wartet sieben Tage.
 Ein neuer Lauf liest die bestätigte Fassung erneut über das Werkzeug.
 Die getrennte automatische Lernübernahme folgt den persönlichen Einstellungen
 und aktueller Auftragsgeneration. Erreicht ein Ziel mehr Leser als das Gespräch,

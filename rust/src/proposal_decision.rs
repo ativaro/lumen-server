@@ -33,6 +33,15 @@ fn changed() -> ApiError {
         "Notiz inzwischen geändert. Dieser Vorschlag kann nicht mehr angewendet werden.",
     )
 }
+const STALE: &str = "Die Erinnerung wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr erlauben. Lehne ihn ab und bitte Lumen bei Bedarf um einen neuen.";
+/// The state the proposal was made for is gone, in the words of what it proposed to change.
+fn outdated(proposal: &Value) -> ApiError {
+    if proposal["before"]["kind"] == "note" {
+        changed()
+    } else {
+        ApiError(StatusCode::CONFLICT, STALE)
+    }
+}
 async fn owner_lock(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
     sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
         .bind(owner.sql())
@@ -253,7 +262,7 @@ pub(crate) async fn apply(
                 .bind(document)
                 .fetch_optional(tx.connection())
                 .await?
-                .ok_or_else(changed)?;
+                .ok_or_else(|| outdated(&visible))?;
         crate::photo_publish::owner(&row.0)?
     } else {
         Owner(tx.session.id, None)
@@ -332,7 +341,7 @@ pub(crate) async fn apply(
     if saved["data_owner"] != visible["data_owner"]
         || saved["document_id"] != visible["document_id"]
     {
-        return Err(changed());
+        return Err(outdated(&visible));
     }
     if saved["state"] != "pending" {
         return Err(ApiError(
@@ -397,13 +406,13 @@ pub(crate) async fn apply(
     }
     let revision = saved["document_revision"].as_i64().ok_or_else(invalid)?;
     let row = if saved["operation"] == "forget" {
-        let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+        let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(&saved))?;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body='',title='',memory_meta='{}',revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(documents)").bind(document).fetch_one(tx.connection()).await?;
         crate::memory_lifecycle::forget(tx, &target, &old.0).await?;
         row.0
     } else if document.is_some() {
         let kind = saved["before"]["kind"].as_str().unwrap_or("note");
-        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,revision=revision+1,updated=now(),source_task=CASE WHEN kind='memory' THEN $3 ELSE source_task END,memory_meta=CASE WHEN kind='memory' AND $4::jsonb!='{}'::jsonb THEN $4 ELSE memory_meta END WHERE id=$5 AND data_owner=$6::text::lumen_data_owner AND revision=$7 AND NOT deleted AND kind=$8 AND ((kind='note' AND ai_allowed) OR (kind='memory' AND confirmed)) AND (NOT $9 OR memory_meta->>'automatic'='true') RETURNING to_jsonb(documents)").bind(saved["title"].as_str().ok_or_else(invalid)?).bind(saved["body"].as_str().ok_or_else(invalid)?).bind(task).bind(SqlJson(saved["memory_meta"].clone())).bind(document).bind(target.sql()).bind(revision as i32).bind(kind).bind(saved["memory_meta"]["automatic"]==true).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,revision=revision+1,updated=now(),source_task=CASE WHEN kind='memory' THEN $3 ELSE source_task END,memory_meta=CASE WHEN kind='memory' AND $4::jsonb!='{}'::jsonb THEN $4 ELSE memory_meta END WHERE id=$5 AND data_owner=$6::text::lumen_data_owner AND revision=$7 AND NOT deleted AND kind=$8 AND ((kind='note' AND ai_allowed) OR (kind='memory' AND confirmed)) AND (NOT $9 OR memory_meta->>'automatic'='true') RETURNING to_jsonb(documents)").bind(saved["title"].as_str().ok_or_else(invalid)?).bind(saved["body"].as_str().ok_or_else(invalid)?).bind(task).bind(SqlJson(saved["memory_meta"].clone())).bind(document).bind(target.sql()).bind(revision as i32).bind(kind).bind(saved["memory_meta"]["automatic"]==true).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(&saved))?;
         row.0
     } else {
         let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,source_task,memory_meta) VALUES($1,$2::text::lumen_data_owner,$3,'memory',$4,$5,true,$6,$7) RETURNING to_jsonb(documents)").bind(Uuid::new_v4()).bind(target.sql()).bind(tx.session.id).bind(saved["title"].as_str().ok_or_else(invalid)?).bind(saved["body"].as_str().ok_or_else(invalid)?).bind(task).bind(SqlJson(saved["memory_meta"].clone())).fetch_one(tx.connection()).await?;

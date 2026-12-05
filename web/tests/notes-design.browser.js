@@ -243,10 +243,10 @@ async (page, screenshot) => {
   const asked = calls.find(call => call.path === "/tasks").input;
   assert(JSON.stringify(asked.attachments) === JSON.stringify([{id: source.id, kind: "note", revision: source.revision, mode: "reference"}]), "The note is attached as a reference at its saved revision");
   assert(asked.prompt.includes("Vorschlag") && asked.kind === "assistant", "The request is a prompt for the model");
-  await sheet.getByRole("button", {name: "Genau so übernehmen"}).waitFor();
-  assert(source.body.startsWith("## Heute wichtig") && await sheet.getByText("Wartet auf deine Freigabe").isVisible(), "Nothing changes before the user agrees");
+  await sheet.getByRole("button", {name: "Einmal erlauben"}).waitFor();
+  assert(source.body.startsWith("## Heute wichtig") && await sheet.getByText("Wartet auf deine Erlaubnis").isVisible(), "Nothing changes before the user agrees");
   if (screenshot) await screenshot("lumen-vorschlag");
-  await sheet.getByRole("button", {name: "Genau so übernehmen"}).click();
+  await sheet.getByRole("button", {name: "Einmal erlauben"}).click();
   await sheet.getByRole("button", {name: "Änderung rückgängig machen"}).waitFor();
   await page.locator(".note-rich-text").getByText("Kurz gesagt").waitFor();
   await sheet.getByRole("button", {name: "Änderung rückgängig machen"}).click();

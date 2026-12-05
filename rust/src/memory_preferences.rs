@@ -129,9 +129,17 @@ pub(crate) async fn review(
         Vec::new()
     };
     let enabled = load(&mut tx).await?["enabled"].clone();
+    let proposals = crate::proposal_api::open_memory(&db, &mut tx).await?;
     tx.commit().await?;
+    let waiting = proposals.len();
+    // The short form the page polls counts them without their texts.
+    let proposals = if query.include_items.unwrap_or(true) {
+        proposals
+    } else {
+        Vec::new()
+    };
     Ok(Json(
-        json!({"available":available,"pending":pending,"items":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),"enabled":enabled}),
+        json!({"available":available,"pending":pending,"items":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),"enabled":enabled,"waiting":waiting,"proposals":proposals}),
     ))
 }
 

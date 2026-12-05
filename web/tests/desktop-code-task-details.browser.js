@@ -30,7 +30,7 @@ async page => {
   await page.getByRole('button',{name:'Auftrag und Änderungen öffnen',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:task.title,exact:true});await dialog.waitFor();
   await dialog.getByText('Werkzeuge',{exact:false}).first().click();await dialog.getByText('Notiz lesen',{exact:false}).waitFor();
-  await dialog.getByRole('button',{name:'Genau so übernehmen',exact:true}).click();
+  await dialog.getByRole('button',{name:'Einmal erlauben',exact:true}).click();
   await dialog.getByRole('button',{name:'Änderung rückgängig machen',exact:true}).click();
   await dialog.getByText('Rückgängig gemacht',{exact:true}).waitFor();
   await dialog.getByText('Kontextquellen',{exact:false}).first().click();
