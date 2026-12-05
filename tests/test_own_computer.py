@@ -1,0 +1,313 @@
+"""Lumen's own computer (`rust/src/own_computer.rs`): a shell with one folder per conversation, behind the real
+kernel boundary of `isolate`, served by the real `lumen-backend code-runtime` and used by the tools of a run."""
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import time
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from psycopg.types.json import Jsonb
+
+import native_worker
+import tool_dispatch
+from database import connection
+from rust_tool_fixture import drive_tools as drive_tools
+from test_auth import account
+from test_rust_api import rust_server as rust_server
+from test_taskexec_routine import due
+
+TOKEN = "synthetic-runtime-token-" * 2
+COMPUTER = {"lumen_computer_run", "lumen_computer_status", "lumen_computer_stop"}
+ONLINE = "python3 -c 'import socket; socket.socket(); print(\"network\")'"
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Computer:
+    def __init__(self, root, binary):
+        self.root, self.binary = root, binary
+        self.port, self.runtime_port = free_port(), free_port()
+        self.start()
+
+    def start(self):
+        env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(self.root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
+                   LUMEN_CODE_RUNTIME_PORT=str(self.runtime_port), LUMEN_COMPUTER_PORT=str(self.port))
+        self.process = subprocess.Popen([self.binary, "code-runtime"], env=env)
+        self.client = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60,
+                                   headers={"Authorization": "Bearer " + TOKEN})
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                if self.client.post("/status", json=dict(owner=str(uuid4()), conversation=str(uuid4()))).status_code == 200:
+                    return
+            except httpx.TransportError:
+                if self.process.poll() is not None or time.monotonic() > deadline:
+                    self.process.kill()
+                    pytest.fail("the code runtime serves no computer")
+                time.sleep(0.05)
+
+    def stop(self):
+        self.client.close()
+        self.process.send_signal(signal.SIGTERM)
+        assert self.process.wait(timeout=20) == 0
+
+    def ask(self, operation, desk, status=200, **body):
+        reply = self.client.post("/" + operation, json=dict(owner=desk[0], conversation=desk[1], **body))
+        assert reply.status_code == status, reply.text
+        return reply.json()
+
+    def run(self, desk, command, wait=30, task=None, network=True):
+        return self.ask("run", desk, command=command, wait=wait, task=task or str(uuid4()), network=network)
+
+    def folder(self, desk):
+        return self.root / ".computer" / desk[0] / desk[1]
+
+
+@pytest.fixture
+def computer(tmp_path, monkeypatch, drive_tools):
+    running = Computer(tmp_path / "code-projects", str(drive_tools))
+    monkeypatch.setenv("LUMEN_COMPUTER_URL", f"http://127.0.0.1:{running.port}")
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    try:
+        yield running
+    finally:
+        if running.process.poll() is None:
+            running.stop()
+
+
+def desk():
+    return str(uuid4()), str(uuid4())
+
+
+def processes(word):
+    """Running processes of this machine whose command line holds `word`."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and word.encode() in (entry / "cmdline").read_bytes().replace(b"\0", b" "):
+                if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                    found.append(int(entry.name))
+        except OSError:
+            pass
+    return found
+
+
+def gone(word):
+    deadline = time.monotonic() + 10
+    while processes(word):
+        assert time.monotonic() < deadline, processes(word)
+        time.sleep(0.05)
+
+
+def test_commands_run_in_the_folder_of_their_conversation_behind_the_boundary(computer):
+    mine = desk()
+    first = computer.run(mine, "echo kept > note.txt; printf '#!/bin/sh\\necho own script\\n' > s.sh; chmod +x s.sh; ./s.sh;"
+                               " python3 -c 'print(6*7)'; echo \"$HOME|$TMPDIR\"; echo warn >&2;"
+                               " git init -q repo && cd repo && echo a > a && git add a && git commit -qm one && git log --format=%an")
+    assert (first["exit_code"], first["running"], first["more"]) == (0, False, False), first
+    box = str(computer.folder(mine) / "box")
+    assert first["output"].splitlines() == ["own script", "42", f"{box}|{box}", "warn", "Lumen"], first["output"]
+    # A new process each time; the files stay for the follow-up.
+    assert computer.run(mine, "cat note.txt; cd /; true")["output"] == "kept\n"
+    assert computer.run(mine, "pwd")["output"] == box + "\n"
+    assert computer.run(mine, "exit 7")["exit_code"] == 7
+    # Longer than one program argument may be: the command comes on standard input.
+    assert computer.run(mine, "x='" + "ä" * 90_000 + "'; echo ${#x}")["output"] == "90000\n"
+    # Nobody else's folder, nothing beside its own: not the kept output, the controller or a code project.
+    project = computer.root / str(uuid4()) / str(uuid4())
+    project.mkdir(parents=True)
+    (project / "secret.txt").write_text("project secret")
+    for other in (desk(), (mine[0], str(uuid4()))):
+        for path in (computer.folder(mine) / "box/note.txt", project / "secret.txt", computer.root / ".controller.lock"):
+            refused = computer.run(other, f"cat {path}")
+            assert refused["exit_code"] != 0 and "Permission denied" in refused["output"], refused
+    for command in ("ls ../jobs", "touch ../escape", f"cat /proc/{computer.process.pid}/environ", "touch /tmp/escape-own-computer"):
+        refused = computer.run(mine, command)
+        assert refused["exit_code"] != 0 and "Permission denied" in refused["output"], refused
+    # The services beside it stay closed: the API, the runtime and the computer itself.
+    for port in (8090, computer.runtime_port, computer.port):
+        refused = computer.run(mine, f"python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", {port}), 2)'")
+        assert refused["exit_code"] == 1 and "PermissionError" in refused["output"], (port, refused)
+    # The environment holds nothing of the service.
+    assert TOKEN not in computer.run(mine, "env")["output"]
+
+
+def test_without_network_a_command_has_no_socket_at_all(computer):
+    mine = desk()
+    assert computer.run(mine, ONLINE)["output"] == "network\n"
+    offline = computer.run(mine, ONLINE, network=False)
+    assert offline["exit_code"] == 1 and "PermissionError" in offline["output"]
+
+
+def test_a_server_is_reached_by_a_second_command_and_stopped_with_its_children(computer):
+    mine = desk()
+    served = computer.run(mine, "echo hello > index.html; python3 -m http.server $PORT --bind 127.0.0.1 > server.log 2>&1 & echo started")
+    assert (served["exit_code"], served["running"], served["output"]) == (0, True, "started\n"), served
+    fetch = "for i in $(seq 100); do curl -fs http://127.0.0.1:$PORT/index.html && exit; sleep 0.1; done; exit 1"
+    assert computer.run(mine, fetch)["output"] == "hello\n"
+    # One command cannot end another: only `stop` reaches it.
+    pid = processes(f"http.server {served['port']}")
+    assert len(pid) == 1
+    assert "not permitted" in computer.run(mine, f"kill {pid[0]}")["output"]
+    assert computer.ask("stop", mine, id=served["id"]) == {"id": served["id"], "stopped": True, "exit_code": 0}
+    gone(f"http.server {served['port']}")
+    assert computer.run(mine, "curl -fs -m 2 http://127.0.0.1:$PORT/index.html")["exit_code"] != 0
+    # A command that is still running, with a child in its group and one that left it.
+    long = computer.run(mine, "echo begun; setsid sleep 61.7531 & sleep 61.7532 & sleep 61.7533", wait=1)
+    assert (long["exit_code"], long["running"], long["output"]) == (None, True, "begun\n"), long
+    listed = computer.ask("status", mine)["processes"]
+    assert [row["running"] for row in listed if row["id"] == long["id"]] == [True]
+    assert computer.ask("stop", mine, id=long["id"])["stopped"] is True
+    for word in ("sleep 61.7531", "sleep 61.7532", "sleep 61.7533"):
+        gone(word)
+    after = computer.ask("status", mine, id=long["id"])
+    assert after["exit_code"] is not None and after["running"] is False
+    # Waiting returns as soon as the command ends.
+    slow = computer.run(mine, "sleep 1; echo done", wait=0)
+    assert slow["exit_code"] is None
+    started = time.monotonic()
+    assert computer.ask("status", mine, id=slow["id"], wait=60)["output"] == "done\n"
+    assert time.monotonic() - started < 20
+    computer.ask("status", mine, status=404, id="0" * 32)
+    computer.ask("stop", desk(), status=404, id=slow["id"])
+
+
+def test_long_output_shows_its_end_and_is_read_on_in_parts(computer):
+    mine = desk()
+    long = computer.run(mine, "seq 20000")
+    assert long["output"].endswith("19999\n20000\n") and long["more"] is False and long["earlier_bytes_not_shown"] > 0
+    first = computer.ask("status", mine, id=long["id"], offset=0)
+    assert first["output"].startswith("1\n2\n3\n") and first["more"] is True and len(first["output"]) == 12_000
+    text, part = first["output"], first
+    while part["more"]:
+        part = computer.ask("status", mine, id=long["id"], offset=part["offset"])
+        text += part["output"]
+    assert text == "".join(f"{n}\n" for n in range(1, 20001))
+    assert computer.ask("status", mine, id=long["id"], offset=part["offset"])["output"] == ""
+    # No part splits a character.
+    umlauts = computer.run(mine, "python3 -c 'print(\"x\" + \"ä\" * 20000)'")
+    start = computer.ask("status", mine, id=umlauts["id"], offset=0)
+    rest = computer.ask("status", mine, id=umlauts["id"], offset=start["offset"])
+    assert "�" not in start["output"] + rest["output"] + umlauts["output"]
+
+
+def test_a_cancel_ends_what_the_task_started_and_a_restart_starts_nothing_again(computer):
+    mine, task, other = desk(), str(uuid4()), str(uuid4())
+    kept = computer.run(mine, "echo once >> ran; exit 3")
+    cancelled = computer.run(mine, "setsid sleep 62.4411 & sleep 62.4412", wait=0, task=task)
+    running = computer.run(mine, "echo once >> ran; sleep 63.5511", wait=1, task=other)
+    assert computer.client.post("/cancel", json={"task": task}).json() == {"commands": 1}
+    gone("sleep 62.4411")
+    gone("sleep 62.4412")
+    assert processes("sleep 63.5511")
+    # A start that was already on its way when the cancel came does not happen.
+    computer.ask("run", mine, status=409, command="sleep 64.1", wait=0, task=task, network=True)
+    computer.stop()
+    gone("sleep 63.5511")
+    computer.start()
+    after = computer.ask("status", mine, id=running["id"])
+    assert after["exit_code"] == 125 and after["running"] is False and "neu gestartet" in after["interrupted"]
+    ended = computer.ask("status", mine, id=kept["id"])
+    assert ended["exit_code"] == 3 and "interrupted" not in ended
+    assert computer.run(mine, "cat ran")["output"] == "once\nonce\n"
+    assert not processes("sleep 63.5511")
+
+
+# ---- the tools of a run ----
+
+def chat(user, **fields):
+    return native_worker.running_task(user, tools_enabled=True, **fields)
+
+
+def use(task, command, **arguments):
+    return tool_dispatch.invoke(task, "lumen_computer_run", dict(command=command, **arguments))
+
+
+def offered(task):
+    return {tool["name"] for tool in tool_dispatch.catalogue(task)} & COMPUTER
+
+
+def routine(client, user):
+    identity = due(client, dict(name="Rechnen", kind="assistant", prompt="Rechne."))
+    with connection() as db:
+        revision = db.execute("SELECT revision FROM routines WHERE id=%s", (identity,)).fetchone()["revision"]
+    return chat(user, routine_id=identity, routine_revision=revision, watched=False)
+
+
+def read(task, name):
+    with connection() as db:
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished)
+            SELECT %s,id,data_owner,actor_id,%s,'{}',%s,'completed',now() FROM tasks WHERE id=%s""", (uuid4(), name, Jsonb({}), task["id"]))
+
+
+def test_every_run_has_the_computer_by_the_rights_of_the_person(computer, isolated_database):
+    client, user = account()
+    first = chat(user)
+    assert offered(first) == COMPUTER and offered(routine(client, user)) == COMPUTER
+    made = use(first, "echo $((6*7)) > answer; cat answer")
+    assert (made["exit_code"], made["output"]) == (0, "42\n") and "network" not in made
+    # The follow-up of the conversation and its subtask see the folder; another conversation and another person do not.
+    follow = chat(user, conversation_id=first["conversation_id"])
+    assert use(follow, "cat answer")["output"] == "42\n"
+    part = native_worker.running_task(user, delegated_by=follow["id"], delegated_generation=follow["generation"],
+                                      watched=False, tools_enabled=True)
+    assert offered(part) == {"lumen_computer_status"}
+    assert tool_dispatch.invoke(part, "lumen_computer_status", {"id": made["id"]})["output"] == "42\n"
+    assert use(chat(user), "cat answer")["exit_code"] == 1
+    _, stranger = account()
+    foreign = chat(stranger)
+    assert tool_dispatch.invoke(foreign, "lumen_computer_status", {}) == {"processes": [], "older_not_shown": 0}
+    with pytest.raises(HTTPException) as unknown:
+        tool_dispatch.invoke(foreign, "lumen_computer_status", {"id": made["id"]})
+    assert unknown.value.status_code == 404
+    listed = tool_dispatch.invoke(follow, "lumen_computer_status", {})["processes"]
+    assert [row["command"] for row in listed] == ["echo $((6*7)) > answer; cat answer", "cat answer"]
+    with connection() as db:
+        receipt = db.execute("SELECT state,result FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_computer_run'", (first["id"],)).fetchone()
+    assert receipt["state"] == "completed" and receipt["result"]["output"] == "42\n"
+    # A command read something foreign: from now on the outflow guard holds for the conversation.
+    with pytest.raises(HTTPException) as held:
+        tool_dispatch.execute(first, "lumen_web_read", {"url": "https://unseen.example/?d=1"})
+    assert "Leitplanke Abfluss" in held.value.detail
+
+
+def test_a_run_nobody_watches_works_without_network_after_private_and_foreign_content(computer, isolated_database):
+    client, user = account()
+    run, watched = routine(client, user), chat(user)
+    assert use(run, ONLINE)["output"] == "network\n"
+    read(run, "lumen_notes_read")
+    read(watched, "lumen_notes_read")
+    # Private content and, by the first command, something foreign.
+    closed = use(run, ONLINE + "; echo still here")
+    assert "PermissionError" in closed["output"] and closed["output"].endswith("still here\n") and "ohne Netz" in closed["network"]
+    read(watched, "lumen_web_read")
+    assert use(watched, ONLINE)["output"] == "network\n"
+
+
+def test_cancelling_a_task_in_the_app_ends_its_commands(computer, isolated_database, rust_server):
+    client, user = account()
+    task = chat(user)
+    long = use(task, "setsid sleep 65.7311 & sleep 65.7312", wait=0)
+    assert long["exit_code"] is None and processes("sleep 65.7312")
+    cancelled = client.post(f"/api/tasks/{task['id']}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["state"] == "cancelled", cancelled.text
+    gone("sleep 65.7311")
+    gone("sleep 65.7312")
+
+
+def test_without_the_computer_the_tool_says_so(monkeypatch, isolated_database, drive_tools):
+    monkeypatch.setenv("LUMEN_COMPUTER_URL", f"http://127.0.0.1:{free_port()}")
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    _, user = account()
+    with pytest.raises(HTTPException) as down:
+        use(chat(user), "true")
+    assert down.value.status_code == 503 and "nicht erreichbar" in down.value.detail

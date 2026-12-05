@@ -35,6 +35,23 @@ Archivieren/Widerruf beendet die zugehörigen Prozesse. Ein Dienstneustart start
 keine alten Befehle neu. Der Betreiber dimensioniert den festen Code-Dienst passend
 für seine gleichzeitig geöffneten Engines; keine dynamischen Projektcontainer.
 
+## Lumens eigener Rechner
+
+Der Code-Dienst stellt neben den Projekten auf `127.0.0.1:8034` (Laufzeitschlüssel) jedem
+Auftrag eine Shell bereit (`rust/src/own_computer.rs`). Ordner:
+`LUMEN_CODE_ROOT/.computer/<Person>/<Gespräch>/` mit `box/` (Arbeitsordner, HOME, TMPDIR;
+dort bleiben Dateien und mit pip oder npm Installiertes) und `jobs/` (Ausgaben und
+Rückgabecodes, für Befehle unerreichbar). Befehle laufen in `bash` (mit der eigenen `~/.profile`) in derselben
+Landlock-/seccomp-Sandbox wie die Code-Engine: schreibbar nur `box/` (lesbar zusätzlich `/etc/passwd`, `group`, `debian_version`, `services`, `protocols`, `mime.types`, `/dev/zero`), Netz nur HTTPS, DNS
+und der eigene Port des Gesprächs. Abweichend darf der Rechner Dateirechte, Eigentümer,
+Zeitstempel und erweiterte Attribute ändern (git, pip, tar); diese Aufrufe vermittelt
+Landlock nicht, sie treffen jede Datei, deren Pfad ein Befehl kennt, ohne sie lesen oder
+beschreiben zu können. Läufe ohne Zuschauer, die Privates und Fremdes gelesen haben,
+starten Befehle ohne Netz. Ein Befehl läuft, bis er endet, die Person den Auftrag abbricht,
+`lumen_computer_stop` ihn beendet oder der Dienst neu startet; ein Neustart startet nichts
+erneut. Der Ordner liegt auf dem Datenträger der Lumen-Daten und bleibt nach dem Löschen
+eines Gesprächs bestehen. Die Speichergrenze des Dienstes ist in den Compose-Dateien 2 GB.
+
 ## Code-Dienst aus Quellen bauen
 
 Im Repository-Stamm auf einem Linux-x64-Rechner:

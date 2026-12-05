@@ -138,7 +138,12 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         std::process::exit(lumen_backend::container_install::main(&arguments[1..]));
     }
     if arguments == ["code-runtime"] {
-        return lumen_backend::coderun::serve().await;
+        // The project runtime and, beside it, Lumen's own computer.
+        return tokio::try_join!(
+            lumen_backend::coderun::serve(),
+            lumen_backend::own_computer::serve()
+        )
+        .map(drop);
     }
     if arguments == ["code-runtime", "--health"] {
         return lumen_backend::coderun::health().await;

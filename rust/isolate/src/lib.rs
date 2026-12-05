@@ -62,6 +62,11 @@ pub struct Scope {
     project_paths: Vec<PathBuf>,
     #[serde(default)]
     native_pipes: bool,
+    /// Let the helper change file modes, owners, times and extended attributes (git, pip, tar and
+    /// compilers need it): the person's computer on the Server. Landlock does not mediate these calls,
+    /// so the path alone decides which file they reach.
+    #[serde(default)]
+    metadata: bool,
 }
 
 fn failed(text: &'static str) -> Error {
@@ -162,7 +167,7 @@ fn remote_ports(scope: &Scope) -> Result<Vec<u16>> {
     Ok(ports)
 }
 
-/// Restricts this thread for good: files, TCP ports, IPC and metadata changes.
+/// Restricts this thread for good: files, TCP ports, IPC and (unless the scope allows them) metadata changes.
 pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
     let remote = remote_ports(scope)?;
     let native_ipc = scope.network && (scope.tool_port.is_some() || scope.native_pipes);
@@ -263,14 +268,43 @@ pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
             },
         )?;
     }
-    enforce(&rules, &filter(scope.network, native_ipc))?;
+    enforce(&rules, &filter(scope.network, native_ipc, scope.metadata))?;
     limit(Resource::Core, 0, false)?;
     limit(Resource::Nofile, 1024, false)
 }
 
-/// Landlock does not mediate file metadata mutations. They are denied here for every path, like the
-/// cross-process and SysV IPC calls no helper needs. Everything else stays allowed.
-fn filter(network: bool, native_ipc: bool) -> Vec<libc::sock_filter> {
+/// The calls that change a file's mode, owner, times or extended attributes.
+const METADATA: &[libc::c_long] = &[
+    libc::SYS_fchmod,
+    libc::SYS_fchmodat,
+    libc::SYS_fchmodat2,
+    libc::SYS_fchown,
+    libc::SYS_fchownat,
+    libc::SYS_setxattr,
+    libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
+    libc::SYS_removexattr,
+    libc::SYS_lremovexattr,
+    libc::SYS_fremovexattr,
+    libc::SYS_utimensat,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_chmod,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_chown,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_lchown,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_utime,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_utimes,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_futimesat,
+];
+
+/// Landlock does not mediate file metadata mutations. They are denied here for every path unless the
+/// scope allows them; the cross-process and SysV IPC calls no helper needs are denied always.
+/// Everything else stays allowed.
+fn filter(network: bool, native_ipc: bool, metadata: bool) -> Vec<libc::sock_filter> {
     const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -306,18 +340,6 @@ fn filter(network: bool, native_ipc: bool) -> Vec<libc::sock_filter> {
         stmt(RETURN, libc::SECCOMP_RET_KILL_PROCESS),
     ]);
     let mut denied = vec![
-        libc::SYS_fchmod,
-        libc::SYS_fchmodat,
-        libc::SYS_fchmodat2,
-        libc::SYS_fchown,
-        libc::SYS_fchownat,
-        libc::SYS_setxattr,
-        libc::SYS_lsetxattr,
-        libc::SYS_fsetxattr,
-        libc::SYS_removexattr,
-        libc::SYS_lremovexattr,
-        libc::SYS_fremovexattr,
-        libc::SYS_utimensat,
         libc::SYS_ptrace,
         libc::SYS_process_vm_readv,
         libc::SYS_process_vm_writev,
@@ -328,15 +350,9 @@ fn filter(network: bool, native_ipc: bool) -> Vec<libc::sock_filter> {
         libc::SYS_semget,
         libc::SYS_io_uring_setup,
     ];
-    #[cfg(target_arch = "x86_64")]
-    denied.extend([
-        libc::SYS_chmod,
-        libc::SYS_chown,
-        libc::SYS_lchown,
-        libc::SYS_utime,
-        libc::SYS_utimes,
-        libc::SYS_futimesat,
-    ]);
+    if !metadata {
+        denied.extend(METADATA);
+    }
     if !network {
         denied.extend([
             libc::SYS_socket,
@@ -455,8 +471,13 @@ mod tests {
 
     #[test]
     fn the_filter_fits_its_short_jumps_and_ends_allowing() {
-        for (network, native) in [(false, false), (true, false), (true, true)] {
-            let program = filter(network, native);
+        for (network, native, metadata) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let program = filter(network, native, metadata);
             assert!(program.len() < 255);
             let last = program.last().unwrap();
             assert_eq!(last.k, libc::SECCOMP_RET_ALLOW);
@@ -466,6 +487,36 @@ mod tests {
                     assert!(index + 1 + usize::from(step.jt.max(step.jf)) < program.len());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_a_scope_that_says_so_may_change_modes_owners_times_and_attributes() {
+        let denied = |program: Vec<libc::sock_filter>| {
+            program
+                .windows(2)
+                .filter(|pair| {
+                    u32::from(pair[0].code) == libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K
+                        && pair[1].k == libc::SECCOMP_RET_ERRNO | libc::EPERM as u32
+                })
+                .map(|pair| libc::c_long::from(pair[0].k))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let scope: Scope = serde_json::from_str(r#"{"network":true}"#).unwrap();
+        assert!(
+            !scope.metadata,
+            "every earlier request keeps the full filter"
+        );
+        for (network, native) in [(false, false), (true, true)] {
+            let usual = denied(filter(network, native, false));
+            let computer = denied(filter(network, native, true));
+            assert!(METADATA.iter().all(|call| usual.contains(call)));
+            let freed = usual
+                .difference(&computer)
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(freed, METADATA.iter().copied().collect());
+            assert!(computer.is_subset(&usual) && computer.contains(&libc::SYS_ptrace));
         }
     }
 

@@ -327,6 +327,11 @@ pub(crate) async fn execute_with(
             .await
             .map(|value| (value, limit));
     }
+    if call.name.starts_with("lumen_computer_") {
+        return crate::own_computer::tool(database, call, input)
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name.starts_with("lumen_browser_") {
         return crate::browsers::model(database, call, operation, input)
             .await

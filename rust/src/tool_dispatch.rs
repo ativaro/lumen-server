@@ -240,6 +240,7 @@ fn mode(name: &str) -> (&'static str, u64) {
         // One request to a service: it answers within 15 seconds, the call is proven again around it.
         "lumen_service_read" => ("tool", 45),
         _ if name.starts_with("lumen_browser_")
+            || name.starts_with("lumen_computer_")
             || name.starts_with("lumen_code_process_")
             || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
         {

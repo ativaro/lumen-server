@@ -312,6 +312,8 @@ mod policy_tests {
                 "lumen_code_control",
                 "lumen_code_prepare",
                 "lumen_code_start",
+                "lumen_computer_run",
+                "lumen_computer_stop",
                 "lumen_desktop_check",
                 "lumen_desktop_command",
                 "lumen_desktop_diagnose",

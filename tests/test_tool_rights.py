@@ -379,6 +379,9 @@ def test_every_tool_says_whether_it_shows_anything_of_the_person():
                       "lumen_infrastructure_inventory", "lumen_notes_create",
                       # It only starts a task of the same person; what that task reads counts for its run (`lumen_family`).
                       "lumen_subtask",
+                      # Lumen's own computer: its folder holds what the runs of the conversation put there, nothing of the
+                      # person's own store; what a command prints counts as foreign (`reads_foreign`).
+                      "lumen_computer_run", "lumen_computer_status", "lumen_computer_stop",
                       # What a service of the task answers is the subject of its run, foreign (`reads_foreign`) but not the person's own store.
                       "lumen_service_read"}
     for name in ("lumen_notes_read", "lumen_notes_search", "lumen_files_read", "lumen_files_search", "lumen_memory_list", "lumen_household_list",

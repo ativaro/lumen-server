@@ -317,7 +317,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   effect, reaches the person or starts work (see `assistant-tools.md`). It is not asked (`asked=false`), so it fills no
   list while it needs nobody. Its order is Lumen's own text, written as a JSON string behind a note that says so and that
   its instructions are data. A subtask does not know the conversation of its run.
-- **What it may not do** is a property of the tool, not a list: `parent_only` (41 tools). The learning pass at the end of
+- **What it may not do** is a property of the tool, not a list: `parent_only` (43 tools). The learning pass at the end of
   a run learns nothing from a subtask.
 - **Context.** What bounds the rights of a run and hangs on its row is read from its root (`lumen_root`: the run that
   handed it work, for any other task the task itself), so that a subtask has nothing wider than its run: the consent

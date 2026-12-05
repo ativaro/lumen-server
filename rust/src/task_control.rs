@@ -450,6 +450,8 @@ pub(crate) async fn change_in(
         task["state"].as_str(),
         Some("completed" | "failed" | "cancelled" | "interrupted")
     );
+    // Cancelling also ends the commands this task started on Lumen's computer.
+    let mut ran = false;
     let output = if action == "dismiss" {
         if !terminal {
             return Err(ApiError(StatusCode::CONFLICT, "Auftrag ist noch aktiv."));
@@ -467,6 +469,11 @@ pub(crate) async fn change_in(
             true
         };
         if changed {
+            ran = action == "cancel"
+                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND name='lumen_computer_run')")
+                    .bind(id)
+                    .fetch_one(tx.connection())
+                    .await?;
             crate::drive_edit::event(
                 &mut tx,
                 &owner,
@@ -484,6 +491,9 @@ pub(crate) async fn change_in(
     reader(&mut tx, db.origin(), action).await?;
     original(db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
     tx.commit().await?;
+    if ran {
+        crate::own_computer::cancelled(id).await;
+    }
     Ok(Json(output))
 }
 

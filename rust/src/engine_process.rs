@@ -367,7 +367,9 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
             }
             out["agent"] = json!({"lumen-native":{"mode":"primary","description":if native.learning{"Lumen native learning assistant"}else{"Lumen application assistant"},"prompt":if native.learning{"You are Lumen. Call skill with name lumen-memory-learning and follow it. Use the available Lumen tools. Never invent tool results."}else{"You are Lumen. Use the available tools relevant to the user's task and their real results. Use configured remote MCP tools for the services they expose. Discover their capabilities before declaring access unavailable. Load applicable skills when useful. Never invent tool results."}}});
             let mut mcp = native.remote_mcp.clone();
-            mcp.insert("lumen".into(),json!({"type":"remote","url":native.url,"enabled":true,"headers":{"Authorization":format!("Bearer {}",native.token)},"oauth":false}));
+            // Without `timeout` the engine gives up on a tool after the 60 seconds of its MCP SDK;
+            // Lumen's own listener answers or ends a call within 180 (`tool_host`).
+            mcp.insert("lumen".into(),json!({"type":"remote","url":native.url,"enabled":true,"timeout":200_000,"headers":{"Authorization":format!("Bearer {}",native.token)},"oauth":false}));
             out["mcp"] = Value::Object(mcp);
         }
         if runtime.vision {

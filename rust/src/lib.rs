@@ -364,6 +364,7 @@ mod media_tools; // r24: Audio Studio tools of the assistant
 pub mod migrate; // r24: native schema migrations and first-start files
 mod ops_tools;
 mod outflow;
+pub mod own_computer; // Lumen's own computer on the Server: its service and its tools
 mod service_tool; // the tools of the services a person handed to a task
 mod taskexec_audio; // r24: local speech recognition and synthesis of a task
 mod taskexec_device; // r24: phone grants of a running task

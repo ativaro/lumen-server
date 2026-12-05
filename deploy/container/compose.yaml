@@ -104,7 +104,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: ${LUMEN_CODE_PIDS:-4096}
-    mem_limit: 1g
+    mem_limit: 2g
     cpus: 1
     healthcheck:
       test: [CMD, /usr/local/bin/lumen-backend, code-runtime, --health]

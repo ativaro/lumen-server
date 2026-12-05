@@ -757,6 +757,8 @@ mod tests {
         // What runs the input of the run can put the address it prints together from what it read:
         // a line on a system, a page of the browser, the house, a request of the vault, the contacts.
         for runs in [
+            "lumen_computer_run",
+            "lumen_computer_status",
             "lumen_infrastructure_run",
             "lumen_browser_call",
             "lumen_house_read",
@@ -1071,6 +1073,8 @@ mod tests {
         ));
         // What a line on a system, a page of the browser, the house or a service prints is never seen.
         for runs in [
+            "lumen_computer_run",
+            "lumen_computer_status",
             "lumen_infrastructure_run",
             "lumen_browser_call",
             "lumen_house_read",
