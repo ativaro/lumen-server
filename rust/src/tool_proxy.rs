@@ -13,6 +13,8 @@ use futures_util::{StreamExt, stream};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
+/// The largest request relayed to a connected service.
+pub(crate) const RELAY_BYTES: usize = 1024 * 1024;
 fn invalid() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "Ungültige Werkzeuganfrage.")
 }
@@ -187,7 +189,7 @@ pub(crate) async fn forward(
         Duration::from_secs(10),
         to_bytes(
             request.into_body(),
-            if model { 16 * 1024 * 1024 } else { 1024 * 1024 },
+            if model { 16 * 1024 * 1024 } else { RELAY_BYTES },
         ),
     )
     .await

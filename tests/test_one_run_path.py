@@ -187,8 +187,8 @@ def test_a_subtask_is_no_kind_of_run():
     assert readers == ["subtask.rs", "task_create.rs", "task_read.rs", "taskexec_resume.rs"], HINT
     for name in ("taskexec_engine.rs", "taskexec.rs", "tool_dispatch.rs", "engine_process.rs", "engine_response.rs", "taskexec_routine.rs", "tool_contract.rs"):
         assert not re.search(r"delegated_(?:by|generation)", production(name)), (name, HINT)
-    # Kein eigener Systemtext, keine eigene Frist: ein Satz in der allgemeinen Zeile jedes Laufs, die eine Grenzregel.
-    assert engine.count("lumen_subtask") == 1 and "subtask" not in block(engine, "pub(crate) struct Limits {", "\n}\n"), HINT
+    # Kein eigener Systemtext, keine eigene Frist: kein Satz, der zum Teil rät (das Werkzeug steht da, das Modell entscheidet), die eine Grenzregel.
+    assert engine.count("lumen_subtask") == 0 and "subtask" not in block(engine, "pub(crate) struct Limits {", "\n}\n"), HINT
     part = production("subtask.rs")
     assert not re.findall(r"const \w+: \w*(?:Duration|Limits)|Duration::|Instant::|interval '", part), HINT
     # Keine Werkzeugliste für Teile: Der Vertrag trägt `parent_only` an jedem Werkzeug, und nur eine Stelle liest es.
