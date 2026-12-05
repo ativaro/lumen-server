@@ -321,7 +321,9 @@ def test_an_unwatched_run_and_a_routine_only_read_and_only_where_selected(rust_s
         chosen = rust_server.put(f"/api/services/mcp/{saved['id']}/routines", headers=auth(owner),
                                  json={"revision": saved["revision"], "ids": [routine["id"]], "allow_tools": True})
         assert chosen.status_code == 200, chosen.text
-        assert relay(rust_server, task, chosen.json(), 6, name="read_page").status_code == 200
+        # The connection changed: what its program reads is learnt from its list again.
+        assert relay(rust_server, task, chosen.json(), 6, "tools/list").status_code == 200
+        assert relay(rust_server, task, chosen.json(), 7, name="read_page").status_code == 200
 
 
 def test_the_former_browser_path_is_gone_and_its_right_leaves_saved_devices(rust_server):
