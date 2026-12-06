@@ -22,7 +22,22 @@ struct List {
     grant: Option<String>,
     #[serde(default)]
     relative: String,
+    /// With it, `relative` names a file and the call reads its text from this character on.
+    offset: Option<u32>,
 }
+
+/// What of `RESULT_LIMIT` a read leaves free: the answer of the computer is told to the run whole, never cut.
+const READ_ROOM: usize = 500;
+/// Why a computer left a file unread (its interface `folders.read`).
+const UNREAD: [&str; 7] = [
+    "too_large",
+    "not_text",
+    "unsupported",
+    "password",
+    "reader_missing",
+    "unreadable",
+    "timeout",
+];
 
 fn relative(path: &str) -> bool {
     !path.starts_with('/') && !path.contains('\0') && !path.split('/').any(|s| s == "..")
@@ -65,10 +80,19 @@ pub(crate) async fn request(
     if !relative(&args.relative)
         || args.grant.as_ref().is_some_and(|id| !grant_id(id))
         || (args.grant.is_none() && !args.relative.is_empty())
+        || (args.offset.is_some() && args.relative.is_empty())
     {
         return Err(invalid());
     }
-    let plan = json!({"operation":"list","grant":args.grant,"relative":args.relative,"limit":crate::tool_dispatch::RESULT_LIMIT});
+    let limit = crate::tool_dispatch::RESULT_LIMIT;
+    let plan = match args.offset {
+        Some(offset) => {
+            json!({"operation":"read","grant":args.grant,"relative":args.relative,"offset":offset,"limit":limit - READ_ROOM})
+        }
+        None => {
+            json!({"operation":"list","grant":args.grant,"relative":args.relative,"limit":limit})
+        }
+    };
     let (call, answer) = exchange(db, call, receipt, proof, args.id, plan).await?;
     call.finish().await?;
     Ok(answer)
@@ -94,6 +118,8 @@ pub(crate) async fn exchange(
             json!({"state":"unreachable"})
         } else if plan["operation"] == "preview" {
             json!({"state":"unsupported","message":"Für Handlungen braucht dieser Rechner eine neuere Lumen-Version."})
+        } else if plan["operation"] == "read" {
+            json!({"state":"unsupported","message":"Zum Lesen von Dateien braucht dieser Rechner eine neuere Lumen-Version."})
         } else {
             json!({"state":"unsupported","message":"Für Ordnerlisten braucht dieser Rechner eine neuere Lumen-Version."})
         };
@@ -159,7 +185,8 @@ pub(crate) async fn validate(
     }
     Ok(())
 }
-pub(crate) fn result(value: &Value, discovery: bool) -> Result<Option<Value>, ApiError> {
+/// What the computer answered to `request`, in exactly the form of its operation; anything else is refused.
+pub(crate) fn result(value: &Value, request: &Value) -> Result<Option<Value>, ApiError> {
     #[derive(Deserialize, serde::Serialize)]
     #[serde(deny_unknown_fields)]
     struct Listing {
@@ -176,10 +203,15 @@ pub(crate) fn result(value: &Value, discovery: bool) -> Result<Option<Value>, Ap
     if value.is_null() {
         return Ok(None);
     }
-    if value.to_string().len() > crate::tool_dispatch::RESULT_LIMIT {
+    let reading = request["operation"] == "read";
+    let limit = crate::tool_dispatch::RESULT_LIMIT - if reading { READ_ROOM } else { 0 };
+    if value.to_string().len() > limit {
         return Err(invalid());
     }
-    if discovery {
+    if reading {
+        return read(value, request["offset"].as_u64().ok_or_else(invalid)?).map(Some);
+    }
+    if request["grant"].is_null() {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Roots {
@@ -206,4 +238,44 @@ pub(crate) fn result(value: &Value, discovery: bool) -> Result<Option<Value>, Ap
         return Err(invalid());
     }
     Ok(Some(json!(result)))
+}
+
+/// A file's text from character `offset` on, or why it stays unread. A text names the offset that follows it, or none
+/// when nothing does, so that a run reading on always moves forward. A receipt holds no U+0000: it becomes U+FFFD.
+fn read(value: &Value, offset: u64) -> Result<Value, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Text {
+        text: String,
+        next_offset: Option<u64>,
+        incomplete: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Unread {
+        unread: String,
+    }
+    if value.get("unread").is_some() {
+        let told: Unread = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+        return if UNREAD.contains(&told.unread.as_str()) {
+            Ok(json!({"unread":told.unread}))
+        } else {
+            Err(invalid())
+        };
+    }
+    // All three keys are always there.
+    let told: Text = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    if value.as_object().is_none_or(|fields| fields.len() != 3) {
+        return Err(invalid());
+    }
+    let next = offset + told.text.chars().count() as u64;
+    if told
+        .next_offset
+        .is_some_and(|at| at != next || told.text.is_empty())
+    {
+        return Err(invalid());
+    }
+    Ok(
+        json!({"text":told.text.replace('\0', "\u{fffd}"),"next_offset":told.next_offset,"incomplete":told.incomplete}),
+    )
 }

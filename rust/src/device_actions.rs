@@ -641,8 +641,7 @@ pub(crate) async fn decision(
             Some((crate::computer_effect::snapshot(&body["result"])?, false))
         }
     } else if computer {
-        crate::computer::result(&body["result"], row["run_request"]["grant"].is_null())?
-            .map(|v| (v, false))
+        crate::computer::result(&body["result"], &row["run_request"])?.map(|v| (v, false))
     } else {
         device_result(&body["result"])?
     };

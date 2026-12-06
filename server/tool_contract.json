@@ -1277,6 +1277,11 @@
           "relative": {
             "type": "string",
             "default": ""
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With a grant and a file as relative: read its text from this character on, 0 for the start."
           }
         },
         "required": [
