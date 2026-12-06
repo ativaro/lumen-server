@@ -23,6 +23,35 @@ def answer_preview(api, bearer, command):
     return snapshot
 
 
+def resumed(task):
+    """The worker takes the run up again after the person's answer."""
+    with connection() as db:
+        return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *",
+                          (task["id"],)).fetchone()
+
+
+def read(task, request):
+    """Everything a run is told about this request, whether the call ran or was refused."""
+    try:
+        return str(tool(task, "lumen_desktop_result", {"id": request}))
+    except HTTPException as error:
+        return str(error.detail)
+
+
+def answered(api, browser, user, pc, bearer, output, command="cat zahl.txt"):
+    """One command of a conversation, allowed by its person and answered by her computer."""
+    task = running_task(user)
+    proposed = preview(api, browser, task, pc, bearer, command)
+    card, = api.get(f"/api/tasks/{task['id']}/tool-approvals?view=effects", headers=auth(browser)).raise_for_status().json()["pending"]
+    api.post(url(task, proposed), headers=auth(browser),
+             json={"allow": True, "fingerprint": card["fingerprint"]}).raise_for_status()
+    action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
+    route = "/bridge/actions/" + action["id"]
+    api.post(route, headers=bearer, json={"state": "claimed", "revision": 1}).raise_for_status()
+    api.post(route, headers=bearer, json={"state": "completed", "revision": 2, "result": output}).raise_for_status()
+    return resumed(task), card["id"]
+
+
 def preview(api, browser, task, pc, bearer, command):
     api.get("/bridge/me", headers=bearer).raise_for_status()
     inventory(api, bearer, folder_listing=True, computer_effects=True)
@@ -36,7 +65,7 @@ def preview(api, browser, task, pc, bearer, command):
     return proposed
 
 
-def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(rust_server):
+def test_effect_requires_fresh_personal_confirmation_and_its_output_stays_with_the_person_and_her_run(rust_server):
     api = rust_server
     browser, user = account()
     other, reader = account()
@@ -81,6 +110,17 @@ def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(ru
         assert db.execute("SELECT result FROM desktop_actions WHERE id=%s",(action["id"],)).fetchone()["result"] is None
         receipt = db.execute("SELECT result FROM assistant_tool_calls WHERE id=%s",(card["id"],)).fetchone()
         assert "SYNTHETIC-PERSON" not in str(receipt)
+    # The run of the person who allowed it gets what the command wrote. A stored receipt holds no U+0000.
+    told = {"device_id": pc["id"], "state": "completed", "stdout": "SYNTHETIC-PERSON-OUT\ufffd",
+            "stderr": "SYNTHETIC-PERSON-ERR", "truncated": True}
+    assert tool(resumed(task), "lumen_desktop_result", {"id": card["id"]})["actions"] == [told]
+    # Nobody else: not her other conversations, not another account, not a program that holds the device token.
+    for stranger in (running_task(user), running_task(reader)):
+        assert "SYNTHETIC-PERSON" not in read(stranger, card["id"])
+    device = {**bearer, "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+    asked = api.post("/mcp/", headers=device, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "lumen_server_read", "arguments": {"name": "lumen_desktop_result", "arguments": {"id": card["id"]}}}})
+    assert asked.status_code in (200, 403, 404) and "SYNTHETIC-PERSON" not in asked.text, asked.text
     # An existing result cannot become public when its conversation becomes readable to a project member.
     from test_account_assistant_context import legacy_content
     shared, _ = legacy_content(user, reader)
@@ -93,9 +133,47 @@ def test_effect_requires_fresh_personal_confirmation_and_keeps_output_private(ru
         assert visible.json() == {"pending": [], "history": [], "outputs": []}
     else:
         assert visible.status_code in (403,404)
+    assert "SYNTHETIC-PERSON" not in read(resumed(task), card["id"])
     with connection() as db:
         db.execute("DELETE FROM tasks WHERE id=%s",(task["id"],))
         assert db.execute("SELECT * FROM desktop_effects WHERE call_id=%s",(card["id"],)).fetchone() is None
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE devices SET revoked=true WHERE id=%(pc)s",
+    "UPDATE devices SET inventory=inventory-'computer_effects' WHERE id=%(pc)s",
+    "UPDATE desktop_effects SET decided_by=%(other)s WHERE call_id=%(call)s",
+    "UPDATE tasks SET watched=false WHERE id=%(task)s",
+], ids=["computer-revoked", "computer-without-commands", "someone-elses-yes", "nobody-watches"])
+def test_the_run_reads_the_output_only_while_the_rights_of_the_yes_hold(rust_server, change):
+    api = rust_server
+    browser, user = account()
+    _, other = account()
+    pc, bearer = target(browser)
+    task, request = answered(api, browser, user, pc, bearer,
+                             {"state": "failed", "stdout": "SYNTHETIC-OUT", "stderr": "SYNTHETIC-ERR", "truncated": False})
+    assert "SYNTHETIC-OUT" in read(task, request) and "SYNTHETIC-ERR" in read(task, request)
+    with connection() as db:
+        db.execute(change, {"pc": pc["id"], "other": other["id"], "call": request, "task": task["id"]})
+    told = tool(task, "lumen_desktop_result", {"id": request})
+    assert told["actions"] == [{"device_id": pc["id"], "state": "failed"}], told
+
+
+def test_a_long_output_reaches_the_run_as_cut_with_the_way_to_read_on(rust_server):
+    api = rust_server
+    browser, user = account()
+    pc, bearer = target(browser)
+    lines = "Zeile\n" * 2600
+    task, request = answered(api, browser, user, pc, bearer,
+                             {"state": "completed", "stdout": lines, "stderr": "", "truncated": True})
+    told = tool(task, "lumen_desktop_result", {"id": request})
+    assert told["truncated"] is True and "Zeile" in told["text"] and told["call"], str(told)[:400]
+    rest, offset = told["text"], told["offset"]
+    while offset is not None:
+        part = tool(task, "lumen_conversation_read", {"view": "call", "id": told["call"], "offset": offset})
+        rest, offset = rest + part["text"], part["next_offset"]
+    # The whole result is kept, and its end says that the computer already cut the output.
+    assert rest.count("Zeile") == 2600 and '"truncated":true}]' in rest, rest[-300:]
 
 
 @pytest.mark.parametrize("end", ["lost", "given-up"])
@@ -343,7 +421,7 @@ def test_new_wording_requires_the_current_history_and_the_right_computer(rust_se
     assert confirm(second, updated["pending"][0]["fingerprint"]).raise_for_status().json()["state"] == "queued"
 
 
-def test_private_result_is_absent_from_resumed_and_followup_model_inputs(monkeypatch, rust_server):
+def test_the_resumed_run_reads_the_output_and_nothing_hands_it_on_by_itself(monkeypatch, rust_server):
     import native_worker
     from threading import Event
     from test_taskexec import submit
@@ -369,8 +447,8 @@ def test_private_result_is_absent_from_resumed_and_followup_model_inputs(monkeyp
         else:
             if str(task['id']) == first:
                 result = value(call(native, 'lumen_desktop_result', {'id': request['request_id']}, 2))
-                assert result['actions'] == [{'device_id': pc['id'], 'state': 'completed'}]
-                content.append(result)
+                assert result['actions'] == [{'device_id': pc['id'], 'state': 'completed', 'stdout': marker,
+                                              'stderr': marker, 'truncated': False}]
             content.append(value(call(native, 'lumen_conversation_read', {}, 3)))
         observed.append(content)
         return 'Synthetic status'
@@ -403,6 +481,7 @@ def test_private_result_is_absent_from_resumed_and_followup_model_inputs(monkeyp
     turns = browser.get(f'/api/tasks/{second}/history').raise_for_status().json()
     assert [(turn['id'], turn['has_computer_effects']) for turn in turns] == [(first, True), (second, False)]
     assert marker not in repr(turns)
+    # What the model was told without asking: prompts, continuation notice and conversation, never the output.
     assert len(observed) == 3 and marker not in repr(observed)
     with connection() as db:
         notices = db.execute("SELECT title,body FROM notifications WHERE task_id IN (%s,%s)", (first,second)).fetchall()

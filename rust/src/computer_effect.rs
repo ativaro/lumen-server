@@ -1,4 +1,4 @@
-//! Human decisions and their private results travel over the existing task and desktop routes.
+//! Human decisions and what the computer answers travel over the existing task and desktop routes.
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -203,13 +203,7 @@ async fn view(
         let rows: Vec<(Uuid,String)> = sqlx::query_as("SELECT e.call_id,e.private_result->>'body' FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id JOIN tasks t ON t.id=c.task_id WHERE t.id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 AND e.private_result IS NOT NULL ORDER BY c.created,c.id")
             .bind(task).bind(user).fetch_all(&mut *conn).await?;
         for (id, body) in rows {
-            let result: PrivateOutput = serde_json::from_str(&body).map_err(|_| {
-                ApiError(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Befehlsausgabe konnte nicht geladen werden.",
-                )
-            })?;
-            outputs.push(json!({"id":id,"result":result}));
+            outputs.push(json!({"id":id,"result":answered(&body)?}));
         }
     }
     let pending:Vec<Json<Value>>=sqlx::query_scalar(
@@ -267,22 +261,50 @@ pub(crate) async fn queue(
     Ok("queued")
 }
 
-/// The model may ask for the status of this call in its own task. No device-supplied text is selected.
+/// The model may ask what became of this call in its own task. Once the computer has answered, the run of the person
+/// who allowed it also reads what the command wrote, as long as it may still be handed to that computer.
 pub(crate) async fn status(call: &mut ToolCall, id: Uuid) -> Result<Option<Value>, ApiError> {
     let Some(task) = call.task_id() else {
         return Ok(None);
     };
     let user = call.request.session.id;
-    let row:Option<(Uuid,String)>=sqlx::query_as(concat!(
-        "SELECT e.device_id,coalesce(e.private_result->>'state',", unanswered!(), ",c.decision_state) FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id LEFT JOIN desktop_actions a ON a.effect_call=c.id WHERE c.id=$1 AND c.task_id=$2 AND c.actor_id=$3"))
+    let row:Option<(Uuid,String,Option<String>)>=sqlx::query_as(concat!(
+        "SELECT e.device_id,coalesce(e.private_result->>'state',", unanswered!(), ",c.decision_state),e.private_result->>'body' FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id LEFT JOIN desktop_actions a ON a.effect_call=c.id WHERE c.id=$1 AND c.task_id=$2 AND c.actor_id=$3"))
         .bind(id).bind(task).bind(user).fetch_optional(call.request.registry().await?).await?;
-    call.request.actor_role().await?;
-    if let Some((device, state)) = row {
-        return Ok(Some(
-            json!({"request_id":id,"actions":[{"device_id":device,"state":state}]}),
-        ));
+    let mut found = None;
+    if let Some((device, state, body)) = row {
+        let mut action = json!({"device_id":device,"state":state});
+        if let Some(body) = body
+            && handed(call.request.registry().await?, id, user, device)
+                .await?
+                .is_some()
+        {
+            let wrote = answered(&body)?;
+            // A stored receipt holds no U+0000.
+            action["stdout"] = json!(wrote.stdout.replace('\0', "\u{fffd}"));
+            action["stderr"] = json!(wrote.stderr.replace('\0', "\u{fffd}"));
+            action["truncated"] = json!(wrote.truncated);
+        }
+        found = Some(json!({"request_id":id,"actions":[action]}));
     }
-    Ok(None)
+    call.request.actor_role().await?;
+    Ok(found)
+}
+
+/// What a computer takes over, only while the yes, that computer and this conversation are still what they were when
+/// the person allowed it: her own, unshared, watched conversation.
+async fn handed(
+    conn: &mut PgConnection,
+    id: Uuid,
+    user: Uuid,
+    device: Uuid,
+) -> Result<Option<Value>, ApiError> {
+    let plan:Option<Json<Value>>=sqlx::query_scalar(
+        "SELECT jsonb_build_object('approval',c.id,'selection',e.selection,'snapshot',e.snapshot)
+         FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id JOIN tasks t ON t.id=c.task_id JOIN devices d ON d.id=e.device_id
+         WHERE e.call_id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 AND d.id=$3 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) AND d.inventory->'computer_effects'='true'::jsonb AND c.decision_state='queued' AND t.state NOT IN ('cancelled','failed','interrupted') AND t.watched AND t.routine_id IS NULL AND lumen_root(t.id)=t.id AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND (t.data_owner).user_id=t.actor_id AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT FROM project_chat_contexts WHERE task_id=t.id) AND NOT EXISTS(SELECT FROM project_runs WHERE task_id=t.id)")
+        .bind(id).bind(user).bind(device).fetch_optional(conn).await?;
+    Ok(plan.map(|plan| plan.0))
 }
 
 pub(crate) async fn delivery(
@@ -292,12 +314,7 @@ pub(crate) async fn delivery(
     device: Uuid,
 ) -> Result<Value, ApiError> {
     let id = serde_json::from_value::<Uuid>(row["effect_call"].clone()).map_err(|_| invalid())?;
-    let plan:Option<Json<Value>>=sqlx::query_scalar(
-        "SELECT jsonb_build_object('approval',c.id,'selection',e.selection,'snapshot',e.snapshot)
-         FROM desktop_effects e JOIN assistant_tool_calls c ON c.id=e.call_id JOIN tasks t ON t.id=c.task_id JOIN devices d ON d.id=e.device_id
-         WHERE e.call_id=$1 AND t.actor_id=$2 AND c.actor_id=$2 AND e.decided_by=$2 AND d.id=$3 AND d.user_id=$2 AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) AND d.inventory->'computer_effects'='true'::jsonb AND c.decision_state='queued' AND t.state NOT IN ('cancelled','failed','interrupted') AND t.watched AND t.routine_id IS NULL AND lumen_root(t.id)=t.id AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND (t.data_owner).user_id=t.actor_id AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT FROM project_chat_contexts WHERE task_id=t.id) AND NOT EXISTS(SELECT FROM project_runs WHERE task_id=t.id)")
-        .bind(id).bind(user).bind(device).fetch_optional(conn).await?;
-    Ok(plan.ok_or(CHANGED)?.0)
+    handed(conn, id, user, device).await?.ok_or(CHANGED)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -307,6 +324,16 @@ struct PrivateOutput {
     stdout: String,
     stderr: String,
     truncated: bool,
+}
+
+/// The stored reply of a computer.
+fn answered(body: &str) -> Result<PrivateOutput, ApiError> {
+    serde_json::from_str(body).map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Befehlsausgabe konnte nicht geladen werden.",
+        )
+    })
 }
 
 pub(crate) fn output(value: &Value) -> Result<Value, ApiError> {
