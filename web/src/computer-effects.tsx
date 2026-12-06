@@ -41,9 +41,9 @@ function Description({ row }: { row: Effect }) {
   </dl>;
 }
 
-function PrivateOutput({ result }: { result: Result }) {
+function CommandOutput({ result }: { result: Result }) {
   return <details>
-    <summary>{tr("Private Befehlsausgabe")}</summary>
+    <summary>{tr("Befehlsausgabe")}</summary>
     {result.stdout && <pre>{visible(result.stdout, true)}</pre>}
     {result.stderr && <><h4>{tr("Fehlerausgabe")}</h4><pre>{visible(result.stderr, true)}</pre></>}
     {!result.stdout && !result.stderr && <p>{tr("Keine Ausgabe")}</p>}
@@ -98,7 +98,7 @@ export function ComputerEffects({ task, revision, writable, decisions }: { task:
       <h3>{tr(states[row.state] ?? "Ausgang unklar")}</h3>
       <time dateTime={row.time}>{new Date(row.time).toLocaleString()}</time>
       <details open={view.pending.length > 0}><summary>{tr("Vorherige Handlung")}</summary><Description row={row}/></details>
-      {result && <PrivateOutput result={result}/>}
+      {result && <CommandOutput result={result}/>}
       {!result && ["unknown", "pending", "claimed"].includes(row.state) &&
         <button type="button" disabled={busy || loading} onClick={reload}>{tr("Status aktualisieren")}</button>}
     </article>;
@@ -106,7 +106,7 @@ export function ComputerEffects({ task, revision, writable, decisions }: { task:
   const pending = view.pending.map(row => <article className="panel approval-card" key={row.id}>
     <h3>{tr("Befehl am Rechner prüfen")}</h3>
     <Description row={row}/>
-    <p>{tr("Der Befehl arbeitet in einer temporären Kopie ohne Netzwerk. Die Ausgabe siehst nur du. Zeitlimit: 30 Sekunden.")}</p>
+    <p>{tr("Der Befehl arbeitet in einer temporären Kopie ohne Netzwerk. Du und Lumen sehen die Ausgabe; sie geht an deinen Modellanbieter. Zeitlimit: 30 Sekunden.")}</p>
     <details><summary>{tr("Verfügbare Programme")}</summary><code>bash, cat, wc, head, ls, sort, sleep, true</code></details>
     {writable && <div className="inline-actions">
       <button className="primary" disabled={busy || loading} onClick={() => answer(row, true)}>{tr("Einmal erlauben")}</button>

@@ -76,7 +76,7 @@ async page => {
   const top = (await box(detail)).top;
   assert(top >= -1 && top < 120, 'The details are not in view after the tap: ' + top);
   await shot('nach-tippen');
-  await cards(detail).getByText('Private Befehlsausgabe').click();
+  await cards(detail).getByText('Befehlsausgabe', {exact: true}).click();
   await cards(detail).locator('pre', {hasText: 'SYNTHETISCHE-AUSGABE'}).waitFor();
   await shot('erledigt');
   const before = read.length;

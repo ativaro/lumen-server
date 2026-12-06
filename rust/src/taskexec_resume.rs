@@ -751,7 +751,7 @@ pub(crate) async fn notice(
     for (id, title, state) in decisions {
         let outcome = match state.as_str() {
             "queued" => {
-                "approved and queued, not proof of execution. Check lumen_desktop_result. If expired before claim, the computer was unreachable; a fresh attempt requires new approval"
+                "approved and queued, not proof of execution. Check lumen_desktop_result; for a command it also gives what the command wrote once the computer has answered. If expired before claim, the computer was unreachable; a fresh attempt requires new approval"
             }
             "expired" => "no answer arrived within seven days; nothing was sent",
             "unreachable" => "the computer was unreachable; nothing was sent",
