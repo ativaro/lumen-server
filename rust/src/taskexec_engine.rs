@@ -561,8 +561,9 @@ pub(crate) struct Limits {
     pub steps: usize,
     /// Tokens of all its steps, summed over the counters `token_usage` keeps.
     pub tokens: u64,
-    /// Own changes one run has made: tool calls that wrote and completed. A refused call did
-    /// not write and does not count; the tool dispatcher (`tool_dispatch`) counts and ends the run.
+    /// Own changes one run has made: tool calls that wrote in Lumen and completed. A refused call did
+    /// not write and does not count, nor does a request to the person's computer; the tool dispatcher
+    /// (`tool_dispatch`) counts and ends the run.
     pub writes: usize,
 }
 /// - Standstill, ten minutes: longer than anything that may rightly be silent. The slowest tool

@@ -1248,12 +1248,17 @@ impl Tools {
             if crate::taskexec_resume::repeats(&carried, row, name, arguments) {
                 return Err(ENDED);
             }
-            // The count of the one limit rule: writes that completed; a refused one wrote nothing.
+            // The count of the one limit rule: writes that completed; a refused one wrote nothing, and a request to the
+            // person's computer (a handoff) writes nothing in Lumen.
             let earlier = row["name"]
                 .as_str()
                 .and_then(|name| tool_contract::get(name).ok());
             if row["state"] == "completed"
-                && earlier.is_some_and(|spec| spec["writes"] == true && spec["external"] != true)
+                && earlier.is_some_and(|spec| {
+                    spec["writes"] == true
+                        && spec["external"] != true
+                        && spec["handoff_only"] != true
+                })
             {
                 writes += 1;
             }
