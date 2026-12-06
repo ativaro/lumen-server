@@ -32,10 +32,10 @@ fn invalid() -> ApiError {
 }
 const LIMIT: usize = 8 * 1024 * 1024;
 /// A domain callback is answered, or ends the listener, within this; waiting for its turn counts.
-const CALL: Duration = Duration::from_secs(180);
+pub(crate) const CALL: Duration = Duration::from_secs(180);
 /// How long a tool request beyond the four places waits for one before it is refused: far below
 /// the 200 s the engine gives a call (`engine_process`). Short in this crate's own tests.
-const PLACE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+pub(crate) const PLACE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 const BUSY: ApiError = ApiError(
     StatusCode::TOO_MANY_REQUESTS,
     "Werkzeugverbindung ausgelastet.",

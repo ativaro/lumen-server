@@ -129,8 +129,9 @@ pub(crate) async fn exchange(
     let id = Uuid::new_v4();
     // An idle pooled backend identifies this worker process without checking out a connection while waiting.
     // If it goes away early, the read fails closed.
-    sqlx::query("INSERT INTO desktop_actions(id,user_id,device_id,app,run_call,run_generation,run_request,run_backend,run_backend_start) SELECT $1,$2,$3,'computer',$4,$5,$6,pid,backend_start FROM pg_stat_activity WHERE pid=pg_backend_pid()")
-        .bind(id).bind(user).bind(device).bind(receipt).bind(generation).bind(Json(plan)).execute(&mut *conn).await?;
+    // The run waits for the answer: the request ends before the tool call does (`device_actions::WAITED_FOR`).
+    sqlx::query("INSERT INTO desktop_actions(id,user_id,device_id,app,run_call,run_generation,run_request,run_backend,run_backend_start,expires) SELECT $1,$2,$3,'computer',$4,$5,$6,pid,backend_start,now()+make_interval(secs=>$7) FROM pg_stat_activity WHERE pid=pg_backend_pid()")
+        .bind(id).bind(user).bind(device).bind(receipt).bind(generation).bind(Json(plan)).bind(device_actions::WAITED_FOR.as_secs_f64()).execute(&mut *conn).await?;
     validate(conn, user, id, Some((task, generation))).await?;
     let mut attempt = Attempt { db, id: Some(id) };
     let (mut call, ready) = crate::tool::unlocked(db, call, proof, async {

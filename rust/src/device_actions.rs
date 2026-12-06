@@ -19,6 +19,15 @@ use sqlx::{PgConnection, types::Json as SqlJson};
 use std::net::Ipv4Addr;
 use uuid::Uuid;
 
+/// How long a request stays open that a tool call of a run waits for (a folder or file of the computer, a command it
+/// was allowed to run): the queue of the computer ends the wait with its answer or with this time, which has to pass
+/// before the call ends (`tool_host::CALL`, its wait for a place included), or the run ends with it.
+pub(crate) const WAITED_FOR: std::time::Duration = std::time::Duration::from_secs(90);
+const _: () = assert!(
+    WAITED_FOR.as_secs() + crate::tool_host::PLACE_WAIT.as_secs()
+        < crate::tool_host::CALL.as_secs()
+);
+
 pub(crate) const FULL: ApiError = ApiError(
     StatusCode::TOO_MANY_REQUESTS,
     "Es warten bereits fünf Desktop-Anfragen.",
@@ -781,8 +790,8 @@ async fn enqueue_bound(
         ));
     }
     queue_room(conn, device).await?;
-    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO desktop_actions(id,user_id,device_id,app,batch_id,effect_call,expires) VALUES($1,$2,$3,$4,$5,$6,now()+CASE WHEN $6::uuid IS NULL THEN interval '5 minutes' ELSE interval '90 seconds' END) RETURNING to_jsonb(desktop_actions)")
-        .bind(Uuid::new_v4()).bind(user).bind(device).bind(app).bind(batch).bind(effect)
+    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO desktop_actions(id,user_id,device_id,app,batch_id,effect_call,expires) VALUES($1,$2,$3,$4,$5,$6,now()+CASE WHEN $6::uuid IS NULL THEN interval '5 minutes' ELSE make_interval(secs=>$7) END) RETURNING to_jsonb(desktop_actions)")
+        .bind(Uuid::new_v4()).bind(user).bind(device).bind(app).bind(batch).bind(effect).bind(WAITED_FOR.as_secs_f64())
         .fetch_one(&mut *conn).await?;
     Ok(row.0)
 }

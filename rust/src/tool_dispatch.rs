@@ -223,9 +223,6 @@ fn mode(name: &str) -> (&'static str, u64) {
         | "lumen_project_source_describe"
         | "lumen_code_material_read" => ("document-read", 275),
         "lumen_drive_pdf_export" => ("pdf-export", 420),
-        // Both wait for the person's computer, whose queue ends the wait (five minutes for a list, 90 seconds for an
-        // allowed command), plus time to return what became of it.
-        "lumen_desktop_list_folder" | "lumen_desktop_result" => ("tool", 310),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
         // One command on a system: the runtime cuts it off after 30 seconds.
@@ -233,9 +230,17 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_media_script" => ("tool", 45),
         // One request to a service: it answers within 15 seconds, the call is proven again around it.
         "lumen_service_read" => ("tool", 45),
+        // The two that wait for the person's computer end that wait themselves: its queue does, within
+        // `device_actions::WAITED_FOR`.
         _ if name.starts_with("lumen_computer_")
             || name.starts_with("lumen_code_process_")
-            || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
+            || matches!(
+                name,
+                "lumen_code_ports"
+                    | "lumen_code_git"
+                    | "lumen_desktop_list_folder"
+                    | "lumen_desktop_result"
+            ) =>
         {
             ("tool", 200)
         }

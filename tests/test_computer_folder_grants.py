@@ -272,3 +272,36 @@ def test_a_read_needs_a_file_below_a_grant_and_the_rights_of_the_name_list(rust_
     with connection() as db:
         db.execute("UPDATE devices SET inventory=inventory-'folder_listing' WHERE id=%s", (pc["id"],))
     assert tool(private, "lumen_desktop_list_folder", read_args)["state"] == "unsupported"
+
+
+@pytest.mark.parametrize("args", [{}, {"grant": uuid4().hex, "relative": "a.txt", "offset": 0}], ids=["names", "read"])
+def test_a_computer_that_is_online_and_silent_does_not_end_the_run(rust_server, args):
+    """A request the run waits for ends before the tool call does (180 s, rust/src/tool_host.rs), so a computer that is
+    online and never answers leaves the run an answer instead of ending it."""
+    api = rust_server
+    ui, person = account()
+    pc, bearer = target(ui)
+    api.get("/bridge/me", headers=bearer).raise_for_status()
+    inventory(api, bearer, folder_listing=True)
+    task = running_task(person)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        asking = pool.submit(tool, task, "lumen_desktop_list_folder", {"id": pc["id"], **args})
+        action, = api.get("/bridge/actions?wait=1", headers=bearer).raise_for_status().json()
+        with connection() as db:
+            open_for = db.execute("SELECT extract(epoch FROM expires-created)::float AS seconds FROM desktop_actions WHERE id=%s",
+                                  (action["id"],)).fetchone()["seconds"]
+            # What is left of its time when the computer never answers: none.
+            db.execute("UPDATE desktop_actions SET expires=now()+interval '1 second' WHERE id=%s", (action["id"],))
+        assert 0 < open_for and open_for + 30 < 180, open_for  # the 30 s a call may wait for its place
+        started = time.monotonic()
+        assert asking.result(timeout=12) == {"state": "unavailable"}
+        assert time.monotonic() - started < 10
+    with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "running"
+        assert db.execute("SELECT count(*) n FROM desktop_actions WHERE device_id=%s AND app='computer'", (pc["id"],)).fetchone()["n"] == 0
+    # The run goes on: the same call is answered when the computer answers.
+    listing = {"folders": {}}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        again = pool.submit(tool, task, "lumen_desktop_list_folder", {"id": pc["id"]})
+        serve(api, bearer, listing)
+        assert again.result(timeout=12) == listing
