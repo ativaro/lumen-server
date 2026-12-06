@@ -261,6 +261,41 @@ pub(crate) async fn queue(
     Ok("queued")
 }
 
+/// While the person's computer is at work on a command of this run that she allowed, the status call waits, as a
+/// folder list waits for her computer: the queue of the computer ends the wait with its answer, with giving up or with
+/// the time of the action. A run that ends meanwhile stops waiting and the call is refused.
+pub(crate) async fn settled(
+    db: &Database,
+    call: ToolCall,
+    proof: &[u8],
+) -> Result<ToolCall, ApiError> {
+    let Some((task, generation)) = call.run() else {
+        return Ok(call);
+    };
+    let Some(id) = call.arguments["id"]
+        .as_str()
+        .and_then(|id| id.parse::<Uuid>().ok())
+    else {
+        return Ok(call);
+    };
+    let user = call.request.session.id;
+    let (call, ()) = crate::tool::unlocked(db, call, proof, async {
+        loop {
+            let mut tx = db.registry_transaction().await?;
+            let at_work: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM desktop_actions a JOIN assistant_tool_calls c ON c.id=a.effect_call JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND c.actor_id=$2 AND t.id=$3 AND t.generation=$4 AND t.state='running' AND a.state IN ('pending','claimed') AND a.expires>clock_timestamp())")
+                .bind(id).bind(user).bind(task).bind(generation).fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            if !at_work {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    })
+    .await?;
+    Ok(call)
+}
+
 /// The model may ask what became of this call in its own task. Once the computer has answered, the run of the person
 /// who allowed it also reads what the command wrote, as long as it may still be handed to that computer.
 pub(crate) async fn status(call: &mut ToolCall, id: Uuid) -> Result<Option<Value>, ApiError> {

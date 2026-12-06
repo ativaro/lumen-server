@@ -223,8 +223,9 @@ fn mode(name: &str) -> (&'static str, u64) {
         | "lumen_project_source_describe"
         | "lumen_code_material_read" => ("document-read", 275),
         "lumen_drive_pdf_export" => ("pdf-export", 420),
-        // The queue's ordinary five-minute claim window, plus time to return its expired status.
-        "lumen_desktop_list_folder" => ("tool", 310),
+        // Both wait for the person's computer, whose queue ends the wait (five minutes for a list, 90 seconds for an
+        // allowed command), plus time to return what became of it.
+        "lumen_desktop_list_folder" | "lumen_desktop_result" => ("tool", 310),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
         // One command on a system: the runtime cuts it off after 30 seconds.

@@ -1,5 +1,6 @@
 """A personal desktop command goes through the normal tool, approval and paired device routes."""
 from concurrent.futures import ThreadPoolExecutor
+from time import sleep
 from uuid import uuid4
 
 import pytest
@@ -176,8 +177,10 @@ def test_a_long_output_reaches_the_run_as_cut_with_the_way_to_read_on(rust_serve
     assert rest.count("Zeile") == 2600 and '"truncated":true}]' in rest, rest[-300:]
 
 
-@pytest.mark.parametrize("end", ["lost", "given-up"])
-def test_a_command_is_at_work_until_its_computer_answers_or_is_lost(rust_server, end):
+@pytest.mark.parametrize("end", ["answered", "never-taken", "lost", "given-up"])
+def test_the_run_waits_while_the_computer_is_at_work_on_its_command(rust_server, end):
+    """The person's yes starts the run again at once. Its status call then waits for the computer, whose request
+    queue alone ends that wait: the answer, giving up, or the time the action already has."""
     api = rust_server
     browser, user = account()
     pc, bearer = target(browser)
@@ -185,29 +188,64 @@ def test_a_command_is_at_work_until_its_computer_answers_or_is_lost(rust_server,
     proposed = preview(api, browser, task, pc, bearer, "sleep 20")
     private = f"/api/tasks/{task['id']}/tool-approvals?view=effects"
 
-    def state():
+    def person():
         row, = api.get(private, headers=auth(browser)).raise_for_status().json()["history"]
-        with connection() as db:
-            resumed = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *",
-                                 (task["id"],)).fetchone()
-        # The model is told the same as the person.
-        model = tool(resumed, "lumen_desktop_result", {"id": proposed["request_id"]})
-        assert [action["state"] for action in model["actions"]] == [row["state"]], model
         return row["state"]
 
     card, = api.get(private, headers=auth(browser)).raise_for_status().json()["pending"]
     api.post(url(task, proposed), headers=auth(browser),
              json={"allow": True, "fingerprint": card["fingerprint"]}).raise_for_status()
-    assert state() == "pending"
-    action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
-    api.post("/bridge/actions/" + action["id"], headers=bearer, json={"state": "claimed", "revision": 1}).raise_for_status()
-    assert state() == "claimed"
-    if end == "lost":
+    assert person() == "pending"
+    run = resumed(task)
+
+    def waits(call):
+        sleep(1.5)
+        assert not call.done(), call.result()
+
+    def lose():
         with connection() as db:
-            db.execute("UPDATE desktop_actions SET expires=now()-interval '1 second' WHERE id=%s", (action["id"],))
-    else:
-        api.post("/bridge/actions/" + action["id"], headers=bearer, json={"state": "failed", "revision": 2}).raise_for_status()
-    assert state() == "unknown"
+            db.execute("UPDATE desktop_actions SET expires=now()-interval '1 second' WHERE effect_call=%s",
+                       (proposed["request_id"],))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        asked = pool.submit(tool, run, "lumen_desktop_result", {"id": proposed["request_id"]})
+        waits(asked)
+        if end != "never-taken":
+            action, = api.get("/bridge/actions", headers=bearer).raise_for_status().json()
+            route = "/bridge/actions/" + action["id"]
+            api.post(route, headers=bearer, json={"state": "claimed", "revision": 1}).raise_for_status()
+            assert person() == "claimed"
+            waits(asked)
+        if end == "answered":
+            api.post(route, headers=bearer, json={"state": "completed", "revision": 2, "result": {
+                "state": "completed", "stdout": "SYNTHETIC-LATE", "stderr": "", "truncated": False}}).raise_for_status()
+        elif end == "given-up":
+            api.post(route, headers=bearer, json={"state": "failed", "revision": 2}).raise_for_status()
+        else:
+            lose()
+        model, = asked.result(timeout=10)["actions"]
+    # The model is told the same as the person.
+    assert model["state"] == person() == {"answered": "completed", "never-taken": "expired",
+                                          "lost": "unknown", "given-up": "unknown"}[end], model
+    assert model.get("stdout") == ("SYNTHETIC-LATE" if end == "answered" else None)
+
+
+def test_a_stopped_run_stops_waiting_for_its_computer(rust_server):
+    api = rust_server
+    browser, user = account()
+    pc, bearer = target(browser)
+    task = running_task(user)
+    proposed = preview(api, browser, task, pc, bearer, "sleep 20")
+    card, = api.get(f"/api/tasks/{task['id']}/tool-approvals?view=effects", headers=auth(browser)).raise_for_status().json()["pending"]
+    api.post(url(task, proposed), headers=auth(browser),
+             json={"allow": True, "fingerprint": card["fingerprint"]}).raise_for_status()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        asked = pool.submit(read, resumed(task), proposed["request_id"])
+        sleep(1.5)
+        assert not asked.done()
+        api.post(f"/api/tasks/{task['id']}/cancel", headers=auth(browser), json={}).raise_for_status()
+        # Long before the 90 seconds of the action are over.
+        assert "'actions'" not in asked.result(timeout=10)
 
 
 def test_a_phone_reads_a_waiting_command_from_the_run_it_taps_and_decides_it(rust_server):
@@ -235,7 +273,7 @@ def test_a_phone_reads_a_waiting_command_from_the_run_it_taps_and_decides_it(rus
 def test_one_yes_in_the_browser_and_at_the_target_computer_at_once(rust_server, kind):
     """The target computer locks its own row and then takes the request it answers. A yes in the browser that held
     the request while it waited for that row deadlocked with it: one of the two ended in 503."""
-    from time import monotonic, sleep
+    from time import monotonic
     from test_native_conversations import _receipt_waiter
     from test_rust_task_approvals import KEYS
 
