@@ -437,10 +437,10 @@ def snapshot_request(config, identity):
     )
 
 
-def folder_service(config, operation, **fields):
+def folder_service(config, operation, timeout=3, **fields):
     lumen_service.ensure()
     return lumen_service.ask(dict(op=operation, server=config["server"], device=config["device_id"],
-                                  proof=lumen_service.seat_proof(), **fields))
+                                  proof=lumen_service.seat_proof(), **fields), timeout=timeout)
 
 
 def shared_inventory(config):
@@ -875,6 +875,10 @@ def management_request(config, identity):
                 result = {key: data[key] for key in ("directory", "files", "fingerprint")}
             elif plan.get("operation") == "list":
                 result = folder_service(config, "folders.list", grant=plan["grant"], relative=plan["relative"], limit=plan["limit"])
+            elif plan.get("operation") == "read":
+                # The service gives its reader 25 seconds from the request on.
+                result = folder_service(config, "folders.read", timeout=40, grant=plan["grant"], relative=plan["relative"],
+                                        offset=plan["offset"], limit=plan["limit"])
             else:
                 raise ValueError("Unknown computer operation")
         else:
