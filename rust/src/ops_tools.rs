@@ -5,7 +5,6 @@ use crate::{
     access::{Database, Device, ToolCall},
     api::{ApiError, invalid},
 };
-use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -48,16 +47,6 @@ fn empty(value: &Value) -> Result<(), ApiError> {
 #[serde(deny_unknown_fields)]
 struct Identity {
     id: Uuid,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Check {
-    id: Uuid,
-    #[serde(default = "services")]
-    operation: String,
-}
-fn services() -> String {
-    "services".into()
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,61 +223,6 @@ pub(crate) async fn execute(
             let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'last_backup',last_backup,'last_check',last_check,'last_restore',last_restore,'backup_seen',backup_seen) FROM devices WHERE user_id=$1 AND NOT revoked AND ($2::uuid IS NULL OR id=$2) ORDER BY name")
                 .bind(user).bind(device).fetch_all(conn).await?;
             json!(rows.into_iter().map(|row| row.0).collect::<Vec<_>>())
-        }
-        "lumen_desktop_diagnose" => {
-            let id = parse(arguments)?.id;
-            target(call, id)?;
-            let user = call.request.session.id;
-            let conn = call.request.registry().await?;
-            let rows = crate::device_management::managed_of(conn, user).await?;
-            let Some(found) = rows
-                .iter()
-                .find(|row| row["id"] == id.to_string() && row["owned"] == true)
-            else {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Dieser Desktop ist nicht für deine Systemabfrage freigegeben.",
-                ));
-            };
-            if found["recently_seen"] != true {
-                json!({"state":"unreachable","device_id":id,"last_seen":found["last_seen"]})
-            } else {
-                let request = operation.ok_or_else(invalid)?;
-                crate::device_actions::diagnose_as(
-                    &mut call.request,
-                    &json!({"request_id":request,"devices":[id]}),
-                )
-                .await?
-            }
-        }
-        "lumen_desktop_diagnostic_result" | "lumen_desktop_result" => {
-            let id = parse(arguments)?.id;
-            let result = if call.name == "lumen_desktop_result" {
-                crate::device_management::status_as(&mut call.request, id).await?
-            } else {
-                crate::device_actions::diagnostic_status_as(&mut call.request, id).await?
-            };
-            for action in result["actions"].as_array().into_iter().flatten() {
-                let device = action["device_id"]
-                    .as_str()
-                    .and_then(|device| device.parse().ok())
-                    .ok_or_else(invalid)?;
-                target(call, device)?;
-            }
-            result
-        }
-        "lumen_desktop_check" => {
-            let args: Check = serde_json::from_value(arguments).map_err(|_| invalid())?;
-            if !matches!(args.operation.as_str(), "services" | "update-check") {
-                return Err(invalid());
-            }
-            target(call, args.id)?;
-            let request = operation.ok_or_else(invalid)?;
-            crate::device_management::manage_as(
-                &mut call.request,
-                &json!({"request_id":request,"devices":[args.id],"operation":args.operation,"revision":null}),
-            )
-            .await?
         }
         "lumen_desktop_wake" => {
             let id = parse(arguments)?.id;

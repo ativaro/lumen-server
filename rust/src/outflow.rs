@@ -428,14 +428,15 @@ fn names(request: &str, address: &str) -> bool {
 /// first context names what the systems delivered), attachments or sources handed to a task of it, a run an
 /// external event started, a mail or notice the server put into its text (`HANDED_MAIL`, `HANDED_NOTICE`), a
 /// repeat that took such content over (`engine_trace.foreign`, `repeated`), a completed call of a tool that reads
-/// such content, or an answer of a remote service (also its error). A subtask knows what its run read, and its
+/// such content or has been removed since (`tool_contract::names`), or an answer of a remote service (also its error). A subtask knows what its run read, and its
 /// run what the subtask read.
 pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT lumen_family($1))) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR starts_with(t.prompt,$3) OR starts_with(t.prompt,$4) OR jsonb_exists(t.engine_trace,'foreign') OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND c.name=ANY($2) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT lumen_family($1))) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR starts_with(t.prompt,$3) OR starts_with(t.prompt,$4) OR jsonb_exists(t.engine_trace,'foreign') OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($5) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
         .bind(task)
         .bind(&*FOREIGN)
         .bind(HANDED_MAIL)
         .bind(HANDED_NOTICE)
+        .bind(tool_contract::names())
         .fetch_one(tx.connection())
         .await?)
 }
@@ -515,6 +516,7 @@ pub(crate) async fn foreign_here(
             OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (
                  c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'{mark}')
                    AND NOT (c.name=ANY($3) AND coalesce(c.arguments->>'computer','')<>'')
+                 OR c.state='completed' AND c.name<>ALL($7) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')
                  OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))",
         document = her_document(),
         mark = OWN_READ,
@@ -526,6 +528,7 @@ pub(crate) async fn foreign_here(
         .bind(HANDED_MAIL)
         .bind(HANDED_NOTICE)
         .bind(crate::routine_events::EVENT)
+        .bind(tool_contract::names())
         .fetch_one(tx.connection())
         .await?)
 }

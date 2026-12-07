@@ -1228,7 +1228,7 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             tx.commit().await?;
             Ok(value)
         }
-        // devices2: desktop requests and the sync snapshot of this paired desktop.
+        // devices2: the sync snapshot of this paired desktop.
         "lumen_server_sync" => {
             let query = match a.get("after") {
                 Value::Null => String::new(),
@@ -1244,38 +1244,6 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             )
             .await?;
             Ok(value)
-        }
-        "lumen_desktop_open_app" | "lumen_desktop_system_status" => {
-            let body = json!({"app":a.get("app")});
-            let app = if name == "lumen_desktop_open_app" {
-                crate::device_actions::launch_app(&body)?
-            } else {
-                "system_snapshot"
-            };
-            let mut tx = caller.identity.begin(db, Some("desktop")).await?;
-            let row = crate::device_actions::enqueue(
-                tx.registry().await?,
-                caller.identity.device,
-                app,
-                caller.identity.user,
-                None,
-            )
-            .await?;
-            tx.commit().await?;
-            Ok(row)
-        }
-        "lumen_desktop_request_status" => {
-            let id = a.uuid("request_id")?;
-            let mut tx = caller.identity.begin(db, Some("desktop")).await?;
-            let row = crate::device_actions::status_of(&mut tx, id).await?;
-            tx.commit().await?;
-            if row["device_id"] != caller.identity.device.to_string() {
-                return Err(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "Desktop-Anfrage nicht gefunden.",
-                ));
-            }
-            Ok(row)
         }
         // devices2: end
         "lumen_household_entries" => {
@@ -1549,7 +1517,7 @@ mod tests {
 
     #[test]
     fn catalogue_and_coercion_match_the_published_schema() {
-        assert_eq!(TOOLS.len(), 83);
+        assert_eq!(TOOLS.len(), 80);
         let tool = TOOLS
             .iter()
             .find(|t| t["name"] == "lumen_server_submit")

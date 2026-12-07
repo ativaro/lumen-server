@@ -215,7 +215,6 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
 | `lumen_server_project_task_start` | ändert | `lumen_project_task_action` | wirkte sofort | abgelehnt, Serverauftrag möglich |
 | `lumen_server_project_task_result` | liest | `lumen_project_task_result` | liest | liest mit Gerätefreigabe |
 | `lumen_server_translate` | legt Auftrag an | `lumen_server_translate` | Übersetzungsauftrag | Auftrag ohne Zuschauer |
-| `lumen_desktop_open_app` | wirkt am Gerät | – App-Anfrage an den gekoppelten Desktop | wirkt am Gerät | wirkt am Gerät |
 | `lumen_reader_marks` | liest | `lumen_reader_marks` | liest | liest mit Gerätefreigabe |
 | `lumen_service_catalogue` | liest | `lumen_service_catalogue` | liest | liest mit Gerätefreigabe |
 | `lumen_service_call` | liest / ändert | `lumen_service_read` / `lumen_service_propose` | GET oder Browserfreigabe | GET erlaubt, Änderung abgelehnt |
@@ -252,8 +251,6 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
 | `lumen_household_entries` | liest | `lumen_household_entries` | liest | liest mit Gerätefreigabe |
 | `lumen_household_save` | ändert | `lumen_household_save` | wirkte sofort | abgelehnt, Serverauftrag möglich |
 | `lumen_speak` | ändert | `lumen_speak` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_desktop_system_status` | wirkt am Gerät | – Statusanfrage an den gekoppelten Desktop | wirkt am Gerät | wirkt am Gerät |
-| `lumen_desktop_request_status` | liest | – Status einer Anfrage dieses Geräts | liest | liest |
 | `lumen_server_tools` | liest | – Kontokatalog nach Gerätefähigkeiten | liest | liest |
 | `lumen_server_read` | liest | Zielwerkzeug aus dem Lesekatalog | liest | liest mit Gerätefreigabe |
 | `lumen_server_code_list` | liest | `lumen_code_list` | liest | liest mit Gerätefreigabe |
@@ -388,6 +385,6 @@ auslösen, aber keine Stufe ändern: Stufen ändert nur die Sitzung der Person
 
 ### Programmzugang am gekoppelten Desktop
 
-Ein Programm kann mit seinem eigenen MCP-Zugang Aufträge einreichen und innerhalb der Gerätefreigaben lesen. Es kann weder einen Auftrag abbrechen noch eine Gerätearbeit als erledigt melden. Auch eigene Aufträge bricht die Person in Lumen ab. „Artefakt öffnen“ und „App öffnen“ stellen Anfragen an den Desktop. Über die Übermittlung des Systemstatus entscheidet die Person am Gerät.
+Ein Programm kann mit seinem eigenen MCP-Zugang Aufträge einreichen und innerhalb der Gerätefreigaben lesen. Es kann weder einen Auftrag abbrechen noch eine Gerätearbeit als erledigt melden. Auch eigene Aufträge bricht die Person in Lumen ab. „Artefakt öffnen“ stellt eine Anfrage an den Desktop.
 
 Nur eine von der Person bestätigte Desktop-Kopplung oder der persönliche Desktop-Schlüssel kann den Programmzugang ausstellen. Eine Erneuerung und ein Widerruf betreffen alle MCP-Clients desselben Schlüssels. Der Schlüssel hat keinen HTTP-Zugriff auf die Desktop-Brücke. Für die reguläre mobile Anmeldung gibt es diesen Zugang nicht. In der ersten Serverstufe werden bestehende MCP-Geräteanmeldungen noch angenommen. Bei ihnen bedeutet „abbrechen“ den Zugriff auf einen für das Konto zugänglichen Auftrag unter den weiteren Auftragsprüfungen. Eine frühere Kopie eines gültigen Geräteschlüssels behält ihre Brückenrechte bis zu dessen Widerruf oder Austausch.

@@ -661,7 +661,7 @@ pub(crate) async fn decision(
         return Err(DONE);
     }
     let user = tx.session.id;
-    let updated: SqlJson<Value> = sqlx::query_scalar("UPDATE desktop_actions SET state=$1,result=$2,revision=revision+1,updated=now(),expires=CASE WHEN $1='claimed' AND management->>'task_approval'='true' THEN now()+interval '30 minutes' ELSE expires END WHERE id=$3 AND user_id=$4 AND device_id=$5 RETURNING to_jsonb(desktop_actions)")
+    let updated: SqlJson<Value> = sqlx::query_scalar("UPDATE desktop_actions SET state=$1,result=$2,revision=revision+1,updated=now() WHERE id=$3 AND user_id=$4 AND device_id=$5 RETURNING to_jsonb(desktop_actions)")
         .bind(state).bind(result.map(SqlJson)).bind(id).bind(user).bind(device)
         .fetch_one(tx.registry().await?).await?;
     finish(&db, &mut tx, &row).await?;
@@ -679,7 +679,7 @@ pub(crate) async fn queue_room(conn: &mut PgConnection, device: Uuid) -> Result<
 }
 
 /// Queue one fixed app or snapshot on an own desktop; at most five pending requests.
-pub(crate) async fn enqueue(
+async fn enqueue(
     conn: &mut PgConnection,
     device: Uuid,
     app: &str,
@@ -702,7 +702,7 @@ pub(crate) async fn enqueue(
     Ok(row.0)
 }
 
-pub(crate) fn launch_app(value: &Value) -> Result<&str, ApiError> {
+fn launch_app(value: &Value) -> Result<&str, ApiError> {
     literal(&value["app"], &["system", "system_snapshot"])
 }
 

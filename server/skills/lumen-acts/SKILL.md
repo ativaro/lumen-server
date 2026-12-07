@@ -28,8 +28,9 @@ name in your result what would be done.
 - The person's own computer (`lumen_computer_run` with `computer`) is not a step and none of the
   step rules or levels is about it, also not the area Dateien. In her own routines and wakes you run
   there what the task asks, changing and deleting included, without a yes, while she has switched it
-  on at that computer. Once the run or its conversation has read what is not hers, the tool refuses
-  the command; then tell her so.
+  on at that computer. Once the run or its conversation has read what is not hers, the first command
+  waits for one yes of hers for this run: end the step, and after her yes call it again. If she
+  declines or does not answer, say that it was not done.
 - A connected service (a remote tool of a service the person connected) is called in
   such a run only through tools the service declares read-only. A call it does not
   declare read-only is refused and sent nothing, whatever the routine prompt says.

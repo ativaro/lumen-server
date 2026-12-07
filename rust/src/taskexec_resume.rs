@@ -743,19 +743,20 @@ pub(crate) async fn notice(
     } else {
         "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     };
+    // The one yes of a run for commands on her computer (`tool_approval`).
     for (id, title, state) in decisions {
         let outcome = match state.as_str() {
             "queued" => {
-                "approved and queued, not proof of execution. Check lumen_desktop_result. If expired before claim, the computer was unreachable; a fresh attempt requires new approval"
+                "she allowed commands on her computer for this run. Her yes started nothing: if a command asked and has not run since, call lumen_computer_run again now; no command of this run asks again"
             }
-            "expired" => "no answer arrived within seven days; nothing was sent",
-            "unreachable" => "the computer was unreachable; nothing was sent",
-            "changed" => "the permission or checked plan changed; nothing was sent",
-            _ => "the person declined; nothing was sent",
+            "expired" => {
+                "no answer arrived within seven days; nothing was started. Do not start a command on her computer in this run and say that it was not done"
+            }
+            _ => {
+                "she declined; nothing was started. Do not start a command on her computer in this run and say that it was not done"
+            }
         };
-        text.push_str(&format!(
-            "\n- {title} (request {id}): {outcome}. Do not retry automatically."
-        ));
+        text.push_str(&format!("\n- {title} (request {id}): {outcome}."));
     }
     if !calls.is_empty() {
         text += if restarted {

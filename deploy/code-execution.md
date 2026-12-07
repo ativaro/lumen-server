@@ -70,8 +70,11 @@ steuern“), und ihre eigenen Routinen und Wecken. Nicht: Teilaufträge, geteilt
 Code- und Projekt-Automationen, und kein Lauf ohne Zuschauer in einem Gespräch, in dem ein Programm
 in ihrem Namen einen Zug begonnen hat (es kann Lumen dort ein Wecken setzen lassen).
 
-**Ohne Zuschauer nach Fremdem** startet `lumen_computer_run` dort nicht („dafür braucht es dein Ja“,
-das es noch nicht gibt); Nachsehen und Beenden bleiben. „Fremd“ ist hier enger als beim Abfluss
+**Ohne Zuschauer nach Fremdem** fragt der erste `lumen_computer_run` dort die Person (`tool_approval`):
+Der Aufruf wird nicht ausgeführt, der Lauf wartet bis zu 7 Tage, nach ihrem Ja ruft das Modell erneut
+auf. Das Ja gilt für alle weiteren Befehle dieses Laufs, die nächste Ausführung fragt wieder; nach
+Ablehnen oder Ablauf startet in diesem Lauf nichts und wird nicht erneut gefragt. Nachsehen und
+Beenden fragen nie. „Fremd“ ist hier enger als beim Abfluss
 (`outflow::foreign_here`, Zielbild-Entscheidung 58: Mail, Web, Dienstantwort, von anderen Geteiltes);
 Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es im Vertrag:
 

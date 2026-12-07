@@ -40,6 +40,20 @@ macro_rules! shown_to {
 }
 pub(crate) use shown_to;
 
+/// A run of a Code project in the trash is not readable: `lumen_code_native_contract` asks for a project that is not
+/// archived. The two task lists do not fetch it at all, or the database refuses it again at every call and logs
+/// „code turn contract changed“.
+macro_rules! not_trashed {
+    ($t:literal) => {
+        concat!(
+            "NOT EXISTS(SELECT 1 FROM code_native_turns n JOIN code_library e ON e.id=n.entry_id WHERE n.task_id=",
+            $t,
+            ".id AND e.archived)"
+        )
+    };
+}
+pub(crate) use not_trashed;
+
 /// The one read condition of the standard lists of tasks and conversations (`$t` names the table or its
 /// alias): a run is left out when Lumen began it on its own (`tasks.asked` is false: a clock, an event, a
 /// wake, a routine) and it completed, or when another run handed it work (`tasks.delegated_by`: a subtask is a

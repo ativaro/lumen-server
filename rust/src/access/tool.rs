@@ -103,8 +103,6 @@ impl Database {
                     | "lumen_app_diagnose"
                     | "lumen_devices_list"
                     | "lumen_backups_status"
-                    | "lumen_desktop_diagnostic_result"
-                    | "lumen_desktop_result"
                     | "lumen_routines_list"
                     | "lumen_routine_preview"
                     | "lumen_server_routine_preview"
@@ -515,13 +513,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
             ("services", true, &["services"])
         }
         "lumen_backups_status" => ("backup", true, &[]),
-        "lumen_devices_list"
-        | "lumen_desktop_diagnose"
-        | "lumen_desktop_diagnostic_result"
-        | "lumen_desktop_check"
-        | "lumen_desktop_manage"
-        | "lumen_desktop_result"
-        | "lumen_desktop_wake" => ("desktop", true, &["device_control"]),
+        "lumen_devices_list" | "lumen_desktop_wake" => ("desktop", true, &["device_control"]),
         "lumen_web_search"
         | "lumen_web_read"
         | "lumen_weather_places"

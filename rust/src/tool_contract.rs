@@ -71,13 +71,6 @@ pub(crate) fn for_call(name: &str, in_run: bool) -> Result<&'static Value, ApiEr
 }
 
 fn classified(spec: &Value) -> bool {
-    if let Some(handler) = spec.get("confirmation")
-        && (handler != "desktop_management"
-            || spec["effect"] != "changes"
-            || !restricted_to_parent(spec))
-    {
-        return false;
-    }
     match spec["writes"].as_bool() {
         Some(false) => spec.get("effect").is_none(),
         Some(true) => {
@@ -98,6 +91,12 @@ fn classified(spec: &Value) -> bool {
 // assistant-tools: the complete builtin catalogue for native listings.
 pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
     &CONTRACTS.runs
+}
+
+/// The names a run's receipts can have today. A stored call under another name (and not of a remote service,
+/// `_remote_mcp`) is of a tool removed since; whoever judges receipts by their tool takes it the strict way.
+pub(crate) fn names() -> Vec<&'static str> {
+    all().keys().map(String::as_str).collect()
 }
 
 /// What a project conversation may reach on the public web, from its stored context: `research`,
@@ -310,9 +309,6 @@ mod policy_tests {
                 "lumen_code_start",
                 "lumen_computer_run",
                 "lumen_computer_stop",
-                "lumen_desktop_check",
-                "lumen_desktop_diagnose",
-                "lumen_desktop_manage",
                 "lumen_desktop_wake",
                 "lumen_inbox_calendar_edit",
                 "lumen_inbox_calendar_propose",
