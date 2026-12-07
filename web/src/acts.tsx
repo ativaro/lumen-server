@@ -122,7 +122,7 @@ export function ActsSetup() {
             disabled={busy || (key === "unasked" && highest !== "unasked")} title={key === "unasked" && highest !== "unasked" ? tr("Termine trägt erst dein Ja ein.") : undefined}
             onClick={() => key === level ? undefined : key === "unasked" ? setAsking(area) : save({ levels: { [area]: key } })}>{tr(label)}</button>)}</div></div>;
       })}</div>
-      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht.")}</p>
+      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen in diesen Bereichen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht. Dein eigener Rechner gehört nicht dazu: Ist dort „Lumen darf diesen Rechner benutzen“ eingeschaltet, handeln deine Routinen und Wecken dort ohne einzelnes Ja, auch zum Ändern und Löschen.")}</p>
       {asking && <Allow area={asking} close={() => setAsking(null)} allow={() => save({ levels: { [asking]: "unasked" } })}/>}
       {switching && <Switch close={() => setSwitching(false)} on={() => save({ autonomous: true })}/>}
     </section>

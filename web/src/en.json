@@ -6879,7 +6879,7 @@
   "Keine gewählt": "None chosen",
   "Keine Verbindung mit Werkzeugen": "No connection with tools",
   "Termine trägt erst dein Ja ein.": "Events are added only with your Yes.",
-  "Senden, Kaufen und Löschen tut Lumen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht.": "Lumen never sends, buys or deletes on its own. This cannot be changed. What mails, web pages or service messages say does not change these levels.",
+  "Senden, Kaufen und Löschen tut Lumen in diesen Bereichen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht. Dein eigener Rechner gehört nicht dazu: Ist dort „Lumen darf diesen Rechner benutzen“ eingeschaltet, handeln deine Routinen und Wecken dort ohne einzelnes Ja, auch zum Ändern und Löschen.": "In these areas Lumen never sends, buys or deletes on its own. This cannot be changed. What mails, web pages or service messages say does not change these levels. Your own computer is not one of them: if „Lumen darf diesen Rechner benutzen“ is switched on there, your routines and wake-ups act there without a yes each time, changing and deleting included.",
   "In deiner Ruhezeit": "During your quiet time",
   "Du hast keine Ruhezeit.": "You have no quiet time.",
   "nimmt die Routine Ereignisse trotzdem an; nur ihre Meldung erscheint erst danach.": "the routine still accepts events; only its notice appears afterwards.",

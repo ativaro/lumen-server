@@ -2,6 +2,8 @@
 
 Ein Lauf ohne Zuschauer darf in den Bereichen der Person kleine Schritte tun. Was ein Schritt darf,
 legt die Person je Bereich fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
+Der eigene Rechner der Person ist kein Bereich und kein Schritt: Für ihn gilt nur sein Schalter und das
+Tor in [Befehle ausführen](../deploy/code-execution.md), Abschnitt „Am Rechner der Person“.
 
 Stand 01.12.2026 (Stufe „Werkzeugkatalog“): Das gilt für jeden Lauf ohne Zuschauer gleich, nicht für
 eine Art von Lauf. Ob jemand zuschaut, steht einmal am Auftrag (`tasks.watched`, Voreinstellung
