@@ -154,14 +154,24 @@ Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilauft
 ## Chat & Meet
 
 Menschen auf demselben Server schreiben sich, im Browser: Einzelchats (je Paar genau einer) und Gruppen mit Name
-und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Haken „gesendet“ (der Server hat die
-Nachricht) und „gelesen“ (alle, die sie sehen konnten und ein aktives Konto haben, hatten den Chat offen),
-Ungelesen-Zähler. Noch ohne Besprechungen, Anhänge, Reaktionen, Sprachnachrichten, Stumm, Mitteilungen, Verweise
-auf andere Apps und Lumen-Werkzeuge.
+und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Reaktionen (👍 ❤️ 😄 🙏),
+Ungelesen-Zähler. Haken: „gesendet“ (der Server hat die Nachricht), „angekommen“ (ein offenes Lumen jeder Person, die
+sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Noch ohne Besprechungen,
+Verweise auf andere Apps und Lumen-Werkzeuge.
+
+Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
+vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Wer die
+Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im
+Papierkorb liegt; im Drive der anderen erscheint sie nicht, und eine entfernte Person verliert den Zugriff.
+
+Je neue Nachricht entsteht für jedes andere Mitglied, das den Chat nicht stumm geschaltet hat, eine Mitteilung (eine
+je Chat, die neuere ersetzt sie): Name und Gruppe, nie der Wortlaut. Sie ist erledigt, sobald die Person den Chat
+liest, schreibt oder verlässt. Aufs iPhone geht sie über den vorhandenen Apple-Push nach der eigenen Wahl bei
+„Chat und weitere Mitteilungen“ (Vorgabe: nur in Lumen) und mit der Ruhezeit.
 
 Jedes aktive Konto sieht Name und Kennung der anderen aktiven Konten, keine Mailadresse (`GET /api/chats/people`).
 
-Mitgliedschaft ist das einzige Recht (Zeilenschutz, Migration 282): Ein Mitglied liest den Chat und was seit seinem
+Mitgliedschaft ist das einzige Recht (Zeilenschutz, Migrationen 282 und 283): Ein Mitglied liest den Chat und was seit seinem
 Beitritt geschrieben wurde; ein Zitat von vorher bleibt leer. Wer entfernt wird oder geht, sieht nichts mehr, auch
 nach erneutem Hinzufügen nicht das Frühere. Wer eine Gruppe verwaltet, ändert Name und Bild, holt und entfernt
 Personen und ernennt weitere Verwalter. Geht der letzte, übernimmt das älteste Mitglied mit aktivem Konto. Alle

@@ -1,4 +1,4 @@
-import {liveChanged} from "./live-refresh";
+import {liveChanged, liveRefresh} from "./live-refresh";
 import {Loading} from "./loading";
 import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
@@ -644,6 +644,13 @@ function App() {
       };
     }
   }, [desktop, mobile, profile?.user.id, taskLimit, taskListVisible]);
+  // Chat: a message has arrived once an open Lumen of the recipient has read the list („angekommen“).
+  useEffect(() => {
+    if (desktop || mobile || !profile) return;
+    const receive = () => void api("/chats").catch(() => undefined);
+    receive();
+    return liveRefresh(receive, 60000, kind => kind.startsWith("chat."));
+  }, [desktop, mobile, profile?.user.id]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
@@ -740,6 +747,7 @@ function App() {
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='routine'){go('routines');}
             else if(origin.kind==='act'){go('home');}
+            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat'});}
             else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_ref==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
@@ -1195,7 +1203,7 @@ function App() {
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
           {page === "bookmarks" && <Bookmarks key={profile.user.id} />}
-          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} />}
+          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump.id : undefined} />}
           {page === "vault" && (
             <VaultPage
               onUnlockChange={setUnlockedVault}

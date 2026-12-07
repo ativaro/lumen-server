@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
 type Delivery={revision:number;modes:Record<string,string>;timezone:string;quiet_from:number;quiet_until:number;digest_hour:number};
-const kinds=[['result','Ergebnisse'],['question','Rückfragen'],['decision','Entscheidungen'],['suggestion','Vorschläge'],['problem','Probleme'],['reminder','Erinnerungen'],['message','Weitere Mitteilungen']];
+const kinds=[['result','Ergebnisse'],['question','Rückfragen'],['decision','Entscheidungen'],['suggestion','Vorschläge'],['problem','Probleme'],['reminder','Erinnerungen'],['message','Chat und weitere Mitteilungen']];
 export function NotificationDelivery(){
   const [value,setValue]=useState<Delivery|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false);
   async function load(){try{const row=await api<Delivery>('/notifications/delivery');if(row.revision===0)row.timezone=Intl.DateTimeFormat().resolvedOptions().timeZone;setValue(row);}catch(e){setError((e as Error).message);}}

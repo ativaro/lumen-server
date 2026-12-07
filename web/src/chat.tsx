@@ -1,23 +1,33 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, CheckCheck, ChevronLeft, MoreHorizontal, PanelRight, SendHorizontal, X } from "lucide-react";
+import { BellOff, Check, CheckCheck, ChevronLeft, FileText, Mic, MoreHorizontal, PanelRight, Pause, Play, Plus, SendHorizontal, X } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
+import { recordAudio } from "./audio";
+import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
 import { liveRefresh } from "./live-refresh";
 import { refreshQueue } from "./refresh-queue";
 import "./chat.css";
 
-type Member = { id: string; admin?: boolean; since: number; read: number };
-type Message = {
+type Member = { id: string; admin?: boolean; since: number; read: number; delivered: number };
+/** What a message carries besides its words: a file of the sender's Drive, a voice message the seconds. */
+type Carried = { file?: { name: string; mime: string; size: number } | null; voice?: number | null };
+type Message = Carried & {
   id?: string; seq: number; sender: string; text: string; note: string | null; about: string | null; created: string;
-  reply?: string | null; quote?: { sender: string; text: string } | null;
+  reply?: string | null; quote?: (Carried & { sender: string; text: string }) | null;
 };
-type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; unread: number; members: Member[]; last: Message | null };
+type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; muted: boolean; unread: number; members: Member[]; last: Message | null };
 type Room = {
-  id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; members: Member[]; messages: Message[];
-  older?: boolean; more?: boolean; names: Record<string, string>;
+  id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; muted: boolean; members: Member[]; messages: Message[];
+  reactions: { message: string; sign: string; who: string[] }[]; older?: boolean; more?: boolean; names: Record<string, string>;
 };
 type Person = { id: string; name: string };
+/** A file or recording that waits to be sent. */
+type Waiting = { file: File; voice?: number };
+
+const signs = ["👍", "❤️", "😄", "🙏"];
+// The longest recording of one voice message, in seconds.
+const longest = 300;
 
 const pictures = [["house", "Haus"], ["mountain", "Berg"], ["leaf", "Pflanze"], ["ball", "Ball"]] as const;
 const say = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g, (_, at) => values[Number(at)] ?? "");
@@ -36,18 +46,55 @@ function stamp(value: string) {
   if (days === 1) return tr("Gestern");
   return new Date(value).toLocaleDateString(locale(), days < 7 ? { weekday: "short" } : { day: "2-digit", month: "2-digit", year: "2-digit" });
 }
+const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+// What a message says in one line: its words, else what it carries.
+const snippet = (message: Carried & { text: string }) =>
+  message.text || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? "");
+const bytes = (size: number) => size < 1e6 ? `${Math.max(1, Math.round(size / 1000))} kB` : `${(size / 1e6).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
+// The time of day as part of a file name, so that two sendings never collide in the Drive.
+const moment = () => new Date().toLocaleString("sv-SE").replaceAll(":", ".");
 // The same colour for the same person on every device.
 const tint = (id: string) => 1 + [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
 const initial = (name: string) => [...name.trim()][0]?.toLocaleUpperCase() ?? "?";
 
-/** Read by everyone who is in the chat, has an account and could see the message. */
-function seen(message: Message, members: Member[], names: Record<string, string>, me: string) {
+type Arrival = "sent" | "delivered" | "read";
+/** How far a message got with everyone who is in the chat, has an account and could see it. With nobody left of those
+ *  (removed, or removed and added again) there is no tick: Lumen keeps no reading marks of people who left, and one
+ *  tick would say a message that was read is only "sent". */
+function arrival(message: Message, members: Member[], names: Record<string, string>, me: string): Arrival | null {
   const others = members.filter(member => member.id !== me && member.id in names && member.since < message.seq);
-  return others.length > 0 && others.every(member => member.read >= message.seq);
+  if (!others.length) return null;
+  if (others.every(member => member.read >= message.seq)) return "read";
+  return others.every(member => Math.max(member.read, member.delivered) >= message.seq) ? "delivered" : "sent";
 }
-function Ticks({ read }: { read: boolean }) {
-  const Icon = read ? CheckCheck : Check;
-  return <span className={read ? "ch-ticks read" : "ch-ticks"} role="img" aria-label={read ? tr("gelesen") : tr("gesendet")}><Icon size={15} aria-hidden="true" /></span>;
+function Ticks({ state }: { state: Arrival | null }) {
+  if (!state) return null;
+  const Icon = state === "sent" ? Check : CheckCheck;
+  const label = state === "sent" ? tr("gesendet") : state === "delivered" ? tr("angekommen") : tr("gelesen");
+  return <span className={"ch-ticks " + state} role="img" aria-label={label}><Icon size={15} aria-hidden="true" /></span>;
+}
+function Voice({ src, seconds }: { src: string; seconds: number }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false), [at, setAt] = useState(0), [gone, setGone] = useState(false);
+  if (gone) return <span className="ch-gone">{tr("Diese Datei ist nicht mehr verfügbar.")}</span>;
+  return <div className="ch-voice">
+    <button type="button" aria-label={playing ? say("Sprachnachricht {0} anhalten", mmss(seconds)) : say("Sprachnachricht {0} anhören", mmss(seconds))}
+      onClick={() => { const player = audio.current!; if (player.paused) void player.play().catch(() => setPlaying(false)); else player.pause(); }}>
+      {playing ? <Pause size={18} aria-hidden="true" /> : <Play size={18} aria-hidden="true" />}
+    </button>
+    <span className="ch-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, bar) => <i key={bar} className={bar < at * 24 ? "on" : undefined} />)}</span>
+    <small>{mmss(seconds)}</small>
+    <audio ref={audio} src={src} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setAt(0)}
+      onTimeUpdate={event => setAt(event.currentTarget.currentTime / seconds)} onError={() => setGone(true)} />
+  </div>;
+}
+function Attached({ src, file }: { src: string; file: NonNullable<Carried["file"]> }) {
+  const [gone, setGone] = useState(false);
+  if (gone) return <span className="ch-gone">{tr("Diese Datei ist nicht mehr verfügbar.")}</span>;
+  if (/^image\/(png|jpeg|webp|gif)$/.test(file.mime)) return <a className="ch-picture" href={src + "?preview=1"} target="_blank" rel="noreferrer">
+    <img src={src + "?preview=1"} alt={file.name} loading="lazy" onError={() => setGone(true)} />
+  </a>;
+  return <a className="ch-file" href={src} download={file.name}><FileText size={22} aria-hidden="true" /><span><b>{file.name}</b><small>{bytes(file.size)}</small></span></a>;
 }
 function Face({ group, icon, person, name, large }: { group: boolean; icon?: string; person?: string; name: string; large?: boolean }) {
   return <span className={"ch-face" + (large ? " large" : "") + (group ? "" : " p" + tint(person ?? ""))} aria-hidden="true">
@@ -70,7 +117,7 @@ function Pictures({ value, pick }: { value: string; pick: (icon: string) => void
   </div>;
 }
 
-export function Chat({ me }: { me: string }) {
+export function Chat({ me, jump }: { me: string; jump?: string }) {
   useLanguage();
   const [chats, setChats] = useState<Row[] | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -87,10 +134,15 @@ export function Chat({ me }: { me: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
+  const [progress, setProgress] = useState("");
+  const [recording, setRecording] = useState<number | null>(null);
+  const take = useRef<{ stop: AbortController; then: "" | "send" | "drop" } | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const current = useRef("");
   const shown = useRef<Room | null>(null);
   const drafts = useRef(new Map<string, string>());
-  const attempt = useRef({ chat: "", text: "", reply: "", key: "" });
+  const attempt = useRef<{ chat: string; text: string; reply: string; key: string; file?: File; upload?: string }>({ chat: "", text: "", reply: "", key: "" });
   const stream = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const queue = useRef<ReturnType<typeof refreshQueue> | null>(null);
@@ -115,7 +167,7 @@ export function Chat({ me }: { me: string }) {
     const have = shown.current?.id === id ? shown.current : null;
     const last = have?.messages.at(-1)?.seq;
     try {
-      const next = await api<Room>("/chats/" + id + (last ? "?after=" + last : ""));
+      const next = await api<Room>("/chats/" + id + (last ? `?after=${last}&from=${have!.messages[0].seq}` : ""));
       if (current.current !== id) return;
       const element = stream.current;
       if (!have || element && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
@@ -169,7 +221,16 @@ export function Chat({ me }: { me: string }) {
     return () => document.removeEventListener("visibilitychange", mark);
   }, [open, newest, readTo]);
 
+  /** Ends the running recording: send it, or drop it. */
+  const stopRecording = useCallback((then: "send" | "drop") => {
+    if (!take.current) return;
+    take.current.then = then;
+    take.current.stop.abort();
+  }, []);
+  useEffect(() => () => stopRecording("drop"), [stopRecording]);
+
   function choose(id: string) {
+    stopRecording("drop"); setWaiting(null);
     if (open) drafts.current.set(open, text);
     setText(drafts.current.get(id) ?? "");
     current.current = id; shown.current = null; place.current = "end";
@@ -184,7 +245,7 @@ export function Chat({ me }: { me: string }) {
       if (current.current !== page.id) return;
       if (element) place.current = { height: element.scrollHeight, top: element.scrollTop };
       named(page.names);
-      setRoom(old => old?.id === page.id ? { ...old, older: page.older, messages: [...page.messages, ...old.messages] } : old);
+      setRoom(old => old?.id === page.id ? { ...old, older: page.older, reactions: page.reactions, messages: [...page.messages, ...old.messages] } : old);
     } catch (e) { failed(e); }
   }
   /** One change of the open chat: send it, then read what the server holds now. */
@@ -197,22 +258,66 @@ export function Chat({ me }: { me: string }) {
     } catch (e) { failed(e); return false; }
     finally { setBusy(false); }
   }
-  async function send(event?: FormEvent) {
-    event?.preventDefault();
-    const id = open, value = text, quoted = reply?.id ?? "";
-    if (!id || !value.trim() || busy) return;
-    // The same text again after a failure keeps its key, so a message that did arrive is not stored twice.
+  // A "Neue Nachricht" Mitteilung opens its chat.
+  useEffect(() => { if (jump && jump !== current.current) choose(jump); }, [jump]);
+
+  /** Puts a file into the sender's own Drive and answers its id. */
+  async function upload(file: File) {
+    const run = (value: File) => uploadDrive<{ id: string }>(value, me, null, undefined,
+      (done, total) => setProgress(`${value.name} · ${total ? Math.round(done / total * 100) : 100} %`));
+    try { return (await run(file)).id; }
+    catch (e) {
+      if ((e as { status?: number }).status !== 409) throw e;
+      // The Drive already has a file of this name: the same one with the time in its name.
+      const dot = file.name.lastIndexOf("."), at = dot > 0 ? dot : file.name.length;
+      return (await run(new File([file], `${file.name.slice(0, at)} ${moment()}${file.name.slice(at)}`, { type: file.type }))).id;
+    } finally { setProgress(""); }
+  }
+  /** Sends words, a file or both into a chat. The same again after a failure keeps its key and its upload,
+   * so a message that did arrive is not stored twice. */
+  async function post(id: string, value: string, attached: Waiting | null) {
+    const quoted = reply?.id ?? "";
     const last = attempt.current;
-    if (last.chat !== id || last.text !== value || last.reply !== quoted) attempt.current = { chat: id, text: value, reply: quoted, key: crypto.randomUUID() };
+    if (last.chat !== id || last.text !== value || last.reply !== quoted || last.file !== attached?.file)
+      attempt.current = { chat: id, text: value, reply: quoted, file: attached?.file, key: crypto.randomUUID() };
+    const sending = attempt.current;
     setBusy(true); setError("");
     try {
-      await api(`/chats/${id}/messages`, { text: value, reply_to: quoted || null, key: attempt.current.key });
-      attempt.current.key = ""; attempt.current.text = "";
-      drafts.current.delete(id);
-      if (current.current === id) { setText(""); setReply(null); place.current = "end"; }
+      if (attached) sending.upload ??= await upload(attached.file);
+      await api(`/chats/${id}/messages`, { text: value, reply_to: quoted || null, key: sending.key, file: sending.upload ?? null, voice: attached?.voice ?? null });
+      attempt.current = { chat: "", text: "", reply: "", key: "" };
+      if (!attached?.voice) drafts.current.delete(id);
+      if (current.current === id) {
+        // A recording goes on its own and leaves the words being written where they are.
+        if (!attached?.voice) setText("");
+        setWaiting(null); setReply(null); place.current = "end";
+      }
       queue.current?.request();
-    } catch (e) { failed(e); }
+      return true;
+    } catch (e) { failed(e); return false; }
     finally { setBusy(false); field.current?.focus(); }
+  }
+  function send(event?: FormEvent) {
+    event?.preventDefault();
+    if (!open || busy || !text.trim() && !waiting) return;
+    // A voice message that waits goes alone: its words stay in the field.
+    void post(open, waiting?.voice ? "" : text, waiting);
+  }
+  async function record() {
+    const chat = open, mine = { stop: new AbortController(), then: "" as "" | "send" | "drop" };
+    take.current = mine; setRecording(0); setError("");
+    let seconds = 0;
+    try {
+      const { blob } = await recordAudio(mine.stop.signal, (_, at) => { seconds = at; setRecording(Math.floor(at)); }, false, 0, longest);
+      if (mine.then === "drop" || current.current !== chat || seconds < 0.5) return;
+      const taken = { file: new File([blob], `${tr("Sprachnachricht")} ${moment()}.wav`, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
+      // Ended by the limit or the browser, not by the person: it waits for them to send it.
+      if (mine.then !== "send" || !await post(chat, "", taken)) setWaiting(taken);
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setError(tr("Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben."));
+    } finally {
+      if (take.current === mine) { take.current = null; setRecording(null); }
+    }
   }
   async function start(body: unknown) {
     setBusy(true); setError("");
@@ -294,10 +399,11 @@ export function Chat({ me }: { me: string }) {
               <span>
                 <small className="ch-preview">
                   {!last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
-                    {last.sender === me ? <Ticks read={seen(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
-                    {" "}{last.text}</>}
+                    {last.sender === me ? <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
+                    {" "}{snippet(last)}</>}
                 </small>
-                {chat.unread > 0 && <span className="ch-count" aria-label={say("{0} ungelesen", String(chat.unread))}>{chat.unread}</span>}
+                {chat.muted && <span className="ch-muted" role="img" aria-label={tr("stumm")} title={tr("stumm")}><BellOff size={15} aria-hidden="true" /></span>}
+                {chat.unread > 0 && <span className={"ch-count" + (chat.muted ? " muted" : "")} aria-label={say("{0} ungelesen", String(chat.unread))}>{chat.unread}</span>}
               </span>
             </span>
           </button></li>;
@@ -310,13 +416,13 @@ export function Chat({ me }: { me: string }) {
       {!head && <p className="ch-empty">{open ? tr("Wird geladen …") : tr("Wähle links einen Chat.")}</p>}
       {head && <>
         <header className="ch-head">
-          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { drafts.current.set(open, text); setOpen(""); setRoom(null); setSide(false); }}><ChevronLeft size={20} aria-hidden="true" /></button>
+          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("drop"); setWaiting(null); drafts.current.set(open, text); setOpen(""); setRoom(null); setSide(false); }}><ChevronLeft size={20} aria-hidden="true" /></button>
           {face(head)}
           <span className="ch-title">
             <h2>{titleOf(head)}</h2>
             {group && <small>{head.members.map(member => member.id === me ? tr("du") : nameOf(member.id)).join(", ")}</small>}
           </span>
-          {group && <button className="secondary ch-panel" aria-expanded={side} aria-controls="ch-side" onClick={() => setSide(!side)}><PanelRight size={18} aria-hidden="true" /><span>{tr("Gruppeninfo")}</span></button>}
+          <button className="secondary ch-panel" aria-expanded={side} aria-controls="ch-side" aria-label={group ? tr("Gruppeninfo") : tr("Info")} onClick={() => setSide(!side)}><PanelRight size={18} aria-hidden="true" /><span>{group ? tr("Gruppeninfo") : tr("Info")}</span></button>
         </header>
         <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0}>
           {view?.older && <button className="secondary ch-older" onClick={() => void older()}>{tr("Ältere Nachrichten laden")}</button>}
@@ -327,6 +433,10 @@ export function Chat({ me }: { me: string }) {
             const own = message.sender === me;
             const same = !first && !!previous && !previous.note && !message.note && previous.sender === message.sender;
             const key = message.id ?? String(message.seq);
+            const given = view?.reactions.filter(row => row.message === message.id) ?? [];
+            const mine = (sign: string) => !!given.find(row => row.sign === sign)?.who.includes(me);
+            const react = (sign: string) => { setMenu(""); void change(`/messages/${message.id}/reactions`, { sign, on: !mine(sign) }); };
+            const src = `/api/chats/${open}/messages/${message.id}/file`;
             return <Fragment key={message.seq}>
               {first && <p className="ch-day">{day(message.created)}</p>}
               {message.note ? <p className="ch-note">{sentence(message, head.name)}</p> :
@@ -335,45 +445,70 @@ export function Chat({ me }: { me: string }) {
                     <div className="ch-bubble">
                       {!own && group && !same && <span className={"ch-sender p" + tint(message.sender)}>{nameOf(message.sender)}</span>}
                       {message.reply && (message.quote
-                        ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => jumpTo(message.reply!)}><b>{quoteName(message.quote.sender)}</b><span>{message.quote.text}</span></button>
+                        ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => jumpTo(message.reply!)}><b>{quoteName(message.quote.sender)}</b><span>{snippet(message.quote)}</span></button>
                         : <span className="ch-quote"><span>{tr("Nachricht von vor deinem Beitritt")}</span></span>)}
-                      <p>{message.text}</p>
-                      <span className="ch-meta"><time dateTime={message.created}>{clock(message.created)}</time>{own && <Ticks read={seen(message, members, names, me)} />}</span>
+                      {message.text && <p>{message.text}</p>}
+                      {message.file && (message.voice ? <Voice src={src} seconds={message.voice} /> : <Attached src={src} file={message.file} />)}
+                      <span className="ch-meta"><time dateTime={message.created}>{clock(message.created)}</time>{own && <Ticks state={arrival(message, members, names, me)} />}</span>
                     </div>
-                    <button className="ch-more" aria-label={say("Aktionen: {0}", message.text.slice(0, 60))} aria-expanded={menu === key} onClick={() => setMenu(menu === key ? "" : key)}><MoreHorizontal size={16} aria-hidden="true" /></button>
+                    <button className="ch-more" aria-label={say("Aktionen: {0}", snippet(message).slice(0, 60))} aria-expanded={menu === key} onClick={() => setMenu(menu === key ? "" : key)}><MoreHorizontal size={16} aria-hidden="true" /></button>
                   </div>
+                  {given.length > 0 && <div className="ch-reacts">
+                    {given.map(row => { const who = row.sign + ": " + row.who.map(quoteName).join(", "); return <button key={row.sign} aria-pressed={mine(row.sign)} aria-label={who} title={who} onClick={() => react(row.sign)}>{row.sign} {row.who.length}</button>; })}
+                  </div>}
                   {menu === key && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
-                    <button className="secondary" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
+                    {signs.map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
+                    <button className="ch-quiet" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
                   </div>}
                 </article>}
             </Fragment>;
           })}
         </div>
-        <form className="ch-composer" onSubmit={event => void send(event)}>
+        <form className="ch-composer" onSubmit={send}>
           {error && !dialog && <p className="error" role="alert">{error}</p>}
+          <p className="ch-status" role="status">{progress}</p>
+          {waiting && <div className="ch-waiting">
+            <span>{waiting.voice ? say("Sprachnachricht {0}", mmss(waiting.voice)) : waiting.file.name}</span>
+            <button type="button" disabled={busy} aria-label={tr("Anhang entfernen")} onClick={() => setWaiting(null)}><X size={18} aria-hidden="true" /></button>
+          </div>}
           {reply && <div className="ch-replybar">
-            <span className={"ch-quote p" + tint(reply.sender)}><b>{quoteName(reply.sender)}</b><span>{reply.text}</span></span>
+            <span className={"ch-quote p" + tint(reply.sender)}><b>{quoteName(reply.sender)}</b><span>{snippet(reply)}</span></span>
             <button type="button" aria-label={tr("Antwort verwerfen")} onClick={() => setReply(null)}><X size={18} aria-hidden="true" /></button>
           </div>}
-          <div className="ch-input">
+          {recording !== null ? <div className="ch-input">
+            <span className="ch-rec" role="timer">● {say("Aufnahme {0}", mmss(recording))}</span>
+            <span className="ch-gap" />
+            <button type="button" className="ch-quiet" onClick={() => stopRecording("drop")}>{tr("Verwerfen")}</button>
+            <button type="button" className="primary ch-send" aria-label={tr("Sprachnachricht senden")} title={tr("Sprachnachricht senden")} onClick={() => stopRecording("send")}><SendHorizontal size={20} aria-hidden="true" /></button>
+          </div> : <div className="ch-input">
+            <input ref={picker} type="file" hidden onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) setWaiting({ file });
+              field.current?.focus();
+            }} />
+            <button type="button" className="ch-round quiet" disabled={!view || busy} aria-label={tr("Datei oder Bild vom Gerät anhängen")} title={tr("Datei oder Bild vom Gerät anhängen")} onClick={() => picker.current?.click()}><Plus size={22} aria-hidden="true" /></button>
             <textarea ref={field} rows={1} maxLength={8000} aria-label={tr("Nachricht")} placeholder={tr("Nachricht")} value={text}
               onChange={event => setText(event.target.value)}
               onKeyDown={event => {
                 // With a keyboard Enter sends and Shift+Enter breaks the line; on a touch screen Enter breaks it.
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !matchMedia("(pointer: coarse)").matches) { event.preventDefault(); void send(); }
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !matchMedia("(pointer: coarse)").matches) { event.preventDefault(); send(); }
                 if (event.key === "Escape") setReply(null);
               }} />
-            <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={!view || !text.trim() || busy}><SendHorizontal size={20} aria-hidden="true" /></button>
-          </div>
+            {/* As usual: without words or a file the microphone, with them the send button. */}
+            {!text.trim() && !waiting
+              ? <button type="button" className="ch-round" disabled={!view || busy} aria-label={tr("Sprachnachricht aufnehmen")} title={tr("Sprachnachricht aufnehmen")} onClick={() => void record()}><Mic size={20} aria-hidden="true" /></button>
+              : <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={!view || busy}><SendHorizontal size={20} aria-hidden="true" /></button>}
+          </div>}
         </form>
       </>}
     </section>
 
-    {side && view && group && <aside className="ch-side" id="ch-side" aria-label={tr("Gruppeninfo")}>
-      <div className="ch-sidehead"><h2>{tr("Gruppeninfo")}</h2><button aria-label={tr("Nebenansicht schließen")} onClick={() => setSide(false)}><X size={18} aria-hidden="true" /></button></div>
+    {side && view && <aside className="ch-side" id="ch-side" aria-label={group ? tr("Gruppeninfo") : tr("Info")}>
+      <div className="ch-sidehead"><h2>{group ? tr("Gruppeninfo") : tr("Info")}</h2><button aria-label={tr("Nebenansicht schließen")} onClick={() => setSide(false)}><X size={18} aria-hidden="true" /></button></div>
       <div className="ch-sidebody">
         {face(view, true)}
-        {view.admin ? <>
+        {group && view.admin ? <>
           <form key={view.id + view.name} className="ch-rename" onSubmit={event => {
             event.preventDefault();
             const name = String(new FormData(event.currentTarget).get("name")).trim();
@@ -383,7 +518,10 @@ export function Chat({ me }: { me: string }) {
             <button className="secondary" disabled={busy}>{tr("Umbenennen")}</button>
           </form>
           <Pictures value={view.icon} pick={icon => { if (icon !== view.icon) void change("", { icon }, "PATCH"); }} />
-        </> : <p className="ch-name">{view.name}</p>}
+        </> : <p className="ch-name">{titleOf(view)}</p>}
+        <button className="secondary" disabled={busy} onClick={() => void change("/mute", { muted: !view.muted })}>{view.muted ? tr("Stummschaltung aufheben") : tr("Stumm schalten")}</button>
+        <small>{view.muted ? tr("Stumm: keine Mitteilungen aus diesem Chat.") : tr("Neue Nachrichten stehen auch in den Mitteilungen.")}</small>
+        {group && <>
         <h3>{say("{0} Personen", String(members.length))}</h3>
         <ul className="ch-members">
           {members.map(member => <li key={member.id}>
@@ -396,8 +534,9 @@ export function Chat({ me }: { me: string }) {
           </li>)}
         </ul>
         {view.admin && <button className="secondary" onClick={() => void show("add")}>{tr("Person dazu")}</button>}
-        <small>{tr("Wer verwaltet: Name, Bild, Personen dazu und raus, weitere Verwalter. Alle: schreiben und gehen. Wer neu dazukommt, liest ab seinem Beitritt.")}</small>
+        <small>{tr("Wer verwaltet: Name, Bild, Personen dazu und raus, weitere Verwalter. Alle: schreiben, reagieren, stumm schalten und gehen. Wer neu dazukommt, liest ab seinem Beitritt.")}</small>
         <button className="secondary ch-leave" onClick={() => setDialog("leave")}>{tr("Gruppe verlassen")}</button>
+        </>}
       </div>
     </aside>}
 

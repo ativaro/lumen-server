@@ -80,7 +80,7 @@ pub(crate) fn named(uri: &Uri) -> Result<Option<Uuid>, ApiError> {
 
 /// From here on the transaction works for `user`: its RLS and everything that takes the account
 /// from the session.
-async fn act_as(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn act_as(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
     sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
         .bind(user.to_string())
         .execute(tx.connection())

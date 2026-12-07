@@ -909,6 +909,18 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat::read),
         )
         .route(
+            "/api/chats/{chat}/mute",
+            axum::routing::post(crate::chat::mute),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/reactions",
+            axum::routing::post(crate::chat::react),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/file",
+            get(crate::file_content::chat_attachment).head(not_allowed),
+        )
+        .route(
             "/api/automation-budget",
             get(crate::routines::read_budget)
                 .put(crate::routines::change_budget)

@@ -1,4 +1,5 @@
-"""Lumen Chat & Meet, the writing half (`rust/src/chat.rs`, migration 282): two or three accounts write each other.
+"""Lumen Chat & Meet, the writing half (`rust/src/chat.rs`, migrations 282 and 283): two or three accounts write
+each other.
 
 Membership is the only right. Every case reads as a person would over the API; row security is checked once more
 directly in the database for the removed one.
@@ -12,6 +13,7 @@ import psycopg
 import pytest
 
 from database import connection
+from test_answer_notice import choose
 from test_auth import account
 
 CHATS = "/api/chats"
@@ -122,7 +124,7 @@ def test_two_accounts_write_each_other_and_a_third_sees_nothing(people):
     quoted = seen["messages"][0]["id"]
     ok(send(ben, chat, "Ja!", reply_to=quoted))
     reply = show(anna, chat)["messages"][-1]
-    assert reply["quote"] == dict(sender=anna.id, text="Hallo Ben,\nbist du da?") and reply["reply"] == quoted
+    assert reply["quote"] == dict(sender=anna.id, text="Hallo Ben,\nbist du da?", file=None, voice=None) and reply["reply"] == quoted
     assert texts(anna, chat) == ["Hallo Ben,\nbist du da?", "Ja!"]
     assert [m["text"] for m in show(anna, chat, after=first)["messages"]] == ["Ja!"]
     assert [m["text"] for m in show(anna, chat, before=reply["seq"])["messages"]] == ["Hallo Ben,\nbist du da?"]
@@ -242,8 +244,175 @@ def test_only_real_input_from_a_signed_in_browser(people):
                    (device, ben.id, device, ["tasks"]))
         db.execute("UPDATE sessions SET device_id=%s WHERE user_id=%s", (device, ben.id))
     for response in (ben.client.get(CHATS), ben.client.get(f"{CHATS}/people"), ben.client.get(f"{CHATS}/{chat}"),
-                     send(ben, chat, "vom Telefon")):
+                     send(ben, chat, "vom Telefon"), mute(ben, chat), react(ben, chat, str(uuid.uuid4())),
+                     ben.client.get(f"{CHATS}/{chat}/messages/{uuid.uuid4()}/file")):
         assert response.status_code == 403, response.text
+
+
+def last(who, chat):
+    return show(who, chat)["messages"][-1]
+
+
+def react(who, chat, message, sign="👍", on=True):
+    return who.client.post(f"{CHATS}/{chat}/messages/{message}/reactions", json=dict(sign=sign, on=on))
+
+
+def reactions(who, chat):
+    return {(row["message"], row["sign"]): row["who"] for row in show(who, chat)["reactions"]}
+
+
+def test_reactions_belong_to_who_may_read_the_message(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    seq = ok(send(anna, chat, "Fertig!"))["seq"]
+    message = last(anna, chat)["id"]
+    start = cursor(anna)
+    ok(react(ben, chat, message))
+    ok(react(ben, chat, message))
+    assert changed(anna, start) == [chat], "the same sign again changes nothing"
+    ok(react(anna, chat, message))
+    ok(react(anna, chat, message, "❤️"))
+    assert reactions(ben, chat) == {(message, "👍"): [ben.id, anna.id], (message, "❤️"): [anna.id]}
+    # A page that asks only for news still learns of reactions on what it shows.
+    news = show(ben, chat, after=seq, **{"from": 1})
+    assert news["messages"] == [] and len(news["reactions"]) == 2 and news["names"][anna.id] == "Anna"
+    ok(react(ben, chat, message, on=False))
+    ok(react(ben, chat, message, "❤️", on=False))
+    assert reactions(anna, chat) == {(message, "👍"): [anna.id], (message, "❤️"): [anna.id]}, "only one's own"
+    assert react(ben, chat, message, "🚀").status_code == 422
+    assert react(ben, chat, str(uuid.uuid4())).status_code == 404
+
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert react(cleo, chat, message).status_code == 404 and show(cleo, chat)["reactions"] == []
+    ok(react(ben, chat, message))
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert react(ben, chat, message, on=False).status_code == 404
+    with connection(ben.id) as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_reactions").fetchone()["n"] == 0
+
+
+def drive(who, name, content, mime="text/plain"):
+    return ok(who.client.post("/api/files", files={"file": (name, content, mime)}))
+
+
+def attach(who, chat, file, text="", voice=None):
+    return who.client.post(f"{CHATS}/{chat}/messages",
+                           json=dict(text=text, reply_to=None, key=str(uuid.uuid4()), file=file, voice=voice))
+
+
+def test_a_file_stays_in_the_senders_drive_and_only_the_chat_reads_it(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    plan = drive(anna, "plan.txt", b"Der Plan")
+    ok(attach(anna, chat, plan["id"]))
+    row = last(ben, chat)
+    assert (row["text"], row["voice"], row["file"]) == ("", None, dict(name="plan.txt", mime="text/plain", size=8))
+    assert listed(ben)[chat]["last"]["file"]["name"] == "plan.txt"
+    url = f"{CHATS}/{chat}/messages/{row['id']}/file"
+    got = ben.client.get(url)
+    assert got.status_code == 200 and got.content == b"Der Plan", got.text
+    assert got.headers["content-disposition"].startswith("attachment") and got.headers["cache-control"] == "no-store"
+    assert ben.client.get(url, params=dict(preview=1)).headers["content-disposition"].startswith("inline")
+    # It is not part of Ben's Drive, and he cannot pass it on as his own.
+    assert ben.client.get(f"/api/files/{plan['id']}/content").status_code in (403, 404)
+    assert plan["id"] not in json.dumps(ok(ben.client.get("/api/files")))
+    assert attach(ben, chat, plan["id"]).status_code == 400
+    ok(send(ben, chat, "Danke", reply_to=row["id"]))
+    assert last(anna, chat)["quote"]["file"]["name"] == "plan.txt"
+
+    # A newcomer does not read what was sent before, the removed one nothing any more.
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert cleo.client.get(url).status_code == 404
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert ben.client.get(url).status_code == 404
+    # In the sender's trash it is gone for the chat too.
+    ok(anna.client.patch(f"/api/files/{plan['id']}",
+                         json=dict(name="plan.txt", revision=plan["revision"], trashed=True)))
+    assert anna.client.get(url).status_code == 404
+
+
+def test_a_voice_message_is_a_recording_with_its_length(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    take = drive(anna, "Sprachnachricht.wav", b"RIFF0000WAVEfmt ", "audio/wav")
+    ok(attach(anna, chat, take["id"], voice=14))
+    row = last(ben, chat)
+    assert row["voice"] == 14 and row["file"]["mime"] == "audio/wav"
+    played = ben.client.get(f"{CHATS}/{chat}/messages/{row['id']}/file", params=dict(preview=1),
+                            headers=dict(range="bytes=0-3"))
+    assert (played.status_code, played.content, played.headers["content-type"]) == (206, b"RIFF", "audio/wav")
+    note = drive(anna, "a.txt", b"x")
+    for response in (attach(anna, chat, note["id"], voice=3), attach(anna, chat, take["id"], voice=0),
+                     attach(anna, chat, take["id"], voice=601), attach(anna, chat, None, "Text", voice=3),
+                     attach(anna, chat, None), attach(anna, chat, str(uuid.uuid4()))):
+        assert response.status_code in (400, 422), response.text
+    assert last(ben, chat)["id"] == row["id"]
+
+
+def test_arrived_means_a_page_of_the_person_has_loaded_it(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    seq = ok(send(anna, chat, "Da?"))["seq"]
+
+    def state(key):
+        return {member["id"]: member[key] for member in show(anna, chat)["members"]}
+
+    assert state("delivered")[ben.id] < seq
+    start = cursor(anna)
+    assert listed(ben)[chat]["unread"] == 1
+    assert state("delivered")[ben.id] == seq > state("delivered")[cleo.id] and state("read")[ben.id] < seq
+    assert changed(anna, start) == [chat], "the sender's page learns that it arrived"
+    after = cursor(anna)
+    listed(ben)
+    assert changed(anna, after) == []
+
+
+def mute(who, chat, muted=True):
+    return who.client.post(f"{CHATS}/{chat}/mute", json=dict(muted=muted))
+
+
+def mitteilungen(who):
+    with connection() as db:
+        return db.execute("SELECT title,body,kind,read,resolved,push_pending,origin FROM notifications "
+                          "WHERE user_id=%s AND origin->>'kind'='chat' ORDER BY id", (who.id,)).fetchall()
+
+
+def test_a_new_message_is_a_mitteilung_without_its_words_unless_muted(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    choose(ben.client, message="immediate")
+    ok(mute(cleo, chat))
+    assert listed(cleo)[chat]["muted"] and show(cleo, chat)["muted"] and not show(ben, chat)["muted"]
+    assert "muted" not in json.dumps(show(ben, chat)["members"]), "nobody learns who muted"
+
+    ok(send(anna, chat, "Geheimer Wortlaut"))
+    [notice] = mitteilungen(ben)
+    assert (notice["title"], notice["body"], notice["kind"]) == ("Neue Nachricht in „Gartenhaus“", "Von Anna", "message")
+    assert notice["origin"]["id"] == chat and notice["push_pending"] and not notice["read"]
+    assert mitteilungen(anna) == [] and mitteilungen(cleo) == []
+    assert "Wortlaut" not in json.dumps(ok(ben.client.get("/api/notifications")))
+    # Reading the chat settles it; a newer message renews the same one.
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    [notice] = mitteilungen(ben)
+    assert notice["read"] and notice["resolved"] and not notice["push_pending"]
+    ok(send(anna, chat, "Noch eine"))
+    [notice] = mitteilungen(ben)
+    assert not notice["read"] and not notice["resolved"] and notice["push_pending"]
+    # Writing means having read.
+    ok(send(ben, chat, "Bin da"))
+    assert mitteilungen(ben)[0]["resolved"] and mitteilungen(anna)[0]["title"] == "Neue Nachricht in „Gartenhaus“"
+
+    ok(mute(cleo, chat, False))
+    ok(send(anna, chat, "Für alle"))
+    [other] = mitteilungen(cleo)
+    # Without a choice of her own it stays in Lumen and does not go to a phone.
+    assert not other["push_pending"] and not other["resolved"]
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{cleo.id}"))
+    assert mitteilungen(cleo)[0]["resolved"] and mute(cleo, chat).status_code == 404
+
+    direct = ok(anna.client.post(CHATS, json=dict(person=cleo.id)))["id"]
+    ok(send(anna, direct, "Nur du"))
+    assert (mitteilungen(cleo)[-1]["title"], mitteilungen(cleo)[-1]["body"]) == ("Neue Nachricht von Anna", "")
 
 
 def test_every_text_of_the_page_has_an_english_one():

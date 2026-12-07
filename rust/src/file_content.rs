@@ -71,6 +71,8 @@ struct Reader {
     // devices2: `GET /bridge/artifacts/{id}`, a task result or a claimed one-file desktop request.
     artifact: bool,
     project_output: Option<(Uuid, Uuid)>,
+    // chat: the chat and message whose file `chat::attachment` allows.
+    chat: Option<(Uuid, Uuid)>,
 }
 impl Reader {
     async fn inspect(
@@ -83,6 +85,8 @@ impl Reader {
                 .map_err(|_| invalid())?;
             crate::project_collections::begin(&self.database, &self.headers, &Method::GET, &uri)
                 .await?
+        } else if self.chat.is_some() {
+            crate::chat::begin(&self.database, &self.headers, Method::GET).await?
         } else if self.inbox_attachment.is_some() {
             self.database
                 .begin(&self.headers, &Method::GET, Scope::Area("inbox"))
@@ -137,6 +141,12 @@ impl Reader {
             } else {
                 None
             };
+            request.commit().await?;
+            return Ok((row, false, None, location));
+        }
+        if let Some((chat, message)) = self.chat {
+            let (row, location) =
+                crate::chat::attachment(&mut request, chat, message, storage).await?;
             request.commit().await?;
             return Ok((row, false, None, location));
         }
@@ -520,6 +530,7 @@ pub(crate) async fn download(
         recording: false,
         artifact: route.as_str() == "/bridge/artifacts/{identity}",
         project_output: None,
+        chat: None,
     };
     serve(reader, preview).await
 }
@@ -543,8 +554,36 @@ pub(crate) async fn recording(
         recording: true,
         artifact: false,
         project_output: None,
+        chat: None,
     };
     serve(reader, true).await
+}
+
+// chat: `GET /api/chats/{chat}/messages/{message}/file`; with `preview` pictures and sound show in the page.
+pub(crate) async fn chat_attachment(
+    State(database): State<Database>,
+    Path((chat, message)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let reader = Reader {
+        database,
+        headers,
+        identity: Uuid::nil(),
+        bridge: false,
+        photo: None,
+        locked_header: None,
+        pdf: None,
+        note_asset: None,
+        inbox_attachment: None,
+        recording: false,
+        artifact: false,
+        project_output: None,
+        chat: Some((chat, message)),
+    };
+    serve(reader, params.get("preview").is_some_and(|v| v == "1")).await
 }
 
 pub(crate) async fn inbox_attachment(
@@ -575,6 +614,7 @@ pub(crate) async fn inbox_attachment(
             recording: false,
             artifact: false,
             project_output: None,
+            chat: None,
         },
         preview,
     )
@@ -603,6 +643,7 @@ pub(crate) async fn photo(
             recording: false,
             artifact: false,
             project_output: None,
+            chat: None,
         },
         true,
     )
@@ -634,6 +675,7 @@ pub(crate) async fn note_asset(
             recording: false,
             artifact: false,
             project_output: None,
+            chat: None,
         },
         false,
     )
@@ -664,6 +706,7 @@ pub(crate) async fn locked_photo(
             recording: false,
             artifact: false,
             project_output: None,
+            chat: None,
         },
         false,
     )
@@ -798,7 +841,11 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
             .header("cache-control", policy)
             .header("vary", "Cookie");
     }
-    if reader.locked_header.is_some() || reader.inbox_attachment.is_some() || reader.artifact {
+    if reader.locked_header.is_some()
+        || reader.inbox_attachment.is_some()
+        || reader.artifact
+        || reader.chat.is_some()
+    {
         response = response.header("cache-control", "no-store");
     }
     if range.partial {
@@ -868,6 +915,7 @@ pub(crate) async fn compose_pdf(
             recording: false,
             artifact: false,
             project_output: None,
+            chat: None,
         },
         true,
     )
@@ -911,6 +959,7 @@ pub(crate) async fn project_output(
             recording: false,
             artifact: false,
             project_output: Some((project, turn)),
+            chat: None,
         },
         preview,
     )

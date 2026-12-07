@@ -1,12 +1,16 @@
 //! Lumen Chat & Meet, the writing half: people on this server write each other, one to one or in a group.
-//! Membership is the only right: row security (migration 282) shows a member the chat and what is written
-//! since they joined, and nothing after they are removed. Browser sessions only; no run, no model, no tool.
+//! Membership is the only right: row security (migrations 282, 283) shows a member the chat and what is written
+//! since they joined, and nothing after they are removed. A file or voice message stays in the sender's own Drive;
+//! whoever may read its message reads it from there. Browser sessions only; no run, no model, no tool.
 //! Every write to a chat holds that chat's advisory lock, so `seq` grows in the order of the commits. Open
 //! pages learn of a change from the account's event stream (`chat.changed`) and read again.
 
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
     api::{ApiError, invalid},
+    file_storage::Location,
+    infrastructure_shares::act_as,
+    notification_delivery::{self as delivery, Notice},
 };
 use axum::{
     Json,
@@ -26,6 +30,10 @@ const NEWER: i64 = 200;
 const TEXT: usize = 8000;
 const NAME: usize = 60;
 const ICONS: [&str; 4] = ["house", "mountain", "leaf", "ball"];
+/// The reactions (the column of migration 283 holds the same).
+const SIGNS: [&str; 4] = ["👍", "❤️", "😄", "🙏"];
+/// The longest voice message in seconds the server takes.
+const VOICE: i32 = 600;
 
 const GONE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diesen Chat gibt es nicht.");
 const MANAGES: ApiError = ApiError(
@@ -43,10 +51,20 @@ const QUOTE: ApiError = ApiError(
     "Diese Nachricht kannst du nicht zitieren.",
 );
 
-/// One message as the member may see it: a quoted text from before they joined stays away.
-const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'text',left(q.body,200)) END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
+const NO_MESSAGE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Nachricht gibt es nicht.");
+const NO_FILE: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Diese Datei ist nicht mehr verfügbar.",
+);
+const NOT_YOURS: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "Diese Datei kannst du nicht senden.",
+);
 
-async fn begin(
+/// One message as the member may see it: a quoted text from before they joined stays away.
+const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id','voice',m.voice,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'text',left(q.body,200),'file',q.file-'id','voice',q.voice) END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
+
+pub(crate) async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: Method,
@@ -211,7 +229,14 @@ pub(crate) async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, Method::GET).await?;
-    let chats: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'unread',(SELECT count(*) FROM chat_messages u WHERE u.chat_id=c.id AND u.seq>me.read AND u.note IS NULL AND u.sender_id<>me.user_id),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY coalesce(l.created,c.created) DESC,c.id")
+    // What the others wrote reaches this device with this answer: their pages then show „angekommen“.
+    let arrived: Vec<Uuid> = sqlx::query_scalar("UPDATE chat_members m SET delivered=(SELECT max(seq) FROM chat_messages x WHERE x.chat_id=m.chat_id) WHERE m.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM chat_messages y WHERE y.chat_id=m.chat_id AND y.seq>GREATEST(m.delivered,m.read) AND y.sender_id<>m.user_id AND y.note IS NULL) RETURNING m.chat_id")
+        .fetch_all(tx.connection())
+        .await?;
+    for chat in arrived {
+        tx.chat_announce(chat, None).await?;
+    }
+    let chats: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'muted',me.muted,'unread',(SELECT count(*) FROM chat_messages u WHERE u.chat_id=c.id AND u.seq>me.read AND u.note IS NULL AND u.sender_id<>me.user_id),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read,'delivered',o.delivered) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'file',m.file-'id','voice',m.voice,'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY coalesce(l.created,c.created) DESC,c.id")
         .fetch_all(tx.connection())
         .await?;
     let known = names(&mut tx).await?;
@@ -242,9 +267,12 @@ fn only<'a>(
 pub(crate) struct Span {
     before: Option<i64>,
     after: Option<i64>,
+    /// The oldest message the page shows: reactions may change on any of them.
+    from: Option<i64>,
 }
 
-/// One chat: its people and either the latest messages, the ones before `before`, or the ones after `after`.
+/// One chat: its people and either the latest messages, the ones before `before`, or the ones after `after`, with
+/// the reactions of every message from `from` (or the first one answered) on.
 pub(crate) async fn show(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
@@ -253,13 +281,19 @@ pub(crate) async fn show(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, Method::GET).await?;
     let (_, admin) = room(&mut tx, chat).await?;
+    let muted: bool = sqlx::query_scalar(
+        "SELECT muted FROM chat_members WHERE chat_id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(chat)
+    .fetch_one(tx.connection())
+    .await?;
     let head: SqlJson<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'kind',kind,'name',name,'icon',icon) FROM chats WHERE id=$1",
     )
     .bind(chat)
     .fetch_one(tx.connection())
     .await?;
-    let members: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',user_id,'admin',admin,'since',since,'read',read) FROM chat_members WHERE chat_id=$1 ORDER BY joined,user_id")
+    let members: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',user_id,'admin',admin,'since',since,'read',read,'delivered',delivered) FROM chat_members WHERE chat_id=$1 ORDER BY joined,user_id")
         .bind(chat)
         .fetch_all(tx.connection())
         .await?;
@@ -286,18 +320,37 @@ pub(crate) async fn show(
     if span.after.is_none() {
         messages.reverse();
     }
+    let from = span
+        .from
+        .or_else(|| messages.first().and_then(|row| row.0["seq"].as_i64()))
+        .unwrap_or(i64::MAX);
+    let reactions: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('message',r.message_id,'sign',r.sign,'who',jsonb_agg(r.user_id ORDER BY r.created,r.user_id)) FROM chat_reactions r JOIN chat_messages m ON m.id=r.message_id WHERE m.chat_id=$1 AND m.seq>=$2 GROUP BY r.message_id,r.sign ORDER BY min(r.created),r.sign")
+        .bind(chat)
+        .bind(from)
+        .fetch_all(tx.connection())
+        .await?;
     let known = names(&mut tx).await?;
     tx.commit().await?;
     let named = only(
-        members.iter().map(|row| &row.0["id"]).chain(
-            messages
-                .iter()
-                .flat_map(|row| [&row.0["sender"], &row.0["about"], &row.0["quote"]["sender"]]),
-        ),
+        members
+            .iter()
+            .map(|row| &row.0["id"])
+            .chain(
+                messages
+                    .iter()
+                    .flat_map(|row| [&row.0["sender"], &row.0["about"], &row.0["quote"]["sender"]]),
+            )
+            .chain(
+                reactions
+                    .iter()
+                    .flat_map(|row| row.0["who"].as_array().into_iter().flatten()),
+            ),
         &known,
     );
     let mut value = head.0;
     value["admin"] = json!(admin);
+    value["muted"] = json!(muted);
+    value["reactions"] = reactions.into_iter().map(|row| row.0).collect();
     value["members"] = members.into_iter().map(|row| row.0).collect();
     value["messages"] = messages.into_iter().map(|row| row.0).collect();
     value[if span.after.is_none() {
@@ -548,6 +601,9 @@ pub(crate) async fn remove(
     if person != me {
         note(&mut tx, chat, "removed", Some(person), "").await?;
     }
+    act_as(&mut tx, person).await?;
+    settle(&mut tx, chat).await?;
+    act_as(&mut tx, me).await?;
     tx.chat_announce(chat, Some(person)).await?;
     tx.commit().await?;
     Ok(Json(json!({"id": chat})))
@@ -559,16 +615,96 @@ pub(crate) struct Sending {
     text: String,
     reply_to: Option<Uuid>,
     key: Uuid,
+    /// A file of the sender's own Drive, with or without words.
+    file: Option<Uuid>,
+    /// The seconds of a voice message: the file is its recording.
+    voice: Option<i32>,
 }
 
-/// One text message. The same `key` again answers the stored message.
+/// The Mitteilung about this chat is settled for whoever the transaction works for.
+async fn settle(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), ApiError> {
+    let id: Option<i64> = sqlx::query_scalar("UPDATE notifications SET read=true,resolved=true,push_pending=false WHERE user_id=lumen_uid() AND source_key=$1 AND NOT (read AND resolved) RETURNING id")
+        .bind(format!("chat:{chat}"))
+        .fetch_optional(tx.connection())
+        .await?;
+    if let Some(id) = id {
+        crate::events::account(tx, "notification.changed", json!({"id": id})).await?;
+    }
+    Ok(())
+}
+
+/// A Mitteilung for everyone else who has not muted the chat: one per chat, which a newer message renews. It says
+/// who wrote and where, not what; the words stay with the chat and its members. Whether it also goes to the phone
+/// follows each person's own delivery choice and quiet hours.
+async fn notify(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    seq: i64,
+    known: &HashMap<Uuid, String>,
+) -> Result<(), ApiError> {
+    let (group, name): (bool, String) =
+        sqlx::query_as("SELECT kind='group',name FROM chats WHERE id=$1")
+            .bind(chat)
+            .fetch_one(tx.connection())
+            .await?;
+    let others: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM chat_members WHERE chat_id=$1 AND user_id<>lumen_uid() AND NOT muted ORDER BY user_id",
+    )
+    .bind(chat)
+    .fetch_all(tx.connection())
+    .await?;
+    let me = tx.session.id;
+    let sender: String = known
+        .get(&me)
+        .map(|name| name.chars().take(100).collect())
+        .unwrap_or_default();
+    let (title, body) = if group {
+        (
+            format!("Neue Nachricht in „{name}“"),
+            format!("Von {sender}"),
+        )
+    } else {
+        (format!("Neue Nachricht von {sender}"), String::new())
+    };
+    let key = format!("chat:{chat}");
+    // one round per member inside the sender's request; hand it to a job once groups have hundreds.
+    for person in others.into_iter().filter(|id| known.contains_key(id)) {
+        act_as(tx, person).await?;
+        let prefs = delivery::settings(tx).await?;
+        let notice = Notice {
+            task_id: None,
+            title: &title,
+            body: &body,
+            kind: "message",
+            key: &key,
+            origin: json!({"kind": "chat", "id": chat, "item_ref": seq.to_string()}),
+            attention: false,
+            proactive: false,
+            visible: jiff::Timestamp::now(),
+        };
+        delivery::publish(tx, notice, &prefs).await?;
+    }
+    act_as(tx, me).await
+}
+
+/// One message: a text, a file of the sender's own Drive, or both. The same `key` again answers the stored one.
 pub(crate) async fn send(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body, _slot) = input::<Sending>(&db, request).await?;
-    let text = written(&body.text)?;
+    let text = if body.file.is_some() && body.text.trim().is_empty() {
+        String::new()
+    } else {
+        written(&body.text)?
+    };
+    if body
+        .voice
+        .is_some_and(|seconds| body.file.is_none() || !(1..=VOICE).contains(&seconds))
+    {
+        return Err(invalid());
+    }
     let mut tx = begin(&db, &headers, Method::POST).await?;
     lock(&mut tx, &chat.to_string()).await?;
     room(&mut tx, chat).await?;
@@ -594,11 +730,25 @@ pub(crate) async fn send(
             return Err(QUOTE);
         }
     }
-    let seq: i64 = sqlx::query_scalar("INSERT INTO chat_messages(chat_id,sender_id,body,reply_to,client_key) VALUES($1,lumen_uid(),$2,$3,$4) RETURNING seq")
+    // Only a file of one's own Drive: nobody passes on what someone else shared with them.
+    let file: Option<SqlJson<Value>> = match body.file {
+        None => None,
+        Some(id) => Some(
+            sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size) FROM files WHERE id=$1 AND data_owner=ROW(lumen_uid(),NULL)::lumen_data_owner AND purpose='user' AND current AND NOT trashed AND ($2 OR mime LIKE 'audio/%')")
+                .bind(id)
+                .bind(body.voice.is_none())
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or(NOT_YOURS)?,
+        ),
+    };
+    let seq: i64 = sqlx::query_scalar("INSERT INTO chat_messages(chat_id,sender_id,body,reply_to,client_key,file,voice) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6) RETURNING seq")
         .bind(chat)
         .bind(text)
         .bind(body.reply_to)
         .bind(body.key)
+        .bind(file)
+        .bind(body.voice)
         .fetch_one(tx.connection())
         .await?;
     // Writing means having read what was there.
@@ -607,6 +757,9 @@ pub(crate) async fn send(
         .bind(seq)
         .execute(tx.connection())
         .await?;
+    settle(&mut tx, chat).await?;
+    let known = names(&mut tx).await?;
+    notify(&mut tx, chat, seq, &known).await?;
     tx.chat_announce(chat, None).await?;
     tx.commit().await?;
     Ok(Json(json!({"seq": seq})))
@@ -634,10 +787,115 @@ pub(crate) async fn read(
         .execute(tx.connection())
         .await?;
     if moved.rows_affected() == 1 {
+        settle(&mut tx, chat).await?;
         tx.chat_announce(chat, None).await?;
     }
     tx.commit().await?;
     Ok(Json(json!({"id": chat})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Muting {
+    muted: bool,
+}
+
+/// A muted chat sends the caller no Mitteilungen; it is read and counted like any other.
+pub(crate) async fn mute(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Muting>(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    room(&mut tx, chat).await?;
+    sqlx::query("UPDATE chat_members SET muted=$2 WHERE chat_id=$1 AND user_id=lumen_uid()")
+        .bind(chat)
+        .bind(body.muted)
+        .execute(tx.connection())
+        .await?;
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reacting {
+    sign: String,
+    on: bool,
+}
+
+/// Puts one of the signs on a message, or takes the caller's own away.
+pub(crate) async fn react(
+    State(db): State<Database>,
+    Path((chat, message)): Path<(Uuid, Uuid)>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Reacting>(&db, request).await?;
+    if !SIGNS.contains(&body.sign.as_str()) {
+        return Err(invalid());
+    }
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    lock(&mut tx, &chat.to_string()).await?;
+    room(&mut tx, chat).await?;
+    // Row security answers only what the caller can read.
+    let there: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL)",
+    )
+    .bind(message)
+    .bind(chat)
+    .fetch_one(tx.connection())
+    .await?;
+    if !there {
+        return Err(NO_MESSAGE);
+    }
+    let query = if body.on {
+        "INSERT INTO chat_reactions(message_id,user_id,sign) VALUES($1,lumen_uid(),$2) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM chat_reactions WHERE message_id=$1 AND user_id=lumen_uid() AND sign=$2"
+    };
+    let done = sqlx::query(query)
+        .bind(message)
+        .bind(&body.sign)
+        .execute(tx.connection())
+        .await?;
+    if done.rows_affected() == 1 {
+        tx.chat_announce(chat, None).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+/// The file of a message for whoever may read the message: that version in the sender's own Drive, as long as it
+/// is there. Read with the sender's rights, and nothing but this one file (`file_content::chat_attachment`).
+pub(crate) async fn attachment(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    message: Uuid,
+    storage: bool,
+) -> Result<(Value, Option<Location>), ApiError> {
+    room(tx, chat).await?;
+    let (sender, file): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT sender_id,(file->>'id')::uuid FROM chat_messages WHERE id=$1 AND chat_id=$2 AND file IS NOT NULL",
+    )
+    .bind(message)
+    .bind(chat)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(NO_FILE)?;
+    act_as(tx, sender).await?;
+    let row: SqlJson<Value> = sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 AND data_owner=ROW(lumen_uid(),NULL)::lumen_data_owner AND purpose='user' AND NOT trashed")
+        .bind(file)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(NO_FILE)?;
+    let location = if storage {
+        Some(tx.file_storage(file).await?)
+    } else {
+        None
+    };
+    Ok((row.0, location))
 }
 
 #[cfg(test)]
