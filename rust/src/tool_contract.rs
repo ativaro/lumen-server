@@ -71,13 +71,6 @@ pub(crate) fn for_call(name: &str, in_run: bool) -> Result<&'static Value, ApiEr
 }
 
 fn classified(spec: &Value) -> bool {
-    if let Some(handler) = spec.get("confirmation")
-        && (handler != "desktop_management"
-            || spec["effect"] != "changes"
-            || !restricted_to_parent(spec))
-    {
-        return false;
-    }
     match spec["writes"].as_bool() {
         Some(false) => spec.get("effect").is_none(),
         Some(true) => {
@@ -310,9 +303,6 @@ mod policy_tests {
                 "lumen_code_start",
                 "lumen_computer_run",
                 "lumen_computer_stop",
-                "lumen_desktop_check",
-                "lumen_desktop_diagnose",
-                "lumen_desktop_manage",
                 "lumen_desktop_wake",
                 "lumen_inbox_calendar_edit",
                 "lumen_inbox_calendar_propose",

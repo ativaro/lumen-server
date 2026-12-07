@@ -240,57 +240,6 @@ fn management(body: &Value) -> Result<(Uuid, Vec<Uuid>, String, Value), ApiError
     Ok((request, devices, operation.to_owned(), revision))
 }
 
-/// Build the exact preview from the locked registry and an already completed update check.
-pub(crate) async fn maintenance_plan(
-    tx: &mut RequestTransaction,
-    device: Uuid,
-    op: &str,
-    check: Option<Uuid>,
-) -> Result<(Value, bool), ApiError> {
-    let title = match (op, check.is_some()) {
-        ("restart-jobs", false) => "Auftragsdienst neu starten",
-        ("restart-watch", false) => "Wächter neu starten",
-        ("update-apply", true) => "Geprüftes Update einspielen",
-        _ => return Err(invalid()),
-    };
-    let user = tx.session.id;
-    let conn = tx.registry().await?;
-    lock_account(conn, user).await?;
-    let (grant, grant_revision) = grant_fields(authorized(conn, device, user, op).await?);
-    let (name,owner,owner_name,online): (String,Uuid,String,bool) = sqlx::query_as(
-        "SELECT d.name,u.id,u.name,coalesce(d.last_seen > clock_timestamp()-interval '90 seconds',false) FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=$1")
-        .bind(device).fetch_one(&mut *conn).await?;
-    let mut version = None;
-    if let Some(check) = check {
-        // A later completed check supersedes the previous plan, even in the same conversation.
-        let proof: Option<SqlJson<Value>> = sqlx::query_scalar(
-            "SELECT to_jsonb(a) FROM desktop_actions a WHERE device_id=$1 AND requested_by=$2 AND app='management' AND management->>'operation'='update-check' AND state='completed' AND result->>'operation'='update-check' ORDER BY updated DESC,id DESC LIMIT 1")
-            .bind(device).bind(user).fetch_optional(&mut *conn).await?;
-        let proof = proof
-            .filter(|p| p.0["management"]["request_id"] == check.to_string())
-            .ok_or(ApiError(
-                StatusCode::CONFLICT,
-                "Bitte das Update auf diesem Rechner erneut prüfen.",
-            ))?
-            .0;
-        validate_action(conn, &proof).await?;
-        version = Some(
-            proof["result"]["version"]
-                .as_str()
-                .filter(|v| checked_revision(v))
-                .ok_or_else(invalid)?
-                .to_owned(),
-        );
-    }
-    let mut body = format!("Rechner: {name} ({device})\nBesitzer: {owner_name}\nVorgang: {title}");
-    if let Some(v) = &version {
-        body.push_str(&format!("\nVersion: {v}"));
-    }
-    let plan = json!({"device":device,"owner":owner,"owner_name":owner_name,"name":name,"operation":op,"title":title,"body":body,"grant":grant,"grant_revision":grant_revision,"check_id":check,"revision":version});
-    tx.actor_role().await?;
-    Ok((plan, online))
-}
-
 /// One receipt per target device; repeated request IDs return the same receipts.
 pub(crate) async fn manage_as(
     tx: &mut RequestTransaction,
@@ -353,7 +302,7 @@ pub(crate) async fn manage(
 pub(crate) async fn status_as(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let user = tx.session.id;
     let conn = tx.registry().await?;
-    let mut actions = rows(conn, "SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE requested_by=$1 AND management->>'request_id'=$2 ORDER BY device_id", user, &id.to_string()).await?;
+    let actions = rows(conn, "SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE requested_by=$1 AND management->>'request_id'=$2 ORDER BY device_id", user, &id.to_string()).await?;
     if actions.is_empty() {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -361,21 +310,8 @@ pub(crate) async fn status_as(tx: &mut RequestTransaction, id: Uuid) -> Result<V
         ));
     }
     // Withdrawn grants must stop exposing device results to the former delegate.
-    for row in &mut actions {
+    for row in &actions {
         validate_action(conn, row).await?;
-        if row["expired"] == true && row["management"]["task_approval"] == true {
-            if row["state"] == "pending" {
-                row["outcome"] = json!("unreachable");
-                row["message"] = json!(
-                    "Nicht ausgeführt. Der Rechner hat den Auftrag nicht rechtzeitig abgeholt. Ein neuer Versuch braucht ein neues Ja."
-                );
-            } else {
-                row["outcome"] = json!("unknown");
-                row["message"] = json!(
-                    "Der Rechner hat den Auftrag abgeholt, aber kein Ergebnis zurückgegeben."
-                );
-            }
-        }
     }
     Ok(json!({"id":id,"actions":actions}))
 }

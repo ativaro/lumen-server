@@ -70,7 +70,6 @@ ihre ursprünglichen Bedingungen in `licenses/web/pdfjs-dist/`.
 App-Katalog → Gerät auswählen → Startanfrage → lokale Bestätigung. Als App kann
 nur `system` gestartet werden; keine Dateipfade, Argumente oder Shellbefehle im
 Protokoll. Kein Screenshot wird dadurch an den Server gesendet.
-Das MCP-Werkzeug `lumen_desktop_open_app` verwendet dieselbe begrenzte Anfrage.
 Lumen Companion bleibt eine Desktop-App und wird auf dem Server nicht angeboten.
 Bestehende Aktionsbelege bleiben lesbar.
 
@@ -83,8 +82,7 @@ Eine ausdrücklich manuell geöffnete Statusvorschau besitzt den getrennten
 „Status teilen“-Weg. Ein Appstart bleibt eine eigene bestätigte Anfrage.
 Die Webansicht zeigt den Messzeitpunkt. Details: [Gerätediagnose](device-diagnostics.md).
 Gerätebindung, fünf Minuten Ablaufzeit, Ablehnen, atomare Übernahme und Widerruf
-verwenden denselben Vertrag. MCP: `lumen_desktop_system_status` und
-`lumen_desktop_request_status`; Ergebnisse bleiben auf das anfragende Gerät
+verwenden denselben Vertrag. Ergebnisse bleiben auf das anfragende Gerät
 begrenzt. Statusabfrage und bestätigter Appstart sind getrennte Operationen.
 Weitere Diagnose- und
 Verwaltungsfunktionen mit eigenen Rechten stehen in

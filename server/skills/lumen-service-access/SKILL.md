@@ -82,12 +82,10 @@ when needed). Report its actual state, message and setup URL; `configured` and
 metadata must not be copied into a shared project.
 
 For a user's desktop, discover authorized devices with `lumen_devices_list` and
-select the requested device from those results. `lumen_desktop_diagnose` requests
-a fresh system snapshot through that device's existing outbound connection;
-read completion with `lumen_desktop_diagnostic_result`. Pending is not a measured
-result: report the returned state and measurement time. An unreachable device
-does not authorize running a command on Lumen Server or selecting another device.
-Remote device control and the target's system-read permission must remain granted.
+select the requested device from those results. Where `lumen_may_use` is true,
+look there with `lumen_computer_run` (`computer`) and report what you read; where
+it is not, say so. An unreachable device does not authorize running a command on
+Lumen Server or selecting another device.
 
 ## Connecting a saved MCP token
 

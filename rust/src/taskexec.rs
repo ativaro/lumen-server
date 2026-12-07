@@ -1106,12 +1106,16 @@ impl Body {
                     1 => String::new(),
                     count => format!(" und {} weitere", count - 1),
                 };
-                let mut body = format!(
-                    "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
-                );
-                if kind == "tool_approval" {
-                    body.push_str(" Prüfe den Auftrag in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge.");
-                }
+                // The one yes of a run for commands on her computer (`tool_approval`).
+                let body = if kind == "tool_approval" {
+                    format!(
+                        "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen. Offen bis {until}; ohne dein Ja startet dort nichts. Sieh dir den ersten Befehl im Auftrag an: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
+                    )
+                } else {
+                    format!(
+                        "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
+                    )
+                };
                 crate::notification_delivery::publish_in(
                     &mut tx,
                     crate::notification_delivery::Notice {

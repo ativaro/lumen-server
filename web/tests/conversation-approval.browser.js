@@ -3,7 +3,8 @@ async page => {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Loopback fixture required');
   const assert = (ok, reason) => { if (!ok) throw Error(reason); };
   const id = '40000000-0000-4000-8000-000000000001';
-  const decision = {id:'request-1', operation:'update-apply', device:'test-device', device_name:'Prüfrechner', owner_name:'Lumen QA', revision:'a'.repeat(40)};
+  // A long command stays inside its own box: the buttons are in view before the first interaction.
+  const decision = {id:'request-1', device:'test-device', device_name:'Prüfrechner', body:Array.from({length:60}, (_, i) => 'echo Zeile ' + i).join('\n')};
   let approvals = [decision];
   let task = {id, conversation_id:id, title:'Langer Auftrag. '.repeat(7), kind:'assistant', can_write:true,
     state:'waiting_approval', result:'', prompt:'Langer Auftrag. '.repeat(250), created:'2026-12-02T12:00:00Z', revision:1, attachments:[]};
@@ -25,7 +26,7 @@ async page => {
     if (pathname === '/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     return route.fulfill({json});
   });
-  const yes = page.getByRole('button', {name: 'Einmal erlauben', exact: true});
+  const yes = page.getByRole('button', {name: 'Für diesen Auftrag erlauben', exact: true});
   const no = page.getByRole('button', {name: 'Ablehnen', exact: true});
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({width, height});
@@ -33,16 +34,16 @@ async page => {
     await yes.waitFor();
     await page.getByRole('button', {name: 'Auftrag abbrechen', exact: true}).waitFor();
     await page.evaluate(() => document.fonts.ready);
-    for (const target of [yes, no, page.getByText(decision.revision, {exact: true}).locator('..')]) {
+    for (const target of [yes, no, page.getByLabel('Befehl', {exact: true})]) {
       assert(await target.evaluate(el => {
         const r = el.getBoundingClientRect(), view = el.closest('.conversation-transcript').getBoundingClientRect();
         return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
       }), 'Decision is obscured before first interaction at ' + width);
     }
   }
-  approvals = [{...decision, revision: 'unverified'}];
+  approvals = [{...decision, body: ''}];
   await page.reload(); await no.waitFor();
-  assert(await yes.count() === 0, 'An unverified update must not be approvable');
+  assert(await yes.count() === 0, 'A request without its command must not be approvable');
   approvals = [];
   await page.reload();
   await page.getByRole('link', {name: 'Anfragen und Freigaben'}).waitFor();
@@ -53,5 +54,5 @@ async page => {
   task = {...task, waits_for_part:false, can_write:false};
   await page.reload(); await page.getByText(decision.device_name, {exact:false}).first().waitFor();
   assert(await yes.count() === 0 && await no.count() === 0, 'Read-only views expose no decision');
-  return {passed:true, mocked:true, widths:[1440,390], invalidRevision:true, serviceLink:true, subtask:true};
+  return {passed:true, mocked:true, widths:[1440,390], withoutCommand:true, serviceLink:true, subtask:true};
 }

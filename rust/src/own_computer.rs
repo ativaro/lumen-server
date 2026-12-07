@@ -681,12 +681,6 @@ const NOT_HERE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Am Rechner der Person arbeitest du in ihrem eigenen Gespräch, dem sie zuschaut, und in ihren eigenen Routinen und Weckern. Nicht in Teilaufträgen, in geteilten Gesprächen, in Code- und Projekt-Automationen und nicht, wo ein Programm in ihrem Namen einen Auftrag begonnen hat. Nichts wurde ausgeführt.",
 );
-/// Nobody watches and the run read what is not hers (`outflow::foreign_here`). At most 500 characters, or the
-/// worker's call replaces it (`worker::clock::internal`).
-const NEEDS_YES: ApiError = ApiError(
-    StatusCode::FORBIDDEN,
-    "Nicht ausgeführt: Niemand schaut zu, und dieser Lauf oder sein Gespräch hat Fremdes gelesen (Mail, Web, Antwort eines Dienstes, von anderen Geteiltes oder nicht sicher Eigenes). Dafür braucht es das Ja der Person, und das kann Lumen noch nicht einholen. Sag ihr das; in einem Gespräch, dem sie zuschaut, geht der Befehl. lumen_computer_status und lumen_computer_stop gehen weiter.",
-);
 const NO_RIGHT: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dem Gerät, von dem dieses Gespräch kommt, fehlt das Recht „Geräte steuern“ für einen anderen Rechner. Nichts wurde ausgeführt.",
@@ -735,31 +729,33 @@ async fn paired(
     // A phone, or a desktop that means another one, needs the device-control right: the one rule for every
     // tool that names a device.
     crate::ops_tools::target(&call, computer).map_err(|_| NO_RIGHT)?;
-    if !crate::mcp_desktop::desktops(&mut call.request)
+    let Some(name) = crate::mcp_desktop::desktops(&mut call.request)
         .await?
-        .contains_key(&computer)
-    {
+        .remove(&computer)
+    else {
         return Err(UNKNOWN_COMPUTER);
-    }
-    // Only starting asks: looking and stopping take nothing out of what was read.
+    };
+    let receipt = serde_json::from_slice::<Value>(proof)
+        .ok()
+        .and_then(|proof| Uuid::parse_str(proof["call"].as_str()?).ok())
+        .ok_or_else(invalid)?;
+    // Nobody watches and the run read what is not hers: her one yes for this run. Only starting asks, for looking
+    // and stopping take nothing out of what was read.
     if !watched
         && call.name == "lumen_computer_run"
         && crate::outflow::foreign_here(&mut call.request, &[task]).await?
+        && let Some(refusal) =
+            crate::tool_approval::computer(&mut call, receipt, computer, &name).await?
     {
-        return Err(NEEDS_YES);
+        call.finish().await?;
+        return Err(refusal);
     }
     let arguments = &call.arguments;
     let wait = |fallback| arguments["wait"].as_u64().unwrap_or(fallback).min(WAIT);
     // The command's name on the computer is the tool call itself: asked twice, it starts once.
     let (job, request) = match call.name.as_str() {
         "lumen_computer_run" => {
-            let proof: Value = serde_json::from_slice(proof).map_err(|_| invalid())?;
-            let job = proof["call"]
-                .as_str()
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .ok_or_else(invalid)?
-                .simple()
-                .to_string();
+            let job = receipt.simple().to_string();
             let request = json!({"op":"run","conversation":conversation,"job":job,
                 "command":arguments["command"],"wait":wait(30)});
             (job, request)

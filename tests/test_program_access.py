@@ -1,4 +1,5 @@
 """The MCP credential of a paired desktop. All requests use the isolated Rust test server."""
+import json
 import re
 from pathlib import Path
 from uuid import uuid4
@@ -109,13 +110,12 @@ def test_program_can_only_request_actions_at_the_desktop(isolated_database, rust
     desktop = pair(owner, program=True)
     key = {"token": desktop["program_token"]}
     file_id = owner.post("/api/files", files={"file": ("synthetic.txt", b"example", "text/plain")}).json()["id"]
-    for name, args in (("lumen_server_open_artifact", {"file_id": file_id}),
-                       ("lumen_desktop_open_app", {"app": "system"}),
-                       ("lumen_desktop_system_status", {})):
-        row = value(call(rust_server, key, name, args))
-        assert row["state"] == "pending" and row["device_id"] == desktop["device_id"]
-        status = value(call(rust_server, key, "lumen_desktop_request_status", {"request_id": row["id"]}))
-        assert status["state"] == "pending"
+    row = value(call(rust_server, key, "lumen_server_open_artifact", {"file_id": file_id}))
+    assert row["state"] == "pending" and row["device_id"] == desktop["device_id"]
+    # The three former desktop tools are gone for programs too.
+    for name in ("lumen_desktop_open_app", "lumen_desktop_system_status", "lumen_desktop_request_status"):
+        gone = call(rust_server, key, name, {})
+        assert gone["isError"] and "Unknown tool" in json.dumps(gone), name
     assert value(call(rust_server, key, "lumen_server_sync"))["user_id"]
 
 

@@ -12,7 +12,6 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 
 | Area | Tools and behavior |
 | --- | --- |
-| Computer maintenance | In a watched personal conversation, `lumen_desktop_check` can request an update check. Read the verified revision using `lumen_desktop_result`. `lumen_desktop_manage` proposes that exact update or a restart of the job or watch service for a named computer. Only the person can approve it. Queueing allows pickup; read the device result to confirm execution. Unwatched and program tasks cannot request maintenance. |
 | Notes | Search/browse and read explicitly AI-approved notes; propose a revision-checked edit for review |
 | Memory | Browse confirmed memories; propose a new memory for explicit approval |
 | Drive | Search names/metadata with authenticated links, inspect versions, read current permitted PDF/Office/text files by ID; explicit attachments retain selected versions/snapshots |
@@ -21,10 +20,10 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
 | Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation, without a per-Wecken approval; budget (at most half for all wakes), quiet time, spacing, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#von-lumen-gesetzte-wecken-01122026)) |
 | Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads and thinks, its run acts: nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. The run waits for it like for a Yes and continues in its own session with only the subtask's answer text. One at a time (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026)) |
-| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read, for members or in Code turns. With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
+| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read, for members or in Code turns. With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Bookmarks | `lumen_bookmarks_read` reads the person's start page and asks the addresses then (all for the administration account, else only at approved service targets; one `GET` without a login: answers or not, and the page's title as foreign text; a tile without a logo is also asked for the service's own icon); `lumen_bookmarks_save` creates, changes or trashes up to 50 tiles and writes the one sentence on a tile. A run nobody watches only writes sentences. See [Bookmarks](apps.md#bookmarks) |
-| Devices | Discover allowed desktops, request services/update-availability checks, retrieve progress/results, Wake-on-LAN through an already configured relay |
+| Devices | Discover allowed desktops, Wake-on-LAN through an already configured relay. Maintenance and diagnostics stay with the person's buttons under Devices |
 | Backups/Vault | Backup/check/restore timestamps, encrypted version metadata and published entry labels; secret use requires the separate explicit Vault consent below |
 | Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
 | Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
@@ -266,7 +265,7 @@ A tool call through this access belongs to no task and nobody watches it (since 
 `access::Database::reader_tool`, [Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)):
 `acts::offered` judges it as it judges a run nobody watches, so a tool that changes at once is refused
 with the way out (a conversation on the Server, or `lumen_server_submit`), a preparation stays while
-its area is not „nur lesen“, and reading stays. The table of all 83 tools is in `docs/acts.md`.
+its area is not „nur lesen“, and reading stays. The table of all 80 tools is in `docs/acts.md`.
 
 `lumen_server_open_artifact` and the HTTP file-opening request share the native
 single-file handler. It checks the original result reader, personal ownership,

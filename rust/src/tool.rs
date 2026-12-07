@@ -214,18 +214,6 @@ pub(crate) async fn execute_with(
         call.finish().await?;
         return Ok((reach, limit));
     }
-    if let Some(handler) =
-        crate::tool_contract::for_call(&call.name, call.task_id().is_some())?.get("confirmation")
-    {
-        let value = crate::tool_approval::prepare(
-            &mut call,
-            operation.ok_or_else(invalid)?,
-            handler.as_str().ok_or_else(invalid)?,
-        )
-        .await?;
-        call.finish().await?;
-        return Ok((value, limit));
-    }
     if call.name == "lumen_inbox_task_create" {
         return crate::inbox_task_tool::create(
             database,
@@ -440,10 +428,6 @@ pub(crate) async fn execute_with(
         | "lumen_app_diagnose"
         | "lumen_devices_list"
         | "lumen_backups_status"
-        | "lumen_desktop_diagnose"
-        | "lumen_desktop_diagnostic_result"
-        | "lumen_desktop_check"
-        | "lumen_desktop_result"
         | "lumen_desktop_wake" => crate::ops_tools::execute(database, &mut call, operation).await?,
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
         "lumen_tool_read" => {

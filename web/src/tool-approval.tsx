@@ -2,12 +2,8 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 
-type Preview = { id: string; operation: string; device: string; device_name: string; owner_name: string; revision: string | null };
-const labels: Record<string, string> = {
-  "restart-watch": "Wächter neu starten",
-  "restart-jobs": "Auftragsdienst neu starten",
-  "update-apply": "Geprüftes Update einspielen",
-};
+// The one yes of a run for commands on the person's own computer; the server asks only for that.
+type Preview = { id: string; body: string; device_name: string };
 export function ToolApprovals({ task, writable }: { task: string; writable: boolean }) {
   const [rows, setRows] = useState<Preview[] | null>(null);
   const [error, setError] = useState("");
@@ -27,13 +23,7 @@ export function ToolApprovals({ task, writable }: { task: string; writable: bool
     try {
       const result = await api<{ state: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow });
       setRows(current => (current ?? []).filter(row => row.id !== id));
-      const messages: Record<string, string> = {
-        queued: "Erlaubt. Der Rechner kann den Auftrag jetzt abholen.",
-        unreachable: "Der Rechner war nicht erreichbar. Ein neuer Versuch braucht deine Erlaubnis.",
-        declined: "Abgelehnt.",
-        changed: "Die Freigabe oder der geprüfte Stand hat sich geändert. Bitte erneut prüfen.",
-      };
-      setMessage(tr(messages[result.state] ?? "Bitte den Auftragsstatus prüfen."));
+      setMessage(tr(result.state === "queued" ? "Erlaubt. Der Auftrag geht weiter." : "Abgelehnt."));
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); setRefresh(value => value + 1); }
   }
@@ -43,23 +33,15 @@ export function ToolApprovals({ task, writable }: { task: string; writable: bool
     {message && <p role="status">{message}</p>}
     {rows?.length === 0 && writable && !error && !message &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Anfragen und Freigaben")}</a>}
-    {rows?.map(row => {
-      const label = Object.hasOwn(labels, row.operation) ? labels[row.operation] : "";
-      const complete = !!label && !!row.device_name && !!row.device && !!row.owner_name &&
-        (row.operation === "update-apply" ? /^[a-f0-9]{40}$/.test(row.revision ?? "") : row.revision === null);
-      return <article key={row.id} className="panel approval-card">
-        <h3>{tr(label || "Wartungsanfrage prüfen")}</h3>
-        <dl>
-          <dt>{tr("Rechner")}</dt><dd>{row.device_name}
-            <details><summary>{tr("Gerätekennung")}</summary><code>{row.device}</code></details></dd>
-          <dt>{tr("Besitzer")}</dt><dd>{row.owner_name}</dd>
-          {row.revision && <><dt>{tr("Geprüfte Version")}</dt><dd><code>{row.revision}</code></dd></>}
-        </dl>
-        {writable && <div className="inline-actions">
-          {complete && <button className="primary" disabled={busy} onClick={() => answer(row.id, true)}>{tr("Einmal erlauben")}</button>}
-          <button disabled={busy} onClick={() => answer(row.id, false)}>{tr("Ablehnen")}</button>
-        </div>}
-      </article>;
-    })}
+    {rows?.map(row => <article key={row.id} className="panel approval-card">
+      <h3>{tr("Befehl auf deinem Rechner erlauben?")}</h3>
+      <p>{tr("Rechner")}: <strong>{row.device_name}</strong></p>
+      <pre tabIndex={0} aria-label={tr("Befehl")}>{row.body}</pre>
+      {writable && <div className="inline-actions">
+        {!!row.body && <button className="primary" disabled={busy} onClick={() => answer(row.id, true)}>{tr("Für diesen Auftrag erlauben")}</button>}
+        <button disabled={busy} onClick={() => answer(row.id, false)}>{tr("Ablehnen")}</button>
+      </div>}
+      <p className="muted">{tr("Niemand schaut zu, und Lumen hat Fremdes gelesen. Dein Ja gilt für alle weiteren Befehle dieses Auftrags, auch auf anderen deiner Rechner.")}</p>
+    </article>)}
   </>;
 }

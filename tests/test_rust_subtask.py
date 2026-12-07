@@ -52,7 +52,7 @@ def test_every_tool_says_whether_a_subtask_may_use_it():
     # What reaches the person, remembers, wakes or starts another run, an order or a job is named by the property itself.
     assert {"lumen_act", "lumen_service_propose", "lumen_inbox_draft", "lumen_notes_propose_edit", "lumen_routine_prepare", "lumen_vault_request",
             "lumen_code_start", "lumen_code_control", "lumen_project_task_action", "lumen_media_script", "lumen_media_speak",
-            "lumen_media_transcribe", "lumen_desktop_check", "lumen_desktop_diagnose", "lumen_desktop_manage", "lumen_desktop_wake", "lumen_notes_create",
+            "lumen_media_transcribe", "lumen_desktop_wake", "lumen_notes_create",
             "lumen_memory_propose", "lumen_notification_send", "lumen_wake", "lumen_subtask"} <= PARENT_ONLY
     assert not {"lumen_notes_search", "lumen_inbox_read", "lumen_web_read", "lumen_web_search", "lumen_files_read"} & PARENT_ONLY
 

@@ -1174,23 +1174,6 @@
   "name": "lumen_server_translate"
  },
  {
-  "description": "Request Lumen System on this paired desktop (app=\"system\"). Requires native confirmation; never captures a window or grants screen access.",
-  "inputSchema": {
-   "properties": {
-    "app": {
-     "title": "App",
-     "type": "string"
-    }
-   },
-   "required": [
-    "app"
-   ],
-   "type": "object",
-   "title": "lumen_desktop_open_appArguments"
-  },
-  "name": "lumen_desktop_open_app"
- },
- {
   "description": "Read saved PDF excerpts for a specific version accessible to your account.",
   "inputSchema": {
    "properties": {
@@ -2297,32 +2280,6 @@
    "title": "lumen_speakArguments"
   },
   "name": "lumen_speak"
- },
- {
-  "description": "Request a single CPU/RAM/disk/network snapshot from this paired desktop. Uses the default-enabled system_read permission, which can be turned off per connection; no dialog, process names or continuous telemetry.",
-  "inputSchema": {
-   "properties": {},
-   "type": "object",
-   "title": "lumen_desktop_system_statusArguments"
-  },
-  "name": "lumen_desktop_system_status"
- },
- {
-  "description": "Read the result of a native request on this paired desktop only.",
-  "inputSchema": {
-   "properties": {
-    "request_id": {
-     "title": "Request Id",
-     "type": "string"
-    }
-   },
-   "required": [
-    "request_id"
-   ],
-   "type": "object",
-   "title": "lumen_desktop_request_statusArguments"
-  },
-  "name": "lumen_desktop_request_status"
  },
  {
   "description": "Discover allowed server tools. Without names return a compact overview; then request up to 8 exact names for their full inputSchema before calling them. Unknown or forbidden names return no entry. Use lumen_server_read for reads and a durable server task for changes. Discovery grants no access.",
