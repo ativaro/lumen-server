@@ -126,8 +126,9 @@ both the native reader and the remaining worker handlers.
 
 `lumen_about` answers questions about Lumen itself, one section per call (`lumen`,
 `apps`, `settings`, `version`, `account`, `limits`). Apps, Settings areas, search
-modes, limits and „Was ist neu“ come from `server/lumen_about.json`, the file the
-web navigation, app catalog and Settings read; `account` reads the caller's own
+modes, limits and „What’s new“ come from `server/lumen_about.json`, the file the
+web navigation, app catalog and Settings read. Each of its `news` entries holds `date`, `stage`
+and one English `text`; Lumen tells them in the person's language. `account` reads the caller's own
 model, memory, search mode, devices, service accesses by name and last provider
 limit, only in a personal conversation. `lumen_tasks_list` adds, for the caller's
 own failed runs only, the reason as the app shows it (`error`) and

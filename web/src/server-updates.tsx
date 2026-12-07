@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {ArrowDownToLine, Check, RefreshCw, RotateCcw, ShieldCheck} from "lucide-react";
 import {api} from "./api";
 import {tr, locale} from "./i18n";
+import about from "../../server/lumen_about.json";
 import "./server-updates.css";
 
 type Release = {sequence:number; version:string; revision:string; schema:number; notes:string};
@@ -9,6 +10,11 @@ type Status = {available:boolean; manager:string; phase?:string; message?:string
 const phases = [
   ["downloading", "Herunterladen"], ["backing_up", "Sichern"], ["installing", "Installieren"], ["opening", "Öffnen"],
 ];
+// The change list this installation ships with, the one `lumen_about` reads. English in every interface language.
+const news = (entries: typeof about.news) => <ul className="update-news">{entries.map(entry => <li key={entry.stage}>
+  <time dateTime={entry.date}>{new Date(entry.date+"T12:00").toLocaleDateString("en-GB",{day:"numeric",month:"long",year:"numeric"})}</time>
+  <p>{entry.text}</p>
+</li>)}</ul>;
 
 export function ServerUpdates({active: visible = true}: {active?: boolean}) {
   const [status,setStatus] = useState<Status|null>(null), [error,setError] = useState(""), [sending,setSending] = useState(false);
@@ -81,5 +87,10 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
       <button className="secondary" disabled={busy || !policy} onClick={()=>void send(selected,"/policy","PUT")}>{tr("Einstellung speichern")}</button>
       {status.snapshot && <p><ShieldCheck size={16} aria-hidden="true"/> {tr("Geprüfte Sicherung des letzten Wechsels vorhanden.")}</p>}
     </section>}
+    <section className="panel form-panel" lang="en" aria-labelledby="update-news-title">
+      <h2 id="update-news-title">What’s new</h2>
+      {news(about.news.slice(0,10))}
+      <details><summary>Earlier changes</summary>{news(about.news.slice(10))}</details>
+    </section>
   </div>;
 }

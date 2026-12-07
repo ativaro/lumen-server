@@ -121,7 +121,7 @@
       "native": true,
       "parent_only": false,
       "reads_private": true,
-      "description": "Look up Lumen itself instead of answering from memory. One section per call: lumen (what Lumen is), apps (every app with one sentence, the way to open it in the words of the interface and its address), settings (Settings areas, what they hold and the way there), version (installed stage and „Was ist neu“), account (the caller's own model and provider, memory on/off, search mode, devices, service accesses by name, last provider limit; personal conversations only), limits (what Lumen cannot do or only with approval). Read-only; never secrets or other people's data.",
+      "description": "Look up Lumen itself instead of answering from memory. One section per call: lumen (what Lumen is), apps (every app with one sentence, the way to open it in the words of the interface and its address), settings (Settings areas, what they hold and the way there), version (installed stage and the newest „What’s new“ entries, written in English; tell them in the person's language), account (the caller's own model and provider, memory on/off, search mode, devices, service accesses by name, last provider limit; personal conversations only), limits (what Lumen cannot do or only with approval). Read-only; never secrets or other people's data.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

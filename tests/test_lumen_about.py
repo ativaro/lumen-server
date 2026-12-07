@@ -29,7 +29,7 @@ def test_every_app_and_settings_section_of_the_interface_is_described():
     icons = set(re.findall(r'^  "([a-z-]+)": [A-Z]\w+,$', settings[settings.index("const icons"):], re.M))
     assert cases == icons == {item["id"] for item in ABOUT["settings"]["sections"]}
     # The web reads the same file instead of its own lists.
-    for name in ("app-navigation.tsx", "app-routes.ts", "dashboard.tsx", "settings.tsx", "memory-search.tsx"):
+    for name in ("app-navigation.tsx", "app-routes.ts", "dashboard.tsx", "settings.tsx", "memory-search.tsx", "server-updates.tsx"):
         assert '"../../server/lumen_about.json"' in (WEB / name).read_text(), name
     assert "const apps = [" not in (WEB / "dashboard.tsx").read_text()
     assert set(ABOUT["search_modes"]) >= {"not_installed", "ready", "hybrid", "indexing", "unavailable", "unknown"}
@@ -38,7 +38,12 @@ def test_every_app_and_settings_section_of_the_interface_is_described():
     about = contract["lumen_about"]
     assert about["native"] and not about["writes"] and not about["private"]
     for entry in ABOUT["news"]:
+        # One English text per entry, no second language beside it; the Updates page shows the same list.
+        assert set(entry) == {"date", "stage", "text"}, entry["stage"]
         assert re.fullmatch(r"\d{4}-\d\d-\d\d", entry["date"]) and entry["stage"] and 1 <= entry["text"].count(".") <= 3
+        # A German entry (say from a merged branch) shows here; quoted German interface labels are allowed.
+        assert not re.search(r"(?i)\b(und|nicht|ist|du|jetzt|wenn|kann|für|dein\w*)\b", re.sub("„[^“]*“", "", entry["text"])), entry["stage"]
+    assert len({entry["stage"] for entry in ABOUT["news"]}) == len(ABOUT["news"])  # the page keys its list by stage
 
 
 def section(task, name):

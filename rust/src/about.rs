@@ -1,7 +1,8 @@
 //! `lumen_about`: what Lumen is and how it stands for the caller, one section per call. Apps,
-//! settings, search modes, limits and „Was ist neu“ come from `server/lumen_about.json`, the file
-//! the web navigation, app catalog and Settings read too; the account section reads the caller's
-//! own rows the way the matching Settings pages do. Read-only, never a secret.
+//! settings, search modes, limits and „What’s new“ (in English) come from
+//! `server/lumen_about.json`, the file the web navigation, app catalog and Settings read too; the
+//! account section reads the caller's own rows the way the matching Settings pages do. Read-only,
+//! never a secret.
 use crate::{
     access::{Device, ToolCall},
     api::{ApiError, invalid},
