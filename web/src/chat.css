@@ -1,0 +1,139 @@
+/* Chat & Meet after the approved click draft: list, chat, side view; two views on a phone. */
+:root { --p1: #9ad1ff; --p2: #ffc59a; --p3: #d6b8ff; --p4: #bde79a; --read: #4fd8ff; }
+:root[data-theme=graphite] { --read: #6cc0ff; }
+:root[data-theme=atelier] { --p1: #1d5a86; --p2: #8a4210; --p3: #5b3a8c; --p4: #3d6216; --read: #0b6bb8; }
+.ch-page .p1, .ch-dialog .p1 { --who: var(--p1); }
+.ch-page .p2, .ch-dialog .p2 { --who: var(--p2); }
+.ch-page .p3, .ch-dialog .p3 { --who: var(--p3); }
+.ch-page .p4, .ch-dialog .p4 { --who: var(--p4); }
+
+/* The app fills the window; its three parts scroll on their own. */
+.panorama[data-page=chat] { height: 100dvh; overflow: hidden; }
+.panorama[data-page=chat] .main { flex: 1; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr) auto; }
+.panorama[data-page=chat] .content { display: flex; flex-direction: column; min-height: 0; max-width: none; padding: 0; overflow: hidden; }
+.panorama[data-page=chat] .content > .notice { margin: 8px 16px; }
+
+.ch-page { display: flex; flex: 1; min-width: 0; min-height: 0; font-size: 14px; line-height: 22px; }
+.ch-page small, .ch-dialog small { color: var(--muted); font-size: 12px; line-height: 18px; }
+.ch-page button, .ch-dialog button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.ch-page button:disabled, .ch-dialog button:disabled { opacity: .55; cursor: default; }
+.ch-empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
+
+.ch-face { display: inline-grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border: 1px solid var(--who, color-mix(in srgb, var(--accent) 60%, var(--line))); border-radius: 50%; background: color-mix(in srgb, var(--who, var(--accent)) 16%, var(--window)); color: var(--who, var(--text)); font-size: 16px; font-weight: 600; }
+.ch-face.large { width: 72px; height: 72px; align-self: center; font-size: 26px; }
+
+.ch-list { display: flex; flex-direction: column; width: 320px; flex-shrink: 0; min-height: 0; background: var(--window); border-right: 1px solid var(--line); }
+.ch-listhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 12px 8px; }
+.panorama .ch-listhead h1 { flex: 1; margin: 0; font-size: 20px; font-weight: 500; }
+.panorama .ch-listhead button { padding: 6px 10px; font-size: 12px; }
+.ch-filters { display: flex; gap: 8px; padding: 0 12px 8px; }
+.panorama .ch-filters button { min-height: 28px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text); font-size: 12px; }
+.panorama .ch-filters button[aria-pressed=true] { background: var(--soft); }
+.ch-status { margin: 0; padding: 0 12px 8px; color: var(--muted); font-size: 12px; }
+.ch-status:empty { display: none; }
+.ch-rows { flex: 1; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.panorama .ch-rows button { display: grid; grid-template-columns: 44px minmax(0, 1fr); justify-content: stretch; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 40%, transparent); border-radius: 0; background: transparent; color: var(--text); text-align: left; }
+.panorama .ch-rows button:hover, .panorama .ch-rows button[aria-current] { background: var(--soft); }
+.ch-row, .ch-row > span { display: flex; min-width: 0; }
+.ch-row { flex-direction: column; }
+.ch-row > span { align-items: center; gap: 6px; }
+.ch-row b, .ch-preview { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ch-row b { font-weight: 600; }
+.ch-count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 20px; text-align: center; }
+
+.ch-stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+.ch-head { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
+.ch-title { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.panorama .ch-title h2, .ch-title small { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.panorama .ch-title h2 { font-size: 17px; font-weight: 600; line-height: 22px; }
+.panorama .ch-page .ch-back { display: none; width: 40px; padding: 0; border: 0; background: transparent; color: var(--text); }
+
+.ch-stream { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; padding: 4px 24px 16px; overflow: auto; }
+/* A short chat rests on the input like in any messenger. */
+.ch-stream > :first-child { margin-top: auto; }
+.ch-older { align-self: center; flex-shrink: 0; }
+.ch-day, .ch-note { align-self: center; flex-shrink: 0; max-width: 90%; margin: 12px 0 4px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--window); color: var(--muted); font-size: 12px; line-height: 18px; text-align: center; }
+.ch-note { margin: 4px 0; overflow-wrap: anywhere; }
+.ch-message { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; flex-shrink: 0; max-width: min(78%, 560px); margin-top: 8px; }
+.ch-message.own { align-self: flex-end; align-items: flex-end; }
+.ch-message.same { margin-top: 0; }
+.ch-line { display: flex; align-items: center; gap: 4px; max-width: 100%; }
+.own .ch-line { flex-direction: row-reverse; }
+.ch-bubble { display: flex; flex-direction: column; min-width: 96px; max-width: 100%; padding: 6px 10px 4px; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
+.ch-message:not(.same, .own) .ch-bubble { border-top-left-radius: 3px; }
+.ch-message.own:not(.same) .ch-bubble { border-top-right-radius: 3px; }
+.ch-message.own .ch-bubble { background: color-mix(in srgb, var(--accent) 20%, var(--window)); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.ch-message:focus .ch-bubble { outline: 2px solid var(--accent); outline-offset: 3px; }
+.ch-bubble p { margin: 0; color: var(--text); line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ch-sender { color: var(--who, var(--accent)); font-size: 12px; font-weight: 600; }
+.ch-page .ch-quote { display: flex; flex-direction: column; align-items: stretch; gap: 0; min-width: 0; min-height: 0; margin: 2px 0 4px; padding: 4px 8px; border: 0; border-left: 3px solid var(--who, var(--accent)); border-radius: 6px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); font-size: 12px; line-height: 18px; text-align: left; }
+.ch-quote b, .ch-quote span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ch-quote b { color: var(--who, var(--accent)); }
+.ch-quote span { max-width: 320px; color: var(--muted); }
+.ch-meta { display: flex; justify-content: flex-end; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; line-height: 16px; }
+.ch-ticks { display: inline-flex; vertical-align: -2px; color: var(--muted); }
+.ch-ticks.read { color: var(--read); }
+.ch-page .ch-more { width: 28px; min-height: 28px; flex-shrink: 0; padding: 0; border: 0; background: transparent; color: var(--muted); opacity: .7; }
+.ch-message:hover .ch-more, .ch-page .ch-more:focus-visible, .ch-page .ch-more[aria-expanded=true] { opacity: 1; }
+.ch-menu { margin-top: 4px; padding: 4px; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
+
+.ch-composer { padding: 8px 16px 12px; background: var(--window); border-top: 1px solid var(--line); }
+.ch-composer .error { margin: 0 0 8px; }
+.ch-replybar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ch-page .ch-replybar .ch-quote { flex: 1; margin: 0; }
+.ch-replybar button { border: 0; background: transparent; color: var(--muted); }
+.ch-input { display: flex; align-items: flex-end; gap: 8px; }
+.panorama .ch-input textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 132px; margin: 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--text); font: inherit; resize: none; field-sizing: content; }
+.panorama .ch-page .ch-send { width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border-radius: 50%; }
+
+.ch-side { display: flex; flex-direction: column; width: 320px; flex-shrink: 0; min-height: 0; background: var(--window); border-left: 1px solid var(--line); }
+.ch-sidehead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line); }
+.panorama .ch-sidehead h2, .panorama .ch-sidebody h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.ch-sidehead button { width: 40px; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.ch-sidebody { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; padding: 12px; overflow: auto; }
+.ch-sidebody > * { flex-shrink: 0; }
+.ch-name { margin: 0; font-size: 18px; text-align: center; overflow-wrap: anywhere; }
+.ch-rename { display: flex; gap: 8px; }
+.panorama .ch-rename input { flex: 1; min-width: 0; min-height: 40px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); color: var(--text); }
+.ch-pictures { display: flex; justify-content: center; gap: 8px; }
+.panorama .ch-pictures button, .ch-pictures button { width: 44px; min-height: 44px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: transparent; }
+.panorama .ch-pictures button[aria-pressed=true], .ch-pictures button[aria-pressed=true] { background: var(--soft); border-color: var(--accent); }
+.ch-members { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.ch-members li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ch-members li > span:nth-child(2) { flex: 1; min-width: 60px; overflow-wrap: anywhere; }
+.ch-members small { display: block; }
+.ch-members .ch-face { width: 32px; height: 32px; font-size: 13px; }
+.ch-manage { display: flex; flex-wrap: wrap; gap: 4px; }
+.panorama .ch-manage button { min-height: 32px; padding: 2px 8px; font-size: 12px; }
+.panorama .ch-page button.ch-leave, .ch-dialog button.ch-leave { border-color: var(--danger); color: var(--danger); }
+
+.ch-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; color: var(--text); background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
+.ch-dialog::backdrop { background: #0008; }
+.panorama .ch-dialog h2 { margin: 0 0 12px; font-size: 20px; font-weight: 500; overflow-wrap: anywhere; }
+.ch-field { display: grid; gap: 4px; margin-bottom: 12px; color: var(--muted); font-size: 12px; }
+.panorama .ch-field input { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); color: var(--text); font-size: 14px; }
+.ch-dialog fieldset { margin: 12px 0; padding: 0; border: 0; }
+.ch-dialog legend { margin-bottom: 4px; color: var(--muted); font-size: 12px; }
+.ch-check { display: flex; align-items: center; gap: 8px; min-height: 36px; overflow-wrap: anywhere; }
+.ch-people { margin: 0 0 12px; padding: 0; list-style: none; }
+.panorama .ch-people button { justify-content: flex-start; width: 100%; margin-bottom: 4px; padding: 6px 8px; border: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; }
+.ch-people .ch-face { width: 32px; height: 32px; font-size: 13px; }
+.ch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.panorama .ch-dialog label.ch-check { flex-direction: row; align-items: center; gap: 10px; min-height: 36px; margin: 0; cursor: pointer; }
+.panorama .ch-dialog .ch-check input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
+
+@media (max-width: 1150px) { .ch-list { width: 264px; } .ch-side { width: 264px; } .ch-panel span { display: none; } }
+@media (max-width: 760px) {
+  .panorama[data-page=chat] .main { display: flex; flex-direction: column; }
+  .panorama[data-page=chat] .content { flex: 1; padding: 0; }
+  .panorama[data-page=chat] .statusbar { display: none; }
+  .ch-list { width: 100%; border: 0; }
+  .ch-page[data-open=true] .ch-list, .ch-page[data-open=false] .ch-stage, .ch-page[data-side=true] .ch-stage { display: none; }
+  .ch-side { width: 100%; border: 0; }
+  .panorama .ch-page .ch-back { display: inline-flex; }
+  .ch-head { gap: 8px; padding: 6px 8px; }
+  .ch-head .ch-face { width: 36px; height: 36px; }
+  .ch-stream { padding: 4px 8px 12px; }
+  .ch-message { max-width: 92%; }
+  .ch-composer { padding: 8px; }
+}

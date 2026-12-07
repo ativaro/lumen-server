@@ -873,6 +873,42 @@ pub fn router(database: Database) -> Router {
             get(crate::bookmarks::logo_image).head(not_allowed),
         )
         .route(
+            "/api/chats",
+            get(crate::chat::list)
+                .post(crate::chat::create)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/chats/people",
+            get(crate::chat::people).head(not_allowed),
+        )
+        .route(
+            "/api/chats/{chat}",
+            get(crate::chat::show)
+                .patch(crate::chat::change)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/chats/{chat}/members",
+            axum::routing::post(crate::chat::add),
+        )
+        .route(
+            "/api/chats/{chat}/members/{person}",
+            axum::routing::delete(crate::chat::remove),
+        )
+        .route(
+            "/api/chats/{chat}/members/{person}/admin",
+            axum::routing::post(crate::chat::promote),
+        )
+        .route(
+            "/api/chats/{chat}/messages",
+            axum::routing::post(crate::chat::send),
+        )
+        .route(
+            "/api/chats/{chat}/read",
+            axum::routing::post(crate::chat::read),
+        )
+        .route(
             "/api/automation-budget",
             get(crate::routines::read_budget)
                 .put(crate::routines::change_budget)

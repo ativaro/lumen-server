@@ -41,7 +41,7 @@ fn sdk_address(package: &str) -> Option<&'static str> {
 fn answer(reply: &Value) -> Result<String, Failure> {
     if reply["info"]["finish"] == "length" {
         return Err(shown(
-            "Das Modell hat sein Antwortlimit erreicht. Der Code-Auftrag ist nicht abgeschlossen; bitte im Code-Chat fortsetzen.",
+            "Das Modell hat sein Antwortlimit erreicht. Der Code-Auftrag ist nicht abgeschlossen; bitte im Code-Gespräch fortsetzen.",
         ));
     }
     let texts: Vec<&str> = reply["parts"]
@@ -54,7 +54,7 @@ fn answer(reply: &Value) -> Result<String, Failure> {
     let answer = texts.join("\n\n");
     if answer.trim().is_empty() {
         return Err(shown(
-            "OpenCode hat keine abschließende Antwort geliefert. Bisherige Dateiänderungen bleiben erhalten; bitte im Code-Chat fortsetzen.",
+            "OpenCode hat keine abschließende Antwort geliefert. Bisherige Dateiänderungen bleiben erhalten; bitte im Code-Gespräch fortsetzen.",
         ));
     }
     Ok(answer)

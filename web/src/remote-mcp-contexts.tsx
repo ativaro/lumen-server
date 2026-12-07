@@ -8,7 +8,7 @@ export const grantLabels = { projects: "Projektfreigaben", code: "Codefreigaben"
 const descriptions = {
   projects: "Nur deine Gespräche in den ausgewählten Projekten dürfen diesen Dienst verwenden. Andere Projektmitglieder erhalten keinen Zugriff auf deinen Dienstzugang.",
   code: "Nur die ausgewählten eigenen Code-Projekte dürfen diesen Dienst im Modus Bauen verwenden. Planen erhält keinen externen Dienstzugriff. Zugangsdaten bleiben im Connector.",
-  routines: "Die ausgewählten eigenen KI-Routinen dürfen diesen Dienst auch ohne offenen Chat verwenden. Hier stehen Routinen ohne bereits festgelegte Dienstquellen.",
+  routines: "Die ausgewählten eigenen KI-Routinen dürfen diesen Dienst auch ohne offenes Gespräch verwenden. Hier stehen Routinen ohne bereits festgelegte Dienstquellen.",
 } as const;
 
 export function MCPContextGrants({ kind, selected, vault, busy, onSave, onClose }: {

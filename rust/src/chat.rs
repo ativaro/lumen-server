@@ -1,0 +1,658 @@
+//! Lumen Chat & Meet, the writing half: people on this server write each other, one to one or in a group.
+//! Membership is the only right: row security (migration 282) shows a member the chat and what is written
+//! since they joined, and nothing after they are removed. Browser sessions only; no run, no model, no tool.
+//! Every write to a chat holds that chat's advisory lock, so `seq` grows in the order of the commits. Open
+//! pages learn of a change from the account's event stream (`chat.changed`) and read again.
+
+use crate::{
+    access::{Database, Device, Error, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// Messages of one page, and how many newer ones one read returns.
+const PAGE: i64 = 50;
+const NEWER: i64 = 200;
+/// The longest message and group name (the columns of migration 282 hold the same).
+const TEXT: usize = 8000;
+const NAME: usize = 60;
+const ICONS: [&str; 4] = ["house", "mountain", "leaf", "ball"];
+
+const GONE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diesen Chat gibt es nicht.");
+const MANAGES: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Das kann nur, wer die Gruppe verwaltet.",
+);
+const GROUP_ONLY: ApiError = ApiError(StatusCode::CONFLICT, "Das geht nur in einer Gruppe.");
+const NO_PERSON: ApiError = ApiError(StatusCode::BAD_REQUEST, "Dieses Konto gibt es nicht.");
+const NOT_IN: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Diese Person ist nicht in der Gruppe.",
+);
+const QUOTE: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "Diese Nachricht kannst du nicht zitieren.",
+);
+
+/// One message as the member may see it: a quoted text from before they joined stays away.
+const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'text',left(q.body,200)) END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
+
+async fn begin(
+    db: &Database,
+    headers: &HeaderMap,
+    method: Method,
+) -> Result<RequestTransaction, ApiError> {
+    let tx = db.begin(headers, &method, Scope::Profile).await?;
+    // Chat is a page of the browser; paired devices get their own rights when they get the app.
+    if tx.session.device != Device::Browser {
+        return Err(Error::Scope.into());
+    }
+    Ok(tx)
+}
+
+/// The body of a write, read only for a signed-in browser.
+async fn input<T: DeserializeOwned>(
+    db: &Database,
+    request: Request,
+) -> Result<(HeaderMap, T, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    let (headers, value, slot) =
+        crate::notes::input(db, request, 64 * 1024, Some(Scope::Profile), "").await?;
+    Ok((
+        headers,
+        serde_json::from_value(value).map_err(|_| invalid())?,
+        slot,
+    ))
+}
+
+async fn lock(tx: &mut RequestTransaction, key: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-chat:'||$1,0))")
+        .bind(key)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// The chat as the caller is in it: whether it is a group and whether they manage it.
+async fn room(tx: &mut RequestTransaction, chat: Uuid) -> Result<(bool, bool), ApiError> {
+    sqlx::query_as("SELECT c.kind='group',m.admin FROM chats c JOIN chat_members m ON m.chat_id=c.id AND m.user_id=lumen_uid() WHERE c.id=$1")
+        .bind(chat)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(GONE)
+}
+
+/// A group the caller manages, locked for a change.
+async fn managed(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), ApiError> {
+    lock(tx, &chat.to_string()).await?;
+    match room(tx, chat).await? {
+        (false, _) => Err(GROUP_ONLY),
+        (true, false) => Err(MANAGES),
+        (true, true) => Ok(()),
+    }
+}
+
+// every answer reads all active accounts; look up only the mentioned ones once a server has thousands.
+async fn names(tx: &mut RequestTransaction) -> Result<HashMap<Uuid, String>, ApiError> {
+    Ok(tx.chat_directory().await?.into_iter().collect())
+}
+
+/// The chosen people, each once and without the caller; every one has an active account.
+fn chosen(
+    people: Vec<Uuid>,
+    me: Uuid,
+    known: &HashMap<Uuid, String>,
+) -> Result<Vec<Uuid>, ApiError> {
+    let mut out: Vec<Uuid> = Vec::new();
+    for person in people {
+        if !known.contains_key(&person) {
+            return Err(NO_PERSON);
+        }
+        if person != me && !out.contains(&person) {
+            out.push(person);
+        }
+    }
+    Ok(out)
+}
+
+/// A group name: one line.
+fn title(value: &str) -> Result<String, ApiError> {
+    let plain = value.replace(char::is_control, " ");
+    let text = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() || text.chars().count() > NAME {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+/// A message text: line breaks and tabs stay, other control characters go.
+fn written(value: &str) -> Result<String, ApiError> {
+    let text: String = value
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > TEXT {
+        return Err(invalid());
+    }
+    Ok(text.to_owned())
+}
+
+fn icon(value: &str) -> Result<&str, ApiError> {
+    ICONS.contains(&value).then_some(value).ok_or_else(invalid)
+}
+
+/// Writes what happened to a group into its history and answers its `seq`.
+async fn note(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    what: &str,
+    about: Option<Uuid>,
+    body: &str,
+) -> Result<i64, ApiError> {
+    Ok(sqlx::query_scalar("INSERT INTO chat_messages(chat_id,sender_id,note,about,body) VALUES($1,lumen_uid(),$2,$3,$4) RETURNING seq")
+        .bind(chat)
+        .bind(what)
+        .bind(about)
+        .bind(body)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// Enters a member who reads what comes after `since`.
+async fn enter(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    person: Uuid,
+    admin: bool,
+    since: i64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO chat_members(chat_id,user_id,admin,since,read) VALUES($1,$2,$3,$4,$4)",
+    )
+    .bind(chat)
+    .bind(person)
+    .bind(admin)
+    .bind(since)
+    .execute(tx.connection())
+    .await?;
+    Ok(())
+}
+
+/// Everyone with an active account, to write to.
+pub(crate) async fn people(
+    State(db): State<Database>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, Method::GET).await?;
+    let me = tx.session.id;
+    let people: Vec<Value> = tx
+        .chat_directory()
+        .await?
+        .into_iter()
+        .filter(|(id, _)| *id != me)
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    tx.commit().await?;
+    Ok(Json(json!({"people": people})))
+}
+
+/// The caller's chats, the latest first, each with its last message and what is unread.
+pub(crate) async fn list(
+    State(db): State<Database>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, Method::GET).await?;
+    let chats: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'unread',(SELECT count(*) FROM chat_messages u WHERE u.chat_id=c.id AND u.seq>me.read AND u.note IS NULL AND u.sender_id<>me.user_id),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY coalesce(l.created,c.created) DESC,c.id")
+        .fetch_all(tx.connection())
+        .await?;
+    let known = names(&mut tx).await?;
+    tx.commit().await?;
+    let chats: Vec<Value> = chats.into_iter().map(|row| row.0).collect();
+    let named = chats.iter().flat_map(|chat| {
+        let members = chat["members"].as_array().into_iter().flatten();
+        members
+            .map(|member| &member["id"])
+            .chain([&chat["last"]["sender"], &chat["last"]["about"]])
+    });
+    let named = only(named, &known);
+    Ok(Json(json!({"chats": chats, "names": named})))
+}
+
+/// The names of the accounts an answer mentions; one that is gone or disabled has none.
+fn only<'a>(
+    ids: impl Iterator<Item = &'a Value>,
+    known: &HashMap<Uuid, String>,
+) -> Map<String, Value> {
+    ids.filter_map(|id| id.as_str()?.parse::<Uuid>().ok())
+        .filter_map(|id| Some((id.to_string(), json!(known.get(&id)?))))
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Span {
+    before: Option<i64>,
+    after: Option<i64>,
+}
+
+/// One chat: its people and either the latest messages, the ones before `before`, or the ones after `after`.
+pub(crate) async fn show(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    Query(span): Query<Span>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, Method::GET).await?;
+    let (_, admin) = room(&mut tx, chat).await?;
+    let head: SqlJson<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',id,'kind',kind,'name',name,'icon',icon) FROM chats WHERE id=$1",
+    )
+    .bind(chat)
+    .fetch_one(tx.connection())
+    .await?;
+    let members: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',user_id,'admin',admin,'since',since,'read',read) FROM chat_members WHERE chat_id=$1 ORDER BY joined,user_id")
+        .bind(chat)
+        .fetch_all(tx.connection())
+        .await?;
+    let (query, edge, most) = match span.after {
+        Some(after) => (
+            format!("{MESSAGE} AND m.seq>$2 ORDER BY m.seq LIMIT $3"),
+            after,
+            NEWER,
+        ),
+        None => (
+            format!("{MESSAGE} AND m.seq<$2 ORDER BY m.seq DESC LIMIT $3"),
+            span.before.unwrap_or(i64::MAX),
+            PAGE,
+        ),
+    };
+    let mut messages: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(chat)
+        .bind(edge)
+        .bind(most + 1)
+        .fetch_all(tx.connection())
+        .await?;
+    let further = messages.len() as i64 > most;
+    messages.truncate(most as usize);
+    if span.after.is_none() {
+        messages.reverse();
+    }
+    let known = names(&mut tx).await?;
+    tx.commit().await?;
+    let named = only(
+        members.iter().map(|row| &row.0["id"]).chain(
+            messages
+                .iter()
+                .flat_map(|row| [&row.0["sender"], &row.0["about"], &row.0["quote"]["sender"]]),
+        ),
+        &known,
+    );
+    let mut value = head.0;
+    value["admin"] = json!(admin);
+    value["members"] = members.into_iter().map(|row| row.0).collect();
+    value["messages"] = messages.into_iter().map(|row| row.0).collect();
+    value[if span.after.is_none() {
+        "older"
+    } else {
+        "more"
+    }] = json!(further);
+    value["names"] = named.into();
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Opening {
+    person: Option<Uuid>,
+    name: Option<String>,
+    icon: Option<String>,
+    people: Option<Vec<Uuid>>,
+}
+
+/// With `person` the one chat with them, opened if there is none yet; otherwise a new group.
+pub(crate) async fn create(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Opening>(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    let me = tx.session.id;
+    let known = names(&mut tx).await?;
+    let chat = Uuid::new_v4();
+    match body {
+        Opening {
+            person: Some(person),
+            name: None,
+            icon: None,
+            people: None,
+        } => {
+            let [person] = chosen(vec![person], me, &known)?[..] else {
+                return Err(NO_PERSON);
+            };
+            let pair = format!("{}:{}", me.min(person), me.max(person));
+            lock(&mut tx, &pair).await?;
+            if let Some(old) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM chats WHERE pair=$1")
+                .bind(&pair)
+                .fetch_optional(tx.connection())
+                .await?
+            {
+                tx.commit().await?;
+                return Ok(Json(json!({"id": old})));
+            }
+            sqlx::query(
+                "INSERT INTO chats(id,kind,pair,created_by) VALUES($1,'direct',$2,lumen_uid())",
+            )
+            .bind(chat)
+            .bind(&pair)
+            .execute(tx.connection())
+            .await?;
+            // The maker enters first and may then enter the other; a direct chat has nothing to manage.
+            enter(&mut tx, chat, me, true, 0).await?;
+            enter(&mut tx, chat, person, false, 0).await?;
+        }
+        Opening {
+            person: None,
+            name: Some(name),
+            icon: Some(picture),
+            people: Some(people),
+        } => {
+            let name = title(&name)?;
+            let picture = icon(&picture)?;
+            let people = chosen(people, me, &known)?;
+            if people.is_empty() {
+                return Err(invalid());
+            }
+            sqlx::query("INSERT INTO chats(id,kind,name,icon,created_by) VALUES($1,'group',$2,$3,lumen_uid())")
+                .bind(chat)
+                .bind(&name)
+                .bind(picture)
+                .execute(tx.connection())
+                .await?;
+            enter(&mut tx, chat, me, true, 0).await?;
+            for person in people {
+                enter(&mut tx, chat, person, false, 0).await?;
+            }
+            note(&mut tx, chat, "created", None, &name).await?;
+        }
+        _ => return Err(invalid()),
+    }
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Look {
+    name: Option<String>,
+    icon: Option<String>,
+}
+
+/// A group's name and picture, by those who manage it.
+pub(crate) async fn change(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Look>(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::PATCH).await?;
+    managed(&mut tx, chat).await?;
+    if let Some(name) = body.name.as_deref().map(title).transpose()? {
+        let renamed = sqlx::query("UPDATE chats SET name=$2 WHERE id=$1 AND name<>$2")
+            .bind(chat)
+            .bind(&name)
+            .execute(tx.connection())
+            .await?;
+        if renamed.rows_affected() == 1 {
+            note(&mut tx, chat, "renamed", None, &name).await?;
+        }
+    }
+    if let Some(picture) = body.icon.as_deref().map(icon).transpose()? {
+        let pictured = sqlx::query("UPDATE chats SET icon=$2 WHERE id=$1 AND icon<>$2")
+            .bind(chat)
+            .bind(picture)
+            .execute(tx.connection())
+            .await?;
+        if pictured.rows_affected() == 1 {
+            note(&mut tx, chat, "pictured", None, "").await?;
+        }
+    }
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Joining {
+    people: Vec<Uuid>,
+}
+
+/// Adds people to a group; each reads from here on.
+pub(crate) async fn add(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Joining>(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    managed(&mut tx, chat).await?;
+    let me = tx.session.id;
+    let known = names(&mut tx).await?;
+    for person in chosen(body.people, me, &known)? {
+        let there: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_members WHERE chat_id=$1 AND user_id=$2)",
+        )
+        .bind(chat)
+        .bind(person)
+        .fetch_one(tx.connection())
+        .await?;
+        if !there {
+            // The first thing the new member reads is that they were added.
+            let seq = note(&mut tx, chat, "added", Some(person), "").await?;
+            enter(&mut tx, chat, person, false, seq - 1).await?;
+        }
+    }
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+/// Lets another member manage the group too.
+pub(crate) async fn promote(
+    State(db): State<Database>,
+    Path((chat, person)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    managed(&mut tx, chat).await?;
+    let admin: bool =
+        sqlx::query_scalar("SELECT admin FROM chat_members WHERE chat_id=$1 AND user_id=$2")
+            .bind(chat)
+            .bind(person)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(NOT_IN)?;
+    if !admin {
+        sqlx::query("UPDATE chat_members SET admin=true WHERE chat_id=$1 AND user_id=$2")
+            .bind(chat)
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+        note(&mut tx, chat, "admin", Some(person), "").await?;
+        tx.chat_announce(chat, None).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+/// Removes a member, or with the caller's own id leaves the group. When the last one who manages it goes,
+/// the member who is in it longest takes over.
+pub(crate) async fn remove(
+    State(db): State<Database>,
+    Path((chat, person)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, Method::DELETE).await?;
+    lock(&mut tx, &chat.to_string()).await?;
+    let me = tx.session.id;
+    let (group, admin) = room(&mut tx, chat).await?;
+    if !group {
+        return Err(GROUP_ONLY);
+    }
+    if person != me && !admin {
+        return Err(MANAGES);
+    }
+    let members: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT user_id,admin FROM chat_members WHERE chat_id=$1 ORDER BY joined,user_id",
+    )
+    .bind(chat)
+    .fetch_all(tx.connection())
+    .await?;
+    if !members.iter().any(|(id, _)| *id == person) {
+        return Err(NOT_IN);
+    }
+    if person == me {
+        // Their last words in the history are written while they are still a member.
+        let known = names(&mut tx).await?;
+        let rest = members
+            .iter()
+            .filter(|(id, _)| *id != me && known.contains_key(id));
+        if admin
+            && !rest.clone().any(|(_, admin)| *admin)
+            && let Some((next, _)) = rest.clone().next()
+        {
+            sqlx::query("UPDATE chat_members SET admin=true WHERE chat_id=$1 AND user_id=$2")
+                .bind(chat)
+                .bind(next)
+                .execute(tx.connection())
+                .await?;
+            note(&mut tx, chat, "admin", Some(*next), "").await?;
+        }
+        note(&mut tx, chat, "left", Some(me), "").await?;
+    }
+    sqlx::query("DELETE FROM chat_members WHERE chat_id=$1 AND user_id=$2")
+        .bind(chat)
+        .bind(person)
+        .execute(tx.connection())
+        .await?;
+    if person != me {
+        note(&mut tx, chat, "removed", Some(person), "").await?;
+    }
+    tx.chat_announce(chat, Some(person)).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sending {
+    text: String,
+    reply_to: Option<Uuid>,
+    key: Uuid,
+}
+
+/// One text message. The same `key` again answers the stored message.
+pub(crate) async fn send(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Sending>(&db, request).await?;
+    let text = written(&body.text)?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    lock(&mut tx, &chat.to_string()).await?;
+    room(&mut tx, chat).await?;
+    let sent: Option<i64> = sqlx::query_scalar(
+        "SELECT seq FROM chat_messages WHERE chat_id=$1 AND sender_id=lumen_uid() AND client_key=$2",
+    )
+    .bind(chat)
+    .bind(body.key)
+    .fetch_optional(tx.connection())
+    .await?;
+    if let Some(seq) = sent {
+        tx.commit().await?;
+        return Ok(Json(json!({"seq": seq})));
+    }
+    if let Some(quoted) = body.reply_to {
+        // Row security answers only what the sender can read.
+        let there: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL)")
+            .bind(quoted)
+            .bind(chat)
+            .fetch_one(tx.connection())
+            .await?;
+        if !there {
+            return Err(QUOTE);
+        }
+    }
+    let seq: i64 = sqlx::query_scalar("INSERT INTO chat_messages(chat_id,sender_id,body,reply_to,client_key) VALUES($1,lumen_uid(),$2,$3,$4) RETURNING seq")
+        .bind(chat)
+        .bind(text)
+        .bind(body.reply_to)
+        .bind(body.key)
+        .fetch_one(tx.connection())
+        .await?;
+    // Writing means having read what was there.
+    sqlx::query("UPDATE chat_members SET read=$2 WHERE chat_id=$1 AND user_id=lumen_uid()")
+        .bind(chat)
+        .bind(seq)
+        .execute(tx.connection())
+        .await?;
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"seq": seq})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reading {
+    seq: i64,
+}
+
+/// The caller has the chat open and has seen it up to `seq`.
+pub(crate) async fn read(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Reading>(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    room(&mut tx, chat).await?;
+    // Never past the newest message there is.
+    let moved = sqlx::query("UPDATE chat_members m SET read=n.seq FROM (SELECT LEAST($2,coalesce(max(seq),0)) AS seq FROM chat_messages WHERE chat_id=$1) n WHERE m.chat_id=$1 AND m.user_id=lumen_uid() AND m.read<n.seq")
+        .bind(chat)
+        .bind(body.seq)
+        .execute(tx.connection())
+        .await?;
+    if moved.rows_affected() == 1 {
+        tx.chat_announce(chat, None).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_keeps_its_lines_and_a_name_is_one_line() {
+        assert_eq!(written(" a\n\tb\u{7} ").ok().as_deref(), Some("a\n\tb"));
+        assert!(written(" \n ").is_err() && written(&"x".repeat(TEXT + 1)).is_err());
+        assert_eq!(
+            title(" Garten\n haus ").ok().as_deref(),
+            Some("Garten haus")
+        );
+        assert!(title("  ").is_err() && title(&"x".repeat(NAME + 1)).is_err());
+        assert!(icon("leaf").is_ok() && icon("").is_err());
+    }
+}

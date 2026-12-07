@@ -151,6 +151,26 @@ Freigabe gilt nur für diese Anfrage, nicht für Dienstzugänge, Websuche oder R
 Lumen nutzt `lumen_bookmarks_read` und `lumen_bookmarks_save` in jedem Lauf nach den Rechten der Person. In
 Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilaufträge speichern nichts.
 
+## Chat & Meet
+
+Menschen auf demselben Server schreiben sich, im Browser: Einzelchats (je Paar genau einer) und Gruppen mit Name
+und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Haken „gesendet“ (der Server hat die
+Nachricht) und „gelesen“ (alle, die sie sehen konnten und ein aktives Konto haben, hatten den Chat offen),
+Ungelesen-Zähler. Noch ohne Besprechungen, Anhänge, Reaktionen, Sprachnachrichten, Stumm, Mitteilungen, Verweise
+auf andere Apps und Lumen-Werkzeuge.
+
+Jedes aktive Konto sieht Name und Kennung der anderen aktiven Konten, keine Mailadresse (`GET /api/chats/people`).
+
+Mitgliedschaft ist das einzige Recht (Zeilenschutz, Migration 282): Ein Mitglied liest den Chat und was seit seinem
+Beitritt geschrieben wurde; ein Zitat von vorher bleibt leer. Wer entfernt wird oder geht, sieht nichts mehr, auch
+nach erneutem Hinzufügen nicht das Frühere. Wer eine Gruppe verwaltet, ändert Name und Bild, holt und entfernt
+Personen und ernennt weitere Verwalter. Geht der letzte, übernimmt das älteste Mitglied mit aktivem Konto. Alle
+dürfen schreiben und gehen. Änderungen an der Gruppe stehen als Zeile im Verlauf.
+
+Offene Seiten erfahren Änderungen über den Ereignisstrom des Kontos (`chat.changed`, nur die Chat-Kennung) und
+lesen dann neu; zusätzlich alle 15 Sekunden. Nur Browser-Sitzungen: gekoppelte Geräte haben dafür noch kein
+Recht. Es gibt keine Ende-zu-Ende-Verschlüsselung, kein Ändern oder Löschen von Nachrichten und keine Moderation.
+
 ## Haushalt
 
 Verträge, Geräte und eigene Ereignisse mit Anbieter, Referenz, Beginn, Frist,

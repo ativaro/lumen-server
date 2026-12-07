@@ -72,6 +72,7 @@ const SettingsPage = React.lazy(() => import("./settings").then(module => ({defa
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
 const Infrastructure = React.lazy(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 const Bookmarks = React.lazy(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
+const Chat = React.lazy(() => import("./chat").then(module => ({default: module.Chat})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -1194,6 +1195,7 @@ function App() {
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
           {page === "bookmarks" && <Bookmarks key={profile.user.id} />}
+          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} />}
           {page === "vault" && (
             <VaultPage
               onUnlockChange={setUnlockedVault}
