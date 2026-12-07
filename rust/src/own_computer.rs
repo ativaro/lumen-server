@@ -679,7 +679,13 @@ pub(crate) fn elsewhere(arguments: &Value) -> Option<&str> {
 
 const NOT_HERE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Am Rechner der Person arbeitest du bisher nur in ihrem eigenen Gespräch, während sie zuschaut. In Routinen, nach einem Wecken, in Teilaufträgen und in geteilten Gesprächen geht das noch nicht. Nichts wurde ausgeführt.",
+    "Am Rechner der Person arbeitest du in ihrem eigenen Gespräch, dem sie zuschaut, und in ihren eigenen Routinen und Weckern. Nicht in Teilaufträgen, in geteilten Gesprächen, in Code- und Projekt-Automationen und nicht, wo ein Programm in ihrem Namen einen Auftrag begonnen hat. Nichts wurde ausgeführt.",
+);
+/// Nobody watches and the run read what is not hers (`outflow::foreign_here`). At most 500 characters, or the
+/// worker's call replaces it (`worker::clock::internal`).
+const NEEDS_YES: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Nicht ausgeführt: Niemand schaut zu, und dieser Lauf oder sein Gespräch hat Fremdes gelesen (Mail, Web, Antwort eines Dienstes, von anderen Geteiltes oder nicht sicher Eigenes). Dafür braucht es das Ja der Person, und das kann Lumen noch nicht einholen. Sag ihr das; in einem Gespräch, dem sie zuschaut, geht der Befehl. lumen_computer_status und lumen_computer_stop gehen weiter.",
 );
 const NO_RIGHT: ApiError = ApiError(
     StatusCode::FORBIDDEN,
@@ -695,8 +701,9 @@ const ABSENT: ApiError = ApiError(
 );
 const SILENT: &str = "Die Antwort vom Rechner fehlt, der Ausgang ist unklar. Wiederhole nichts blind: Sieh mit lumen_computer_status (computer und id) nach, ob der Befehl läuft oder geendet hat.";
 
-/// The same three tools on the person's own computer: only in her own watched conversation, never in a
-/// routine, a subtask or for a member. The desktop answers; it keeps output and end of each command.
+/// The same three tools on the person's own computer: in her own conversation while she watches, and in her own
+/// routines and wakes. Never in a subtask or for a member. The desktop answers; it keeps output and end of each
+/// command.
 async fn paired(
     database: &Database,
     mut call: ToolCall,
@@ -706,14 +713,22 @@ async fn paired(
     let task = call.task_id().ok_or_else(invalid)?;
     let user = call.request.session.id;
     // A shared project conversation was refused before (`ToolCall::workflow`); a subtask is never watched
-    // (`task_create::part`).
-    let (own, conversation): (bool, Uuid) = sqlx::query_as(
-        "SELECT watched AND actor_id=$2 AND coalesce(initiator_id,actor_id)=actor_id AND routine_id IS NULL,conversation_id FROM tasks WHERE id=$1",
-    )
-    .bind(task)
-    .bind(user)
-    .fetch_one(call.request.connection())
-    .await?;
+    // (`task_create::part`). Without a watcher the run is one of a routine or wake that is hers alone, no subtask,
+    // no Code or project automation, in a conversation where no program began a turn in her name: a program may
+    // have Lumen set a wake, and the token it holds is no word of hers.
+    let sql = format!(
+        "SELECT t.watched,t.actor_id=$2 AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND CASE WHEN t.watched THEN t.routine_id IS NULL
+           ELSE NOT lumen_awaited(t)
+             AND EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.user_id=$2 AND r.project_item_id IS NULL AND r.code_plan='{{}}'::jsonb AND {hers})
+             AND NOT EXISTS(SELECT 1 FROM tasks u WHERE u.id IN (SELECT lumen_family(t.id)) AND u.asked AND NOT u.watched)
+           END,t.conversation_id FROM tasks t WHERE t.id=$1",
+        hers = crate::outflow::hers("r.data_owner"),
+    );
+    let (watched, own, conversation): (bool, bool, Uuid) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(task)
+        .bind(user)
+        .fetch_one(call.request.connection())
+        .await?;
     if !own {
         return Err(NOT_HERE);
     }
@@ -725,6 +740,13 @@ async fn paired(
         .contains_key(&computer)
     {
         return Err(UNKNOWN_COMPUTER);
+    }
+    // Only starting asks: looking and stopping take nothing out of what was read.
+    if !watched
+        && call.name == "lumen_computer_run"
+        && crate::outflow::foreign_here(&mut call.request, &[task]).await?
+    {
+        return Err(NEEDS_YES);
     }
     let arguments = &call.arguments;
     let wait = |fallback| arguments["wait"].as_u64().unwrap_or(fallback).min(WAIT);

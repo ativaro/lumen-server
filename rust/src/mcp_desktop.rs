@@ -290,6 +290,23 @@ pub(crate) async fn desktops_of(
     Ok(HashMap::new())
 }
 
+/// Of each of the person's paired desktops: whether it is there now (it asked within `SEEN`) and whether it
+/// said that Lumen may use it. Known only to the process that holds the mailbox.
+pub(crate) async fn reach(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+    let user = tx.session.id;
+    let own = desktops(tx).await?;
+    let all = desks();
+    Ok(Value::Object(
+        own.into_keys()
+            .map(|device| {
+                let desk = all.get(&(user, device)).filter(|desk| desk.asking());
+                let state = json!({"reachable":desk.is_some(),"lumen_may_use":desk.is_some_and(|desk| desk.computer)});
+                (device.to_string(), state)
+            })
+            .collect(),
+    ))
+}
+
 /// The person's paired desktops that are not revoked, by name.
 pub(crate) async fn desktops(
     tx: &mut RequestTransaction,

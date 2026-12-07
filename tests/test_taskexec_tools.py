@@ -81,7 +81,7 @@ def test_tools_are_listed_called_recorded_and_replayed(monkeypatch, isolated_dat
     rows = receipts(identity)
     assert [(row["name"], row["state"]) for row in rows] == [
         ("lumen_notes_search", "completed"), ("lumen_notes_read", "completed"), ("lumen_notes_read", "failed")]
-    assert rows[1]["sources"] == [source["id"]] and rows[1]["source_revisions"] == {source["id"]: 1}
+    assert rows[1]["sources"] == [source["id"]] and rows[1]["source_revisions"] == {source["id"]: 1, "_own": True}
     assert rows[2]["error"].startswith("Ungültige Werkzeugparameter: die Eingabe enthält ein unbekanntes Feld (erlaubt: ")
 
 

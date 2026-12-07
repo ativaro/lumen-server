@@ -196,7 +196,10 @@ pub(crate) async fn execute_with(
     let (mut call, operation) = authorize(database, input).await?;
     let limit = output_limit(&call.name);
     if proposals_only
-        && !matches!(call.name.as_str(), "lumen_act" | "lumen_house_read")
+        && !matches!(
+            call.name.as_str(),
+            "lumen_act" | "lumen_house_read" | "lumen_devices_list"
+        )
         && !(call.name.starts_with("lumen_computer_")
             && crate::own_computer::elsewhere(&call.arguments).is_some())
     {
@@ -204,6 +207,12 @@ pub(crate) async fn execute_with(
             axum::http::StatusCode::FORBIDDEN,
             "Dieser Aufruf ist hier nicht zulässig.",
         ));
+    }
+    // Here only what the list cannot say outside this process (`tool_dispatch::Tools::run`).
+    if proposals_only && call.name == "lumen_devices_list" {
+        let reach = crate::mcp_desktop::reach(&mut call.request).await?;
+        call.finish().await?;
+        return Ok((reach, limit));
     }
     if let Some(handler) =
         crate::tool_contract::for_call(&call.name, call.task_id().is_some())?.get("confirmation")

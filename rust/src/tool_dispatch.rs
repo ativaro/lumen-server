@@ -878,6 +878,21 @@ impl Tools {
                 isolated(mode, &proof, seconds).await?
             }
         };
+        let mut result = result;
+        // Which of her computers are there now and may be used lives with their mailbox, in the API process.
+        // Without an answer from it the list says nothing about that.
+        if name == "lumen_devices_list"
+            && let Ok(reach) = crate::worker::clock::internal(proof.clone(), 8, SOURCES_DOWN).await
+        {
+            for row in result.as_array_mut().into_iter().flatten() {
+                if let Some(state) = row["id"].as_str().and_then(|id| reach[id].as_object()) {
+                    let state = state.clone();
+                    if let Some(row) = row.as_object_mut() {
+                        row.extend(state);
+                    }
+                }
+            }
+        }
         let result = if matches!(
             name,
             "lumen_files_describe" | "lumen_project_source_describe"
@@ -1093,7 +1108,16 @@ impl Tools {
                 }
             }
         }
-        Ok((refs.into_iter().map(Value::String).collect(), revisions))
+        let refs: Vec<Value> = refs.into_iter().map(Value::String).collect();
+        if tool_contract::get(name)?["own_if"] == "store" {
+            let mut tx = self.actor().await?;
+            if crate::outflow::own_read(&mut tx, name, arguments, result, &refs, &revisions).await?
+            {
+                revisions.insert("_own".into(), json!(true));
+            }
+            tx.commit().await?;
+        }
+        Ok((refs, revisions))
     }
 
     /// One call under its durable receipt; the receipt commits before the tool runs.

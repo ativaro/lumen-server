@@ -60,11 +60,38 @@ legt den Befehl in den vorhandenen Dauerabruf des gekoppelten Desktops (`rust/sr
 `/bridge/programs/poll` und `/reply`; nur im Speicher des einen API-Prozesses, nie wiederholt). Der
 Desktop nimmt ihn nur an, solange dort „Lumen darf diesen Rechner benutzen“ an ist, und führt jeden
 Befehl in einer eigenen systemd-Benutzereinheit aus (Lumen Desktop, `native/service/README.md`).
-Bisher nur im eigenen Gespräch, dem die Person zuschaut (von einem anderen Gerät mit dem Recht
-„Geräte steuern“); keine Routinen, Wecken, Teilaufträge oder geteilten Gespräche. Fehlt die Antwort,
-ist der Ausgang unklar, nie ein Erfolg. Bricht die Person den Auftrag ab, nennt der Server dem
-Desktop die Befehle, die er beenden soll; ist der Rechner dann nicht erreichbar, wirkt es beim
-nächsten Abruf.
+Fehlt die Antwort, ist der Ausgang unklar, nie ein Erfolg. Bricht die Person den Auftrag ab, nennt
+der Server dem Desktop die Befehle, die er beenden soll; ist der Rechner dann nicht erreichbar, wirkt
+es beim nächsten Abruf. `lumen_devices_list` sagt je eigenem Desktop, ob er gerade da ist
+(`reachable`) und benutzt werden darf (`lumen_may_use`).
+
+**Wer:** das eigene Gespräch, dem die Person zuschaut (von einem anderen Gerät mit dem Recht „Geräte
+steuern“), und ihre eigenen Routinen und Wecken. Nicht: Teilaufträge, geteilte Gespräche, Mitglieder,
+Code- und Projekt-Automationen, und kein Lauf ohne Zuschauer in einem Gespräch, in dem ein Programm
+in ihrem Namen einen Zug begonnen hat (es kann Lumen dort ein Wecken setzen lassen).
+
+**Ohne Zuschauer nach Fremdem** startet `lumen_computer_run` dort nicht („dafür braucht es dein Ja“,
+das es noch nicht gibt); Nachsehen und Beenden bleiben. „Fremd“ ist hier enger als beim Abfluss
+(`outflow::foreign_here`, Zielbild-Entscheidung 58: Mail, Web, Dienstantwort, von anderen Geteiltes);
+Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es im Vertrag:
+
+- `reads_foreign` zählt, außer eine Regel nimmt den einzelnen Aufruf aus.
+- `own_if: "computer"`: die Ausgabe des eigenen Rechners (`computer` gesetzt) zählt nicht; die von
+  Lumens Server-Rechner zählt.
+- `own_if: "store"`: Beim Lesen prüft der Server, ob alles Gezeigte sicher ihres ist, und vermerkt es
+  am Beleg (`_own`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; Dateien nicht aus
+  einer Mail oder als Kopie; andere Läufe nur, wenn sie selbst nichts Fremdes gelesen haben. Ohne
+  Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne `reads_foreign`, die Texte anderer zeigen
+  können (Projekt, Gedächtnis, Haushalt, ein Hausschritt mit `lumen_act`).
+
+Ohne Werkzeug fremd: Läufe der Infrastruktur-App, Anhänge, eine übergebene Mail oder Mitteilung, der
+Text eines externen Ereignisses (auch nach der Ruhezeit), eine übernommene Wiederholung, Antworten
+entfernter Dienste; mitgegebene Notizen und Erinnerungen, sobald eine davon nicht ihre ist. Belege
+von vor dieser Fassung tragen keinen Vermerk und zählen als fremd.
+
+Nicht erkennbar und darum als ihres gezählt: Text aus Web oder Mail, den sie (oder Lumen nach ihrem
+Auftrag) in eine eigene Notiz, Datei, Erinnerung oder Projektaufgabe übernommen hat, und Dateien auf
+ihrem Rechner.
 
 ## Code-Dienst aus Quellen bauen
 

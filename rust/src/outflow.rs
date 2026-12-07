@@ -440,6 +440,170 @@ pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<b
         .await?)
 }
 
+/// The tools whose receipt the computer looks at (`foreign_here`): what `foreign` counts, and what can show
+/// the words of others although it does not (`own_if` in the contract).
+static HERE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut tools = FOREIGN.clone();
+    tools.extend(
+        owning("store")
+            .into_iter()
+            .filter(|name| !FOREIGN.contains(name)),
+    );
+    tools
+});
+/// The tools whose answer from the person's own computer (`computer` set) is not foreign there.
+static OWN_COMPUTER: LazyLock<Vec<&'static str>> = LazyLock::new(|| owning("computer"));
+
+fn owning(by: &str) -> Vec<&'static str> {
+    tool_contract::all()
+        .iter()
+        .filter(|(_, spec)| spec["own_if"] == by)
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// Whether the owner value in this column is the person alone.
+pub(crate) fn hers(column: &str) -> String {
+    format!(
+        "(({column}).user_id=lumen_uid() AND NOT EXISTS(SELECT 1 FROM lumen_data_members({column}) m WHERE m.user_id<>lumen_uid()))"
+    )
+}
+
+/// What the person's own computer asks instead of `foreign` (decision 58): has the family of one of these tasks
+/// read mail, web, the answer of a service or what others shared? The signals of `foreign`, narrower in two
+/// places, and only here: the output of her own computer is not foreign, and a read of her own stores is not
+/// where the server saw that all of it was hers (`own_read`; `_own` on the receipt). Without that mark it is.
+/// Without a tool: the systems of the Infrastructure app, attachments, a handed mail or notice, the text of an
+/// external event and a taken-over repeat stay foreign; notes and memory handed to a run count where one of
+/// them is not hers. Web and changes in Lumen keep `foreign`.
+pub(crate) async fn foreign_here(
+    tx: &mut RequestTransaction,
+    tasks: &[Uuid],
+) -> Result<bool, ApiError> {
+    let sql = format!(
+        "WITH family AS (SELECT DISTINCT f.id FROM unnest($1::uuid[]) s(id) CROSS JOIN LATERAL lumen_family(s.id) f(id))
+         SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT id FROM family))
+          OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT id FROM family) AND (
+            t.attachments<>'[]'::jsonb
+            OR starts_with(t.prompt,$4) OR starts_with(t.prompt,$5) OR strpos(t.prompt,$6)>0
+            OR jsonb_exists(t.engine_trace,'foreign')
+            OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id)
+            OR EXISTS(SELECT 1 FROM (SELECT v AS id FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.context_sources) v) given
+                 WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=given.id::uuid AND d.author_id=lumen_uid() AND {document}))
+            OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (
+                 c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'_own')
+                   AND NOT (c.name=ANY($3) AND coalesce(c.arguments->>'computer','')<>'')
+                 OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))",
+        document = hers("d.data_owner"),
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(tasks)
+        .bind(&*HERE)
+        .bind(&*OWN_COMPUTER)
+        .bind(HANDED_MAIL)
+        .bind(HANDED_NOTICE)
+        .bind(crate::routine_events::EVENT)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// Whether everything one finished read showed is surely the person's own: written under her name, kept where
+/// nobody else is a member, a file she did not take from a mail or copy from elsewhere, and of another run only
+/// one that read nothing foreign itself. Judged when it is read and written on the receipt. What it cannot
+/// tell is not hers.
+pub(crate) async fn own_read(
+    tx: &mut RequestTransaction,
+    name: &str,
+    arguments: &Value,
+    result: &Value,
+    refs: &[Value],
+    revisions: &Map<String, Value>,
+) -> Result<bool, ApiError> {
+    // documents, files, household entries, projects, other tasks
+    let mut shown: [Vec<&str>; 5] = Default::default();
+    shown[0].extend(refs.iter().filter_map(Value::as_str));
+    for (key, value) in revisions {
+        match key.split_once(':') {
+            Some(("file" | "drive_file", id)) => shown[1].push(id),
+            Some(("household", id)) => shown[2].push(id),
+            Some(("task", id)) => shown[4].push(id),
+            // A routine itself holds her words; what its runs said is judged by those runs below.
+            Some(("routine", _)) => {}
+            Some(_) => return Ok(false),
+            None if key == "_conversation" => shown[4].extend(
+                value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|turn| turn["id"].as_str()),
+            ),
+            None if key.starts_with('_') => return Ok(false),
+            // A document's revision; `refs` names it.
+            None => {}
+        }
+    }
+    fn rows(value: &Value) -> impl Iterator<Item = &Value> {
+        value.as_array().into_iter().flatten()
+    }
+    let id = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let mut listed: Vec<String> = vec![];
+    let mut runs: Vec<String> = vec![];
+    match name {
+        // The project hits that stand before the notes of a search.
+        "lumen_notes_search" => {
+            listed.extend(rows(result).filter_map(|row| match row["kind"].as_str() {
+                Some("project") => Some(id(&row["id"])),
+                Some("project_task") => Some(id(&row["project_id"])),
+                _ => None,
+            }))
+        }
+        "lumen_projects_list" => listed.extend(rows(&result["items"]).map(|row| id(&row["id"]))),
+        "lumen_project_read" | "lumen_project_tasks" | "lumen_project_task_read" => {
+            listed.push(id(&arguments["project_id"]))
+        }
+        "lumen_routine_history" => runs.extend(rows(result).map(|row| id(&row["id"]))),
+        // A step in the house hands back what the service answered.
+        "lumen_act" => return Ok(arguments["step"]["kind"] != "household"),
+        _ => {}
+    }
+    shown[3].extend(listed.iter().map(String::as_str));
+    shown[4].extend(runs.iter().map(String::as_str));
+    let mut ids: [Vec<Uuid>; 5] = Default::default();
+    for (kind, found) in shown.into_iter().enumerate() {
+        for value in found {
+            let Ok(value) = value.parse() else {
+                return Ok(false);
+            };
+            ids[kind].push(value);
+        }
+        ids[kind].sort_unstable();
+        ids[kind].dedup();
+    }
+    let [documents, files, household, projects, tasks] = ids;
+    let sql = format!(
+        "SELECT (SELECT count(*) FROM documents d WHERE d.id=ANY($1) AND d.author_id=lumen_uid() AND {document})=cardinality($1::uuid[])
+          AND (SELECT count(*) FROM files f WHERE f.id=ANY($2) AND f.author_id=lumen_uid() AND {file} AND f.purpose='user' AND f.saved_from IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text)))=cardinality($2::uuid[])
+          AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry})=cardinality($3::uuid[])
+          AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND p.owner_id=lumen_uid()
+                 AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid()))=cardinality($4::uuid[])
+          AND (SELECT count(*) FROM tasks t WHERE t.id=ANY($5) AND t.actor_id=lumen_uid() AND {task})=cardinality($5::uuid[])",
+        document = hers("d.data_owner"),
+        file = hers("f.data_owner"),
+        entry = hers("h.data_owner"),
+        task = hers("t.data_owner"),
+    );
+    let all: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(&documents)
+        .bind(&files)
+        .bind(&household)
+        .bind(&projects)
+        .bind(&tasks)
+        .fetch_one(tx.connection())
+        .await?;
+    Ok(all && (tasks.is_empty() || !foreign_here(tx, &tasks).await?))
+}
+
 /// What the maker of a task says about its prompt where the text alone does not, written where the
 /// task is made (`engine_trace`): which words of it the person wrote (`words`), which pages it names
 /// that an earlier run had read on the web (`web`), and that the task takes over content that is not
@@ -774,6 +938,35 @@ mod tests {
             "lumen_projects_list",
         ] {
             assert!(FOREIGN.contains(&read), "{read}");
+        }
+        // What the computer asks narrower: `own_if` is one of two, and the computer's own answer only where a
+        // call can name a computer.
+        for (name, spec) in tool_contract::all() {
+            match spec["own_if"].as_str() {
+                None => assert!(spec.get("own_if").is_none(), "{name}"),
+                Some("store") => assert!(HERE.contains(&name.as_str()), "{name}"),
+                Some("computer") => assert!(
+                    FOREIGN.contains(&name.as_str())
+                        && spec["inputSchema"]["properties"].get("computer").is_some(),
+                    "{name}"
+                ),
+                Some(other) => panic!("{name}: {other}"),
+            }
+        }
+        assert_eq!(
+            *OWN_COMPUTER,
+            ["lumen_computer_run", "lumen_computer_status"]
+        );
+        for never_own in [
+            "lumen_inbox_read",
+            "lumen_web_read",
+            "lumen_house_read",
+            "lumen_service_read",
+        ] {
+            assert!(
+                tool_contract::all()[never_own].get("own_if").is_none()
+                    && HERE.contains(&never_own)
+            );
         }
         // A tool that states nothing, or only some of it, or says from_outside without reads_foreign.
         let tools = json!({

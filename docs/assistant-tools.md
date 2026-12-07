@@ -379,6 +379,12 @@ A conversation has read foreign content once one of these holds for one of its t
   over earlier turns or a checkpoint of a conversation that had read foreign content
   (`engine_trace.foreign`).
 
+The person's own computer asks something narrower when nobody watches (`outflow::foreign_here`): a
+tool may state `own_if` (`"computer"`: its answer from her computer is not foreign there; `"store"`:
+the server checks at read time that all of it is hers and marks the receipt). Rules and gaps:
+[Am Rechner der Person](../deploy/code-execution.md#am-rechner-der-person). Nothing above changes
+by it.
+
 What the person wrote herself (`outflow::WORDS`) is less than the text of her tasks. None of it is
 hers in a woken turn, a subtask, a task Lumen began on its own without a routine (`tasks.asked`:
 buttons and schedules of the Infrastructure app, an event of a system, a Störfall), a handed mail or

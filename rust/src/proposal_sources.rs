@@ -504,7 +504,8 @@ async fn reads(
                 }
             } else if let Some(reference) = key.strip_prefix("project-source:") {
                 project_source(db, tx, current, task_id, reference, value).await?;
-            } else if key.starts_with('_') {
+            // `_own` is no source: what the computer asks about this read (`outflow::own_read`).
+            } else if key.starts_with('_') && key != "_own" {
                 return Err(denied());
             }
         }
