@@ -130,11 +130,14 @@ gehören nur der Person; es gibt kein Teilen.
 
 Eine Adresse wird nur gefragt, solange die Seite offen ist (beim Öffnen, nach dem Speichern, bei der Rückkehr
 in den Browsertab) oder wenn Lumen die Kacheln liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
-Anmeldung, auch ins Heimnetz; ein Zertifikat wird nicht geprüft, eine Weiterleitung nur auf demselben Host
-verfolgt. Vom Ergebnis bleiben „antwortet“ oder „antwortet nicht“ (keine Antwort in 4 Sekunden, 502 bis 504),
-der Titel der Seite und der Zeitpunkt. „Nicht geprüft“ heißt, der Server fragt dort nicht: er selbst,
-Link-Local und Namen, die er nicht auflöst. Die Freigabe gilt nur für diese Anfrage, nicht für Dienstzugänge,
-Websuche oder Rechner.
+Anmeldung; ein Zertifikat wird nicht geprüft, eine Weiterleitung nur auf demselben Host verfolgt.
+
+Wen der Server fragt: beim Verwaltungskonto jede eingetragene Adresse, auch im Heimnetz. Bei allen anderen
+Konten nur, wenn Schema, Host und Port ein von der Serververwaltung freigegebenes Dienstziel sind (samt
+`LUMEN_SERVICE_ORIGINS`), wie bei ihren Dienstzugängen. Vom Ergebnis bleiben „antwortet“ oder „antwortet nicht“
+(keine Antwort in 4 Sekunden, 502 bis 504), der Titel der Seite und der Zeitpunkt. „Nicht geprüft“ heißt, der
+Server fragt dort nicht: kein freigegebenes Ziel, er selbst, Link-Local oder ein Name, den er nicht auflöst. Die
+Freigabe gilt nur für diese Anfrage, nicht für Dienstzugänge, Websuche oder Rechner.
 
 Lumen nutzt `lumen_bookmarks_read` und `lumen_bookmarks_save` in jedem Lauf nach den Rechten der Person. In
 Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilaufträge speichern nichts.

@@ -1,6 +1,7 @@
 //! Lumen Bookmarks: a person's start page of tiles. The server asks a tile's address only while the page
 //! is open or while Lumen reads the tiles: one `GET` without a login, for whether it answers and what the
-//! page calls itself. There is no timer.
+//! page calls itself. There is no timer. For the administration every tile may be asked, for every other
+//! account only one at an approved service target (`reach`).
 
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
@@ -15,6 +16,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Tiles one call may save.
@@ -180,6 +182,23 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
     Ok(tiles)
 }
 
+/// The origins the server may ask for this account; `None` is any, and only the administration has that:
+/// what its person puts on a tile may be checked. Every other account keeps the rule of its services, the
+/// approved targets with the ones the host manages.
+async fn reach(tx: &mut RequestTransaction) -> Result<Option<HashSet<String>>, ApiError> {
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let admin: bool = sqlx::query_scalar("SELECT admin FROM users WHERE id=lumen_uid()")
+        .fetch_one(tx.connection())
+        .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    if admin {
+        return Ok(None);
+    }
+    crate::service_config::allowed(tx).await.map(Some)
+}
+
 /// One `GET` without a login. `unchecked` where the server does not ask: itself, a link-local address or a
 /// name it cannot resolve. No answer or a gateway error is `silent`; any other answer is one. A redirect is
 /// followed only on the same host. The certificate is not verified: only the title is taken from the answer,
@@ -234,13 +253,27 @@ async fn probe(address: &str) -> (&'static str, String) {
 
 type Answer = (Value, &'static str, String);
 
-/// What each tile's address says now, asked side by side.
+/// What each tile's address says now, asked side by side; one outside `reach` is not asked.
 // 64 at a time and no memory of fresh answers; with some hundred silent addresses Lumen's read
 // runs into the 20 seconds of a tool call. Then keep answers for a minute.
-async fn ask(tiles: Vec<Value>) -> Vec<Answer> {
+async fn ask(tiles: Vec<Value>, reach: Option<HashSet<String>>) -> Vec<Answer> {
+    let tiles: Vec<(Value, bool)> = tiles
+        .into_iter()
+        .map(|tile| {
+            let within = reach.as_ref().is_none_or(|approved| {
+                reqwest::Url::parse(tile["url"].as_str().unwrap_or_default())
+                    .is_ok_and(|url| approved.contains(&url.origin().ascii_serialization()))
+            });
+            (tile, within)
+        })
+        .collect();
     futures_util::stream::iter(tiles)
-        .map(|tile| async move {
-            let (state, title) = probe(tile["url"].as_str().unwrap_or_default()).await;
+        .map(|(tile, within)| async move {
+            let (state, title) = if within {
+                probe(tile["url"].as_str().unwrap_or_default()).await
+            } else {
+                ("unchecked", String::new())
+            };
             (tile, state, title)
         })
         .buffer_unordered(64)
@@ -301,8 +334,9 @@ pub(crate) async fn check(
     let begin = || db.begin(&headers, &Method::POST, Scope::Area("tasks"));
     let mut tx = begin().await?;
     let tiles = rows(&mut tx, false).await?;
+    let reach = reach(&mut tx).await?;
     tx.commit().await?;
-    let answers = ask(tiles).await;
+    let answers = ask(tiles, reach).await;
     let mut tx = begin().await?;
     record(&mut tx, answers).await?;
     let tiles = rows(&mut tx, false).await?;
@@ -352,9 +386,9 @@ pub(crate) async fn tool(
     let mut tiles = rows(&mut call.request, trashed).await?;
     if !trashed {
         // The addresses answer while no lock is held on the task.
-        let asked = tiles;
-        let (again, answers) =
-            crate::tool::unlocked(database, call, proof, async { Ok(ask(asked).await) }).await?;
+        let reach = reach(&mut call.request).await?;
+        let asked = async { Ok(ask(tiles, reach).await) };
+        let (again, answers) = crate::tool::unlocked(database, call, proof, asked).await?;
         call = again;
         record(&mut call.request, answers).await?;
         tiles = rows(&mut call.request, false).await?;

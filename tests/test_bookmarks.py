@@ -1,6 +1,7 @@
 """Lumen Bookmarks (`rust/src/bookmarks.rs`): the person's tiles, whether their addresses answer, and Lumen's two tools.
 
 The services are synthetic and listen on this machine's own address, never on loopback: the server asks nothing at itself.
+Only the administration's tiles are asked anywhere; every other account's only at an approved service target.
 """
 import ssl
 import subprocess
@@ -15,6 +16,7 @@ import tool_dispatch
 from database import connection
 from test_auth import account
 from test_infrastructure import local_address
+from test_rust_service_origins import administrator
 from test_tool_rights import names, refused, routine_task
 
 PAGE = "/api/bookmarks"
@@ -125,7 +127,7 @@ def test_a_call_saves_all_of_at_most_fifty_tiles_or_none(isolated_database):
 
 
 def test_an_address_is_asked_only_on_demand_without_a_login_and_says_what_answers(isolated_database, service):
-    owner, _ = account()
+    owner, _ = administrator()
     wanted = {"Plain": service.http + "/", "Secure": service.https + "/", "Broken": service.http + "/broken",
               "Private": service.http + "/private", "Moved": service.http + "/moved", "Away": service.http + "/away",
               "Itself": "http://127.0.0.1:" + service.http.rsplit(":", 1)[1], "Unknown": "http://kein-name.invalid"}
@@ -154,8 +156,47 @@ def test_an_address_is_asked_only_on_demand_without_a_login_and_says_what_answer
     assert "Secure" not in now and now["Moved"]["state"] == "silent" and now["Moved"]["title"] == ""
 
 
-def test_lumen_fills_and_reads_the_page_in_a_conversation(isolated_database, service):
+def told(user):
+    """The state of each tile as Lumen reads it in a conversation, by name."""
+    return {tile["name"]: tile["state"] for tile in tool_dispatch.invoke(native_worker.running_task(user), "lumen_bookmarks_read", {})["tiles"]}
+
+
+def test_the_administrations_tiles_are_asked_without_a_listed_target(isolated_database, service):
+    owner, user = administrator()
+    saved(owner, dict(url=service.http, name="Plain"), dict(url=service.https, name="Secure"))
+    assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="answers", Secure="answers")
+    assert told(user) == dict(Plain="answers", Secure="answers")
+    assert len(service.asked) == 4
+
+
+def test_every_other_account_is_asked_only_at_an_approved_service_target(isolated_database, service, monkeypatch):
     owner, user = account()
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", service.https)  # a target the host manages
+    saved(owner, dict(url=service.http + "/private", name="Plain"), dict(url=service.https + "/moved", name="Secure"))
+
+    def approve(purpose):
+        with connection() as db:
+            db.execute("DELETE FROM service_origins")
+            if purpose:
+                db.execute("INSERT INTO service_origins(origin,approved_by,purpose) VALUES(%s,%s,%s)", (service.http, user["id"], purpose))
+
+    # Neither listed nor listed for the models: not asked at all, on the open page and when Lumen reads.
+    for purpose in (None, "provider"):
+        approve(purpose)
+        service.asked.clear()
+        assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="unchecked", Secure="answers"), purpose
+        assert told(user) == dict(Plain="unchecked", Secure="answers"), purpose
+        # The approved one is asked, and its redirect on the same host is followed as everywhere.
+        assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/moved", "/moved"], purpose
+    approve("service")  # the administration approves the target
+    assert checked(owner)["Plain"]["state"] == "answers" and told(user)["Plain"] == "answers"
+    approve(None)  # and takes it back: what was seen before is not shown as current
+    now = checked(owner)["Plain"]
+    assert (now["state"], now["title"], now["checked"]) == ("unchecked", "", None)
+
+
+def test_lumen_fills_and_reads_the_page_in_a_conversation(isolated_database, service):
+    owner, user = administrator()
     chat = native_worker.running_task(user)
     assert {"lumen_bookmarks_read", "lumen_bookmarks_save"} <= names(chat)
     done = tool_dispatch.invoke(chat, "lumen_bookmarks_save", dict(tiles=[
