@@ -181,6 +181,13 @@ Wer eine Gruppe verwaltet, verknüpft sie in der Gruppeninfo mit einem Projekt, 
 (`PUT /api/chats/{chat}/project`). Das gibt niemandem ein Recht am Projekt; wer es nicht sehen darf, sieht die
 gesperrte Karte.
 
+„Daraus anlegen“ im Menü einer Nachricht legt mit den gewöhnlichen Wegen der Apps an: eine Aufgabe (im Projekt der
+Gruppe, wenn die Person dort schreiben darf, sonst als eigene Inbox-Aufgabe), einen Termin in einem eigenen oder
+bearbeitbaren Lumen-Kalender, eine Notiz, oder sie nimmt einen Anhang der Nachricht als Material ins Projekt. Danach
+merkt sich die Nachricht, was daraus entstanden ist (`POST /api/chats/{chat}/messages/{id}/made`); wer die Sache
+nicht sehen darf, liest nur „Daraus wurde etwas angelegt“. Chat hat keine eigenen Aufgaben oder Termine, und ein
+Termin bekommt noch keinen Besprechungslink.
+
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Wer die
 Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im

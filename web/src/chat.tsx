@@ -1,9 +1,10 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { BellOff, Check, CheckCheck, ChevronLeft, FileText, Mic, MoreHorizontal, PanelRight, Pause, Play, Plus, SendHorizontal, X } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
-import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, offered, Unseen, type Card } from "./chat-links";
+import { MakeDialog, Modal } from "./chat-make";
+import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
 import { liveRefresh } from "./live-refresh";
@@ -105,14 +106,6 @@ function Face({ group, icon, person, name, large }: { group: boolean; icon?: str
     {group ? <AppIcon name={"group-" + icon} size={large ? 52 : 30} /> : initial(name)}
   </span>;
 }
-function Modal({ title, close, action, children }: { title: string; close: () => void; action?: ReactNode; children: ReactNode }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="ch-dialog" aria-labelledby="ch-dialog-title" onClose={close}>
-    <h2 id="ch-dialog-title">{title}</h2>{children}
-    <div className="ch-actions">{action}<button type="button" className="secondary" onClick={event => event.currentTarget.closest("dialog")?.close()}>{tr("Abbrechen")}</button></div>
-  </dialog>;
-}
 function Pictures({ value, pick }: { value: string; pick: (icon: string) => void }) {
   return <div className="ch-pictures" role="group" aria-label={tr("Bildzeichen")}>
     {pictures.map(([id, label]) => <button type="button" key={id} aria-pressed={value === id} aria-label={tr(label)} title={tr(label)} onClick={() => pick(id)}>
@@ -134,6 +127,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [wanted, setWanted] = useState("");
   const [projects, setProjects] = useState<{ id: string; title: string; archived?: boolean }[]>([]);
   const [granted, setGranted] = useState<Record<string, string>>({});
+  // The message something is being made from, and what was said after the last one.
+  const [making, setMaking] = useState<Message | null>(null), [madeSaid, setMadeSaid] = useState("");
   const [dialog, setDialog] = useState<"chat" | "group" | "add" | "leave" | "">("");
   const [people, setPeople] = useState<Person[]>([]);
   const [picture, setPicture] = useState("house");
@@ -243,7 +238,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (open) drafts.current.set(open, text);
     setText(drafts.current.get(id) ?? "");
     current.current = id; shown.current = null; place.current = "end";
-    setOpen(id); setRoom(null); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus("");
+    setOpen(id); setRoom(null); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
     void loadRoom();
   }
   async function older() {
@@ -311,7 +306,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (last.chat !== id || last.text !== value || last.reply !== quoted || last.links !== named || last.file !== attached?.file)
       attempt.current = { chat: id, text: value, reply: quoted, links: named, file: attached?.file, key: crypto.randomUUID() };
     const sending = attempt.current;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setMadeSaid("");
     try {
       if (attached) sending.upload ??= await upload(attached.file);
       await api(`/chats/${id}/messages`, { text: value, reply_to: quoted || null, key: sending.key, file: sending.upload ?? null, voice: attached?.voice ?? null, links });
@@ -512,9 +507,13 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                     {link.blind && <Unseen link={link} who={link.blind.map(nameOf)} several={linked(message.id).length > 1} busy={busy} open={() => void grant(key, link)} />}
                     {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
                   </Fragment>)}
+                  {linked(message.id, "made").length > 0 && <div className="lk-made">
+                    {linked(message.id, "made").map((link, at) => <MadeChip key={at} card={link} />)}
+                  </div>}
                   {menu === key && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
                     {signs.map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
                     <button className="ch-quiet" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
+                    <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
                   </div>}
                 </article>}
             </Fragment>;
@@ -522,7 +521,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
         </div>
         <form className="ch-composer" onSubmit={send}>
           {error && !dialog && <p className="error" role="alert">{error}</p>}
-          <p className="ch-status" role="status">{progress}</p>
+          <p className="ch-status" role="status">{progress || madeSaid}</p>
           {waiting && <div className="ch-waiting">
             <span>{waiting.voice ? say("Sprachnachricht {0}", mmss(waiting.voice)) : waiting.file.name}</span>
             <button type="button" disabled={busy} aria-label={tr("Anhang entfernen")} onClick={() => setWaiting(null)}><X size={18} aria-hidden="true" /></button>
@@ -620,6 +619,9 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       </div>}
     </aside>}
 
+    {making && view && <MakeDialog path={`/chats/${view.id}/messages/${making.id}/made`} text={making.text} links={linked(making.id)}
+      project={view.project} close={() => setMaking(null)}
+      done={said => { setMaking(null); setMadeSaid(said); queue.current?.request(); }} />}
     {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => setDialog("")}>
       <p className="muted">{tr("Mit einer Person auf diesem Server.")}</p>
       {!people.length && <p className="muted">{tr("Auf diesem Server gibt es noch kein weiteres Konto.")}</p>}

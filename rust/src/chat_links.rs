@@ -6,7 +6,7 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
-    chat::{begin, input, managed, names, only},
+    chat::{NO_MESSAGE, begin, input, managed, names, only},
     drive_share,
     infrastructure_shares::act_as,
     project_sources,
@@ -387,6 +387,40 @@ pub(crate) async fn bind(
             .execute(tx.connection())
             .await?;
     }
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// "Daraus anlegen": a reader records what they made from a message with an app's own way, so that message and
+/// thing lead to each other. The chat creates nothing itself.
+pub(crate) async fn made(
+    State(db): State<Database>,
+    Path((chat, message)): Path<(Uuid, Uuid)>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, thing, _slot): (_, Thing, _) = input(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    let there: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL)",
+    )
+    .bind(message)
+    .bind(chat)
+    .fetch_one(tx.connection())
+    .await?;
+    if !there {
+        return Err(NO_MESSAGE);
+    }
+    let (kind, id) = chosen(&mut tx, vec![thing]).await?.remove(0);
+    // As many as a message can carry; recording the same again changes nothing.
+    sqlx::query("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) SELECT $1,$2,'made',$3,$4,lumen_uid() WHERE (SELECT count(*) FROM chat_links WHERE message_id=$2 AND how='made')<$5 ON CONFLICT DO NOTHING")
+        .bind(chat)
+        .bind(message)
+        .bind(kind)
+        .bind(id)
+        .bind(MOST as i64)
+        .execute(tx.connection())
+        .await?;
     tx.chat_announce(chat, None).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok": true})))

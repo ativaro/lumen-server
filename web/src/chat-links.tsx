@@ -74,6 +74,12 @@ export function LinkCard({ card, onClick, drag }: { card: Card; onClick?: () => 
   </button>;
 }
 
+/** What was made from a message, as a chip that leads to it; of one the reader may not see only that there is one. */
+export function MadeChip({ card }: { card: Card }) {
+  if (card.locked) return <span className="locked"><Lock size={14} aria-hidden="true" />{tr("Daraus wurde etwas angelegt")}</span>;
+  return <button type="button" onClick={() => openThing(card)}><AppSign kind={card.kind!} size={16} /><span>{cardLabel(card)}</span></button>;
+}
+
 /** "Aus Lumen": search everything this person can see and pick it for the message being written. */
 export function FromLumen({ add }: { add: (card: Card) => void }) {
   const [query, setQuery] = useState(""), [items, setItems] = useState<Card[] | null>(null), [error, setError] = useState("");

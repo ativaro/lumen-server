@@ -7515,5 +7515,19 @@
   "Verknüpftes Projekt": "Linked project",
   "Keines verknüpft.": "None linked.",
   "Verknüpft, nicht ersetzt: Material und Rechte bleiben im Projekt.": "Linked, not replaced: material and rights stay in the project.",
-  "Mit einem Projekt verknüpfen (freiwillig)": "Link to a project (optional)"
+  "Mit einem Projekt verknüpfen (freiwillig)": "Link to a project (optional)",
+  "Daraus wurde etwas angelegt": "Something was made from this",
+  "Daraus anlegen": "Make something from this",
+  "In {0} angelegt. Dort steht der Weg zurück.": "Created in {0}. The way back is there.",
+  "Ins Projekt aufgenommen.": "Added to the project.",
+  "Entsteht in Projekte, {0}. Mitglieder des Projekts sehen sie.": "Created in Projects, {0}. Members of the project see it.",
+  "Entsteht als deine Aufgabe in Inbox. Nur du siehst sie.": "Created as your task in Inbox. Only you see it.",
+  "Entsteht in deinen Notes. Nur du siehst sie.": "Created in your Notes. Only you see it.",
+  "Wird Material im Projekt {0}. Keine Kopie, niemand bekommt dadurch neue Rechte.": "Becomes material of the project {0}. No copy, and nobody gets new rights from it.",
+  "Es gibt keinen Kalender, in den du schreiben darfst. Lege in Kalender einen an.": "There is no calendar you may write into. Create one in Calendar.",
+  "Entsteht im Kalender „{0}“. Wer den Kalender sieht, sieht den Termin.": "Created in the calendar “{0}”. Whoever sees the calendar sees the appointment.",
+  "Projektbezug": "Project reference",
+  "Anhang": "Attachment",
+  "Aus dem Chat": "From the chat",
+  "Dauer in Minuten": "Duration in minutes"
 }

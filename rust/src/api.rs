@@ -901,6 +901,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::put(crate::chat_links::bind),
         )
         .route(
+            "/api/chats/{chat}/messages/{message}/made",
+            axum::routing::post(crate::chat_links::made),
+        )
+        .route(
             "/api/chats/{chat}/messages/{message}/access",
             axum::routing::post(crate::chat_links::open_up),
         )

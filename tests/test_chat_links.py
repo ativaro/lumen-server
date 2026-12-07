@@ -282,3 +282,36 @@ def test_who_manages_links_a_project_to_the_group_and_nobody_gets_a_right(people
     assert show(anna, chat)["project"] is None and places(anna, "project", house) == []
     direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
     assert bind(anna, house, direct).status_code == 409
+
+
+def test_what_is_made_from_a_message_is_recorded_once_and_leads_back(inbox_target, people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Wer klärt die Genehmigung?"))
+    message = last(anna, chat)["id"]
+    house = project(anna, "Gartenhaus")
+    things = [("project_task", project_task(anna, house, "Genehmigung klären")),
+              ("inbox_task", inbox_task(anna, "Amt anrufen")),
+              ("note", note(anna, "Genehmigung")),
+              ("event", event(anna, "Termin beim Amt"))]
+
+    def made(who, kind, thing, sent=message):
+        return who.client.post(f"{CHATS}/{chat}/messages/{sent}/made", json=ref(kind, thing))
+
+    # Anyone who reads the message may record what they made from it, and the same once.
+    for kind, thing in things:
+        ok(made(anna, kind, thing))
+        ok(made(anna, kind, thing))
+    assert [(row["how"], row["kind"]) for row in links(anna, chat, message)] == [("made", kind) for kind, _ in things]
+    assert links(ben, chat, message) == [dict(locked=True, message=message, how="made")] * 4
+    assert "blind" not in json.dumps(show(anna, chat)), "only what one sends tells who cannot see it"
+    for kind, thing in things:
+        assert places(anna, kind, thing) == [(chat, message, "made")] and places(ben, kind, thing) is None, kind
+
+    memo = things[2][1]
+    assert made(ben, "note", memo).status_code == 404, "only what one sees"
+    assert made(cleo, "note", note(cleo, "Cleos")).status_code == 404, "only who reads the message"
+    system = next(row["id"] for row in show(anna, chat)["messages"] if row["note"])
+    assert made(anna, "note", memo, system).status_code == 404
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert made(cleo, "note", note(cleo, "Später"), message).status_code == 404, "not from before one joined"

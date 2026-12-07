@@ -419,7 +419,7 @@ def test_every_text_of_the_page_has_an_english_one():
     root = Path(__file__).resolve().parents[1] / "web/src"
     english = json.loads((root / "en.json").read_text())
     import re
-    page = "".join((root / name).read_text() for name in ("chat.tsx", "chat-links.tsx"))
+    page = "".join((root / name).read_text() for name in ("chat.tsx", "chat-links.tsx", "chat-make.tsx"))
     used = {m[1] for m in re.finditer(r'(?:\btr|\bsay)\(\s*"((?:[^"\\]|\\.)*)"', page)}
     assert used and not sorted(used - set(english))
     server = "".join((root.parents[1] / "rust/src" / name).read_text() for name in ("chat.rs", "chat_links.rs"))

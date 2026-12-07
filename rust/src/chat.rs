@@ -53,7 +53,8 @@ const QUOTE: ApiError = ApiError(
     "Diese Nachricht kannst du nicht zitieren.",
 );
 
-const NO_MESSAGE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Nachricht gibt es nicht.");
+pub(crate) const NO_MESSAGE: ApiError =
+    ApiError(StatusCode::NOT_FOUND, "Diese Nachricht gibt es nicht.");
 const NO_FILE: ApiError = ApiError(
     StatusCode::NOT_FOUND,
     "Diese Datei ist nicht mehr verfügbar.",
