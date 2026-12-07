@@ -135,7 +135,10 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         std::process::exit(lumen_backend::http_probe::run(&arguments[1..]).await);
     }
     if arguments.first().is_some_and(|a| a == "container-install") {
-        std::process::exit(lumen_backend::container_install::main(&arguments[1..]));
+        // Its web probe brings its own runtime, which a thread driving this one may not start.
+        let rest = arguments[1..].to_vec();
+        let installer = move || lumen_backend::container_install::main(&rest);
+        std::process::exit(tokio::task::spawn_blocking(installer).await?);
     }
     if arguments == ["code-runtime"] {
         // The project runtime and, beside it, Lumen's own computer.

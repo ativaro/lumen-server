@@ -1,11 +1,13 @@
 """Exercise the real launcher with a synthetic Docker boundary and private data."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -168,6 +170,40 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 0)
         self.assertIn(b"https://localhost:18443", (self.data / ".env").read_bytes())
+        # The update service reads and writes the running version in the data folder.
+        images = self.data / "images.env"
+        self.assertEqual(images.read_text(), (package / "images.env").read_text())
+        updated = images.read_text().replace("a" * 64, "b" * 64)
+        images.write_text(updated)
+        (self.data / "updater").mkdir()
+        for action in ("start", "install"):
+            (self.root / "calls.jsonl").unlink()
+            again = subprocess.run(["sh", str(package / "lumen"), action, "--directory", str(self.data), "--no-open"],
+                                   env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(images.read_text(), updated, action + " rolled the update back")
+            composed = [c for c in self.calls() if c[0] == "compose" and "--env-file" in c]
+            self.assertTrue(composed and all(c[c.index("--env-file") + 1] == str(images) for c in composed))
+            self.assertFalse(any("pull" in c for c in self.calls()))
+
+    def test_web_probe_of_the_real_installer_answers(self):
+        # The fake Docker above skips `probe`; this runs the real program, which once crashed here.
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'<div id="root"></div>')
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        done = subprocess.run([native_binary(), "container-install", "probe", "--origin",
+                               f"http://127.0.0.1:{server.server_port}"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_browser_opens_the_existing_one_time_setup_flow(self):
         opened = self.root / "opened-url"
