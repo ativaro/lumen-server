@@ -171,4 +171,4 @@ def test_a_mixed_result_has_a_completed_receipt(monkeypatch, isolated_database, 
     rows = receipts(identity)
     assert [(row["name"], row["state"]) for row in rows] == [("lumen_notes_search", "completed"), ("lumen_project_task_read", "completed")]
     # Only the note is a bound source; the project hits are none.
-    assert rows[0]["sources"] == [memo["id"]] and rows[0]["source_revisions"] == {memo["id"]: 1, "_own": True}
+    assert rows[0]["sources"] == [memo["id"]] and rows[0]["source_revisions"] == {memo["id"]: 1, "own:read": True}

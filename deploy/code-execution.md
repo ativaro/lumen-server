@@ -79,7 +79,7 @@ Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es i
 - `own_if: "computer"`: die Ausgabe des eigenen Rechners (`computer` gesetzt) zählt nicht; die von
   Lumens Server-Rechner zählt.
 - `own_if: "store"`: Beim Lesen prüft der Server, ob alles Gezeigte sicher ihres ist, und vermerkt es
-  am Beleg (`_own`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; nichts aus der
+  am Beleg (`own:read`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; nichts aus der
   Inbox Übernommenes (Notiz, Projektaufgabe, Verknüpfung, gespeicherter Anhang: am Übergabebeleg
   oder am Link zurück in die Inbox erkannt); keine kopierten Dateien; andere Läufe nur, wenn sie
   selbst nichts Fremdes gelesen haben. Ohne Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne

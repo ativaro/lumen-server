@@ -314,7 +314,7 @@ def test_her_own_stores_are_not_foreign_there_what_others_shared_or_a_mail_broug
     with pc(rust_server, desk) as host:
         own = clock_run(user, routine)
         read(own, mine.json()["id"])
-        assert tool_dispatch.recorded(own, "lumen_notes_read")["_own"] is True
+        assert tool_dispatch.recorded(own, "lumen_notes_read")["own:read"] is True
         tool_dispatch.invoke(own, "lumen_notes_search", {})
         tool_dispatch.invoke(own, "lumen_routine_history", {})
         assert run(own, desk["id"], "echo liste")["exit_code"] == 0
@@ -322,13 +322,13 @@ def test_her_own_stores_are_not_foreign_there_what_others_shared_or_a_mail_broug
         _, shared = legacy_content(other, user)
         theirs = clock_run(user, routine)
         read(theirs, shared)
-        assert "_own" not in tool_dispatch.recorded(theirs, "lumen_notes_read")
+        assert "own:read" not in tool_dispatch.recorded(theirs, "lumen_notes_read")
         refused(theirs, desk["id"], NEEDS_YES)
         # A search that lists it among hers, and the history of the routine with the run that read it.
         for name in ("lumen_notes_search", "lumen_routine_history"):
             seen = clock_run(user, routine)
             tool_dispatch.invoke(seen, name, {})
-            assert "_own" not in tool_dispatch.recorded(seen, name), name
+            assert "own:read" not in tool_dispatch.recorded(seen, name), name
             refused(seen, desk["id"], NEEDS_YES)
         assert len(host.requests) == 1
         # A file of hers, and the same once a mail brought it.
@@ -339,7 +339,7 @@ def test_her_own_stores_are_not_foreign_there_what_others_shared_or_a_mail_broug
                        (file, file, user["data_owner"], user["id"], "0" * 64))
         found = clock_run(user, routine)
         tool_dispatch.invoke(found, "lumen_drive_search", {"query": "Einkaufsliste"})
-        assert tool_dispatch.recorded(found, "lumen_drive_search") == {f"file:{file}": True, "_own": True}
+        assert tool_dispatch.recorded(found, "lumen_drive_search") == {f"file:{file}": True, "own:read": True}
         assert run(found, desk["id"])["exit_code"] == 0
         with connection() as db:
             targets = {}

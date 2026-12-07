@@ -1113,7 +1113,7 @@ impl Tools {
             let mut tx = self.actor().await?;
             if crate::outflow::own_read(&mut tx, name, arguments, result, &refs, &revisions).await?
             {
-                revisions.insert("_own".into(), json!(true));
+                revisions.insert(crate::outflow::OWN_READ.into(), json!(true));
             }
             tx.commit().await?;
         }

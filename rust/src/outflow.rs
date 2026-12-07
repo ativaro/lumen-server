@@ -440,6 +440,10 @@ pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<b
         .await?)
 }
 
+/// The mark on the receipt of a read that showed only her own (`own_read`). The colon is the point: the source
+/// check (`proposal_sources`) refuses a key it does not know that begins with `_`, also in an earlier server, so
+/// such a mark would end these conversations after a rollback.
+pub(crate) const OWN_READ: &str = "own:read";
 /// The tools whose receipt the computer looks at (`foreign_here`): what `foreign` counts, and what can show
 /// the words of others although it does not (`own_if` in the contract).
 static HERE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
@@ -490,7 +494,7 @@ fn her_document() -> String {
 /// What the person's own computer asks instead of `foreign` (decision 58): has the family of one of these tasks
 /// read mail, web, the answer of a service or what others shared? The signals of `foreign`, narrower in two
 /// places, and only here: the output of her own computer is not foreign, and a read of her own stores is not
-/// where the server saw that all of it was hers (`own_read`; `_own` on the receipt). Without that mark it is.
+/// where the server saw that all of it was hers (`own_read`; `OWN_READ` on the receipt). Without that mark it is.
 /// Without a tool: the systems of the Infrastructure app, attachments, a handed mail or notice, the text of an
 /// external event and a taken-over repeat stay foreign; notes and memory handed to a run count where one of
 /// them is not hers. Web and changes in Lumen keep `foreign`.
@@ -509,10 +513,11 @@ pub(crate) async fn foreign_here(
             OR EXISTS(SELECT 1 FROM (SELECT v AS id FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.context_sources) v) given
                  WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=given.id::uuid AND {document}))
             OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (
-                 c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'_own')
+                 c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'{mark}')
                    AND NOT (c.name=ANY($3) AND coalesce(c.arguments->>'computer','')<>'')
                  OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))",
         document = her_document(),
+        mark = OWN_READ,
     );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(tasks)

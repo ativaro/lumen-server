@@ -105,7 +105,7 @@ def test_what_a_mail_was_handed_on_as_is_not_hers_at_the_computer(imap_server,re
     def after(name,arguments,own=False):
         task=clock_run(user,routine)
         tool_dispatch.invoke(task,name,arguments)
-        assert ('_own' in tool_dispatch.recorded(task,name)) is own,name
+        assert ('own:read' in tool_dispatch.recorded(task,name)) is own,name
         if own:assert run(task,desk['id'])['exit_code']==0
         else:refused(task,desk['id'],NEEDS_YES)
 
