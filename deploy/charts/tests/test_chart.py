@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -26,16 +27,23 @@ def render(values, name='lumen-test'):
 
 class ChartTests(unittest.TestCase):
     def test_install_notes_use_the_configured_local_port(self):
-        for origin, expected in [('http://localhost:18081', '18081:80'),
-                                 ('http://localhost', '80:80')]:
-            result = subprocess.run([HELM, 'install', 'lumen-test', str(CHART),
-                                     '--dry-run=client', '--set-string', 'server.origin='+origin],
-                                    capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('port-forward service/lumen-test-web '+expected, result.stdout)
+        # `helm template` omits NOTES.txt and `helm install --dry-run` wants a cluster (the caller's
+        # kubeconfig), so a copy of the chart renders the notes into one template.
+        with tempfile.TemporaryDirectory() as folder:
+            chart = Path(shutil.copytree(CHART, Path(folder) / CHART.name))
+            (chart / 'templates/notes.yaml').write_text(
+                'notes: {{ include (print $.Template.BasePath "/NOTES.txt") . | quote }}\n')
+            for origin, expected in [('http://localhost:18081', '18081:80'),
+                                     ('http://localhost', '80:80')]:
+                result = subprocess.run([HELM, 'template', 'lumen-test', str(chart),
+                                         '--show-only', 'templates/notes.yaml',
+                                         '--set-string', 'server.origin='+origin],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('port-forward service/lumen-test-web '+expected, result.stdout)
 
     def test_external_dockerfiles_have_no_internal_registry_base(self):
-        for name in ('Dockerfile', 'Dockerfile.web', 'Dockerfile.code-runtime'):
+        for name in ('Dockerfile', 'Dockerfile.web', 'Dockerfile.code-runtime', 'rest-server/Dockerfile'):
             text = (ROOT.parent / name).read_text()
             bases = re.findall(r'^FROM\s+(?:--platform=\S+\s+)?(\S+)', text, re.MULTILINE)
             self.assertTrue(bases, name)

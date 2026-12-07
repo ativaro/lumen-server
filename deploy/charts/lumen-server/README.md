@@ -5,10 +5,11 @@ Die Lumen-Verwaltung zeigt diesen Betriebsmodus an; das Chart installiert keinen
 Docker-Updater und vergibt keine zusätzlichen Clusterrechte. Die private
 Forgejo-Registry kann über die bestehenden `imagePullSecrets` verwendet werden.
 
-Das Chart startet mit seinen Standardwerten. Tester bauen die drei Lumen-Images
+Das Chart startet mit seinen Standardwerten. Tester bauen die vier Lumen-Images
 selbst und machen sie auf ihren Kubernetes-Nodes verfügbar. Für die erste lokale
 Installation sind keine eigene Registry, Domain, vorbereiteten Secrets oder
-zusätzlichen Values-Dateien nötig.
+zusätzlichen Values-Dateien nötig. Wer fertige Abbilder in einer Registry lesen
+darf, baut nichts und setzt stattdessen `images.*` und `imagePullSecrets`.
 
 Der veröffentlichte Stand enthält API, Worker, Web und Code in einem gemeinsamen
 Pod, dazu PostgreSQL und den Backup-Empfänger in getrennten Pods. Der laufende
@@ -23,6 +24,7 @@ Im Repository-Stamm auf Linux x86_64 mit Docker/BuildKit:
 docker build -f deploy/Dockerfile -t lumen-server-api:local .
 docker build -f deploy/Dockerfile.web -t lumen-server-web:local .
 docker build -f deploy/Dockerfile.code-runtime -t lumen-code-runtime:local .
+docker build -t lumen-rest-server:local deploy/rest-server
 ```
 
 Diese Namen entsprechen genau den Chart-Defaults. Kubernetes benötigt die Images
@@ -30,7 +32,7 @@ in seiner eigenen Container-Laufzeit. Ein Docker-Build auf dem Arbeitsplatz legt
 sie nicht automatisch auf anderen Nodes ab. Bei einem lokalen Kind-Cluster:
 
 ```sh
-kind load docker-image lumen-server-api:local lumen-server-web:local lumen-code-runtime:local
+kind load docker-image lumen-server-api:local lumen-server-web:local lumen-code-runtime:local lumen-rest-server:local
 ```
 
 Bei einem anders benannten Kind-Cluster zusätzlich `--name DEIN-CLUSTER` angeben.
@@ -38,8 +40,8 @@ Bei anderen Kubernetes-Installationen die Images nach deren Importverfahren auf
 jedem passenden Node bereitstellen oder die unten beschriebene eigene Registry
 verwenden. `imagePullPolicy: IfNotPresent` nutzt vorhandene Images.
 
-Alle drei Builds benötigen nur öffentliche Paket-, Modell- und Quellserver;
-`git.example.com` ist keine Build-Abhängigkeit. Basis-Images, Python-/Node-Pakete,
+Alle vier Builds benötigen nur öffentliche Paket-, Modell- und Quellserver; eine
+private Registry ist keine Build-Abhängigkeit. Basis-Images, Python-/Node-Pakete,
 Modelle und OpenCode sind über Digests, Locks und Hashprüfungen festgelegt.
 OS-Pakete kommen aus dem gepflegten Debian-Bookworm-Repository; installierte
 Versionen stehen in `/usr/local/share/lumen/os-packages.txt`.
@@ -121,8 +123,8 @@ einen anderen HTTPS-Hostnamen und ein Zertifikat für `*.preview.example.org`.
 
 Weitere optionale Änderungen:
 
-- **Eigene Registry:** Images dorthin taggen/pushen und `images.api`, `images.web`
-  sowie `images.code` auf diese Adressen setzen. `imagePullSecrets` nimmt bei Bedarf
+- **Eigene Registry:** Images dorthin taggen/pushen und `images.api`, `images.web`,
+  `images.code` sowie `images.backups` auf diese Adressen setzen. `imagePullSecrets` nimmt bei Bedarf
   Registry-Zugänge auf. Für feste Releases Image-Digests verwenden. Beim erneuten
   lokalen Build die neuen Images in die Nodes laden und die Pods neu starten;
   der unveränderte Tag `local` löst selbst kein Kubernetes-Rollout aus.
@@ -164,11 +166,12 @@ Die selbst gebauten Images müssen auch dort auf den Nodes verfügbar sein.
 Das Beispiel synchronisiert manuell und wird durch dieses Chart nicht angewendet.
 
 ```sh
-python -m unittest discover -s deploy/charts/tests -v
+scripts/test-server.sh chart
 helm lint --strict deploy/charts/lumen-server
 ```
 
-`LUMEN_HELM_BIN` kann auf eine eigene Helm-Binärdatei zeigen. Die Prüfwerte unter
+Die Stufe `chart` gehört zur Prüfstrecke und braucht `helm` im `PATH` oder
+`LUMEN_HELM_BIN`; ein Cluster ist nicht nötig. Die Prüfwerte unter
 `tests` sind synthetische Render-Fixtures. Chart 0.2.0 wurde mit Helm 4.3.1 und
 Kubernetes 1.35.8 unter Pod Security `restricted` geprüft: Installation ohne
 Values-Datei, automatische Schlüssel, Konto/Notiz, Upgrade und Neuinstallation

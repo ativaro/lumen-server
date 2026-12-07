@@ -4,7 +4,7 @@ images:
   web: lumen-server-web:local
   code: lumen-code-runtime:local
   database: postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
-  backups: git.example.com/lumen/rest-server:0.14.0-20261119@sha256:992bb9aeee4e05205b7a1bfbdb841520c7638c6848bbf4c47f387eec3b3e8020
+  backups: lumen-rest-server:local
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 
