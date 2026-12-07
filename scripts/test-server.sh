@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The Lumen Server test gate: Rust formatting, Clippy and tests, then the host pytest suite in parallel chunks.
+# The Lumen Server test gate: Rust formatting, Clippy and tests, the Helm chart, then the host pytest suite in
+# parallel chunks.
 #
-#   scripts/test-server.sh                 the stages fmt clippy build cargo pytest
+#   scripts/test-server.sh                 the stages fmt clippy build cargo chart pytest
 #   scripts/test-server.sh STAGE...        only these stages (pytest implies build); audit, the dependency audit,
 #                                          only when named: it needs cargo-audit, npm and the network (CI image)
 #   scripts/test-server.sh pytest -- ARGS  pytest ARGS (files, -k ...) in one process instead of the full suite
@@ -27,6 +28,7 @@
 #   LUMEN_TEST_LOGS          directory for the pytest logs and JUnit XML (default: inside the throwaway root)
 #   LUMEN_TEST_KEEP=1        keep the throwaway roots instead of removing them
 #   CARGO_TARGET_DIR         default rust/target; PYTHON default python3
+#   LUMEN_HELM_BIN           Helm for the chart stage (deploy/charts/tests); default helm; no cluster needed
 #   LUMEN_PHOTO_BIN          the media tool; default: built from media-tools/ with Go into media-tools/.test-lumen-media
 #   LUMEN_CADDY_TEST_IMAGE   gateway image for tests/test_container_release.py (default when Docker works: the pinned
 #                            Caddy of deploy/Dockerfile.web; set it empty to leave that case out)
@@ -42,7 +44,7 @@ set -uo pipefail
 
 POSTGRES_IMAGE=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
 CADDY_IMAGE=caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-STAGES=(audit fmt clippy build cargo pytest)
+STAGES=(audit fmt clippy build cargo chart pytest)
 
 random_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
@@ -197,6 +199,11 @@ run_cargo() {
   done
 }
 
+run_chart() {
+  command -v "${LUMEN_HELM_BIN:-helm}" >/dev/null || { echo "Helm is required (or set LUMEN_HELM_BIN)" >&2; return 1; }
+  "$PYTHON" -B -m unittest discover -s deploy/charts/tests
+}
+
 chunk() {  # chunk INDEX PYTEST-ARGS...: one pytest process with its own database and data roots
   local index=$1 home=$TEST_ROOT/chunk-$1 url
   shift
@@ -289,7 +296,7 @@ main() {
   while [ $# -gt 0 ]; do
     case $1 in
       --) shift; pytest_args=("$@"); break ;;
-      audit|fmt|clippy|build|cargo|pytest) stages+=("$1") ;;
+      audit|fmt|clippy|build|cargo|chart|pytest) stages+=("$1") ;;
       *) echo "unknown stage: $1 (${STAGES[*]})" >&2; exit 2 ;;
     esac
     shift

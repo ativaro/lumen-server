@@ -29,20 +29,22 @@ else
 fi
 prepare_images
 read_images
-for role in api web code; do
+for role in api web code backups; do
  case "$role" in
   api) identity=$LUMEN_API_IMAGE;;
   web) identity=$LUMEN_WEB_IMAGE;;
   code) identity=$LUMEN_CODE_RUNTIME_IMAGE;;
+  backups) identity=$LUMEN_REST_IMAGE;;
  esac
  tag=$identity
  if [ -n "$registry" ]; then tag="$registry/$identity"; engine tag "$identity" "$tag"; fi
  if [ -n "$registry" ]; then engine push "$tag"; else kind load docker-image "$tag" --name "$cluster"; fi
- case "$role" in api) api_image=$tag;; web) web_image=$tag;; code) code_image=$tag;; esac
+ case "$role" in api) api_image=$tag;; web) web_image=$tag;; code) code_image=$tag;; backups) backups_image=$tag;; esac
 done
 set -- upgrade --install "$name" "$source_root/deploy/charts/lumen-server" \
  --kube-context "$context" --namespace "$namespace" --create-namespace --wait --timeout 10m \
- --set-string "images.api=$api_image" --set-string "images.web=$web_image" --set-string "images.code=$code_image"
+ --set-string "images.api=$api_image" --set-string "images.web=$web_image" --set-string "images.code=$code_image" \
+ --set-string "images.backups=$backups_image"
 if [ -n "$values" ]; then set -- "$@" --values "$values"; fi
 if [ "$origin_given" = true ]; then
  case "$origin" in *[,\\\"]*) fail 'Eine reine Webadresse verwenden.';; esac

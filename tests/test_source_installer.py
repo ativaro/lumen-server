@@ -197,7 +197,7 @@ class SourceInstallerTests(unittest.TestCase):
 
     def test_registry_backend_publishes_only_own_images_and_encodes_setup_token(self):
         tools = {
-            "helm": '#!/bin/sh\nprintf "%s\\n" "$@" > ' + str(self.root / "helm-args") + "\n",
+            "helm": '#!/bin/sh\nprintf "%s\\n" "$@" >> ' + str(self.root / "helm-args") + "\n",
             "kubectl": """#!/bin/sh
 case "$*" in
  *'get secret'*) printf 'YSArJiU=';;
@@ -221,8 +221,12 @@ esac
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         pushed = [args[-1] for args in self.calls() if args[0] == "push"]
-        self.assertEqual(len(pushed), 3)
+        self.assertEqual(len(pushed), 4)
         self.assertTrue(all(value.startswith("registry.invalid/team/lumen-") for value in pushed))
+        # Every image the chart takes from this source is set to what was published.
+        helm = (self.root / "helm-args").read_text()
+        for key, value in zip(("api", "web", "code", "backups"), pushed):
+            self.assertIn("images." + key + "=" + value + "\n", helm)
         self.assertIn("#setup=%61%20%2b%26%25", result.stdout)
         self.assertFalse(self.data.exists())
 

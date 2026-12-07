@@ -2,7 +2,5 @@ apiVersion: v2
 name: lumen-server
 description: Lumen Server mit PostgreSQL, Hintergrundaufträgen, Code und Backups
 type: application
-version: 0.2.2
+version: 0.2.3
 appVersion: "0.1.0"
-sources:
-  - https://github.com/ativaro/lumen-server

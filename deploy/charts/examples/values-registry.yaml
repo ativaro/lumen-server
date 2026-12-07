@@ -1,0 +1,22 @@
+# Lumen Server mit den fertigen Abbildern der Registry; nichts selbst bauen.
+# Anleitung: ../lumen-server/README.md, "Installation mit den Abbildern aus der Registry".
+# Die Digests sind der Stand vom 07.12.2026. Ein neuerer Stand braucht neue Digests.
+images:
+  api: git.example.com/lumen/server-api@sha256:64cca83b5980c603add49569d9ce3a4313f8c7b0d23b9c669371e35b2a9e5ff3
+  web: git.example.com/lumen/server-web@sha256:ff0be5f8e0e5eae442caf4999ddff6f78bcfdbc27a57f3279072d4fd967ed7d4
+  code: git.example.com/lumen/code-runtime@sha256:441a2aa8f3181b194d22000c9913d7dad369a8c0e302f3a2fa73f51ec0118215
+  backups: git.example.com/lumen/rest-server@sha256:992bb9aeee4e05205b7a1bfbdb841520c7638c6848bbf4c47f387eec3b3e8020
+imagePullSecrets:
+  - name: lumen-registry
+
+# Ohne eigene Domain nichts weiter: Zugriff per port-forward auf http://localhost:18080.
+# Mit eigener Domain und vorhandenem Ingress-Controller (vor der Erst-Einrichtung festlegen):
+# server:
+#   origin: https://lumen.example.org
+# ingress:
+#   enabled: true
+#   className: ""        # z. B. traefik oder nginx; leer = Standard des Clusters
+#   tlsSecretName: ""    # leer = Standardzertifikat des Controllers
+#   # Nur bei ingress-nginx nötig, sonst scheitern Uploads über 1 MB:
+#   annotations:
+#     nginx.ingress.kubernetes.io/proxy-body-size: 130m
