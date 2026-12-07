@@ -216,3 +216,38 @@ def test_a_subtask_is_a_step_of_its_run_and_listed_only_where_it_needs_the_perso
     for identity, waits in zip(names, expected):
         history = rust_server.get("/api/tasks/" + identity + "/history", headers=auth(client)).json()
         assert [row["waits_for_part"] for row in history if row["id"] == identity] == [waits]
+
+
+def test_runs_of_a_code_project_in_the_trash_are_not_fetched_by_either_list(isolated_database, rust_server):
+    """The database refuses such a run (`lumen_code_native_contract` asks for a project that is not archived) and logs
+    „code turn contract changed“ each time. The two lists therefore do not ask about it at all."""
+    from test_remote_mcp_contexts import code_task
+
+    client, user = account()
+    entry = client.post("/api/code-library", json={"kind": "code", "title": "Probe"}).json()
+    turn = str(code_task(client, user, entry)["id"])
+    paths = ["/api/tasks?limit=100", "/api/tasks?limit=100&include_dismissed=true", "/api/conversations"]
+
+    def seen(path):
+        response = rust_server.get(path, headers=auth(client))
+        assert response.status_code == 200, response.text
+        rows = response.json()
+        return turn in [row["id"] for row in (rows["items"] if isinstance(rows, dict) else rows)]
+
+    assert [seen(path) for path in paths] == [True] * 3
+    with connection() as db:
+        # Count how often the database is asked about a run of a project in the trash; a sequence survives a rollback.
+        db.execute("CREATE SEQUENCE trash_checks")
+        db.execute("ALTER FUNCTION lumen_lock_code_native_turn(uuid,boolean) RENAME TO lumen_kept_turn_check")
+        db.execute("""CREATE FUNCTION lumen_lock_code_native_turn(identity uuid, executing boolean DEFAULT true)
+            RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$ BEGIN
+            PERFORM nextval('trash_checks') FROM code_native_turns n JOIN code_library e ON e.id=n.entry_id
+                WHERE n.task_id=identity AND e.archived;
+            RETURN lumen_kept_turn_check(identity, executing); END $$""")
+        db.execute("GRANT EXECUTE ON FUNCTION lumen_lock_code_native_turn(uuid,boolean) TO lumen_app")
+        db.execute("UPDATE code_library SET archived=true WHERE id=%s", (entry["id"],))
+    assert [seen(path) for path in paths] == [False] * 3
+    with connection() as db:
+        assert db.execute("SELECT is_called FROM trash_checks").fetchone()["is_called"] is False
+        db.execute("UPDATE code_library SET archived=false WHERE id=%s", (entry["id"],))
+    assert [seen(path) for path in paths] == [True] * 3
