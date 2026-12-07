@@ -149,6 +149,7 @@ impl Database {
                     | "lumen_household_list"
                     | "lumen_household_entries"
                     | "lumen_infrastructure_read"
+                    | "lumen_bookmarks_read"
             )
         };
         if !permitted {
@@ -508,6 +509,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_system_status" => ("tasks", false, &[]),
         "lumen_about" => ("tasks", false, &["tasks"]),
         "lumen_news_since" => ("tasks", true, &["tasks"]),
+        "lumen_bookmarks_read" | "lumen_bookmarks_save" => ("tasks", true, &["tasks"]),
         "lumen_act" => ("tasks", true, &["tasks"]),
         "lumen_house_read" | "lumen_service_read" | "lumen_service_propose" => {
             ("services", true, &["services"])

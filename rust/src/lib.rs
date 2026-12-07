@@ -15,6 +15,7 @@ pub mod server_updates; // the admin bridge to the update service and its mainte
 // backups-admin
 mod automation_policy;
 mod backups_admin;
+mod bookmarks;
 mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;

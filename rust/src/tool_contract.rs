@@ -302,6 +302,7 @@ mod policy_tests {
             only,
             [
                 "lumen_act",
+                "lumen_bookmarks_save",
                 "lumen_calendar_propose",
                 "lumen_code_activation",
                 "lumen_code_control",

@@ -357,8 +357,14 @@ pub(crate) async fn execute_with(
         })?
         .map(|value| (value, limit));
     }
-    // These wait on a calendar, the house, a mailbox or a system: each ends its own transaction.
+    // These wait on a calendar, the house, a mailbox, a system or a tile's address: each ends its own
+    // transaction.
     match call.name.as_str() {
+        "lumen_bookmarks_read" | "lumen_bookmarks_save" => {
+            return crate::bookmarks::tool(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
         "lumen_news_since" => {
             return crate::news::execute(database, call, input)
                 .await

@@ -122,6 +122,23 @@ wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich b
 ist vorhanden. Optionale lokale WAV-Vertonung und der Sprachdialog im gemeinsamen Suchfeld sind vorhanden; dafür müssen Erkennungs- und Stimmenmodelle eingerichtet sein.
 Siehe [Medienvertrag](media-contract.md).
 
+## Bookmarks
+
+Die eigene Startseite: Kacheln mit Adresse (HTTP oder HTTPS, ohne Benutzername und Kennwort), Name, Gruppe und
+höchstens einem Satz mit seinem Zeitpunkt. Suche auf der Seite (Taste `/`), Papierkorb mit Zurückholen. Kacheln
+gehören nur der Person; es gibt kein Teilen.
+
+Eine Adresse wird nur gefragt, solange die Seite offen ist (beim Öffnen, nach dem Speichern, bei der Rückkehr
+in den Browsertab) oder wenn Lumen die Kacheln liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
+Anmeldung, auch ins Heimnetz; ein Zertifikat wird nicht geprüft, eine Weiterleitung nur auf demselben Host
+verfolgt. Vom Ergebnis bleiben „antwortet“ oder „antwortet nicht“ (keine Antwort in 4 Sekunden, 502 bis 504),
+der Titel der Seite und der Zeitpunkt. „Nicht geprüft“ heißt, der Server fragt dort nicht: er selbst,
+Link-Local und Namen, die er nicht auflöst. Die Freigabe gilt nur für diese Anfrage, nicht für Dienstzugänge,
+Websuche oder Rechner.
+
+Lumen nutzt `lumen_bookmarks_read` und `lumen_bookmarks_save` in jedem Lauf nach den Rechten der Person. In
+Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilaufträge speichern nichts.
+
 ## Haushalt
 
 Verträge, Geräte und eigene Ereignisse mit Anbieter, Referenz, Beginn, Frist,

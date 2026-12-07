@@ -859,6 +859,16 @@ pub fn router(database: Database) -> Router {
             get(crate::notifications::context).head(not_allowed),
         )
         .route(
+            "/api/bookmarks",
+            get(crate::bookmarks::list)
+                .post(crate::bookmarks::save)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/bookmarks/check",
+            axum::routing::post(crate::bookmarks::check),
+        )
+        .route(
             "/api/automation-budget",
             get(crate::routines::read_budget)
                 .put(crate::routines::change_budget)

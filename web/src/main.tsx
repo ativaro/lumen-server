@@ -71,6 +71,7 @@ const Files = React.lazy(() => import("./files").then(module => ({default: modul
 const SettingsPage = React.lazy(() => import("./settings").then(module => ({default: module.SettingsPage})));
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
 const Infrastructure = React.lazy(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
+const Bookmarks = React.lazy(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -1192,6 +1193,7 @@ function App() {
           </>}
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
+          {page === "bookmarks" && <Bookmarks key={profile.user.id} />}
           {page === "vault" && (
             <VaultPage
               onUnlockChange={setUnlockedVault}

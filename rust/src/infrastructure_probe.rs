@@ -173,7 +173,7 @@ async fn ssh(address: SocketAddr) -> Option<String> {
     ))
 }
 
-fn title(page: &[u8]) -> Option<String> {
+pub(crate) fn title(page: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(page);
     let lower = text.to_ascii_lowercase();
     let open = lower.find("<title")?;
