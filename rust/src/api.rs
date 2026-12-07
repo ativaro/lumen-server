@@ -869,6 +869,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::bookmarks::check),
         )
         .route(
+            "/api/bookmarks/{id}/logo",
+            get(crate::bookmarks::logo_image).head(not_allowed),
+        )
+        .route(
             "/api/automation-budget",
             get(crate::routines::read_budget)
                 .put(crate::routines::change_budget)

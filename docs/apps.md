@@ -132,6 +132,15 @@ Eine Adresse wird nur gefragt, solange die Seite offen ist (beim Öffnen, nach d
 in den Browsertab) oder wenn Lumen die Kacheln liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
 Anmeldung; ein Zertifikat wird nicht geprüft, eine Weiterleitung nur auf demselben Host verfolgt.
 
+Das Logo einer Kachel kommt vom Dienst selbst, nie von fremden Logo-Diensten: Hat eine Kachel noch keines,
+fragt dieselbe Prüfung nach den Bildern, die die Seite als Icon nennt (`apple-touch-icon`, `icon`; erst
+Vektorbild, dann das größte, höchstens drei), sonst nach `/favicon.ico`. Nur derselbe Host, ohne Anmeldung und
+Cookies, nach denselben Regeln wie die Prüfung, zusammen höchstens weitere 4 Sekunden. Behalten wird PNG, JPEG,
+GIF, WebP, ICO oder SVG bis 512 KiB, wenn die Antwort sich als Bild ausgibt und der Inhalt eines ist. Eine neue
+Adresse verwirft das Logo; scheitert das Holen, bleibt der Anfangsbuchstabe und die nächste Prüfung versucht es
+wieder. Ausgeliefert wird es nur der angemeldeten Person (`GET /api/bookmarks/{id}/logo`, `nosniff`, gesperrte
+CSP) und in der Seite nur als `<img>`.
+
 Wen der Server fragt: beim Verwaltungskonto jede eingetragene Adresse, auch im Heimnetz. Bei allen anderen
 Konten nur, wenn Schema, Host und Port ein von der Serververwaltung freigegebenes Dienstziel sind (samt
 `LUMEN_SERVICE_ORIGINS`), wie bei ihren Dienstzugängen. Vom Ergebnis bleiben „antwortet“ oder „antwortet nicht“

@@ -1,7 +1,8 @@
 //! Lumen Bookmarks: a person's start page of tiles. The server asks a tile's address only while the page
 //! is open or while Lumen reads the tiles: one `GET` without a login, for whether it answers and what the
-//! page calls itself. There is no timer. For the administration every tile may be asked, for every other
-//! account only one at an approved service target (`reach`).
+//! page calls itself, and for a tile without a logo the image the service itself offers (`logos`). There is
+//! no timer. For the administration every tile may be asked, for every other account only one at an approved
+//! service target (`reach`).
 
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
@@ -9,14 +10,23 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Request, State},
+    body::Body,
+    extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode},
+    response::Response,
 };
 use futures_util::StreamExt;
+use html5ever::{
+    tendril::StrTendril,
+    tokenizer::{
+        BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
+    },
+};
+use quick_xml::events::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
-use std::collections::HashSet;
+use std::{cell::RefCell, cmp::Reverse, collections::HashSet, sync::Arc};
 use uuid::Uuid;
 
 /// Tiles one call may save.
@@ -24,12 +34,17 @@ const MOST: usize = 50;
 /// How long one address may take, and how much of its page is read for the title.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 const PAGE: usize = 64 * 1024;
+/// The largest logo that is kept (the column of migration 281 holds the same), and how many of the images a
+/// page names are tried before `/favicon.ico`.
+const LOGO: usize = 512 * 1024;
+const NAMED: usize = 3;
 
 const ADDRESS: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
     "Eine Kachel braucht eine Adresse mit http oder https, ohne Benutzername und Kennwort.",
 );
 const GONE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Kachel gibt es nicht.");
+const NO_LOGO: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Kachel hat kein Logo.");
 const SENTENCES: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "In einem Lauf, dem niemand zuschaut, schreibt Lumen auf Kacheln nur Sätze. Kacheln anlegen, ändern oder in den Papierkorb legen geht im Gespräch.",
@@ -111,13 +126,14 @@ fn named(url: &reqwest::Url) -> String {
 fn tile(SqlJson(row): SqlJson<Value>) -> Value {
     json!({"id": row["id"], "url": row["url"], "name": row["name"], "group": row["group_name"],
         "position": row["position"], "note": row["note"], "noted": row["noted"], "state": row["state"],
-        "title": row["title"], "checked": row["checked"], "trashed": !row["deleted"].is_null()})
+        "title": row["title"], "checked": row["checked"], "logo": !row["icon_type"].is_null(),
+        "trashed": !row["deleted"].is_null()})
 }
 
 /// The person's tiles, or the ones in the trash.
 async fn rows(tx: &mut RequestTransaction, trashed: bool) -> Result<Vec<Value>, ApiError> {
     let rows = sqlx::query_scalar::<_, SqlJson<Value>>(
-        "SELECT to_jsonb(b) FROM bookmarks b WHERE (deleted IS NOT NULL)=$1 ORDER BY position,created,id",
+        "SELECT to_jsonb(b)-'icon' FROM bookmarks b WHERE (deleted IS NOT NULL)=$1 ORDER BY position,created,id",
     )
     .bind(trashed)
     .fetch_all(tx.connection())
@@ -164,9 +180,9 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
             .fetch_one(tx.connection())
             .await?
         };
-        // A new address is unchecked again; a sentence carries the time it was written.
+        // A new address is unchecked again and has no logo yet; a sentence carries the time it was written.
         let row = sqlx::query_scalar::<_, SqlJson<Value>>(
-            "UPDATE bookmarks SET url=coalesce($2,url),name=coalesce($3,name),group_name=coalesce($4,group_name),position=coalesce($5,position),note=coalesce($6,note),noted=CASE WHEN $6::text IS NULL THEN noted WHEN $6<>'' THEN clock_timestamp() END,state=CASE WHEN $2<>url THEN 'unchecked' ELSE state END,title=CASE WHEN $2<>url THEN '' ELSE title END,checked=CASE WHEN $2<>url THEN NULL ELSE checked END,deleted=CASE WHEN $7::boolean IS NULL THEN deleted WHEN $7 THEN coalesce(deleted,clock_timestamp()) END WHERE id=$1 RETURNING to_jsonb(bookmarks)",
+            "UPDATE bookmarks SET url=coalesce($2,url),name=coalesce($3,name),group_name=coalesce($4,group_name),position=coalesce($5,position),note=coalesce($6,note),noted=CASE WHEN $6::text IS NULL THEN noted WHEN $6<>'' THEN clock_timestamp() END,state=CASE WHEN $2<>url THEN 'unchecked' ELSE state END,title=CASE WHEN $2<>url THEN '' ELSE title END,checked=CASE WHEN $2<>url THEN NULL ELSE checked END,icon=CASE WHEN $2<>url THEN NULL ELSE icon END,icon_type=CASE WHEN $2<>url THEN NULL ELSE icon_type END,deleted=CASE WHEN $7::boolean IS NULL THEN deleted WHEN $7 THEN coalesce(deleted,clock_timestamp()) END WHERE id=$1 RETURNING to_jsonb(bookmarks)-'icon'",
         )
         .bind(id)
         .bind(url.as_ref().map(reqwest::Url::as_str))
@@ -199,13 +215,213 @@ async fn reach(tx: &mut RequestTransaction) -> Result<Option<HashSet<String>>, A
     crate::service_config::allowed(tx).await.map(Some)
 }
 
+/// What `reach` answers, and whether an address is one of it.
+type Reach = Option<HashSet<String>>;
+fn within(reach: &Reach, url: &reqwest::Url) -> bool {
+    reach
+        .as_ref()
+        .is_none_or(|approved| approved.contains(&url.origin().ascii_serialization()))
+}
+
+/// A logo: the image type read from its bytes, and the bytes.
+type Logo = (&'static str, Vec<u8>);
+
+/// The images a page names as its icon, each with its rank, and what its relative addresses count from.
+#[derive(Default)]
+struct Icons {
+    base: Option<String>,
+    named: Vec<(u32, String)>,
+}
+struct Sink(RefCell<Icons>);
+impl TokenSink for Sink {
+    type Handle = ();
+    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+        let Token::TagToken(tag) = token else {
+            return TokenSinkResult::Continue;
+        };
+        if tag.kind != TagKind::StartTag {
+            return TokenSinkResult::Continue;
+        }
+        let attribute = |wanted: &str| {
+            tag.attrs
+                .iter()
+                .find(|attribute| &*attribute.name.local == wanted)
+                .map(|attribute| attribute.value.trim())
+        };
+        let mut icons = self.0.borrow_mut();
+        match &*tag.name {
+            "base" if icons.base.is_none() => icons.base = attribute("href").map(str::to_owned),
+            "link" => {
+                let rel = attribute("rel").unwrap_or_default().to_ascii_lowercase();
+                let touch = rel
+                    .split_ascii_whitespace()
+                    .any(|rel| rel.starts_with("apple-touch-icon"));
+                if (touch || rel.split_ascii_whitespace().any(|rel| rel == "icon"))
+                    && let Some(href) = attribute("href").filter(|href| !href.is_empty())
+                {
+                    let path = href.split(['?', '#']).next().unwrap_or_default();
+                    let vector = path.to_ascii_lowercase().ends_with(".svg")
+                        || attribute("type")
+                            .is_some_and(|kind| kind.eq_ignore_ascii_case("image/svg+xml"));
+                    // The widest of `sizes`; without one an Apple touch icon has 180 pixels.
+                    let size = attribute("sizes")
+                        .unwrap_or_default()
+                        .split_ascii_whitespace()
+                        .filter_map(|size| size.split(['x', 'X']).next()?.parse::<u32>().ok())
+                        .max()
+                        .unwrap_or(if touch { 180 } else { 1 });
+                    let rank = if vector {
+                        u32::MAX
+                    } else {
+                        size.min(u32::MAX - 1)
+                    };
+                    icons.named.push((rank, href.to_owned()));
+                }
+            }
+            "script" if !tag.self_closing => {
+                return TokenSinkResult::RawData(RawKind::ScriptData);
+            }
+            "style" if !tag.self_closing => return TokenSinkResult::RawData(RawKind::Rawtext),
+            "title" | "textarea" if !tag.self_closing => {
+                return TokenSinkResult::RawData(RawKind::Rcdata);
+            }
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
+}
+
+/// Where the logo of the page at `at` may be, best first: a vector image, then the largest the page names,
+/// and `/favicon.ico` last. Only the same host, never with a login, and only what the account may be asked.
+fn logos(page: &[u8], at: &reqwest::Url, reach: &Reach) -> Vec<reqwest::Url> {
+    let input = BufferQueue::default();
+    input.push_back(StrTendril::from_slice(&String::from_utf8_lossy(page)));
+    let tokenizer = Tokenizer::new(Sink(RefCell::new(Icons::default())), Default::default());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let mut icons = tokenizer.sink.0.into_inner();
+    icons.named.sort_by_key(|(rank, _)| Reverse(*rank));
+    let base = icons.base.and_then(|base| at.join(&base).ok());
+    let base = base.as_ref().unwrap_or(at);
+    let allowed = |url: &reqwest::Url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str() == at.host_str()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && within(reach, url)
+    };
+    let mut found = Vec::new();
+    for url in icons
+        .named
+        .iter()
+        .filter_map(|(_, href)| base.join(href).ok())
+    {
+        if found.len() < NAMED && allowed(&url) && !found.contains(&url) {
+            found.push(url);
+        }
+    }
+    if let Ok(url) = at.join("/favicon.ico")
+        && allowed(&url)
+        && !found.contains(&url)
+    {
+        found.push(url);
+    }
+    found
+}
+
+/// Whether the first element of this document is `<svg>`.
+fn vector(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut reader = quick_xml::Reader::from_str(text.trim_start_matches('\u{feff}'));
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                return tag.local_name().as_ref() == b"svg";
+            }
+            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_)) => {}
+            Ok(Event::Text(text)) if text.iter().all(u8::is_ascii_whitespace) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The image type of an answer that calls itself an image, read from its bytes: a raster image is served
+/// as what it is, whatever raster type it was called; a vector image must be called one.
+fn image_type(claimed: &str, bytes: &[u8]) -> Option<&'static str> {
+    if claimed == "image/svg+xml" {
+        return vector(bytes).then_some("image/svg+xml");
+    }
+    if !claimed.starts_with("image/") {
+        return None;
+    }
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        [0, 0, 1, 0, low, high, ..] if (*low, *high) != (0, 0) => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+/// The first of these addresses that answers with an image of at most `LOGO` bytes.
+async fn logo(client: &reqwest::Client, addresses: Vec<reqwest::Url>) -> Option<Logo> {
+    'next: for url in addresses {
+        let Ok(mut reply) = client.get(url).send().await else {
+            continue;
+        };
+        if reply.status() != StatusCode::OK {
+            continue;
+        }
+        let claimed = reply
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let mut bytes = Vec::new();
+        loop {
+            match reply.chunk().await {
+                Ok(Some(chunk)) if bytes.len() + chunk.len() <= LOGO => {
+                    bytes.extend_from_slice(&chunk)
+                }
+                Ok(None) => break,
+                _ => continue 'next,
+            }
+        }
+        if let Some(kind) = image_type(&claimed, &bytes) {
+            return Some((kind, bytes));
+        }
+    }
+    None
+}
+
 /// One `GET` without a login. `unchecked` where the server does not ask: itself, a link-local address or a
 /// name it cannot resolve. No answer or a gateway error is `silent`; any other answer is one. A redirect is
-/// followed only on the same host. The certificate is not verified: only the title is taken from the answer,
-/// and services at home often sign their own.
-async fn probe(address: &str) -> (&'static str, String) {
-    let unasked = ("unchecked", String::new());
-    let silent = ("silent", String::new());
+/// followed only on the same host. The certificate is not verified: only the title and the logo are taken
+/// from the answers, and services at home often sign their own. With `wanted`, an address that answers is
+/// also asked for its logo, with the same client and within one more `WAIT`.
+async fn probe(address: &str, wanted: Option<&Reach>) -> (&'static str, String, Option<Logo>) {
+    let unasked = ("unchecked", String::new(), None);
+    let silent = ("silent", String::new(), None);
     let Ok(url) = reqwest::Url::parse(address) else {
         return unasked;
     };
@@ -241,6 +457,7 @@ async fn probe(address: &str) -> (&'static str, String) {
     if matches!(reply.status().as_u16(), 502..=504) {
         return silent;
     }
+    let at = reply.url().clone();
     let mut page = Vec::new();
     while page.len() < PAGE
         && let Ok(Some(chunk)) = reply.chunk().await
@@ -248,33 +465,45 @@ async fn probe(address: &str) -> (&'static str, String) {
         page.extend_from_slice(&chunk[..chunk.len().min(PAGE - page.len())]);
     }
     let title = crate::infrastructure_probe::title(&page);
-    ("answers", title.unwrap_or_default())
+    let found = match wanted {
+        Some(reach) => tokio::time::timeout(WAIT, logo(&client, logos(&page, &at, reach)))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    ("answers", title.unwrap_or_default(), found)
 }
 
-type Answer = (Value, &'static str, String);
+type Answer = (Value, &'static str, String, Option<Logo>);
 
 /// What each tile's address says now, asked side by side; one outside `reach` is not asked.
-// 64 at a time and no memory of fresh answers; with some hundred silent addresses Lumen's read
-// runs into the 20 seconds of a tool call. Then keep answers for a minute.
-async fn ask(tiles: Vec<Value>, reach: Option<HashSet<String>>) -> Vec<Answer> {
+// 64 at a time and no memory of fresh answers or of a service without a logo, which is asked for
+// it again each time; with some hundred silent addresses Lumen's read runs into the 20 seconds of a tool
+// call. Then keep answers for a minute.
+async fn ask(tiles: Vec<Value>, reach: Reach) -> Vec<Answer> {
+    let reach = Arc::new(reach);
     let tiles: Vec<(Value, bool)> = tiles
         .into_iter()
         .map(|tile| {
-            let within = reach.as_ref().is_none_or(|approved| {
-                reqwest::Url::parse(tile["url"].as_str().unwrap_or_default())
-                    .is_ok_and(|url| approved.contains(&url.origin().ascii_serialization()))
-            });
-            (tile, within)
+            let asked = reach.is_none()
+                || reqwest::Url::parse(tile["url"].as_str().unwrap_or_default())
+                    .is_ok_and(|url| within(&reach, &url));
+            (tile, asked)
         })
         .collect();
     futures_util::stream::iter(tiles)
-        .map(|(tile, within)| async move {
-            let (state, title) = if within {
-                probe(tile["url"].as_str().unwrap_or_default()).await
-            } else {
-                ("unchecked", String::new())
-            };
-            (tile, state, title)
+        .map(|(tile, asked)| {
+            let reach = reach.clone();
+            async move {
+                let (state, title, logo) = if asked {
+                    let wanted = (tile["logo"] != true).then_some(&*reach);
+                    probe(tile["url"].as_str().unwrap_or_default(), wanted).await
+                } else {
+                    ("unchecked", String::new(), None)
+                };
+                (tile, state, title, logo)
+            }
         })
         .buffer_unordered(64)
         .collect()
@@ -283,14 +512,17 @@ async fn ask(tiles: Vec<Value>, reach: Option<HashSet<String>>) -> Vec<Answer> {
 
 /// Keeps the answers of the addresses that did not change meanwhile.
 async fn record(tx: &mut RequestTransaction, answers: Vec<Answer>) -> Result<(), ApiError> {
-    for (tile, state, title) in answers {
+    for (tile, state, title, logo) in answers {
+        let (kind, bytes) = logo.unzip();
         sqlx::query(
-            "UPDATE bookmarks SET state=$3,title=$4,checked=CASE WHEN $3<>'unchecked' THEN clock_timestamp() END WHERE id=$1::uuid AND url=$2",
+            "UPDATE bookmarks SET state=$3,title=$4,checked=CASE WHEN $3<>'unchecked' THEN clock_timestamp() END,icon=coalesce($5,icon),icon_type=coalesce($6,icon_type) WHERE id=$1::uuid AND url=$2",
         )
         .bind(tile["id"].as_str())
         .bind(tile["url"].as_str())
         .bind(state)
         .bind(title)
+        .bind(bytes)
+        .bind(kind)
         .execute(tx.connection())
         .await?;
     }
@@ -324,6 +556,30 @@ pub(crate) async fn save(
     let tiles = apply(&mut tx, changes).await?;
     tx.commit().await?;
     Ok(Json(json!({"tiles": tiles})))
+}
+
+/// A tile's logo for its person, as an image only: opened by itself it runs nothing and loads nothing.
+pub(crate) async fn logo_image(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("tasks"))
+        .await?;
+    let (kind, bytes): (String, Vec<u8>) =
+        sqlx::query_as("SELECT icon_type,icon FROM bookmarks WHERE id=$1 AND icon IS NOT NULL")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(NO_LOGO)?;
+    tx.commit().await?;
+    Response::builder()
+        .header("content-type", kind)
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header("x-content-type-options", "nosniff")
+        .body(Body::from(bytes))
+        .map_err(|_| NO_LOGO)
 }
 
 /// The open page asks: every tile outside the trash, with no transaction held while the addresses answer.
@@ -395,4 +651,99 @@ pub(crate) async fn tool(
     }
     call.finish().await?;
     Ok(json!({"tiles": tiles}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(page: &str, at: &str, reach: &Reach) -> Vec<String> {
+        let at = reqwest::Url::parse(at).unwrap();
+        logos(page.as_bytes(), &at, reach)
+            .into_iter()
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn the_vector_image_then_the_largest_of_the_same_host_then_the_favicon() {
+        let page = r#"<head><script>"<link rel=icon href=/in-script.png>"</script>
+            <link rel="icon" sizes="16x16 32x32" href="small.png">
+            <LINK REL="apple-touch-icon-precomposed" HREF="/touch.png">
+            <link rel="mask-icon" href="/mask.svg"><link rel="stylesheet" href="/icon.svg">
+            <link rel="icon" href="https://cdn.example/logo.svg">
+            <link rel="icon" href="//cdn.example/other.svg">
+            <link rel="icon" href="http://user:secret@nas.test/login.svg">
+            <link rel="icon" href="data:image/svg+xml,<svg/>">
+            <link rel="icon" type="image/svg+xml" href="/vector?v=1">
+            <link rel="shortcut icon" sizes="any" href="/last.ico">"#;
+        assert_eq!(
+            found(page, "https://nas.test/app/start", &None),
+            [
+                "https://nas.test/vector?v=1",
+                "https://nas.test/touch.png",
+                "https://nas.test/app/small.png",
+                "https://nas.test/favicon.ico",
+            ]
+        );
+        // A base may move relative addresses, never to another host.
+        let based = |base| format!(r#"<base href="{base}"><link rel=icon href=a.png>"#);
+        assert_eq!(
+            found(&based("/sub/"), "http://nas.test:8080/", &None),
+            [
+                "http://nas.test:8080/sub/a.png",
+                "http://nas.test:8080/favicon.ico"
+            ]
+        );
+        assert_eq!(
+            found(&based("https://cdn.example/"), "http://nas.test/", &None),
+            ["http://nas.test/favicon.ico"]
+        );
+        // An account with approved targets only is asked there only, also on the same host.
+        let reach = Some(HashSet::from(["https://nas.test".to_owned()]));
+        let page = r#"<link rel=icon href="http://nas.test/plain.png"><link rel=icon href="https://nas.test:8443/other.png">"#;
+        assert_eq!(
+            found(page, "https://nas.test/", &reach),
+            ["https://nas.test/favicon.ico"]
+        );
+    }
+
+    #[test]
+    fn only_an_answer_that_calls_itself_an_image_and_is_one() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        assert_eq!(image_type("image/png", png), Some("image/png"));
+        assert_eq!(image_type("image/x-icon", png), Some("image/png"));
+        assert_eq!(
+            image_type("image/vnd.microsoft.icon", &[0, 0, 1, 0, 1, 0]),
+            Some("image/x-icon")
+        );
+        assert_eq!(
+            image_type("image/jpeg", &[0xff, 0xd8, 0xff, 0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(image_type("image/gif", b"GIF89a.."), Some("image/gif"));
+        assert_eq!(
+            image_type("image/webp", b"RIFF\0\0\0\0WEBPVP8 "),
+            Some("image/webp")
+        );
+        let svg = "\u{feff}<?xml version=\"1.0\"?>\n<!-- a -->\n<!DOCTYPE svg>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(
+            image_type("image/svg+xml", svg.as_bytes()),
+            Some("image/svg+xml")
+        );
+        for (claimed, bytes) in [
+            ("text/html", &png[..]),
+            ("application/octet-stream", &png[..]),
+            ("", &png[..]),
+            ("image/png", b"<!doctype html><html></html>"),
+            ("image/png", svg.as_bytes()),
+            ("image/svg+xml", png),
+            ("image/svg+xml", b"<!doctype html><html><svg/></html>"),
+            ("image/svg+xml", b"text <svg/>"),
+            ("image/x-icon", &[0, 0, 1, 0, 0, 0]),
+            ("image/png", b""),
+        ] {
+            assert_eq!(image_type(claimed, bytes), None, "{claimed} {bytes:?}");
+        }
+    }
 }

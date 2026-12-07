@@ -20,23 +20,27 @@ from test_rust_service_origins import administrator
 from test_tool_rights import names, refused, routine_task
 
 PAGE = "/api/bookmarks"
+PNG = b"\x89PNG\r\n\x1a\nsynthetic"
+SVG = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'
 
 
 @pytest.fixture
 def service(tmp_path):
     """One web service over HTTP and over HTTPS with a self-signed certificate; it keeps what was asked of it."""
-    host, asked = local_address(), []
+    host, asked, pages = local_address(), [], {}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
             asked.append((self.command, self.path, {key.lower() for key in self.headers}))
-            status, location = {"/broken": (503, None), "/private": (401, None), "/moved": (302, "/"),
+            status, location = {"/broken": (503, None), "/private": (401, None), "/moved": (302, "/"), "/favicon.ico": (404, None),
                                 "/away": (302, "https://elsewhere.example/")}.get(self.path, (200, None))
-            body = b"<!doctype html><html><head><title>Synthetic NAS</title></head></html>" if status == 200 else b""
+            kind, body = "text/html", b"<!doctype html><html><head><title>Synthetic NAS</title></head></html>" if status == 200 else b""
+            if self.path in pages:
+                status, location, (kind, body) = 200, None, pages[self.path]
             self.send_response(status)
             if location:
                 self.send_header("Location", location)
-            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -64,7 +68,7 @@ def service(tmp_path):
         servers.clear()
 
     plain, secure = (server.server_address[1] for server in servers)
-    yield SimpleNamespace(http=f"http://{host}:{plain}", https=f"https://{host}:{secure}", asked=asked, stop=stop)
+    yield SimpleNamespace(http=f"http://{host}:{plain}", https=f"https://{host}:{secure}", asked=asked, pages=pages, stop=stop)
     stop()
 
 
@@ -143,7 +147,8 @@ def test_an_address_is_asked_only_on_demand_without_a_login_and_says_what_answer
     # One GET without a credential; a redirect is followed only on the same host, and the server never asks itself.
     assert {method for method, _, _ in service.asked} == {"GET"}
     assert not any({"authorization", "cookie", "proxy-authorization"} & headers for _, _, headers in service.asked)
-    assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/", "/away", "/broken", "/moved", "/private"]
+    # The five that answer and have no logo are asked for one; this service offers none.
+    assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/", "/away", "/broken"] + ["/favicon.ico"] * 5 + ["/moved", "/private"]
     # The state is kept; a new address starts unchecked again.
     assert {tile["name"]: tile["state"] for tile in page(owner)["tiles"]}["Plain"] == "answers"
     changed, = saved(owner, dict(id=tiles["Plain"]["id"], url="https://neu.example"))
@@ -156,6 +161,107 @@ def test_an_address_is_asked_only_on_demand_without_a_login_and_says_what_answer
     assert "Secure" not in now and now["Moved"]["state"] == "silent" and now["Moved"]["title"] == ""
 
 
+def linking(*links):
+    """A start page that names these icons."""
+    return "text/html", ("<!doctype html><html><head><title>Synthetic NAS</title>" + "".join(f"<link {link}>" for link in links) + "</head></html>").encode()
+
+
+def logo(client, tile):
+    return client.get(f"{PAGE}/{tile['id']}/logo")
+
+
+def paths(service):
+    """What was asked since the last look, in order."""
+    seen = [path for _, path, _ in service.asked]
+    service.asked.clear()
+    return seen
+
+
+def test_the_logo_comes_from_the_service_itself_the_vector_image_first_then_the_largest(isolated_database, service):
+    owner, _ = administrator()
+    service.pages.update({
+        "/vector": linking('rel="icon" sizes="512x512" href="/large.png"', 'rel="icon" type="image/svg+xml" href="/mark.svg"'),
+        "/sized": linking('rel="shortcut icon" sizes="32x32" href="/small.png"', 'rel="apple-touch-icon" href="/touch.png"',
+                          'rel="icon" href="https://logos.example/cdn.svg"'),
+        "/bare": linking(), "/mark.svg": ("image/svg+xml", SVG), "/large.png": ("image/png", PNG + b"large"),
+        "/touch.png": ("image/png", PNG + b"touch"), "/small.png": ("image/png", PNG + b"small")})
+    wanted = dict(Vector=("/vector", "image/svg+xml", SVG, "/mark.svg"), Sized=("/sized", "image/png", PNG + b"touch", "/touch.png"))
+    for name, (path, kind, body, source) in wanted.items():
+        tile, = saved(owner, dict(url=service.http + path, name=name))
+        assert tile["logo"] is False and logo(owner, tile).status_code == 404
+        assert checked(owner)[name]["logo"] is True
+        assert paths(service)[-2:] == [path, source]
+        answer = logo(owner, tile)
+        assert (answer.status_code, answer.content, answer.headers["content-type"]) == (200, body, kind)
+        assert answer.headers["x-content-type-options"] == "nosniff" and answer.headers["cache-control"] == "no-store"
+        assert answer.headers["content-security-policy"] == "default-src 'none'; sandbox"
+        saved(owner, dict(id=tile["id"], trashed=True))
+    # A page that names none: `/favicon.ico`, served as what its bytes are.
+    service.pages["/favicon.ico"] = ("image/x-icon", PNG + b"favicon")
+    tile, = saved(owner, dict(url=service.https + "/bare", name="Bare"))
+    assert checked(owner)["Bare"]["logo"] is True
+    assert paths(service) == ["/bare", "/favicon.ico"]
+    assert (logo(owner, tile).content, logo(owner, tile).headers["content-type"]) == (PNG + b"favicon", "image/png")
+
+
+def test_what_is_no_image_too_large_or_elsewhere_leaves_the_first_letter(isolated_database, service):
+    owner, _ = administrator()
+    huge = ("image/png", PNG + b"0" * (512 * 1024))
+    service.pages.update({
+        "/wrong": linking('rel="icon" sizes="64x64" href="/huge.png"', 'rel="icon" sizes="48x48" href="/page.png"', 'rel="icon" href="/text.png"'),
+        "/second": linking('rel="icon" sizes="64x64" href="/huge.png"', 'rel="icon" href="/good.png"'),
+        "/moved-away": linking('rel="icon" href="/away"'),
+        "/huge.png": huge, "/page.png": ("image/png", b"<!doctype html><title>Anmeldung</title>"),
+        "/text.png": ("text/html", PNG), "/good.png": ("image/png", PNG)})
+    saved(owner, dict(url=service.http + "/wrong", name="Wrong"), dict(url=service.http + "/moved-away", name="Away"),
+          dict(url=service.http + "/bare", name="None"))
+    now = checked(owner)
+    assert {name: (tile["state"], tile["logo"]) for name, tile in now.items()} == {name: ("answers", False) for name in ("Wrong", "Away", "None")}
+    assert all(logo(owner, tile).status_code == 404 for tile in now.values())
+    assert sorted(paths(service)) == sorted(["/wrong", "/huge.png", "/page.png", "/text.png", "/moved-away", "/away", "/bare"] + ["/favicon.ico"] * 3)
+    # A candidate that is too large gives way to the next one.
+    tile, = saved(owner, dict(url=service.http + "/second", name="Second"))
+    assert checked(owner)["Second"]["logo"] is True and logo(owner, tile).content == PNG
+
+
+def test_a_logo_is_fetched_once_goes_with_the_address_and_only_its_person_gets_it(isolated_database, service):
+    owner, user = administrator()
+    other, _ = account()
+    tile, = saved(owner, dict(url=service.http, name="Speicher"))
+    assert checked(owner)["Speicher"]["logo"] is False and paths(service) == ["/", "/favicon.ico"]
+    # Without one the next check tries again; Lumen's read is such a check.
+    service.pages["/favicon.ico"] = ("image/vnd.microsoft.icon", b"\0\0\1\0\1\0synthetic")
+    assert tool_dispatch.invoke(native_worker.running_task(user), "lumen_bookmarks_read", {})["tiles"][0]["logo"] is True
+    assert paths(service) == ["/", "/favicon.ico"] and logo(owner, tile).headers["content-type"] == "image/x-icon"
+    assert checked(owner)["Speicher"]["logo"] is True and paths(service) == ["/"], "a logo that is there is not asked again"
+    # Another account and nobody get nothing.
+    assert logo(other, tile).status_code == 404
+    owner_cookies = dict(owner.cookies)
+    owner.cookies.clear()
+    assert logo(owner, tile).status_code == 401
+    owner.cookies.update(owner_cookies)
+    # Renaming keeps it; a new address drops it until that address is checked.
+    assert saved(owner, dict(id=tile["id"], name="Ablage"))[0]["logo"] is True
+    assert saved(owner, dict(id=tile["id"], url=service.https))[0]["logo"] is False and logo(owner, tile).status_code == 404
+    # A service that is switched off keeps the logo it showed.
+    assert checked(owner)["Ablage"]["logo"] is True
+    service.stop()
+    assert (checked(owner)["Ablage"]["state"], logo(owner, tile).status_code) == ("silent", 200)
+
+
+def test_who_may_not_be_asked_is_not_asked_for_a_logo(isolated_database, service, monkeypatch):
+    owner, _ = account()
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", service.https)
+    # The approved page names an image on the same host that is not an approved target.
+    service.pages.update({"/start": linking(f'rel="icon" href="{service.http}/mark.png"'),
+                          "/mark.png": ("image/png", PNG), "/favicon.ico": ("image/png", PNG + b"approved")})
+    saved(owner, dict(url=service.http + "/start", name="Plain"))
+    assert checked(owner)["Plain"]["logo"] is False and paths(service) == []
+    tile, = saved(owner, dict(url=service.https + "/start", name="Secure"))
+    assert checked(owner)["Secure"]["logo"] is True and paths(service) == ["/start", "/favicon.ico"]
+    assert logo(owner, tile).content == PNG + b"approved"
+
+
 def told(user):
     """The state of each tile as Lumen reads it in a conversation, by name."""
     return {tile["name"]: tile["state"] for tile in tool_dispatch.invoke(native_worker.running_task(user), "lumen_bookmarks_read", {})["tiles"]}
@@ -166,7 +272,7 @@ def test_the_administrations_tiles_are_asked_without_a_listed_target(isolated_da
     saved(owner, dict(url=service.http, name="Plain"), dict(url=service.https, name="Secure"))
     assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="answers", Secure="answers")
     assert told(user) == dict(Plain="answers", Secure="answers")
-    assert len(service.asked) == 4
+    assert len(service.asked) == 8, "each ask is the page and, as there is no logo yet, the icon"
 
 
 def test_every_other_account_is_asked_only_at_an_approved_service_target(isolated_database, service, monkeypatch):
@@ -187,7 +293,7 @@ def test_every_other_account_is_asked_only_at_an_approved_service_target(isolate
         assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="unchecked", Secure="answers"), purpose
         assert told(user) == dict(Plain="unchecked", Secure="answers"), purpose
         # The approved one is asked, and its redirect on the same host is followed as everywhere.
-        assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/moved", "/moved"], purpose
+        assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/favicon.ico", "/favicon.ico", "/moved", "/moved"], purpose
     approve("service")  # the administration approves the target
     assert checked(owner)["Plain"]["state"] == "answers" and told(user)["Plain"] == "answers"
     approve(None)  # and takes it back: what was seen before is not shown as current

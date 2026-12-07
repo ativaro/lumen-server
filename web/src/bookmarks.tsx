@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Bookmark, MoreHorizontal, Plus } from "lucide-react";
 import { api } from "./api";
 import { locale, tr, useLanguage } from "./i18n";
@@ -7,12 +7,14 @@ import "./bookmarks.css";
 
 type Tile = {
   id: string; url: string; name: string; group: string; note: string; noted: string | null;
-  state: "answers" | "silent" | "unchecked"; title: string; checked: string | null;
+  state: "answers" | "silent" | "unchecked"; title: string; checked: string | null; logo: boolean;
 };
 
 const marks = { answers: ["●", "antwortet"], silent: ["▲", "antwortet nicht"], unchecked: ["○", "nicht geprüft"] } as const;
 const say = (text: string, value: string | number) => tr(text).replace("{0}", String(value));
 const host = (url: string) => new URL(url).host;
+// A long address breaks after a dot or a slash, not inside a word.
+const wrappable = (text: string) => text.split(/(?<=\.|\/(?!\/))/).map((part, index) => <Fragment key={index}>{part}<wbr /></Fragment>);
 function when(value: string) {
   const date = new Date(value), today = date.toDateString() === new Date().toDateString();
   return date.toLocaleString(locale(), { ...(today ? {} : { day: "2-digit", month: "2-digit" }), hour: "2-digit", minute: "2-digit" });
@@ -21,6 +23,14 @@ function when(value: string) {
 function State({ tile }: { tile: Tile }) {
   const [mark, text] = marks[tile.state];
   return <span className={"bm-state " + tile.state}><i aria-hidden="true">{mark}</i> {tr(text)}{tile.checked && ` · ${when(tile.checked)}`}</span>;
+}
+
+// The service's own logo, only ever as an image; the first letter where it has none or it cannot be shown.
+function Mark({ tile }: { tile: Tile }) {
+  const [failed, setFailed] = useState(false);
+  return tile.logo && !failed
+    ? <img className="bm-logo" src={`/api/bookmarks/${tile.id}/logo`} alt="" onError={() => setFailed(true)} />
+    : <span className="bm-mark lumen-symbol" aria-hidden="true">{[...tile.name][0]?.toUpperCase()}</span>;
 }
 
 function Modal({ close, children }: { close: () => void; children: ReactNode }) {
@@ -118,9 +128,9 @@ export function Bookmarks() {
       <ul className="bm-grid">
         {shown.filter(tile => tile.group === group).map(tile => <li className="bm-tile" key={tile.id}>
           <a href={tile.url} target="_blank" rel="noopener noreferrer">
-            <span className="bm-mark lumen-symbol" aria-hidden="true">{[...tile.name][0]?.toUpperCase()}</span>
+            <Mark key={tile.url} tile={tile} />
             <span className="bm-name">{tile.name}</span>
-            <span className="bm-host">{host(tile.url)}</span>
+            <span className="bm-host">{wrappable(host(tile.url))}</span>
             <State tile={tile} />
             {tile.note && <span className="bm-note"><small>{say("Satz von Lumen, {0}", when(tile.noted!))}</small>{tile.note}</span>}
           </a>
@@ -132,7 +142,7 @@ export function Bookmarks() {
     {trash.length > 0 && <details className="bm-trash">
       <summary>{say("Papierkorb ({0})", trash.length)}</summary>
       <ul>{trash.map(tile => <li key={tile.id}>
-        <span>{tile.name} <small>{host(tile.url)}</small></span>
+        <span>{tile.name} <small>{wrappable(host(tile.url))}</small></span>
         <button className="secondary" disabled={busy} onClick={() => void save({ id: tile.id, trashed: false }, "Zurückgeholt.")}>{tr("Zurückholen")}</button>
       </li>)}</ul>
     </details>}
@@ -155,7 +165,7 @@ export function Bookmarks() {
     {open && !open.edit && current && <Modal key={"details" + open.id} close={() => setOpen(now => now?.edit ? now : null)}>
       <h2 id="bm-dialog-title">{current.name}</h2>
       <dl>
-        <dt>{tr("Adresse")}</dt><dd><a href={current.url} target="_blank" rel="noopener noreferrer">{current.url}</a></dd>
+        <dt>{tr("Adresse")}</dt><dd><a href={current.url} target="_blank" rel="noopener noreferrer">{wrappable(current.url)}</a></dd>
         {current.group && <><dt>{tr("Gruppe")}</dt><dd>{current.group}</dd></>}
         <dt>{tr("Zustand")}</dt><dd><State tile={current} /></dd>
         {current.title && <><dt>{tr("Die Seite nennt sich")}</dt><dd>{current.title}</dd></>}

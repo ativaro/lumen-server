@@ -1,4 +1,5 @@
-.bm-page { min-width: 0; }
+/* Centred with wide margins, as in the approved click draft. */
+.bm-page { width: 100%; min-width: 0; max-width: 1232px; margin-inline: auto; }
 .panorama .bm-page .page-title { margin-bottom: 8px; }
 .bm-count { margin: 0 0 16px; color: var(--muted); font-size: 12px; }
 .bm-page .bm-search { width: min(520px, 100%); min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); }
@@ -12,6 +13,7 @@
 .bm-tile > a { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 16px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; border-radius: var(--radius); }
 .bm-tile .bm-mark { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 4px; color: var(--icon-ink); font-size: 15px; font-weight: 600; }
 .bm-tile .bm-mark::after { display: none; }
+.bm-tile .bm-logo { width: 40px; height: 40px; margin-bottom: 4px; object-fit: contain; }
 .bm-name { font-size: 15px; font-weight: 600; }
 .bm-host, .bm-state, .bm-note small { color: var(--muted); font-size: 12px; }
 .bm-state i { font-style: normal; }
