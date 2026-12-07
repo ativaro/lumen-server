@@ -897,6 +897,14 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/chats/{chat}/project",
+            axum::routing::put(crate::chat_links::bind),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/access",
+            axum::routing::post(crate::chat_links::open_up),
+        )
+        .route(
             "/api/chats/{chat}/members",
             axum::routing::post(crate::chat::add),
         )

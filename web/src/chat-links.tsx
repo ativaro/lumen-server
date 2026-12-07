@@ -163,3 +163,20 @@ export function InChat({ kind, id, title, closed }: { kind: Kind; id: string; ti
     </dialog>}
   </section>;
 }
+
+// Where a thing is shared that Chat itself cannot open up: only files and folders have a button here.
+const elsewhere: Partial<Record<Kind, string>> = {
+  note: "Notes kann man heute nicht einzeln teilen.", inbox_task: "Inbox kann man heute nicht einzeln teilen.",
+  project: "Freigeben geht in Projekte, für das ganze Projekt.", project_task: "Freigeben geht in Projekte, für das ganze Projekt.",
+  event: "Freigeben geht in Kalender, für den ganzen Kalender.",
+};
+
+/** Under one's own message: who in the chat cannot see what was sent, and what can be done about it. */
+export function Unseen({ link, who, several, busy, open }: { link: Card & { share?: boolean }; who: string[]; several: boolean; busy: boolean; open: () => void }) {
+  const names = new Intl.ListFormat(locale()).format(who);
+  return <p className="lk-unseen">
+    <span>{tr(who.length > 1 ? "{0} sehen {1} nicht." : "{0} sieht {1} nicht.").replace("{0}", () => names).replace("{1}", () => several ? tr("„{0}“").replace("{0}", () => link.title!) : tr("das"))}</span>
+    {link.share ? <button type="button" className="secondary" disabled={busy} onClick={open}>{tr("Zum Lesen freigeben")}</button>
+      : <span>{tr(link.share === false ? "Freigeben kann nur, wem das gehört." : elsewhere[link.kind!]!)}</span>}
+  </p>;
+}

@@ -3,7 +3,7 @@ import { BellOff, Check, CheckCheck, ChevronLeft, FileText, Mic, MoreHorizontal,
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
-import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, offered, type Card } from "./chat-links";
+import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, offered, Unseen, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
 import { liveRefresh } from "./live-refresh";
@@ -20,11 +20,11 @@ type Message = Carried & {
   link?: Card;
 };
 /** A reference of a message, as this person sees the thing. */
-type Link = Card & { message: string; how: "shared" | "made" };
+type Link = Card & { message: string; how: "shared" | "made"; blind?: string[]; share?: boolean };
 type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; muted: boolean; unread: number; members: Member[]; last: Message | null };
 type Room = {
   id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; muted: boolean; members: Member[]; messages: Message[];
-  reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; older?: boolean; more?: boolean; names: Record<string, string>;
+  reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; project?: Card | null; older?: boolean; more?: boolean; names: Record<string, string>;
 };
 type Person = { id: string; name: string };
 /** A file or recording that waits to be sent. */
@@ -132,6 +132,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [pending, setPending] = useState<Card[]>([]);
   const [dropping, setDropping] = useState(false);
   const [wanted, setWanted] = useState("");
+  const [projects, setProjects] = useState<{ id: string; title: string; archived?: boolean }[]>([]);
+  const [granted, setGranted] = useState<Record<string, string>>({});
   const [dialog, setDialog] = useState<"chat" | "group" | "add" | "leave" | "">("");
   const [people, setPeople] = useState<Person[]>([]);
   const [picture, setPicture] = useState("house");
@@ -277,6 +279,9 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       offered.chat = offered.card = undefined;
     }
   }, [jump]);
+  // Who manages a group picks its project in the info.
+  const picks = side === "info" && room?.id === open && room.kind === "group" && room.admin;
+  useEffect(() => { if (picks) void loadProjects(); }, [picks]);
   // pages back until the message is there; read around it once chats get long.
   useEffect(() => {
     if (!wanted || room?.id !== open) return;
@@ -351,10 +356,17 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if (take.current === mine) { take.current = null; setRecording(null); }
     }
   }
-  async function start(body: unknown) {
+  const loadProjects = () => api<{ items: typeof projects }>("/project-collections").then(page => setProjects(page.items.filter(item => !item.archived)), failed);
+  async function grant(message: string, link: Link) {
+    const names = new Intl.ListFormat(locale()).format(link.blind!.map(nameOf));
+    if (await change(`/messages/${message}/access`, { kind: link.kind, id: link.id }))
+      setGranted(old => ({ ...old, [message + link.id]: say(link.blind!.length > 1 ? "{0} dürfen jetzt lesen. Die Freigabe steht in Drive." : "{0} darf jetzt lesen. Die Freigabe steht in Drive.", names) }));
+  }
+  async function start(body: unknown, project?: string) {
     setBusy(true); setError("");
     try {
       const made = await api<{ id: string }>("/chats", body);
+      if (project) await api(`/chats/${made.id}/project`, { id: project }, "PUT");
       await loadList();
       choose(made.id);
     } catch (e) { failed(e); }
@@ -364,6 +376,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     setError("");
     try {
       setPeople((await api<{ people: Person[] }>("/chats/people")).people);
+      if (which === "group") await loadProjects();
       setPicture("house"); setDialog(which);
     } catch (e) { failed(e); }
   }
@@ -372,7 +385,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     const data = new FormData(event.currentTarget);
     const chosen = data.getAll("person"), name = String(data.get("name")).trim();
     if (!name || !chosen.length) { setError(tr("Es braucht einen Namen und mindestens eine Person.")); return; }
-    void start({ name, icon: picture, people: chosen });
+    void start({ name, icon: picture, people: chosen }, String(data.get("project") ?? ""));
   }
 
   /** What happened to a group, said to the reader. */
@@ -495,6 +508,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                   {given.length > 0 && <div className="ch-reacts">
                     {given.map(row => { const who = row.sign + ": " + row.who.map(quoteName).join(", "); return <button key={row.sign} aria-pressed={mine(row.sign)} aria-label={who} title={who} onClick={() => react(row.sign)}>{row.sign} {row.who.length}</button>; })}
                   </div>}
+                  {linked(message.id).map(link => <Fragment key={"rights" + link.id}>
+                    {link.blind && <Unseen link={link} who={link.blind.map(nameOf)} several={linked(message.id).length > 1} busy={busy} open={() => void grant(key, link)} />}
+                    {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
+                  </Fragment>)}
                   {menu === key && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
                     {signs.map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
                     <button className="ch-quiet" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
@@ -588,7 +605,16 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
           </li>)}
         </ul>
         {view.admin && <button className="secondary" onClick={() => void show("add")}>{tr("Person dazu")}</button>}
-        <small>{tr("Wer verwaltet: Name, Bild, Personen dazu und raus, weitere Verwalter. Alle: schreiben, reagieren, stumm schalten und gehen. Wer neu dazukommt, liest ab seinem Beitritt.")}</small>
+        <small>{tr("Wer verwaltet: Name, Bild, Projekt, Personen dazu und raus, weitere Verwalter. Alle: schreiben, reagieren, stumm schalten und gehen. Wer neu dazukommt, liest ab seinem Beitritt.")}</small>
+        <h3>{tr("Projekt")}</h3>
+        {view.admin && <select aria-label={tr("Verknüpftes Projekt")} disabled={busy} value={view.project ? view.project.id ?? "locked" : ""}
+          onChange={event => void change("/project", { id: event.target.value || null }, "PUT")}>
+          <option value="">{tr("Kein Projekt")}</option>
+          {view.project && !projects.some(project => project.id === view.project!.id) && <option value={view.project.id ?? "locked"} disabled>{cardTitle(view.project)}</option>}
+          {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+        </select>}
+        {view.project ? <LinkCard card={view.project} /> : !view.admin && <small>{tr("Keines verknüpft.")}</small>}
+        <small>{tr("Verknüpft, nicht ersetzt: Material und Rechte bleiben im Projekt.")}</small>
         <button className="secondary ch-leave" onClick={() => setDialog("leave")}>{tr("Gruppe verlassen")}</button>
         </>}
       </div>}
@@ -610,6 +636,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
         <fieldset><legend>{tr("Personen mit Konto auf diesem Server")}</legend>
           {people.map(person => <label key={person.id} className="ch-check"><input type="checkbox" name="person" value={person.id} />{person.name}</label>)}
         </fieldset>
+        {projects.length > 0 && <label className="ch-field">{tr("Mit einem Projekt verknüpfen (freiwillig)")}<select name="project" defaultValue="">
+          <option value="">{tr("Kein Projekt")}</option>
+          {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+        </select></label>}
         {error && <p className="error" role="alert">{error}</p>}
       </form>
     </Modal>}

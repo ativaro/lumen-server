@@ -1,16 +1,19 @@
 //! References from a chat to things of other Lumen apps (migration 284). A link is a kind and an id: the thing
 //! stays where it is, and every reader resolves it with their own rights (`project_sources::resolve`). Whoever may
-//! not see it learns neither its title nor what kind of thing it is. No run, no model, no tool.
+//! not see it learns neither its title nor what kind of thing it is. The sender alone learns who in the chat cannot
+//! see what they sent, and for a file or folder may let those read it. No run, no model, no tool.
 
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
-    chat::{begin, names, only},
+    chat::{begin, input, managed, names, only},
+    drive_share,
+    infrastructure_shares::act_as,
     project_sources,
 };
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
@@ -128,29 +131,83 @@ pub(crate) async fn attach(
     Ok(())
 }
 
-/// The references of every message from `from` on, as the caller sees them.
+/// For each of these things (with the `seq` of its message): who else can read the message and may not see the
+/// thing. Asked as each of them, like their notifications.
+// one round per member on every read of one's own references; ask on demand once groups are large.
+async fn blind(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    wanted: &[(i64, Key)],
+    known: &HashMap<Uuid, String>,
+) -> Result<Vec<Vec<Uuid>>, ApiError> {
+    let mut out = vec![Vec::new(); wanted.len()];
+    if wanted.is_empty() {
+        return Ok(out);
+    }
+    let others: Vec<(Uuid, i64)> = sqlx::query_as("SELECT user_id,since FROM chat_members WHERE chat_id=$1 AND user_id<>lumen_uid() ORDER BY joined,user_id")
+        .bind(chat)
+        .fetch_all(tx.connection())
+        .await?;
+    let keys: Vec<Key> = wanted.iter().map(|row| row.1.clone()).collect();
+    let me = tx.session.id;
+    for (person, since) in others.into_iter().filter(|row| known.contains_key(&row.0)) {
+        act_as(tx, person).await?;
+        let theirs = cards(tx, &keys).await?;
+        for (without, (seq, key)) in out.iter_mut().zip(wanted) {
+            if since < *seq && !theirs.contains_key(key) {
+                without.push(person);
+            }
+        }
+    }
+    act_as(tx, me).await?;
+    Ok(out)
+}
+
+/// The references of every message from `from` on, as the caller sees them. On their own they also learn who
+/// does not (`blind`) and whether they can change that here (`share`).
 pub(crate) async fn shown(
     tx: &mut RequestTransaction,
     chat: Uuid,
     from: i64,
+    known: &HashMap<Uuid, String>,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(Uuid, String, String, Uuid)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 ORDER BY m.seq,l.created,l.position")
+    let rows: Vec<(Uuid, String, String, Uuid, i64, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 ORDER BY m.seq,l.created,l.position")
         .bind(chat)
         .bind(from)
         .fetch_all(tx.connection())
         .await?;
     let keys: Vec<Key> = rows.iter().map(|row| (row.2.clone(), row.3)).collect();
     let seen = cards(tx, &keys).await?;
-    Ok(rows
-        .into_iter()
-        .zip(keys)
+    let own: Vec<usize> = (0..rows.len())
+        .filter(|&at| rows[at].5 && rows[at].1 == "shared" && seen.contains_key(&keys[at]))
+        .collect();
+    let wanted: Vec<(i64, Key)> = own
+        .iter()
+        .map(|&at| (rows[at].4, keys[at].clone()))
+        .collect();
+    let without = blind(tx, chat, &wanted, known).await?;
+    let mut links: Vec<Value> = rows
+        .iter()
+        .zip(&keys)
         .map(|((message, how, ..), key)| {
-            let mut link = or_locked(&seen, &key);
+            let mut link = or_locked(&seen, key);
             link["message"] = json!(message);
             link["how"] = json!(how);
             link
         })
-        .collect())
+        .collect();
+    for (at, people) in own.into_iter().zip(without) {
+        if people.is_empty() {
+            continue;
+        }
+        let (kind, id) = &keys[at];
+        if matches!(kind.as_str(), "file" | "folder") {
+            let may = drive_share::grantable(tx, kind == "folder", *id).await;
+            links[at]["share"] = json!(matches!(may, Ok(Some(_))));
+        }
+        links[at]["blind"] = json!(people);
+    }
+    Ok(links)
 }
 
 /// For the chat list: the first reference of each of these messages, as the caller sees it.
@@ -247,4 +304,90 @@ pub(crate) async fn linked(
     Ok(Json(
         json!({"places": places, "chats": chats, "names": named}),
     ))
+}
+
+/// "Zum Lesen freigeben": for a file or folder in one's own message, lets those read it who can read the message
+/// and not the thing. The one place where Chat gives a right, and only on this click.
+pub(crate) async fn open_up(
+    State(db): State<Database>,
+    Path((chat, message)): Path<(Uuid, Uuid)>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, thing, _slot): (_, Thing, _) = input(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    if !matches!(thing.kind.as_str(), "file" | "folder") {
+        return Err(invalid());
+    }
+    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND l.how='shared' AND l.kind=$3 AND l.resource_id=$4")
+        .bind(chat)
+        .bind(message)
+        .bind(&thing.kind)
+        .bind(thing.id)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(NOT_VISIBLE)?;
+    let folder = thing.kind == "folder";
+    let known = names(&mut tx).await?;
+    let people = blind(&mut tx, chat, &[(seq, (thing.kind, thing.id))], &known)
+        .await?
+        .remove(0);
+    if !people.is_empty() {
+        drive_share::let_read(&mut tx, folder, thing.id, &people).await?;
+        tx.chat_announce(chat, None).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"people": people})))
+}
+
+/// The project a group belongs to, as the caller sees it.
+pub(crate) async fn project(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+) -> Result<Option<Value>, ApiError> {
+    let id: Option<Uuid> =
+        sqlx::query_scalar("SELECT resource_id FROM chat_links WHERE chat_id=$1 AND how='group'")
+            .bind(chat)
+            .fetch_optional(tx.connection())
+            .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let key = ("project".to_owned(), id);
+    let seen = cards(tx, std::slice::from_ref(&key)).await?;
+    Ok(Some(or_locked(&seen, &key)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Binding {
+    id: Option<Uuid>,
+}
+
+/// Who manages a group links it to one project they see, or to none. It gives nobody a right in that project.
+pub(crate) async fn bind(
+    State(db): State<Database>,
+    Path(chat): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot): (_, Binding, _) = input(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::PUT).await?;
+    managed(&mut tx, chat).await?;
+    if let Some(id) = value.id {
+        let kind = "project".to_owned();
+        chosen(&mut tx, vec![Thing { kind, id }]).await?;
+    }
+    sqlx::query("DELETE FROM chat_links WHERE chat_id=$1 AND how='group'")
+        .bind(chat)
+        .execute(tx.connection())
+        .await?;
+    if let Some(id) = value.id {
+        sqlx::query("INSERT INTO chat_links(chat_id,how,kind,resource_id,added_by) VALUES($1,'group','project',$2,lumen_uid())")
+            .bind(chat)
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+    }
+    tx.chat_announce(chat, None).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok": true})))
 }

@@ -17,6 +17,10 @@ use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Datei oder Ordner nicht verfügbar.");
+const NOT_OWNER: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Nur der Eigentümer kann diese Freigaben ändern.",
+);
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Freigabe inzwischen geändert. Bitte neu laden.",
@@ -93,6 +97,51 @@ async fn allowed(
         .bind(resource)
         .fetch_one(tx.connection())
         .await?)
+}
+
+/// Whether the caller may let others read this file or folder: then its owner and what a grant is written on.
+pub(crate) async fn grantable(
+    tx: &mut RequestTransaction,
+    folder: bool,
+    identity: Uuid,
+) -> Result<Option<(Owner, Uuid)>, ApiError> {
+    let (owner, _, resource) = target(tx, identity, folder, false).await?;
+    let kind = if folder { "folder" } else { "file" };
+    Ok(allowed(tx, kind, resource)
+        .await?
+        .then_some((owner, resource)))
+}
+
+/// Lets these accounts read it, by the same rows and event as „Teilen“ in Drive. Whoever has a grant keeps it.
+pub(crate) async fn let_read(
+    tx: &mut RequestTransaction,
+    folder: bool,
+    identity: Uuid,
+    people: &[Uuid],
+) -> Result<(), ApiError> {
+    let (owner, _) = grantable(tx, folder, identity).await?.ok_or(NOT_OWNER)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(owner.key())
+        .execute(tx.connection())
+        .await?;
+    let (owner, resource) = grantable(tx, folder, identity).await?.ok_or(NOT_OWNER)?;
+    let kind = if folder { "folder" } else { "file" };
+    for person in people {
+        sqlx::query("INSERT INTO drive_shares(id,resource_kind,resource_id,owner_id,recipient_id,role) VALUES($1,$2,$3,lumen_uid(),$4,'reader') ON CONFLICT(resource_kind,resource_id,recipient_id) DO NOTHING")
+            .bind(Uuid::new_v4())
+            .bind(kind)
+            .bind(resource)
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+    }
+    event(
+        tx,
+        &owner,
+        "drive.share_changed",
+        json!({"kind":kind,"id":identity}),
+    )
+    .await
 }
 
 pub(crate) async fn handle(
@@ -200,10 +249,7 @@ pub(crate) async fn handle(
         json!({"owner":owner,"can_manage":can_manage&&personal,"revision":value["revision"],"members":direct.into_iter().map(public_row).collect::<Vec<_>>(),"inherited":inherited.into_iter().map(public_row).collect::<Vec<_>>()})
     } else {
         if !can_manage {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Nur der Eigentümer kann diese Freigaben ändern.",
-            ));
+            return Err(NOT_OWNER);
         }
         let (_, value, _) = target(&mut tx, identity, folder, true).await?;
         if value["revision"] != revision(&body)? || (!folder && value["current"] != true) {

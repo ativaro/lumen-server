@@ -80,7 +80,7 @@ pub(crate) async fn begin(
 }
 
 /// The body of a write, read only for a signed-in browser.
-async fn input<T: DeserializeOwned>(
+pub(crate) async fn input<T: DeserializeOwned>(
     db: &Database,
     request: Request,
 ) -> Result<(HeaderMap, T, tokio::sync::SemaphorePermit<'static>), ApiError> {
@@ -111,7 +111,7 @@ async fn room(tx: &mut RequestTransaction, chat: Uuid) -> Result<(bool, bool), A
 }
 
 /// A group the caller manages, locked for a change.
-async fn managed(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn managed(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), ApiError> {
     lock(tx, &chat.to_string()).await?;
     match room(tx, chat).await? {
         (false, _) => Err(GROUP_ONLY),
@@ -347,8 +347,9 @@ pub(crate) async fn show(
         .bind(from)
         .fetch_all(tx.connection())
         .await?;
-    let links = chat_links::shown(&mut tx, chat, from).await?;
     let known = names(&mut tx).await?;
+    let links = chat_links::shown(&mut tx, chat, from, &known).await?;
+    let project = chat_links::project(&mut tx, chat).await?;
     tx.commit().await?;
     let named = only(
         members
@@ -371,6 +372,7 @@ pub(crate) async fn show(
     value["muted"] = json!(muted);
     value["reactions"] = reactions.into_iter().map(|row| row.0).collect();
     value["links"] = links.into();
+    value["project"] = json!(project);
     value["members"] = members.into_iter().map(|row| row.0).collect();
     value["messages"] = messages.into_iter().map(|row| row.0).collect();
     value[if span.after.is_none() {

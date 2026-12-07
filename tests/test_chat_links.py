@@ -198,3 +198,87 @@ def test_the_way_back_leads_to_the_message_and_only_for_who_sees_both(inbox_targ
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
     assert places(cleo, "file", plan) == []
     assert anna.client.get(f"{CHATS}/linked", params=dict(kind="mail", id=plan["id"])).status_code == 422
+
+
+def test_only_the_sender_learns_who_cannot_see_it_and_may_let_them_read_a_file(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    offer, plans = drive(anna, "Angebot.txt", b"Dach"), folder(anna, "Pläne")
+    private = note(anna, "Liste")
+    share(anna, offer, ben)
+    ok(post(anna, chat, ref("file", offer), ref("folder", plans), ref("note", private)))
+    message = last(anna, chat)["id"]
+
+    def mine(who=anna, sent=message):
+        return {row["kind"]: row for row in links(who, chat, sent)}
+
+    cards, both = mine(), sorted([ben.id, cleo.id])
+    assert cards["file"]["blind"] == [cleo.id] and cards["file"]["share"] is True
+    assert sorted(cards["folder"]["blind"]) == both and cards["folder"]["share"] is True
+    assert sorted(cards["note"]["blind"]) == both and "share" not in cards["note"]
+    for who in (ben, cleo):
+        assert not [row for row in links(who, chat, message) if "blind" in row or "share" in row]
+
+    def let_read(who, kind, thing, sent=message):
+        return who.client.post(f"{CHATS}/{chat}/messages/{sent}/access", json=ref(kind, thing))
+
+    assert let_read(ben, "file", offer).status_code == 404, "not his message"
+    assert let_read(anna, "file", drive(anna, "Anderes.txt", b"x")).status_code == 404, "not in the message"
+    assert let_read(anna, "note", private).status_code == 422, "a note has no button"
+    assert ok(let_read(anna, "file", offer)) == dict(people=[cleo.id])
+    assert ok(let_read(anna, "folder", plans))["people"] and ok(let_read(anna, "folder", plans)) == dict(people=[])
+    # The hint goes, they can read, and in Drive it is an ordinary share for reading.
+    cards = mine()
+    assert "blind" not in cards["file"] and "blind" not in cards["folder"] and cards["note"]["blind"]
+    assert cleo.client.get(f"/api/files/{offer['id']}/content").content == b"Dach"
+    shared = ok(anna.client.get(f"/api/drive/shares/folder/{plans['id']}"))
+    assert [row["role"] for row in shared["members"]] == ["reader", "reader"]
+    # No address of anyone appears in what Chat answers.
+    answers = json.dumps([show(anna, chat), ok(anna.client.get(CHATS)),
+                          ok(anna.client.get(f"{CHATS}/linked", params=ref("file", offer)))])
+    assert not [who for who in (anna, ben, cleo) if email(who) in answers]
+
+    # Who got a file only to read can send it on, but not open it up.
+    other = drive(anna, "Nur Ben.txt", b"y")
+    share(anna, other, ben)
+    ok(post(ben, chat, ref("file", other)))
+    sent = last(ben, chat)["id"]
+    card = mine(ben, sent)["file"]
+    assert card["blind"] == [cleo.id] and card["share"] is False
+    assert let_read(ben, "file", other, sent).status_code == 403
+    assert cleo.client.get(f"/api/files/{other['id']}/content").status_code == 404
+
+    # Whoever joins later does not read the message, so nobody is told they cannot see it.
+    later = group(anna, ben)
+    ok(post(anna, later, ref("note", private)))
+    ok(anna.client.post(f"{CHATS}/{later}/members", json=dict(people=[cleo.id])))
+    assert [row["blind"] for row in show(anna, later)["links"]] == [[ben.id]]
+
+
+def test_who_manages_links_a_project_to_the_group_and_nobody_gets_a_right(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    house, bens = project(anna, "Gartenhaus"), project(ben, "Bens Projekt")
+
+    def bind(who, value, to=chat):
+        return who.client.put(f"{CHATS}/{to}/project", json=dict(id=value and value["id"]))
+
+    assert show(anna, chat)["project"] is None
+    assert bind(ben, bens).status_code == 403 and bind(ben, None).status_code == 403
+    assert bind(anna, bens).status_code == 404, "only a project the manager sees"
+    ok(bind(anna, house))
+    assert show(anna, chat)["project"] == dict(kind="project", id=house["id"], title="Gartenhaus")
+    assert show(ben, chat)["project"] == dict(locked=True)
+    assert "Gartenhaus" not in json.dumps(show(ben, chat)["project"]) and house["id"] not in json.dumps(show(ben, chat))
+    assert ben.client.get(f"/api/project-collections/{house['id']}").status_code == 404
+    assert places(anna, "project", house) == [(chat, None, "group")] and places(ben, "project", house) is None
+    # Not past the API either.
+    with connection(ben.id) as db:
+        assert db.execute("DELETE FROM chat_links WHERE chat_id=%s", (chat,)).rowcount == 0
+    with connection(ben.id) as db, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        db.execute("INSERT INTO chat_links(chat_id,how,kind,resource_id,added_by) VALUES(%s,'group','project',%s,%s)",
+                   (chat, bens["id"], ben.id))
+    ok(bind(anna, None))
+    assert show(anna, chat)["project"] is None and places(anna, "project", house) == []
+    direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    assert bind(anna, house, direct).status_code == 409

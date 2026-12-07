@@ -173,6 +173,14 @@ die sie sehen darf (`GET /api/chats/linked?kind=&id=`). Bei Notiz, Ordner und Pr
 dort eine aufklappbare Zeile mit der Anzahl der Orte. In Lumen Desktop und auf dem Telefon fehlt er, weil es dort
 keinen Chat gibt.
 
+Nur wer einen Verweis geschickt hat, liest darunter, wer im Chat die Sache nicht sehen darf (je Mitglied mit dessen
+eigenen Rechten geprüft, wie bei den Mitteilungen; Personen, die erst später dazukamen, zählen nicht). Bei einer
+eigenen Datei oder einem eigenen Ordner gibt „Zum Lesen freigeben“ genau diesen Personen eine gewöhnliche
+Lese-Freigabe in Drive; dort lässt sie sich zurücknehmen. Alles andere gibt man in seiner App frei, wo sie das kann.
+Wer eine Gruppe verwaltet, verknüpft sie in der Gruppeninfo mit einem Projekt, das er sieht
+(`PUT /api/chats/{chat}/project`). Das gibt niemandem ein Recht am Projekt; wer es nicht sehen darf, sieht die
+gesperrte Karte.
+
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Wer die
 Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im
