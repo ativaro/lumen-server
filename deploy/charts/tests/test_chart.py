@@ -49,6 +49,15 @@ class ChartTests(unittest.TestCase):
             self.assertTrue(bases, name)
             self.assertFalse(any(base.startswith('git.example.com/') for base in bases), name)
 
+    def test_registry_example_pins_every_own_image(self):
+        result = render(yaml.safe_load((ROOT / 'examples/values-registry.yaml').read_text()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        images = set(re.findall(r'^\s+image: "([^"]+)"', result.stdout, re.MULTILINE))
+        own = [image for image in images if not image.startswith('postgres:')]
+        self.assertEqual(len(own), 4)
+        for image in own:
+            self.assertRegex(image, r'^git\.example\.com/lumen/[a-z-]+@sha256:[a-f0-9]{64}$')
+
     def documents(self, values=None):
         result = render(values or VALUES)
         self.assertEqual(result.returncode, 0, result.stderr)

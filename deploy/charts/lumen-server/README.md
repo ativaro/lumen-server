@@ -5,16 +5,59 @@ Die Lumen-Verwaltung zeigt diesen Betriebsmodus an; das Chart installiert keinen
 Docker-Updater und vergibt keine zusätzlichen Clusterrechte. Die private
 Forgejo-Registry kann über die bestehenden `imagePullSecrets` verwendet werden.
 
-Das Chart startet mit seinen Standardwerten. Tester bauen die vier Lumen-Images
-selbst und machen sie auf ihren Kubernetes-Nodes verfügbar. Für die erste lokale
+Das Chart startet mit seinen Standardwerten, wenn die vier selbst gebauten
+Lumen-Images auf den Kubernetes-Nodes verfügbar sind. Für diese erste lokale
 Installation sind keine eigene Registry, Domain, vorbereiteten Secrets oder
-zusätzlichen Values-Dateien nötig. Wer fertige Abbilder in einer Registry lesen
-darf, baut nichts und setzt stattdessen `images.*` und `imagePullSecrets`.
+zusätzlichen Values-Dateien nötig.
+
+Es gibt zwei Wege: [mit den fertigen Abbildern aus der Registry](#installation-mit-den-abbildern-aus-der-registry)
+oder selbst bauen (Abschnitte 1 und 2).
 
 Der veröffentlichte Stand enthält API, Worker, Web und Code in einem gemeinsamen
 Pod, dazu PostgreSQL und den Backup-Empfänger in getrennten Pods. Der laufende
 Rust-Umbau wird hiermit nicht vorweggenommen. Vorhandene Installationen und Daten
 werden nicht automatisch übernommen.
+
+## Installation mit den Abbildern aus der Registry
+
+Nichts bauen. Du brauchst x86_64 mit AVX2 (für „Code“ zusätzlich Landlock ABI6+),
+eine Standard-StorageClass (angefordert werden 20, 10 und 100 GiB), rund 15 GB für
+die Abbilder auf dem Node, `kubectl`, `helm`, ein Konto auf `git.example.com` mit
+Leserecht auf die Pakete der Organisation `lumen` und ein eigenes Zugriffstoken nur
+mit `read:package`. Die Abbilder samt Digests stehen in
+[`../examples/values-registry.yaml`](../examples/values-registry.yaml).
+
+Im Repository-Stamm mit bash; die zweite Zeile fragt das Token verdeckt ab:
+
+```sh
+kubectl create namespace lumen-test
+read -rs -p 'Token (read:package): ' TOKEN; echo
+kubectl --namespace lumen-test create secret docker-registry lumen-registry \
+  --docker-server=git.example.com --docker-username=DEIN-BENUTZERNAME --docker-password="$TOKEN"
+unset TOKEN
+helm upgrade --install lumen deploy/charts/lumen-server --namespace lumen-test \
+  -f deploy/charts/examples/values-registry.yaml --wait --timeout 30m
+helm test lumen --namespace lumen-test
+kubectl --namespace lumen-test port-forward service/lumen-web 18080:80
+```
+
+Solange die Schlüssel noch nicht angelegt sind, darf die Datenbank kurz
+`CreateContainerConfigError` zeigen. Den Einrichtungsschlüssel in einem zweiten
+Fenster auslesen:
+
+```sh
+kubectl --namespace lumen-test get secret lumen-secret \
+  -o jsonpath='{.data.LUMEN_SETUP_TOKEN}' | base64 --decode; echo
+```
+
+Dann `http://localhost:18080` öffnen und unter **Lumen Server einrichten** den
+**Einrichtungsschlüssel**, **Dein Name**, **E-Mail** und ein **Passwort** mit
+mindestens 14 Zeichen eintragen, dann **Konto erstellen**.
+
+Aktualisieren: sichern (siehe unten), den neuen Stand des Repositorys holen und
+denselben `helm upgrade`-Befehl ausführen. Entfernen: `helm uninstall lumen
+--namespace lumen-test`; PVCs und Schlüssel bleiben. Bei `ImagePullBackOff` Benutzername,
+Token und Leserecht auf die Pakete prüfen, bei `Pending` StorageClass und Platz.
 
 ## 1. Images bauen und auf den Nodes bereitstellen
 
@@ -178,7 +221,10 @@ Values-Datei, automatische Schlüssel, Konto/Notiz, Upgrade und Neuinstallation
 mit erhaltenen Daten sowie Abbruch bei verlorenen Originalschlüsseln. Die
 Build-Prüfung umfasst auch das Web-Startskript mit Windows-Zeilenenden.
 Ein externer TLS-Ingress und CNI-spezifische NetworkPolicy-Durchsetzung waren
-nicht Teil dieses lokalen Installationstests. Grundlagen:
+nicht Teil dieses lokalen Installationstests. Chart 0.2.3 wurde am 07.12.2026 mit
+den Registry-Abbildern ohne Cluster in Docker nachgestellt (Init-Schritte, alle
+Container, Web-Wege, Einrichtungsseite); eine Cluster-Installation und der
+Abbildabruf über `git.example.com` stehen noch aus. Grundlagen:
 [Helm Charts](https://helm.sh/docs/topics/charts/),
 [Kubernetes-RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/),
 [Argo-CD-Helm-Rendering](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/).
