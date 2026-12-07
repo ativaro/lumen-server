@@ -384,32 +384,36 @@ async fn reads(
             continue;
         }
         let name = row["name"].as_str().ok_or_else(invalid)?;
-        let spec = crate::tool_contract::get(name)?;
+        // A tool removed since this call has no entry in the contract. Its receipt is judged the strict way: private,
+        // never in what others read, and all it recorded is checked below as ever. Only what hangs on the entry (the
+        // policy and the device right of that tool) is gone, so that no removal ends an earlier conversation.
+        let spec = crate::tool_contract::get(name).ok();
         if scope.shared && !crate::tool_contract::shared(name) {
             return Err(denied());
         }
-        let policy = scope.policy.as_str();
-        if !crate::tool_contract::permits_policy(policy, name)? {
+        if spec.is_some() && !crate::tool_contract::permits_policy(&scope.policy, name)? {
             return Err(denied());
         }
         if name.starts_with("lumen_memory_") {
             memory_enabled(tx).await?;
         }
-        if let (true, Some(phone)) = (matches!(tx.session.device, Device::Mobile(_)), device) {
-            // A phone holds data areas, not device capabilities: the areas the dispatcher let it use.
-            let areas: &[&str] = if matches!(
-                name,
-                "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read"
-            ) {
-                &["tasks"]
+        if let Some(spec) = spec {
+            if let (true, Some(phone)) = (matches!(tx.session.device, Device::Mobile(_)), device) {
+                // A phone holds data areas, not device capabilities: the areas the dispatcher let it use.
+                let areas: &[&str] = if matches!(
+                    name,
+                    "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read"
+                ) {
+                    &["tasks"]
+                } else {
+                    crate::access::ToolCall::specification(name)?.2
+                };
+                crate::code_content::device(tx, phone, areas).await?;
             } else {
-                crate::access::ToolCall::specification(name)?.2
-            };
-            crate::code_content::device(tx, phone, areas).await?;
-        } else {
-            area(tx, device, spec["capability"].as_str().ok_or_else(invalid)?).await?;
+                area(tx, device, spec["capability"].as_str().ok_or_else(invalid)?).await?;
+            }
         }
-        if spec["private"] == true {
+        if spec.is_none_or(|spec| spec["private"] == true) {
             crate::task_read::audience(tx, &Owner(tx.session.id, None).sql(), &destination.sql())
                 .await?;
         }

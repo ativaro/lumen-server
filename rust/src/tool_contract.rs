@@ -93,6 +93,12 @@ pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
     &CONTRACTS.runs
 }
 
+/// The names a run's receipts can have today. A stored call under another name (and not of a remote service,
+/// `_remote_mcp`) is of a tool removed since; whoever judges receipts by their tool takes it the strict way.
+pub(crate) fn names() -> Vec<&'static str> {
+    all().keys().map(String::as_str).collect()
+}
+
 /// What a project conversation may reach on the public web, from its stored context: `research`,
 /// `links` (only its own web links) or nothing.
 pub(crate) fn project_web(metadata: &Value) -> &'static str {

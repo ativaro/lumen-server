@@ -35,16 +35,17 @@ static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 });
 
 /// Whether the run has read something that is the person's own: a completed receipt of a tool with
-/// `reads_private` in its family (`lumen_family`: its conversation and its subtasks), what a run of that family was
+/// `reads_private` or of one removed since in its family (`lumen_family`: its conversation and its subtasks), what a run of that family was
 /// given along (`tasks.context_sources`: the memory that fits its task), or a source handed along by
 /// the start (a routine's chosen notes) to it or to the run that handed work to it.
 pub(crate) async fn read_private(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.context_sources<>'[]'::jsonb OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND c.name=ANY($2))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.context_sources<>'[]'::jsonb OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')))))")
         .bind(task)
         .bind(&*PRIVATE)
+        .bind(crate::tool_contract::names())
         .fetch_one(tx.connection())
         .await?)
 }
