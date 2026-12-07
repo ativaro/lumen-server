@@ -1,0 +1,157 @@
+"""Chat & Meet 1b: references to things of other apps (`rust/src/chat_links.rs`, migration 284).
+
+A reference gives nobody a right: every reader sees the thing with their own, and without one the server answers
+neither its title nor its kind. Two and three accounts, always over the API.
+"""
+import json
+import uuid
+
+import psycopg
+import pytest
+
+from database import connection
+from test_chat import CHATS, attach, drive, group, last, listed, ok, people, send, show  # noqa: F401 (fixture)
+from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
+
+EVENT = dict(start="2026-12-15T18:00:00+01:00", end="2026-12-15T19:00:00+01:00", description="", location="")
+
+
+def email(who):
+    with connection() as db:
+        return db.execute("SELECT email FROM users WHERE id=%s", (who.id,)).fetchone()["email"]
+
+
+def share(owner, thing, recipient, kind="file"):
+    ok(owner.client.post(f"/api/drive/shares/{kind}/{thing['id']}",
+                         json=dict(email=email(recipient), revision=thing["revision"], role="reader")))
+
+
+def note(who, title):
+    return ok(who.client.post("/api/documents",
+                              json=dict(kind="note", title=title, body="Inhalt", operation_id=str(uuid.uuid4()))))
+
+
+def folder(who, name):
+    return ok(who.client.post("/api/file-folders", json=dict(name=name, parent_id=None)))
+
+
+def project(who, title):
+    return ok(who.client.post("/api/project-collections", json=dict(id=str(uuid.uuid4()), title=title)))
+
+
+def project_task(who, project, title):
+    return ok(who.client.post(f"/api/project-collections/{project['id']}/tasks",
+                              json=dict(id=str(uuid.uuid4()), title=title)))
+
+
+def inbox_task(who, title):
+    return ok(who.client.post("/api/inbox/tasks",
+                              json=dict(operation_id=str(uuid.uuid4()), title=title, body="Inhalt", due="2026-12-20")))
+
+
+def event(who, title, calendar="Haus"):
+    made = ok(who.client.post("/api/calendar/local", json=dict(id=str(uuid.uuid4()), title=calendar)))
+    saved = ok(who.client.post(f"/api/calendar/local/{made['id']}/events",
+                               json=dict(EVENT, id=str(uuid.uuid4()), title=title)))
+    return dict(saved, calendar_id=made["id"])
+
+
+def ref(kind, thing):
+    return dict(kind=kind, id=thing["id"])
+
+
+def post(who, chat, *links, text=""):
+    return who.client.post(f"{CHATS}/{chat}/messages",
+                           json=dict(text=text, reply_to=None, key=str(uuid.uuid4()), links=list(links)))
+
+
+def links(who, chat, message=None):
+    page = show(who, chat)
+    message = message or page["messages"][-1]["id"]
+    return [row for row in page["links"] if row["message"] == message]
+
+
+def find(who, query=""):
+    return {(row["kind"], row["title"]) for row in ok(who.client.get(f"{CHATS}/things", params=dict(query=query)))["items"]}
+
+
+def test_a_card_for_who_may_see_it_and_nothing_but_a_lock_for_the_rest(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    offer = drive(anna, "Angebot Zimmerei.txt", b"Dach: 12000")
+    share(anna, offer, ben)
+    private = note(anna, "Materialliste geheim")
+
+    # Words are optional: a message may be only what it points at.
+    ok(post(anna, chat, ref("file", offer), ref("note", private), ref("file", offer)))
+    message = last(ben, chat)
+    assert message["text"] == "" and message["file"] is None
+    card, locked = links(ben, chat)
+    assert card == dict(kind="file", id=offer["id"], title="Angebot Zimmerei.txt", mime="text/plain", size=11,
+                        message=message["id"], how="shared")
+    assert ben.client.get(f"/api/files/{card['id']}/content").content == b"Dach: 12000"
+    # Of the note Ben gets neither title nor kind nor id, anywhere in what the server answers him.
+    assert locked == dict(locked=True, message=message["id"], how="shared")
+    everything = json.dumps([show(ben, chat), ok(ben.client.get(CHATS)), ok(ben.client.get("/api/notifications"))])
+    assert "Materialliste" not in everything and private["id"] not in everything
+    assert [row["kind"] for row in links(anna, chat)] == ["file", "note"]
+    assert listed(ben)[chat]["last"]["link"]["title"] == "Angebot Zimmerei.txt"
+
+    ok(post(anna, chat, ref("note", private), text=""))
+    assert listed(ben)[chat]["last"]["link"] == dict(locked=True)
+    assert listed(anna)[chat]["last"]["link"]["title"] == "Materialliste geheim"
+
+    # Only what the sender sees, only known kinds, at most ten, and never an empty message.
+    assert post(ben, chat, ref("note", private)).status_code == 404
+    assert post(anna, chat, dict(kind="file", id=str(uuid.uuid4()))).status_code == 404
+    assert post(anna, chat, dict(kind="mail", id=offer["id"])).status_code == 422
+    many = [ref("note", note(anna, f"Zettel {n}")) for n in range(11)]
+    assert post(anna, chat, *many).status_code == 422 and post(anna, chat).status_code == 422
+    assert len(show(anna, chat)["messages"]) == 3, "nothing of the refused ones is stored"
+
+    # A newcomer does not get the references of what was written before, not even past the API.
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert show(cleo, chat)["links"] == []
+    with connection(cleo.id) as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_links").fetchone()["n"] == 0
+    # Nobody attaches to someone else's message, not even past the API.
+    with connection(ben.id) as db, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        db.execute("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) "
+                   "VALUES(%s,%s,'shared','note',%s,%s)", (chat, message["id"], str(uuid.uuid4()), ben.id))
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert ben.client.get(f"{CHATS}/{chat}").status_code == 404
+    with connection(ben.id) as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_links").fetchone()["n"] == 0
+
+
+def test_every_kind_is_found_attached_and_shown(inbox_target, people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    house = project(anna, "Gartenhaus Projekt")
+    things = [("note", note(anna, "Gartenhaus Notiz")),
+              ("file", drive(anna, "Gartenhaus Plan.txt", b"Plan")),
+              ("folder", folder(anna, "Gartenhaus Ordner")),
+              ("project", house),
+              ("project_task", project_task(anna, house, "Gartenhaus Genehmigung")),
+              ("inbox_task", inbox_task(anna, "Gartenhaus anrufen")),
+              ("event", event(anna, "Gartenhaus Termin"))]
+    titles = {(kind, "Gartenhaus " + title) for kind, title in [
+        ("note", "Notiz"), ("file", "Plan.txt"), ("folder", "Ordner"), ("project", "Projekt"),
+        ("project_task", "Genehmigung"), ("inbox_task", "anrufen"), ("event", "Termin")]}
+    assert find(anna, "gartenhaus") == titles and find(ben, "gartenhaus") == set()
+    assert find(anna, "genehmigung") == {("project_task", "Gartenhaus Genehmigung")}
+
+    ok(post(anna, chat, *[ref(kind, thing) for kind, thing in things], text="Alles dazu"))
+    cards = {row["kind"]: row for row in links(anna, chat)}
+    assert {(kind, row["title"]) for kind, row in cards.items()} == titles
+    assert cards["project_task"]["project_id"] == house["id"] and cards["project_task"]["done"] is False
+    assert cards["inbox_task"]["due"] == "2026-12-20"
+    assert (cards["event"]["calendar"], cards["event"]["calendar_id"]) == ("Haus", things[-1][1]["calendar_id"])
+    assert cards["event"]["start"].startswith("2026-12-15T18:00")
+    assert links(ben, chat) == [dict(locked=True, message=last(ben, chat)["id"], how="shared")] * 7
+    assert "Gartenhaus " not in json.dumps(show(ben, chat))
+
+    # A project does not take as material what only Chat links to.
+    for kind in ("project", "inbox_task", "event"):
+        response = anna.client.get("/api/project-collections/resources/search", params=dict(kind=kind))
+        assert response.status_code == 422, response.text

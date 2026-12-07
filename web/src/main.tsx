@@ -644,6 +644,15 @@ function App() {
       };
     }
   }, [desktop, mobile, profile?.user.id, taskLimit, taskListVisible]);
+  // A card or a way back in one app asks to show a page of another (`openPage` in chat-links).
+  useEffect(() => {
+    const show = (event: Event) => {
+      const next = (event as CustomEvent<AppRoute>).detail;
+      if (go(next.page)) setJump(next.jump);
+    };
+    window.addEventListener("lumen-open", show);
+    return () => window.removeEventListener("lumen-open", show);
+  });
   // Chat: a message has arrived once an open Lumen of the recipient has read the list („angekommen“).
   useEffect(() => {
     if (desktop || mobile || !profile) return;

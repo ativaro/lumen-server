@@ -36,6 +36,7 @@ mod calendar_timezone;
 mod calendar_tool;
 mod calendar_view;
 mod chat;
+mod chat_links;
 mod code_authoring;
 mod code_block_runs;
 mod code_block_triggers;

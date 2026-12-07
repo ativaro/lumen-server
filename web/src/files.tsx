@@ -180,7 +180,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   useEffect(() => { setChecked([]); }, [q, filter]);
   useEffect(() => {
     const c=new AbortController();setMenu(null);
-    if(initialId)api<FileRow>("/files/"+initialId,undefined,undefined,c.signal).then(f=>{if(!c.signal.aborted)setSelected(f);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
+    // A link to a file shows that file: on a narrow screen its details are a dialog.
+    if(initialId)api<FileRow>("/files/"+initialId,undefined,undefined,c.signal).then(f=>{if(!c.signal.aborted){setSelected(f);if(compactInspector)setInspectorOpen(true);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return()=>c.abort();
   }, [initialId]);
   useEffect(() => {

@@ -1,0 +1,105 @@
+// References between Chat & Meet and the other apps: one card, one way to open the thing, one search "Aus Lumen".
+import { useEffect, useState } from "react";
+import { Lock, Plus } from "lucide-react";
+import { api } from "./api";
+import { AppIcon } from "./app-icon";
+import { locale, tr } from "./i18n";
+import "./chat-links.css";
+
+export type Kind = "note" | "file" | "folder" | "project" | "project_task" | "inbox_task" | "event";
+/** A thing as the server lets this person see it; of one they may not see there is only `locked`. */
+export type Card = {
+  locked?: boolean; kind?: Kind; id?: string; title?: string; size?: number; done?: boolean; due?: string;
+  start?: string; calendar?: string; calendar_id?: string; project_id?: string;
+};
+
+const apps = [
+  { name: "Drive", icon: "drive", kinds: ["file", "folder"] },
+  { name: "Notes", icon: "wissen", kinds: ["note"] },
+  { name: "Kalender", icon: "inbox", kinds: ["event"] },
+  { name: "Projekte", icon: "workbench", kinds: ["project", "project_task"] },
+  { name: "Inbox", icon: "inbox", kinds: ["inbox_task"] },
+] as const;
+const appOf = (kind: Kind) => apps.find(app => (app.kinds as readonly string[]).includes(kind))!;
+
+export const bytes = (size: number) => size < 1e6 ? `${Math.max(1, Math.round(size / 1000))} kB` : `${(size / 1e6).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
+/** A date, or a time with its date, the way this person reads it. */
+function when(value: string) {
+  return value.length === 10
+    ? new Date(value + "T12:00").toLocaleDateString(locale(), { weekday: "short", day: "2-digit", month: "2-digit" })
+    : new Date(value).toLocaleString(locale(), { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+function about(card: Card) {
+  const task = () => [tr("Aufgabe"), tr(card.done ? "erledigt" : "noch offen"), card.due && when(card.due)].filter(Boolean).join(", ");
+  switch (card.kind!) {
+    case "note": return tr("Notiz");
+    case "file": return card.size === undefined ? tr("Datei") : bytes(card.size);
+    case "folder": return tr("Ordner");
+    case "project": return tr("Projekt");
+    case "project_task": case "inbox_task": return task();
+    case "event": return [card.start && when(card.start), card.calendar].filter(Boolean).join(", ");
+  }
+}
+export const cardTitle = (card: Card) => card.locked ? tr("Gesperrter Inhalt") : card.title ?? "";
+export const cardLabel = (card: Card) => `${tr(appOf(card.kind!).name)}: ${card.title}`;
+export const AppSign = ({ kind, size = 26 }: { kind: Kind; size?: number }) => <AppIcon name={appOf(kind).icon} size={size} />;
+
+/** Shows a page of Lumen; the main view owns the navigation and hears this. */
+export function openPage(page: string, jump: { kind: string; id: string; task?: string } | null) {
+  window.dispatchEvent(new CustomEvent("lumen-open", { detail: { page, jump } }));
+}
+export function openThing(card: Card) {
+  const id = card.id!;
+  switch (card.kind!) {
+    case "note": return openPage("note", { kind: "note", id });
+    case "file": return openPage("files", { kind: "file", id });
+    case "folder": return openPage("files", { kind: "folder", id });
+    case "project": return openPage("projects", { kind: "project", id });
+    case "project_task": return openPage("projects", { kind: "project", id: card.project_id!, task: id });
+    case "inbox_task": return openPage("inbox", { kind: "inbox_task", id });
+    case "event": return openPage("inbox", { kind: "calendar_event", id: card.calendar_id!, task: id });
+  }
+}
+
+export function LinkCard({ card, onClick, drag }: { card: Card; onClick?: () => void; drag?: boolean }) {
+  if (card.locked) return <div className="lk-card locked"><Lock size={20} aria-hidden="true" />
+    <span><b>{tr("Inhalt, den du nicht sehen darfst")}</b><small>{tr("Kein Titel, keine Vorschau. Oder es gibt ihn nicht mehr.")}</small></span>
+  </div>;
+  return <button type="button" className="lk-card" onClick={onClick ?? (() => openThing(card))} draggable={drag}
+    onDragStart={drag ? event => event.dataTransfer.setData("text/lumen", JSON.stringify(card)) : undefined}>
+    <AppSign kind={card.kind!} />
+    <span><b>{card.title}</b><small>{tr(appOf(card.kind!).name)} · {about(card)}</small></span>
+  </button>;
+}
+
+/** "Aus Lumen": search everything this person can see and pick it for the message being written. */
+export function FromLumen({ add }: { add: (card: Card) => void }) {
+  const [query, setQuery] = useState(""), [items, setItems] = useState<Card[] | null>(null), [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api<{ items: Card[] }>("/chats/things?" + new URLSearchParams({ query }), undefined, undefined, controller.signal)
+        .then(found => { if (!controller.signal.aborted) { setItems(found.items); setError(""); } })
+        .catch(e => { if (!controller.signal.aborted) setError((e as Error).message); });
+    }, query ? 200 : 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query]);
+  return <>
+    <input type="search" className="lk-search" maxLength={200} aria-label={tr("In Lumen suchen")} placeholder={tr("In Lumen suchen")}
+      value={query} onChange={event => setQuery(event.target.value)} />
+    {error && <p className="error" role="alert">{error}</p>}
+    {!items && !error && <small role="status">{tr("Wird geladen …")}</small>}
+    {items && !items.length && <small role="status">{tr(query ? "Nichts gefunden." : "Noch nichts da.")}</small>}
+    {apps.map(app => {
+      const found = items?.filter(card => (app.kinds as readonly string[]).includes(card.kind!)) ?? [];
+      return found.length > 0 && <section key={app.name} className="lk-group" aria-label={tr(app.name)}>
+        <h3>{tr(app.name)}</h3>
+        {found.map(card => <div key={card.kind! + card.id} className="lk-item">
+          <LinkCard card={card} drag onClick={() => add(card)} />
+          <button type="button" className="secondary" aria-label={tr("{0} an die Nachricht hängen").replace("{0}", () => card.title!)}
+            onClick={() => add(card)}><Plus size={18} aria-hidden="true" /></button>
+        </div>)}
+      </section>;
+    })}
+  </>;
+}

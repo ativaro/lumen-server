@@ -44,6 +44,7 @@
 .ch-stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
 .ch-head { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
 .ch-title { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.panorama .ch-page .ch-who { display: flex; flex: 1; justify-content: flex-start; gap: 12px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; }
 .panorama .ch-title h2, .ch-title small { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .panorama .ch-title h2 { font-size: 17px; font-weight: 600; line-height: 22px; }
 .panorama .ch-page .ch-back { display: none; width: 40px; padding: 0; border: 0; background: transparent; color: var(--text); }
@@ -105,6 +106,11 @@
 
 .ch-composer { padding: 8px 16px 12px; background: var(--window); border-top: 1px solid var(--line); }
 .ch-composer .error { margin: 0 0 8px; }
+.ch-stage.drop { outline: 2px dashed var(--accent); outline-offset: -8px; }
+.ch-pending { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.panorama .ch-page .ch-pending button { max-width: 100%; min-height: 32px; gap: 6px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 12px; font-weight: 400; }
+.ch-pending button > span:not(.lumen-symbol) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ch-bubble .lk-card { min-width: min(260px, 60vw); }
 .ch-replybar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .ch-page .ch-replybar .ch-quote { flex: 1; margin: 0; }
 .ch-replybar button { border: 0; background: transparent; color: var(--muted); }
@@ -122,9 +128,11 @@
 .panorama .ch-page .ch-send { width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border-radius: 50%; }
 
 .ch-side { display: flex; flex-direction: column; width: 320px; flex-shrink: 0; min-height: 0; background: var(--window); border-left: 1px solid var(--line); }
-.ch-sidehead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line); }
-.panorama .ch-sidehead h2, .panorama .ch-sidebody h3 { margin: 0; font-size: 15px; font-weight: 600; }
-.ch-sidehead button { width: 40px; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.ch-sidehead { display: flex; align-items: center; gap: 4px; padding: 12px; border-bottom: 1px solid var(--line); }
+.panorama .ch-sidebody h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.panorama .ch-page .ch-sidehead .ch-tab { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: transparent; color: var(--text); font-size: 12px; white-space: nowrap; }
+.panorama .ch-page .ch-sidehead .ch-tab[aria-pressed=true] { border-color: var(--accent); background: var(--soft); }
+.panorama .ch-page .ch-sidehead .ch-close { flex: 0 0 36px; width: 36px; margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--muted); }
 .ch-sidebody { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; padding: 12px; overflow: auto; }
 .ch-sidebody > * { flex-shrink: 0; }
 .ch-name { margin: 0; font-size: 18px; text-align: center; overflow-wrap: anywhere; }

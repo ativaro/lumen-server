@@ -879,6 +879,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/chats/things",
+            get(crate::chat_links::things).head(not_allowed),
+        )
+        .route(
             "/api/chats/people",
             get(crate::chat::people).head(not_allowed),
         )

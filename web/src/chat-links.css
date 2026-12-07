@@ -1,0 +1,16 @@
+/* The card of a thing from another app, the same in a message, in "Aus Lumen" and next to the thing itself. */
+.lk-card { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 520px; margin: 6px 0 2px; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); font-size: 14px; line-height: 20px; text-align: left; }
+.panorama button.lk-card, .panorama .ch-page button.lk-card { justify-content: flex-start; min-height: 48px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-weight: 400; cursor: pointer; }
+.panorama button.lk-card:hover, .panorama .ch-page button.lk-card:hover { border-color: var(--accent); }
+.lk-card > span:not(.lumen-symbol) { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.lk-card b { font-weight: 600; overflow-wrap: anywhere; }
+.lk-card small { color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.lk-card > svg { flex-shrink: 0; color: var(--muted); }
+.lk-card.locked { border-style: dashed; color: var(--muted); }
+.lk-search { width: 100%; min-height: 40px; }
+.lk-group { display: flex; flex-direction: column; gap: 8px; }
+.lk-group .lk-card { max-width: none; margin: 0; }
+.lk-item { display: flex; gap: 4px; }
+.lk-item .lk-card { flex: 1; min-width: 0; }
+.panorama .ch-page .lk-item > button.secondary { flex-shrink: 0; min-width: 40px; padding: 0; justify-content: center; }
+.panorama .lk-group h3, .panorama .ch-sidebody .lk-group h3 { margin: 4px 0 0; color: var(--muted); font-size: 12px; font-weight: 600; }

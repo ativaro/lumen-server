@@ -30,6 +30,7 @@ pub(crate) async fn search(
     Ok(ResponseJson(result))
 }
 
+/// What a project can take as material, searched by name.
 pub(crate) async fn search_values(
     tx: &mut RequestTransaction,
     kind: &str,
@@ -37,7 +38,24 @@ pub(crate) async fn search_values(
     after: i64,
     category: &str,
 ) -> Result<Value, ApiError> {
-    let required = area(kind)?;
+    area(kind)?;
+    lookup(tx, kind, query, after, category).await
+}
+
+/// The same search over everything that has a name here: also projects, Inbox tasks and appointments, which Chat
+/// links to but a project does not take as material.
+pub(crate) async fn lookup(
+    tx: &mut RequestTransaction,
+    kind: &str,
+    query: &str,
+    after: i64,
+    category: &str,
+) -> Result<Value, ApiError> {
+    let required = match kind {
+        "project" => "projects",
+        "inbox_task" | "event" => "inbox",
+        _ => area(kind)?,
+    };
     if !(0..=5000).contains(&after) {
         return Err(invalid());
     }
@@ -68,6 +86,13 @@ pub(crate) async fn search_values(
             "SELECT id,name AS title,created AS updated FROM file_folders WHERE NOT trashed"
         }
         "url" => "SELECT id,title,updated FROM project_web_links",
+        "project" => "SELECT id,title,updated FROM project_collections WHERE NOT archived",
+        "inbox_task" => {
+            "SELECT id,title,updated FROM inbox_tasks WHERE NOT trashed AND state='ready'"
+        }
+        "event" => {
+            "SELECT id,payload->>'title' AS title,updated FROM inbox_calendar_events WHERE payload->>'_trashed' IS DISTINCT FROM 'true'"
+        }
         "task" => {
             concat!(
                 "SELECT id,title,updated,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed AND ",
@@ -209,7 +234,22 @@ pub(crate) async fn resolve(
         (
             "project_task",
             "projects",
-            "SELECT id,jsonb_build_object('id',id,'title',title,'kind',kind,'done',done,'archived',archived,'revision',revision,'state',CASE WHEN done THEN 'completed' ELSE coalesce((SELECT state FROM lumen_project_run_states(project_id) WHERE item_id=project_items.id),'open') END) FROM project_items WHERE id=ANY($1) AND kind!='project'",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'kind',kind,'done',done,'archived',archived,'revision',revision,'project_id',project_id,'state',CASE WHEN done THEN 'completed' ELSE coalesce((SELECT state FROM lumen_project_run_states(project_id) WHERE item_id=project_items.id),'open') END) FROM project_items WHERE id=ANY($1) AND kind!='project'",
+        ),
+        (
+            "project",
+            "projects",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'archived',archived) FROM project_collections WHERE id=ANY($1)",
+        ),
+        (
+            "inbox_task",
+            "inbox",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'done',done,'due',due) FROM inbox_tasks WHERE id=ANY($1) AND NOT trashed AND state='ready'",
+        ),
+        (
+            "event",
+            "inbox",
+            "SELECT e.id,jsonb_build_object('id',e.id,'title',e.payload->>'title','start',e.payload->'start','calendar_id',e.calendar_id,'calendar',c.title) FROM inbox_calendar_events e JOIN inbox_calendars c ON c.id=e.calendar_id WHERE e.id=ANY($1) AND e.payload->>'_trashed' IS DISTINCT FROM 'true'",
         ),
     ] {
         let ids = references

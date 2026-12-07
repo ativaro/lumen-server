@@ -154,8 +154,17 @@ Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilauft
 Menschen auf demselben Server schreiben sich, im Browser: Einzelchats (je Paar genau einer) und Gruppen mit Name
 und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Reaktionen (👍 ❤️ 😄 🙏),
 Ungelesen-Zähler. Haken: „gesendet“ (der Server hat die Nachricht), „angekommen“ (ein offenes Lumen jeder Person, die
-sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Noch ohne Besprechungen,
-Verweise auf andere Apps und Lumen-Werkzeuge.
+sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Noch ohne Besprechungen und
+Lumen-Werkzeuge.
+
+„Aus Lumen“ hängt Verweise an eine Nachricht (höchstens zehn, auch ohne Text; Migration 284, `chat_links.rs`):
+Dateien und Ordner aus Drive, Notizen, Projekte und ihre Aufgaben, Inbox-Aufgaben und Termine aus Lumen-Kalendern.
+Termine verbundener fremder Kalender speichert Lumen nicht und lassen sich deshalb nicht verknüpfen. Gespeichert werden
+nur Art und Kennung: Die Sache bleibt in ihrer App, der Verweis gibt niemandem ein Recht, und jede Person bekommt die
+Karte mit ihren eigenen Rechten. Wer die Sache nicht sehen darf (oder sie gibt es nicht mehr), bekommt vom Server weder
+Titel noch Art noch Kennung, nur „Inhalt, den du nicht sehen darfst“. Anhängen kann man nur, was man selbst sieht, und
+nur an die eigene Nachricht. Inbox-Aufgaben gehören nur ihrer Person; andere sehen immer die gesperrte Karte. Suche:
+`GET /api/chats/things?query=`.
 
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Wer die
