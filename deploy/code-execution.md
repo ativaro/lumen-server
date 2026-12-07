@@ -79,19 +79,22 @@ Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es i
 - `own_if: "computer"`: die Ausgabe des eigenen Rechners (`computer` gesetzt) zählt nicht; die von
   Lumens Server-Rechner zählt.
 - `own_if: "store"`: Beim Lesen prüft der Server, ob alles Gezeigte sicher ihres ist, und vermerkt es
-  am Beleg (`_own`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; Dateien nicht aus
-  einer Mail oder als Kopie; andere Läufe nur, wenn sie selbst nichts Fremdes gelesen haben. Ohne
-  Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne `reads_foreign`, die Texte anderer zeigen
-  können (Projekt, Gedächtnis, Haushalt, ein Hausschritt mit `lumen_act`).
+  am Beleg (`_own`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; nichts aus der
+  Inbox Übernommenes (Notiz, Projektaufgabe, Verknüpfung, gespeicherter Anhang: am Übergabebeleg
+  oder am Link zurück in die Inbox erkannt); keine kopierten Dateien; andere Läufe nur, wenn sie
+  selbst nichts Fremdes gelesen haben. Ohne Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne
+  `reads_foreign`, die Texte anderer zeigen können (Projekt, Gedächtnis, Haushalt, ein Hausschritt
+  mit `lumen_act`).
 
 Ohne Werkzeug fremd: Läufe der Infrastruktur-App, Anhänge, eine übergebene Mail oder Mitteilung, der
 Text eines externen Ereignisses (auch nach der Ruhezeit), eine übernommene Wiederholung, Antworten
 entfernter Dienste; mitgegebene Notizen und Erinnerungen, sobald eine davon nicht ihre ist. Belege
 von vor dieser Fassung tragen keinen Vermerk und zählen als fremd.
 
-Nicht erkennbar und darum als ihres gezählt: Text aus Web oder Mail, den sie (oder Lumen nach ihrem
-Auftrag) in eine eigene Notiz, Datei, Erinnerung oder Projektaufgabe übernommen hat, und Dateien auf
-ihrem Rechner.
+Nicht erkennbar und darum als ihres gezählt: Text aus Web oder Mail, den sie selbst abgetippt oder
+eingefügt hat, und was Lumen selbst geschrieben hat (`lumen_notes_create`, `lumen_act` „note“,
+Gedächtnis, Projektaufgabe), auch wenn der schreibende Lauf Mail oder Web gelesen hatte; die Namen
+verknüpfter Gespräche eines Projekts; und Dateien auf ihrem Rechner.
 
 ## Code-Dienst aus Quellen bauen
 

@@ -469,6 +469,24 @@ pub(crate) fn hers(column: &str) -> String {
     )
 }
 
+/// Taken over from the Inbox: a receipt names this row (a mail handed on as note, to-do or conversation, a saved
+/// attachment), or its text or address still links back there (a link into a project, a saved answer about a mail
+/// and a mail rule leave no receipt of their own row).
+fn from_mail(id: &str, text: &str) -> String {
+    format!(
+        "(strpos({text},'?app=inbox&')>0 OR EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id'={id}::text))"
+    )
+}
+
+/// Whether the note or memory `d` is surely hers.
+fn her_document() -> String {
+    format!(
+        "d.author_id=lumen_uid() AND {} AND NOT {}",
+        hers("d.data_owner"),
+        from_mail("d.id", "d.body")
+    )
+}
+
 /// What the person's own computer asks instead of `foreign` (decision 58): has the family of one of these tasks
 /// read mail, web, the answer of a service or what others shared? The signals of `foreign`, narrower in two
 /// places, and only here: the output of her own computer is not foreign, and a read of her own stores is not
@@ -489,12 +507,12 @@ pub(crate) async fn foreign_here(
             OR jsonb_exists(t.engine_trace,'foreign')
             OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id)
             OR EXISTS(SELECT 1 FROM (SELECT v AS id FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.context_sources) v) given
-                 WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=given.id::uuid AND d.author_id=lumen_uid() AND {document}))
+                 WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=given.id::uuid AND {document}))
             OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (
                  c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'_own')
                    AND NOT (c.name=ANY($3) AND coalesce(c.arguments->>'computer','')<>'')
                  OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))",
-        document = hers("d.data_owner"),
+        document = her_document(),
     );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(tasks)
@@ -508,9 +526,9 @@ pub(crate) async fn foreign_here(
 }
 
 /// Whether everything one finished read showed is surely the person's own: written under her name, kept where
-/// nobody else is a member, a file she did not take from a mail or copy from elsewhere, and of another run only
-/// one that read nothing foreign itself. Judged when it is read and written on the receipt. What it cannot
-/// tell is not hers.
+/// nobody else is a member, nothing taken over from a mail (`from_mail`), no file copied from elsewhere, and of
+/// another run only one that read nothing foreign itself. Judged when it is read and written on the receipt.
+/// What it cannot tell is not hers.
 pub(crate) async fn own_read(
     tx: &mut RequestTransaction,
     name: &str,
@@ -519,8 +537,8 @@ pub(crate) async fn own_read(
     refs: &[Value],
     revisions: &Map<String, Value>,
 ) -> Result<bool, ApiError> {
-    // documents, files, household entries, projects, other tasks
-    let mut shown: [Vec<&str>; 5] = Default::default();
+    // documents, files, household entries, projects, other tasks, to-dos and links of projects
+    let mut shown: [Vec<&str>; 6] = Default::default();
     shown[0].extend(refs.iter().filter_map(Value::as_str));
     for (key, value) in revisions {
         match key.split_once(':') {
@@ -548,19 +566,35 @@ pub(crate) async fn own_read(
     let id = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let mut listed: Vec<String> = vec![];
     let mut runs: Vec<String> = vec![];
+    let mut pieces: Vec<String> = vec![];
+    if matches!(
+        name,
+        "lumen_project_read" | "lumen_project_tasks" | "lumen_project_task_read"
+    ) {
+        listed.push(id(&arguments["project_id"]));
+    }
     match name {
         // The project hits that stand before the notes of a search.
         "lumen_notes_search" => {
-            listed.extend(rows(result).filter_map(|row| match row["kind"].as_str() {
-                Some("project") => Some(id(&row["id"])),
-                Some("project_task") => Some(id(&row["project_id"])),
-                _ => None,
-            }))
+            for row in rows(result) {
+                match row["kind"].as_str() {
+                    Some("project") => listed.push(id(&row["id"])),
+                    Some("project_task") => {
+                        listed.push(id(&row["project_id"]));
+                        pieces.push(id(&row["id"]));
+                    }
+                    _ => {}
+                }
+            }
         }
         "lumen_projects_list" => listed.extend(rows(&result["items"]).map(|row| id(&row["id"]))),
-        "lumen_project_read" | "lumen_project_tasks" | "lumen_project_task_read" => {
-            listed.push(id(&arguments["project_id"]))
+        // The links of a project, or the chosen sources in a project conversation.
+        "lumen_project_read" => {
+            pieces.extend(rows(&result["links"]).map(|row| id(&row["resource_id"])));
+            pieces.extend(rows(&result["sources"]).map(|row| id(&row["id"])));
         }
+        "lumen_project_tasks" => pieces.extend(rows(&result["items"]).map(|row| id(&row["id"]))),
+        "lumen_project_task_read" => pieces.push(id(&arguments["item_id"])),
         "lumen_routine_history" => runs.extend(rows(result).map(|row| id(&row["id"]))),
         // A step in the house hands back what the service answered.
         "lumen_act" => return Ok(arguments["step"]["kind"] != "household"),
@@ -568,7 +602,8 @@ pub(crate) async fn own_read(
     }
     shown[3].extend(listed.iter().map(String::as_str));
     shown[4].extend(runs.iter().map(String::as_str));
-    let mut ids: [Vec<Uuid>; 5] = Default::default();
+    shown[5].extend(pieces.iter().map(String::as_str));
+    let mut ids: [Vec<Uuid>; 6] = Default::default();
     for (kind, found) in shown.into_iter().enumerate() {
         for value in found {
             let Ok(value) = value.parse() else {
@@ -579,16 +614,18 @@ pub(crate) async fn own_read(
         ids[kind].sort_unstable();
         ids[kind].dedup();
     }
-    let [documents, files, household, projects, tasks] = ids;
+    let [documents, files, household, projects, tasks, pieces] = ids;
     let sql = format!(
-        "SELECT (SELECT count(*) FROM documents d WHERE d.id=ANY($1) AND d.author_id=lumen_uid() AND {document})=cardinality($1::uuid[])
+        "SELECT (SELECT count(*) FROM documents d WHERE d.id=ANY($1) AND {document})=cardinality($1::uuid[])
           AND (SELECT count(*) FROM files f WHERE f.id=ANY($2) AND f.author_id=lumen_uid() AND {file} AND f.purpose='user' AND f.saved_from IS NULL
                  AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text)))=cardinality($2::uuid[])
           AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry})=cardinality($3::uuid[])
           AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND p.owner_id=lumen_uid()
                  AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid()))=cardinality($4::uuid[])
-          AND (SELECT count(*) FROM tasks t WHERE t.id=ANY($5) AND t.actor_id=lumen_uid() AND {task})=cardinality($5::uuid[])",
-        document = hers("d.data_owner"),
+          AND (SELECT count(*) FROM tasks t WHERE t.id=ANY($5) AND t.actor_id=lumen_uid() AND {task})=cardinality($5::uuid[])
+          AND NOT EXISTS(SELECT 1 FROM unnest($6::uuid[]) s(id) LEFT JOIN project_items i ON i.id=s.id LEFT JOIN project_web_links w ON w.id=s.id WHERE {piece})",
+        document = her_document(),
+        piece = from_mail("s.id", "concat(i.notes,w.url)"),
         file = hers("f.data_owner"),
         entry = hers("h.data_owner"),
         task = hers("t.data_owner"),
@@ -599,6 +636,7 @@ pub(crate) async fn own_read(
         .bind(&household)
         .bind(&projects)
         .bind(&tasks)
+        .bind(&pieces)
         .fetch_one(tx.connection())
         .await?;
     Ok(all && (tasks.is_empty() || !foreign_here(tx, &tasks).await?))

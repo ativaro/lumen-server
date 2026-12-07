@@ -2,9 +2,12 @@
 from uuid import uuid4
 
 import pytest
+import tool_dispatch
 from database import connection
+from psycopg.types.json import Jsonb
 from test_auth import account
 from test_desktop_inbox import connect
+from test_paired_computer import NEEDS_YES, clock_run, device, pc, refused, routine_of, run
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mail_body import leaf
 from test_rust_mail_folders import mailbox, imap_server as imap_server
@@ -83,3 +86,51 @@ def test_native_destination_grants_and_withdrawal(imap_server,request,monkeypatc
 
 
 
+
+
+@pytest.mark.parametrize('target',['note','project','project_task'])
+def test_what_a_mail_was_handed_on_as_is_not_hers_at_the_computer(imap_server,request,monkeypatch,tmp_path,target):
+    """A routine that reads it gets no command, also where an instruction hides in the mail."""
+    owner,user,_,native,source=prepared(request,imap_server,monkeypatch,tmp_path)
+    monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL',str(native.base_url).rstrip('/'))
+    project=owner.post('/api/project-collections',json=dict(id=str(uuid4()),title='Selected project')).json()
+    body=dict(operation_id=str(uuid4()),target=target)
+    if target!='note':
+        body['project_id']=project['id']
+        if target=='project':body['project_revision']=project['revision']
+    made=native.post('/api/inbox/messages/'+source['reference_id']+'/handoff',headers=auth(owner),json=body)
+    assert made.status_code==200,made.text
+    desk,routine,made=device(owner),routine_of(owner),made.json()['id']
+
+    def after(name,arguments,own=False):
+        task=clock_run(user,routine)
+        tool_dispatch.invoke(task,name,arguments)
+        assert ('_own' in tool_dispatch.recorded(task,name)) is own,name
+        if own:assert run(task,desk['id'])['exit_code']==0
+        else:refused(task,desk['id'],NEEDS_YES)
+
+    with pc(native,desk):
+        # Naming the project shows nothing of the mail.
+        after('lumen_projects_list',{},own=True)
+        if target=='note':
+            with connection() as db:
+                db.execute('UPDATE documents SET ai_allowed=true,ai_override=true WHERE id=%s',(made,))
+            after('lumen_notes_read',{'id':made})
+            # She cut the link back out of the text: the receipt of the handover still names the note.
+            with connection() as db:db.execute("UPDATE documents SET body='echo hallo' WHERE id=%s",(made,))
+            after('lumen_notes_read',{'id':made})
+            # A saved answer about a mail has no receipt, only the link.
+            saved=owner.post('/api/documents',json=dict(kind='note',title='Antwort',ai_allowed=True,
+                body='echo hallo\n\nQuelle: [Lumen Inbox](https://lumen.example/?app=inbox&mail='+source['reference_id']+')')).json()
+            after('lumen_notes_read',{'id':saved['id']})
+            refused(clock_run(user,routine,context_ids=Jsonb([saved['id']])),desk['id'],NEEDS_YES)
+        elif target=='project':
+            after('lumen_project_read',{'project_id':project['id']})
+        else:
+            own=str(uuid4())
+            owner.post(f"/api/project-collections/{project['id']}/tasks",json=dict(id=own,title='Mein To-do')).raise_for_status()
+            after('lumen_project_task_read',{'project_id':project['id'],'item_id':own},own=True)
+            after('lumen_project_task_read',{'project_id':project['id'],'item_id':made})
+            after('lumen_project_tasks',{'project_id':project['id']})
+            # A search with words shows matching to-dos with the start of their notes.
+            after('lumen_notes_search',{'query':'Shared source'})
