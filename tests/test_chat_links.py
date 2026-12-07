@@ -155,3 +155,46 @@ def test_every_kind_is_found_attached_and_shown(inbox_target, people):
     for kind in ("project", "inbox_task", "event"):
         response = anna.client.get("/api/project-collections/resources/search", params=dict(kind=kind))
         assert response.status_code == 422, response.text
+
+
+def places(who, kind, thing):
+    response = who.client.get(f"{CHATS}/linked", params=dict(kind=kind, id=thing["id"]))
+    if response.status_code == 404:
+        return None
+    return [(row["chat"], row["message"], row["how"]) for row in ok(response)["places"]]
+
+
+def test_the_way_back_leads_to_the_message_and_only_for_who_sees_both(inbox_target, people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    house = project(anna, "Haus")
+    things = [("note", note(anna, "Notiz")), ("file", drive(anna, "Plan.txt", b"Plan")),
+              ("folder", folder(anna, "Ordner")), ("project", house),
+              ("project_task", project_task(anna, house, "Genehmigung")),
+              ("inbox_task", inbox_task(anna, "Anrufen")), ("event", event(anna, "Termin"))]
+    for kind, thing in things:
+        ok(post(anna, chat, ref(kind, thing), text=kind))
+        message = last(anna, chat)["id"]
+        assert places(anna, kind, thing) == [(chat, message, "shared")], kind
+        # Whoever may not see the thing gets no place of it, in the chat or not.
+        assert places(ben, kind, thing) is None and places(cleo, kind, thing) is None, kind
+
+    plan = things[1][1]
+    share(anna, plan, ben)
+    share(anna, plan, cleo)
+    page = ok(ben.client.get(f"{CHATS}/linked", params=dict(kind="file", id=plan["id"])))
+    assert [row["text"] for row in page["places"]] == ["file"] and [row["id"] for row in page["chats"]] == [chat]
+    # Cleo sees the file but is in no chat: nothing of the place, not even the chat's name.
+    assert ok(cleo.client.get(f"{CHATS}/linked", params=dict(kind="file", id=plan["id"]))) == dict(places=[], chats=[], names={})
+
+    # A new version keeps the places, also under its new id, and a file sent from the device is one too.
+    newer = ok(anna.client.post("/api/files", data=dict(replaces=plan["id"]), files={"file": ("Plan.txt", b"Plan 2", "text/plain")}))
+    ok(attach(anna, chat, newer["id"], text="vom Gerät"))
+    sent = last(anna, chat)["id"]
+    first = places(anna, "file", plan)
+    assert first == places(anna, "file", newer) and len(first) == 2 and first[0] == (chat, sent, "shared")
+
+    # Someone who joins later learns nothing of the places from before.
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert places(cleo, "file", plan) == []
+    assert anna.client.get(f"{CHATS}/linked", params=dict(kind="mail", id=plan["id"])).status_code == 422

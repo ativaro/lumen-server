@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Activity,Scale,SlidersHorizontal,ScanSearch,Network,MessagesSquare,ListChecks,ArrowUp,Check,ChevronDown,Link,MessageSquare,Sparkles,X} from 'lucide-react';
 import {api,states,type Task} from './api';
 import {tr} from './i18n';
+import { InChat } from "./chat-links";
 import type {Project,ProjectReference,ResourceKind} from './project-collections';
 import {ProjectTasks} from './project-tasks';
 import {ProjectConversation} from './project-conversation';
@@ -125,6 +126,7 @@ export function ProjectJournal(p:Props){
  return <>
   <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr('LUMEN PROJEKTE')}</small><h1>{project.title}</h1></div><details className="lpn-project-menu"><summary>{tr('Projekt verwalten')}</summary><div>{project.role==='manager'&&<button disabled={busy} onClick={p.members}>{tr('Projektmitglieder')}</button>}{project.role!=='reader'&&<><button disabled={busy||project.archived} onClick={p.edit}>{tr('Bearbeiten')}</button><button disabled={busy||!!question.trim()} onClick={p.archive}>{tr(project.archived?'Wiederherstellen':'In den Papierkorb')}</button></>}</div></details></header>
   {project.archived&&<p className="muted">{tr('Im Papierkorb – Originalinhalte bleiben erhalten.')}</p>}
+  <InChat closed kind="project" id={project.id} title={project.title}/>
   <div className="lpn-layout">
    <ProjectSources sources={sources} links={links} more={next!==null} loading={loading} busy={busy} editable={editable}
     selection={selection} excluded={excluded} all={()=>{setSelection(null);setExcluded([]);}} none={()=>{setSelection([]);setExcluded([]);}} toggle={toggle} reading={reading} error={error} invalid={invalidSelection} onDirty={p.onSourcesDirty}

@@ -166,6 +166,13 @@ Titel noch Art noch Kennung, nur „Inhalt, den du nicht sehen darfst“. Anhän
 nur an die eigene Nachricht. Inbox-Aufgaben gehören nur ihrer Person; andere sehen immer die gesperrte Karte. Suche:
 `GET /api/chats/things?query=`.
 
+Der Rückweg heißt überall „In Chat & Meet“ (Drive: Datei und Ordner, Notes, Projekte und Projektaufgabe, Inbox:
+Aufgabe und Termin): die Nachrichten und Gruppen, die auf die Sache zeigen, auch eine Datei, die vom Gerät gesendet
+wurde, und „In Chat teilen“. Er zeigt nur, was die Person in ihren eigenen Chats lesen darf, und nur zu einer Sache,
+die sie sehen darf (`GET /api/chats/linked?kind=&id=`). Bei Notiz, Ordner und Projekt steht er über dem Inhalt und ist
+dort eine aufklappbare Zeile mit der Anzahl der Orte. In Lumen Desktop und auf dem Telefon fehlt er, weil es dort
+keinen Chat gibt.
+
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Wer die
 Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im

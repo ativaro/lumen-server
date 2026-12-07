@@ -1212,7 +1212,7 @@ function App() {
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
           {page === "bookmarks" && <Bookmarks key={profile.user.id} />}
-          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump.id : undefined} />}
+          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} />}
           {page === "vault" && (
             <VaultPage
               onUnlockChange={setUnlockedVault}

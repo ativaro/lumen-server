@@ -5,7 +5,7 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
-    chat::begin,
+    chat::{begin, names, only},
     project_sources,
 };
 use axum::{
@@ -15,6 +15,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -200,4 +201,50 @@ pub(crate) async fn things(
     tx.commit().await?;
     let items: Vec<&Value> = keys.iter().filter_map(|key| seen.get(key)).collect();
     Ok(Json(json!({"items": items})))
+}
+
+/// "In Chat & Meet", next to a thing in its own app: where in the caller's chats it comes up, and the chats it could
+/// go into. Whoever may not see the thing learns of no place.
+pub(crate) async fn linked(
+    State(db): State<Database>,
+    Query(thing): Query<Thing>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, Method::GET).await?;
+    let key = chosen(&mut tx, vec![thing]).await?.remove(0);
+    // A file keeps its places when it gets a new version.
+    let ids: Vec<Uuid> = if key.0 == "file" {
+        sqlx::query_scalar("SELECT f.id FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=$1")
+            .bind(key.1)
+            .fetch_all(tx.connection())
+            .await?
+    } else {
+        vec![key.1]
+    };
+    // The second half are files a message carries from the sender's device. Row security keeps both to the
+    // caller's chats and to what was written since they joined.
+    // that half reads every message the caller may see; keep a column to index once chats grow large.
+    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3)) p LEFT JOIN chat_messages m ON m.id=p.message_id ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
+        .bind(&key.0)
+        .bind(&ids)
+        .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
+        .fetch_all(tx.connection())
+        .await?;
+    let chats: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'peer',CASE WHEN c.kind='direct' THEN (SELECT o.user_id FROM chat_members o WHERE o.chat_id=c.id AND o.user_id<>me.user_id LIMIT 1) END) FROM chat_members me JOIN chats c ON c.id=me.chat_id WHERE me.user_id=lumen_uid() ORDER BY coalesce((SELECT max(x.created) FROM chat_messages x WHERE x.chat_id=c.id),c.created) DESC,c.id")
+        .fetch_all(tx.connection())
+        .await?;
+    let known = names(&mut tx).await?;
+    tx.commit().await?;
+    let named = only(
+        chats
+            .iter()
+            .map(|row| &row.0["peer"])
+            .chain(places.iter().map(|row| &row.0["sender"])),
+        &known,
+    );
+    let places: Vec<Value> = places.into_iter().map(|row| row.0).collect();
+    let chats: Vec<Value> = chats.into_iter().map(|row| row.0).collect();
+    Ok(Json(
+        json!({"places": places, "chats": chats, "names": named}),
+    ))
 }

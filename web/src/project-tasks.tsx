@@ -3,6 +3,7 @@ import {ArrowLeft,Bell,CalendarDays,Link,Play,Plus,Trash2,Undo2,Wrench,Workflow,
 import {api,states} from './api';
 import {Answer} from './answer';
 import {tr,locale} from './i18n';
+import { InChat } from "./chat-links";
 import type {Project} from './project-collections';
 import './project-tasks.css';
 
@@ -165,6 +166,7 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
               {(result.run.result||result.run.value?.text||result.run.error)&&<details><summary>{tr('Ergebnis ansehen')}</summary>{result.run.value?.redacted?<p>{tr('Ergebnis nicht mehr freigegeben.')}</p>:<Answer text={result.run.result||result.run.value?.text||result.run.error||''}/>}</details>}</section>}
             {editable&&<button className="lpt-unlink" disabled={busy||dirty} onClick={()=>void action(()=>link(null))}>{tr('Verknüpfung entfernen')}</button>}</>:<><button disabled={!editable||busy||dirty} onClick={()=>void action(()=>loadChoices())}><Link size={16}/>{tr('Werkzeug oder Automation verknüpfen')}</button><p className="lpt-caption">{tr('Die Aufgabe funktioniert auch ohne Code-Aktion.')}</p></>}
         </section>
+        {!trash&&<InChat kind="project_task" id={draft.id} title={draft.title}/>}
         <footer className="lpt-footer"><span>{tr(dirty?'Ungespeicherte Änderungen':'Im Projekt gespeichert')}</span>{dirty&&<button className="primary" disabled={busy||!draft.title.trim()} onClick={()=>void action(async()=>{await save();})}>{tr('Speichern')}</button>}{editable&&<button disabled={busy} onClick={()=>void action(()=>archive(saved??draft,true))}><Trash2 size={16}/>{tr('In Papierkorb')}</button>}{trash&&project.role!=='reader'&&!project.archived&&<button disabled={busy} onClick={()=>void action(()=>archive(draft,false))}><Undo2 size={16}/>{tr('Wiederherstellen')}</button>}</footer>
       </aside>}
     </div>

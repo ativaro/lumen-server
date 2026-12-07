@@ -121,7 +121,7 @@ async fn managed(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), ApiError
 }
 
 // every answer reads all active accounts; look up only the mentioned ones once a server has thousands.
-async fn names(tx: &mut RequestTransaction) -> Result<HashMap<Uuid, String>, ApiError> {
+pub(crate) async fn names(tx: &mut RequestTransaction) -> Result<HashMap<Uuid, String>, ApiError> {
     Ok(tx.chat_directory().await?.into_iter().collect())
 }
 
@@ -271,7 +271,7 @@ pub(crate) async fn list(
 }
 
 /// The names of the accounts an answer mentions; one that is gone or disabled has none.
-fn only<'a>(
+pub(crate) fn only<'a>(
     ids: impl Iterator<Item = &'a Value>,
     known: &HashMap<Uuid, String>,
 ) -> Map<String, Value> {

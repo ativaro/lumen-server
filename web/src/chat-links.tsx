@@ -1,8 +1,10 @@
-// References between Chat & Meet and the other apps: one card, one way to open the thing, one search "Aus Lumen".
-import { useEffect, useState } from "react";
+// References between Chat & Meet and the other apps: one card, one way to open the thing, one search "Aus Lumen",
+// and next to a thing in its own app the way back to the messages that point at it.
+import { useEffect, useRef, useState } from "react";
 import { Lock, Plus } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
+import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { locale, tr } from "./i18n";
 import "./chat-links.css";
 
@@ -102,4 +104,62 @@ export function FromLumen({ add }: { add: (card: Card) => void }) {
       </section>;
     })}
   </>;
+}
+
+type Place = { chat: string; how: "shared" | "made" | "group"; message: string | null; sender: string | null; text: string | null; created: string };
+type Places = { places: Place[]; chats: { id: string; kind: "direct" | "group"; name: string; peer: string | null }[]; names: Record<string, string> };
+const hows = { shared: "dort geteilt", made: "daraus entstanden", group: "Gruppe ist mit diesem Projekt verknüpft" };
+
+/** What was chosen with "In Chat teilen"; the chat takes it over when it opens. */
+export const offered: { chat?: string; card?: Card } = {};
+
+/** "In Chat & Meet" next to a thing in its own app; `closed` where it sits above the content itself, so that it
+ * takes one line there. Chat is a page of the browser, so apps shown inside Lumen Desktop or the phone leave it out. */
+export function InChat({ kind, id, title, closed }: { kind: Kind; id: string; title: string; closed?: boolean }) {
+  const [data, setData] = useState<Places | null>(null), [picking, setPicking] = useState(false), [error, setError] = useState("");
+  const away = isDesktopPresentation() || isMobilePresentation();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    setData(null); setError(""); setPicking(false);
+    if (away) return;
+    const controller = new AbortController();
+    api<Places>("/chats/linked?" + new URLSearchParams({ kind, id }), undefined, undefined, controller.signal)
+      .then(found => { if (!controller.signal.aborted) setData(found); })
+      // Nothing to link to (not saved yet, in a trash): no block.
+      .catch(e => { if (!controller.signal.aborted && (e as { status?: number }).status !== 404) setError((e as Error).message); });
+    return () => controller.abort();
+  }, [kind, id, away]);
+  useEffect(() => { if (picking) dialog.current?.showModal(); }, [picking]);
+  if (error) return <p className="error" role="alert">{error}</p>;
+  if (!data) return null;
+  // A direct chat carries no name of its own; it is called after the other person.
+  const nameOf = (chat: string) => {
+    const row = data.chats.find(row => row.id === chat);
+    return row?.kind === "group" ? tr("Gruppe {0}").replace("{0}", () => row.name)
+      : tr("Chat mit {0}").replace("{0}", () => data.names[row?.peer ?? ""] ?? tr("Abgeschaltetes Konto"));
+  };
+  const share = (chat: string) => {
+    offered.chat = chat; offered.card = { kind, id, title };
+    openPage("chat", { kind: "chat", id: chat });
+  };
+  return <section className="lk-in" aria-label={tr("In Chat & Meet")}>
+    <details open={!closed}>
+      <summary>{tr("In Chat & Meet")}{data.places.length > 0 && ` · ${data.places.length}`}</summary>
+      <div>
+        {data.places.map(place => <button type="button" className="lk-card" key={place.chat + place.how + place.message}
+          onClick={() => openPage("chat", { kind: "chat", id: place.chat, task: place.message ?? undefined })}>
+          <AppIcon name="chat" size={26} />
+          <span><b>{nameOf(place.chat)}</b><small>{[tr(hows[place.how]), when(place.created), place.text].filter(Boolean).join(" · ")}</small></span>
+        </button>)}
+        {!data.places.length && <small>{tr("Noch in keinem Chat, den du siehst.")}</small>}
+        <button type="button" className="secondary" onClick={() => setPicking(true)}>{tr("In Chat teilen")}</button>
+      </div>
+    </details>
+    {picking && <dialog ref={dialog} className="lk-dialog" aria-label={tr("In welchen Chat?")} onClose={() => setPicking(false)}>
+      <h2>{tr("In welchen Chat?")}</h2>
+      {data.chats.map(row => <button type="button" className="secondary" key={row.id} onClick={() => share(row.id)}>{nameOf(row.id)}</button>)}
+      {!data.chats.length && <p>{tr("Noch kein Chat. Beginne einen in Chat & Meet.")}</p>}
+      <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
+    </dialog>}
+  </section>;
 }

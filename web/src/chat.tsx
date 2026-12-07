@@ -3,7 +3,7 @@ import { BellOff, Check, CheckCheck, ChevronLeft, FileText, Mic, MoreHorizontal,
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
-import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, type Card } from "./chat-links";
+import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, offered, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
 import { liveRefresh } from "./live-refresh";
@@ -121,7 +121,7 @@ function Pictures({ value, pick }: { value: string; pick: (icon: string) => void
   </div>;
 }
 
-export function Chat({ me, jump }: { me: string; jump?: string }) {
+export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: string } }) {
   useLanguage();
   const [chats, setChats] = useState<Row[] | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -131,6 +131,7 @@ export function Chat({ me, jump }: { me: string; jump?: string }) {
   const [side, setSide] = useState<"" | "add" | "info">("");
   const [pending, setPending] = useState<Card[]>([]);
   const [dropping, setDropping] = useState(false);
+  const [wanted, setWanted] = useState("");
   const [dialog, setDialog] = useState<"chat" | "group" | "add" | "leave" | "">("");
   const [people, setPeople] = useState<Person[]>([]);
   const [picture, setPicture] = useState("house");
@@ -251,7 +252,9 @@ export function Chat({ me, jump }: { me: string; jump?: string }) {
       if (current.current !== page.id) return;
       if (element) place.current = { height: element.scrollHeight, top: element.scrollTop };
       named(page.names);
-      setRoom(old => old?.id === page.id ? { ...old, older: page.older, reactions: page.reactions, links: page.links, messages: [...page.messages, ...old.messages] } : old);
+      // The way back to a message may ask for the same page again while it is on its way: nothing comes twice.
+      setRoom(old => old?.id === page.id ? { ...old, older: page.older, reactions: page.reactions, links: page.links,
+        messages: [...page.messages.filter(message => !(message.seq >= old.messages[0]?.seq)), ...old.messages] } : old);
     } catch (e) { failed(e); }
   }
   /** One change of the open chat: send it, then read what the server holds now. */
@@ -264,8 +267,23 @@ export function Chat({ me, jump }: { me: string; jump?: string }) {
     } catch (e) { failed(e); return false; }
     finally { setBusy(false); }
   }
-  // A "Neue Nachricht" Mitteilung opens its chat.
-  useEffect(() => { if (jump && jump !== current.current) choose(jump); }, [jump]);
+  // A Mitteilung opens its chat; the way back from another app opens it at a message or with a thing to send.
+  useEffect(() => {
+    if (!jump) return;
+    if (jump.id !== current.current) choose(jump.id);
+    setWanted(jump.task ?? "");
+    if (offered.chat === jump.id && offered.card) {
+      addThing(offered.card);
+      offered.chat = offered.card = undefined;
+    }
+  }, [jump]);
+  // pages back until the message is there; read around it once chats get long.
+  useEffect(() => {
+    if (!wanted || room?.id !== open) return;
+    if (room.messages.some(message => message.id === wanted)) { setWanted(""); jumpTo(wanted); }
+    else if (room.older) void older();
+    else setWanted("");
+  }, [wanted, room]);
 
   /** Puts a file into the sender's own Drive and answers its id. */
   async function upload(file: File) {

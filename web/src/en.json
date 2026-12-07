@@ -7489,5 +7489,15 @@
   "Noch nichts da.": "Nothing there yet.",
   "{0} an die Nachricht hängen": "Attach {0} to the message",
   "Diesen Inhalt kannst du nicht verknüpfen.": "You cannot link this content.",
-  "noch offen": "open"
+  "noch offen": "open",
+  "In Chat & Meet": "In Chat & Meet",
+  "In Chat teilen": "Share in chat",
+  "Noch in keinem Chat, den du siehst.": "Not in any chat you can see yet.",
+  "In welchen Chat?": "Into which chat?",
+  "Noch kein Chat. Beginne einen in Chat & Meet.": "No chat yet. Start one in Chat & Meet.",
+  "dort geteilt": "shared there",
+  "daraus entstanden": "made from it",
+  "Gruppe ist mit diesem Projekt verknüpft": "The group is linked to this project",
+  "Gruppe {0}": "Group {0}",
+  "Chat mit {0}": "Chat with {0}"
 }

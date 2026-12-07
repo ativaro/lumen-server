@@ -1,6 +1,7 @@
 import {liveRefresh} from "./live-refresh";
 import { NoteCapture } from "./note-capture";
 import { NoteConnections } from "./note-connections";
+import { InChat } from "./chat-links";
 import { NoteColumns } from "./note-columns";
 import { NoteDiscuss } from "./note-discuss";
 import { NoteRecovery, type RecoveryLocation } from "./note-recovery";
@@ -597,6 +598,7 @@ export function Documents({
             {kind === "note" && <NoteTagsEditor compact key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => { setDoc({...doc, body}); setDirty(true); }}/>}
             </div>
             <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>
+            {kind === "note" && <InChat closed kind="note" id={doc.id} title={doc.title}/>}
             <NoteEditor key={"editor:" + doc.id}
               value={doc.body}
               readOnly={readOnly || busy}

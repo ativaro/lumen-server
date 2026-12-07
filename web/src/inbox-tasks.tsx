@@ -2,6 +2,7 @@ import {useEffect,useRef,useState,lazy,Suspense} from 'react';
 import {ArrowLeft,ListTodo,Plus,RefreshCw,Workflow} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
+import { InChat } from "./chat-links";
 import {Empty} from './ui';
 import type {InboxScope} from './inbox-chat';
 import type {InboxMessage} from './inbox-mail';
@@ -120,6 +121,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
           {selected.state==='ready'&&!selected.trashed&&<section className="li-task-automation-start"><div><h3><Workflow size={17}/>{tr('Von Lumen begleiten lassen')}</h3><p className="muted">{tr('Einmal einrichten. Danach arbeitet Lumen nach deinem Zeitplan.')}</p></div><button disabled={!canCreate||busy||reading||!hasBody||!!bodyError} onClick={()=>{setTemplate('');setAutomating(true);}}>{tr('Automatisieren')}</button></section>}
           <div className="inline-actions">{selected.state==='ready'&&!selected.trashed&&<button disabled={!canCreate||busy||reading||!hasBody||!!bodyError} onClick={()=>{setEditingId(selected.id);setEditingRevision(selected.revision);setDraft({operation_id:crypto.randomUUID(),title:selected.title,body,due:selected.due||'',source_id:selected.source_id});setCreating(true);}}>{tr('Bearbeiten')}</button>}{selected.state==='ready'&&!selected.trashed&&<button disabled={!canCreate||busy||mutating.includes(selected.id)} onClick={()=>void change({done:!selected.done})}>{tr(selected.done?'Als offen markieren':'Als erledigt markieren')}</button>}
             <button disabled={!canCreate||busy||mutating.includes(selected.id)} onClick={()=>{if(selected.trashed||confirm(tr('Diese Aufgabe in den Papierkorb verschieben? Inhalt und Fälligkeit bleiben erhalten.')))void change({trashed:!selected.trashed});}}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button></div>
+          {selected.state==='ready'&&!selected.trashed&&<InChat kind="inbox_task" id={selected.id} title={selected.title}/>}
           <p className="muted">{tr('Aufgaben im Papierkorb bleiben erhalten und lassen sich wiederherstellen. Wiederherstellen führt nichts aus.')}</p>
         </>:<Empty icon={ListTodo} title={tr('Eine Aufgabe auswählen')} text={tr('Hier findest du Inhalt, Fälligkeit und Status deiner persönlichen Aufgabe.')}/>}</section>
     </div>}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Share2, Trash2, MoreHorizontal, Search, ChevronDown, Clock, Users, MapPin } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
+import { InChat } from "./chat-links";
 import { CalendarProposalReview,calendarProposalStates,type CalendarProposal } from "./calendar-proposal";
 import {CalendarInvitation,CalendarImport,CalendarAttendees} from "./calendar-invitations";
 import type {MailDraft} from "./inbox-composer";
@@ -236,7 +237,8 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
           {allDay&&!!editing.reminder_minutes&&<p className="muted">{tr("Bei ganztägigen Terminen gilt 00:00 Uhr in der Kalenderzeitzone als Beginn.")}</p>}
           {(!instance||editScope!=="one")&&editing.repeat&&editing.repeat!=="none"&&<CalendarRecurrence repeat={editing.repeat} value={editing.recurrence||emptyRecurrence()} start={editing.start} onChange={recurrence=>setEditing({...editing,recurrence})}/>}
 
-          </div></details></fieldset>}</aside></div>
+          </div></details></fieldset>}
+          {!!editing.revision && !foreign && <InChat kind="event" id={editing.id} title={editing.title}/>}</aside></div>
           <fieldset disabled={busy || !writeable(calendar) || !canCreate || editing.series_closed || editing.external?.readonly}>{writeable(calendar) && <div className="inline-actions li-event-footer"><button className="primary" onClick={()=>{inviteAfterSave.current=false;}}>{tr(foreign?"Änderung prüfen":"Termin speichern")}</button>{!foreign&&onCompose&&(!editing.revision||editing.can_invite)&&(!instance||editScope==='all')&&<button type="submit" disabled={!editing.attendees?.length} onClick={()=>{inviteAfterSave.current=true;}}>{tr('Speichern und einladen')}</button>}{instance?.is_exception&&editScope==="one"&&<button type="button" onClick={()=>void run(async()=>{await saveSeries("reset");close(true);refreshEvents();setNotice(tr("Ausnahme zurückgesetzt."));})}>{tr("Ausnahme zurücksetzen")}</button>}{editing.revision > 0 && !foreign && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Termin löschen")}</button>}</div>}
           {confirmDelete && <div className="li-notice"><p>{tr("Diesen Termin in den Papierkorb verschieben?")}</p><button type="button" onClick={() => void run(async () => { if(instance&&editScope!=="all")await saveSeries("cancel");else{const removed=await api<Appointment>("/calendar/local/" + calendar.id + "/events/" + editing.id + "?revision=" + editing.revision, undefined, "DELETE");setUndo({before:original,after:removed,restore:true});}close(true);refreshEvents();setNotice(tr("Termin im Papierkorb.")); })}>{tr("Löschen bestätigen")}</button></div>}
         </fieldset>

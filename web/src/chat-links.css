@@ -14,3 +14,17 @@
 .lk-item .lk-card { flex: 1; min-width: 0; }
 .panorama .ch-page .lk-item > button.secondary { flex-shrink: 0; min-width: 40px; padding: 0; justify-content: center; }
 .panorama .lk-group h3, .panorama .ch-sidebody .lk-group h3 { margin: 4px 0 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+
+/* "In Chat & Meet" inside the other apps. */
+.lk-in { flex-shrink: 0; max-width: 520px; margin: 12px 0; text-align: left; }
+.lk-in summary { padding: 6px 0; font-size: 14px; font-weight: 600; cursor: pointer; }
+.lk-in details > div { display: flex; flex-direction: column; gap: 6px; }
+.lk-in .lk-card { margin: 0; }
+.lk-in small { color: var(--muted); font-size: 12px; line-height: 18px; }
+/* Notes gives every section above the editor little room and its own scroll; opened, this one may take more. */
+.panorama[data-page=note] .knowledge-editor > section.lk-in { max-height: min(40dvh, 320px); margin: 0; }
+.lk-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; color: var(--text); background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
+.lk-dialog[open] { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.lk-dialog::backdrop { background: #0008; }
+.panorama .lk-dialog h2 { margin: 0 0 4px; font-size: 20px; font-weight: 500; }
+.lk-dialog button { min-height: 40px; overflow-wrap: anywhere; }

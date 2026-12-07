@@ -883,6 +883,10 @@ pub fn router(database: Database) -> Router {
             get(crate::chat_links::things).head(not_allowed),
         )
         .route(
+            "/api/chats/linked",
+            get(crate::chat_links::linked).head(not_allowed),
+        )
+        .route(
             "/api/chats/people",
             get(crate::chat::people).head(not_allowed),
         )
