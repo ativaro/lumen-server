@@ -3,13 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
 import { api, stateLabel, Task } from "./api";
-import { ComputerEffects } from "./computer-effects";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
 
-/** `effects` are what happened on a computer for this message: they stand between it and Lumen's answer. */
-export function ConversationMessages({ task, children, result, effects }: { task: Task; children?: ReactNode; result?:ReactNode; effects?:ReactNode }) {
+export function ConversationMessages({ task, children, result }: { task: Task; children?: ReactNode; result?:ReactNode }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
   useEffect(() => { setCopied(false); setError(""); }, [task.id, task.result]);
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
@@ -20,7 +18,6 @@ export function ConversationMessages({ task, children, result, effects }: { task
       <div className="conversation-message conversation-message--user user-message">{task.prompt}</div>
       {time}
     </div>
-    {effects}
     <div className="conversation-message-row conversation-message-row--assistant">
       <div className="conversation-speaker"><LumenHalo active={active && task.state !== "waiting_approval"}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
@@ -84,7 +81,7 @@ export function ConversationHistory({ task, dialog = false }: { task: Task; dial
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <div className="conversation-turn" key={row.id}>
-          {dialog ? <ConversationMessages task={row} effects={row.has_computer_effects && <ComputerEffects task={row.id} revision={0} writable={false}/>}/> : <><div className="user-message">{row.prompt}</div><Answer text={row.result || ""}/></>}
+          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{row.prompt}</div><Answer text={row.result || ""}/></>}
         </div>
       ))}
     </>

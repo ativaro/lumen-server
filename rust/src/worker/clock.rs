@@ -275,9 +275,6 @@ pub(crate) async fn heartbeat(db: &Database) -> Result<(), ApiError> {
         .bind(photos).bind(code).execute(&mut *tx).await?;
     sqlx::query("UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()")
         .execute(&mut *tx).await?;
-    // A killed waiter cannot consume its one-use row. Retire it on the ordinary heartbeat.
-    sqlx::query("DELETE FROM desktop_actions a WHERE app='computer' AND NOT EXISTS(SELECT FROM live_computer_actions live WHERE live.id=a.id)")
-        .execute(&mut *tx).await?;
     // Remote Vault unlock relays: the native API owns the lifecycle, the clock only expires them.
     sqlx::query("UPDATE vault_unlock_requests SET state='expired',ciphertext=NULL WHERE expires<=clock_timestamp() AND state IN ('pending','approved')")
         .execute(&mut *tx).await?;
@@ -417,30 +414,29 @@ pub(crate) async fn routine_job(mut operation: Value, seconds: u64) -> Result<Va
 /// One signed operation on the API's internal route `purpose`, which holds in-memory grants
 /// (Vault sessions) that this process does not have.
 pub(crate) async fn internal(
-    purpose: &str,
     mut operation: Value,
     seconds: u64,
+    down: &'static str,
 ) -> Result<Value, ApiError> {
-    const DOWN: ApiError = ApiError(
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        "Die native Quellenprüfung ist vorübergehend nicht erreichbar.",
-    );
-    operation["purpose"] = json!(purpose);
+    let gone = || ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, down);
+    // The API gives up after `seconds` and says so; this side waits a little longer for that.
+    operation["purpose"] = json!("source-proposal");
+    operation["seconds"] = json!(seconds);
     let ticket = crate::service_config::encrypt(&operation)?;
     let response = client()
-        .ok_or(DOWN)?
-        .post(connector_base().ok_or(DOWN)? + "/api/internal/" + purpose)
+        .ok_or_else(gone)?
+        .post(connector_base().ok_or_else(gone)? + "/api/internal/source-proposal")
         .bearer_auth(ticket)
-        .timeout(Duration::from_secs(seconds))
+        .timeout(Duration::from_secs(seconds + 2))
         .send()
         .await
-        .map_err(|_| DOWN)?;
+        .map_err(|_| gone())?;
     let status = response.status();
-    let raw = response.bytes().await.map_err(|_| DOWN)?;
+    let raw = response.bytes().await.map_err(|_| gone())?;
     if raw.len() > 1024 * 1024 {
-        return Err(DOWN);
+        return Err(gone());
     }
-    let value: Value = serde_json::from_slice(&raw).map_err(|_| DOWN)?;
+    let value: Value = serde_json::from_slice(&raw).map_err(|_| gone())?;
     if status != axum::http::StatusCode::OK || !value.is_object() {
         let status = if status.is_client_error() || status.is_server_error() {
             status
@@ -453,7 +449,7 @@ pub(crate) async fn internal(
                 .as_str()
                 .filter(|d| d.chars().count() <= 500)
                 .unwrap_or(""),
-            DOWN.1,
+            down,
         ));
     }
     Ok(value)

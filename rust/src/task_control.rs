@@ -450,7 +450,7 @@ pub(crate) async fn change_in(
         task["state"].as_str(),
         Some("completed" | "failed" | "cancelled" | "interrupted")
     );
-    // Cancelling also ends the commands this task started on Lumen's computer.
+    // Cancelling also ends the commands this task started, on Lumen's computer and on the person's.
     let mut ran = false;
     let output = if action == "dismiss" {
         if !terminal {
@@ -492,7 +492,7 @@ pub(crate) async fn change_in(
     original(db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
     tx.commit().await?;
     if ran {
-        crate::own_computer::cancelled(id).await;
+        crate::own_computer::cancelled(uuid(&task["actor_id"])?, id).await;
     }
     Ok(Json(output))
 }

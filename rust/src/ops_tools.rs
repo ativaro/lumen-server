@@ -264,10 +264,7 @@ pub(crate) async fn execute(
         "lumen_desktop_diagnostic_result" | "lumen_desktop_result" => {
             let id = parse(arguments)?.id;
             let result = if call.name == "lumen_desktop_result" {
-                match crate::computer_effect::status(call, id).await? {
-                    Some(status) => status,
-                    None => crate::device_management::status_as(&mut call.request, id).await?,
-                }
+                crate::device_management::status_as(&mut call.request, id).await?
             } else {
                 crate::device_actions::diagnostic_status_as(&mut call.request, id).await?
             };

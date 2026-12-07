@@ -1,9 +1,10 @@
-//! MCP programs on the person's own computer, connected like any other MCP service. Nothing listens
-//! there: the paired desktop asks (`/bridge/programs/poll`), names the programs the person entered on
-//! it and takes one request at a time; each answer comes back once (`/bridge/programs/reply`). The
-//! relay (`mcp_transport`) is the only caller. The mailbox lives in the memory of the one API process:
-//! nothing is stored, a request is handed out once and never repeated. The desktop's side of this:
-//! Lumen Desktop, `native/service/README.md`, „Programs for the Server“.
+//! The way to the person's own computer. Nothing listens there: the paired desktop asks
+//! (`/bridge/programs/poll`), says what it offers and takes one request at a time; each answer comes
+//! back once (`/bridge/programs/reply`). It offers the MCP programs the person entered on it, connected
+//! like any other MCP service (the relay `mcp_transport` asks them), and, while its person lets Lumen use
+//! this computer, the commands of the `lumen_computer_*` tools (`own_computer` asks). The mailbox lives
+//! in the memory of the one API process: nothing is stored, a request is handed out once and never
+//! repeated. The desktop's side of this: Lumen Desktop, `native/service/README.md`.
 //! one API process (as the chart and Compose run it); several would need a shared mailbox.
 
 use crate::{
@@ -75,6 +76,10 @@ struct Desk {
     queue: VecDeque<Value>,
     waiting: HashMap<String, oneshot::Sender<Value>>,
     arrived: Arc<Notify>,
+    /// The last question said that its person lets Lumen use this computer.
+    computer: bool,
+    /// A task of this person was cancelled: the open question is answered now, so that it hears of it.
+    recheck: bool,
 }
 impl Desk {
     fn asking(&self) -> bool {
@@ -115,13 +120,84 @@ pub(crate) struct Program {
     id: String,
 }
 
+/// A task of this person was cancelled. The computers she lets Lumen use ask again at once and learn
+/// which of their commands that ends (`cancelled_of`).
+pub(crate) fn recheck(user: Uuid) {
+    for ((owner, _), desk) in desks().iter_mut() {
+        if *owner == user && desk.computer {
+            desk.recheck = true;
+            desk.arrived.notify_waiters();
+        }
+    }
+}
+
+/// Why an exchange with the person's computer brought no answer.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Silence {
+    /// It is not there, or Lumen may not use it: nothing was sent.
+    Absent,
+    /// It took the request and did not answer: the outcome is unclear.
+    Unclear,
+}
+
+/// One request to the computer itself, answered by it within `wait`. Handed out only to a question
+/// that says Lumen may use this computer.
+pub(crate) async fn ask_computer(
+    user: Uuid,
+    device: Uuid,
+    request: Value,
+    wait: Duration,
+) -> Result<Value, Silence> {
+    let key = (user, device);
+    let id = Uuid::new_v4().simple().to_string();
+    let (answer, mut answered) = oneshot::channel();
+    {
+        let mut all = desks();
+        let desk = all
+            .get_mut(&key)
+            .filter(|desk| desk.asking() && desk.computer)
+            .ok_or(Silence::Absent)?;
+        desk.queue.push_back(json!({"id": id, "computer": request}));
+        desk.waiting.insert(id.clone(), answer);
+        desk.arrived.notify_one();
+    }
+    let exchange = Exchange(key, id);
+    let end = Instant::now() + wait;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(1), &mut answered).await {
+            // A reply is an object; `null` says that the request never left the Server.
+            Ok(Ok(Value::Null)) => return Err(Silence::Absent),
+            Ok(Ok(message)) => return Ok(message),
+            Ok(Err(_)) => return Err(Silence::Unclear),
+            Err(_) if exchange.untaken_and_gone() => return Err(Silence::Absent),
+            Err(_) if Instant::now() >= end || CLOSING.load(Ordering::SeqCst) => {
+                return Err(if exchange.untaken() {
+                    Silence::Absent
+                } else {
+                    Silence::Unclear
+                });
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 /// A request in the mailbox. When its exchange ends, an answer is awaited no longer and a request
 /// the desktop has not taken is never handed out.
 struct Exchange(Key, String);
 impl Exchange {
+    fn untaken(&self) -> bool {
+        desks()
+            .get(&self.0)
+            .is_some_and(|desk| desk.queue.iter().any(|r| r["id"] == self.1.as_str()))
+    }
+    /// Nobody will take it: its desktop is silent, or no longer lets Lumen use the computer.
     fn untaken_and_gone(&self) -> bool {
         desks().get(&self.0).is_some_and(|desk| {
-            !desk.asking() && desk.queue.iter().any(|r| r["id"] == self.1.as_str())
+            desk.queue.iter().any(|r| {
+                r["id"] == self.1.as_str()
+                    && (!desk.asking() || (!desk.computer && r.get("computer").is_some()))
+            })
         })
     }
 }
@@ -250,6 +326,32 @@ async fn paired(db: &Database, headers: &HeaderMap) -> Result<Key, ApiError> {
 #[serde(deny_unknown_fields)]
 struct Poll {
     programs: Vec<Offer>,
+    /// There exactly while the person lets Lumen use this computer.
+    computer: Option<Computer>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Computer {
+    /// The commands that still run there, by the tool call that started each.
+    running: Vec<Uuid>,
+}
+
+/// Of these commands, those whose task the person cancelled.
+async fn cancelled_of(
+    db: &Database,
+    headers: &HeaderMap,
+    running: &[Uuid],
+) -> Result<Vec<String>, ApiError> {
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tx = db.begin_paired(headers, None).await?;
+    let found: Vec<Uuid> = sqlx::query_scalar("SELECT c.id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=ANY($1) AND c.actor_id=lumen_uid() AND t.state='cancelled'")
+        .bind(running)
+        .fetch_all(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(found.iter().map(|id| id.simple().to_string()).collect())
 }
 
 pub(crate) async fn poll(
@@ -270,29 +372,45 @@ pub(crate) async fn poll(
     {
         return Err(invalid());
     }
+    let computer = body.computer.is_some();
+    let running = body.computer.map(|c| c.running).unwrap_or_default();
     let arrived = {
         let mut all = desks();
         let desk = all.entry(key).or_default();
         desk.offers = body.programs;
+        desk.computer = computer;
+        desk.recheck = false;
         desk.asked = Some(Instant::now());
         desk.arrived.clone()
     };
+    let mut stop = cancelled_of(&db, &headers, &running).await?;
     let end = Instant::now() + HOLD;
     let next = loop {
         // Made before the look, so that nothing that arrives in between is missed.
         let notified = arrived.notified();
-        if let Some(next) = desks()
-            .get_mut(&key)
-            .and_then(|desk| desk.queue.pop_front())
-        {
-            break Some(next);
+        let (next, recheck) = desks().get_mut(&key).map_or((None, false), |desk| {
+            let at = desk
+                .queue
+                .iter()
+                .position(|r| computer || r.get("computer").is_none());
+            (at.and_then(|at| desk.queue.remove(at)), desk.recheck)
+        });
+        if next.is_some() {
+            break next;
         }
-        if CLOSING.load(Ordering::SeqCst) || tokio::time::timeout_at(end, notified).await.is_err() {
+        if !stop.is_empty()
+            || recheck
+            || CLOSING.load(Ordering::SeqCst)
+            || tokio::time::timeout_at(end, notified).await.is_err()
+        {
             break None;
         }
     };
     if let Some(desk) = desks().get_mut(&key) {
         desk.asked = Some(Instant::now());
+    }
+    if stop.is_empty() {
+        stop = cancelled_of(&db, &headers, &running).await?;
     }
     // The question may have been open while the computer lost its pairing: nothing goes to it then.
     if let Some(next) = &next
@@ -302,11 +420,19 @@ pub(crate) async fn poll(
             .get_mut(&key)
             .and_then(|desk| desk.waiting.remove(next["id"].as_str().unwrap_or_default()));
         if let Some(waiting) = waiting {
-            let _ = waiting.send(failure(&next["message"]["id"], -32600, ABSENT));
+            let _ = waiting.send(if next.get("computer").is_some() {
+                Value::Null
+            } else {
+                failure(&next["message"]["id"], -32600, ABSENT)
+            });
         }
         return Err(error);
     }
-    Ok(Json(json!({"request": next})))
+    let mut answer = json!({"request": next});
+    if !stop.is_empty() {
+        answer["stop"] = json!(stop);
+    }
+    Ok(Json(answer))
 }
 
 #[derive(Deserialize)]

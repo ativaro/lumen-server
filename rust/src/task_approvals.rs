@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -56,12 +56,8 @@ pub(crate) async fn list(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let id = id.parse::<uuid::Uuid>().map_err(|_| invalid())?;
-    if uri.query() == Some("view=effects") {
-        return crate::computer_effect::listing(&db, &headers, id, true).await;
-    }
     let mut tx = db.begin_device(&headers, "tasks").await?;
     crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full).await?;
     if !tx.session.capabilities.iter().any(|v| v == "approvals") {

@@ -383,12 +383,7 @@ pub(crate) fn unshown(messages: &[Value], receipts: &[Value], secret: Option<&[u
     let mut left: Vec<usize> = (0..receipts.len())
         .filter(|index| {
             let row = &receipts[*index];
-            let handoff = row["name"]
-                .as_str()
-                .and_then(|name| tool_contract::get(name).ok())
-                .is_some_and(|spec| spec["handoff_only"] == true);
-            // A handoff keeps no result and changes nothing that a second one could double.
-            writes(row) && class(row) != Class::Refused && !(handoff && class(row) == Class::Done)
+            writes(row) && class(row) != Class::Refused
         })
         .collect();
     let (running, ended): (Vec<&Value>, Vec<&Value>) = messages
@@ -751,7 +746,7 @@ pub(crate) async fn notice(
     for (id, title, state) in decisions {
         let outcome = match state.as_str() {
             "queued" => {
-                "approved and queued, not proof of execution. Check lumen_desktop_result; for a command it also gives what the command wrote once the computer has answered. If expired before claim, the computer was unreachable; a fresh attempt requires new approval"
+                "approved and queued, not proof of execution. Check lumen_desktop_result. If expired before claim, the computer was unreachable; a fresh attempt requires new approval"
             }
             "expired" => "no answer arrived within seven days; nothing was sent",
             "unreachable" => "the computer was unreachable; nothing was sent",
@@ -1676,22 +1671,6 @@ mod tests {
             gone(vec![step(write, "running", json!({"t":1}))], &twice),
             [0]
         );
-        // A handoff keeps no result and is not named; an unclear one is.
-        let handoff = [
-            receipt(
-                "lumen_desktop_list_folder",
-                "completed",
-                json!({}),
-                json!({}),
-            ),
-            receipt(
-                "lumen_desktop_list_folder",
-                "started",
-                json!({}),
-                Value::Null,
-            ),
-        ];
-        assert_eq!(unshown(&[], &handoff, secret), [1]);
         // A call to a remote connection is found by the fingerprint of its arguments.
         let connection = "0f8fad5b-d9cb-469f-a165-70867728950e";
         let sent = [remote(

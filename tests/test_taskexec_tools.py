@@ -543,32 +543,6 @@ def test_the_write_after_the_limit_ends_the_run_with_its_message_and_keeps_what_
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 40
 
 
-def test_requests_to_the_persons_computer_are_no_changes_in_lumen_and_the_limit_stands(monkeypatch, isolated_database, rust_server):
-    """`lumen_desktop_list_folder` asks the person's computer for names and file text; it changes nothing in Lumen."""
-    client, user = account()
-    seen = {}
-
-    def respond(task, context, check, progress):
-        native = task["_native"]
-        with connection() as db:  # 41 answered requests to the computer, as their receipts keep them
-            for n in range(41):
-                db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished)
-                    SELECT %s,id,data_owner,actor_id,'lumen_desktop_list_folder',%s,%s,'completed',now() FROM tasks WHERE id=%s""",
-                    (uuid4(), Jsonb({"id": str(uuid4()), "grant": uuid4().hex, "relative": f"a/{n}.txt", "offset": 0}),
-                     Jsonb({"state": "read_again", "message": "Only the live handoff can use this result. Request it again."}), task["id"]))
-        seen["written"] = [value(write(native, n))["id"] for n in range(40)]
-        check()
-        seen["forty_first"] = write(native, 40)
-        check()
-        return "Never published"
-
-    monkeypatch.setattr(native_worker, "respond", respond)
-    identity = submit(client, tools=True)
-    step, task = run(identity)
-    assert len(seen["written"]) == 40
-    assert seen["forty_first"]["isError"] and task["state"] == "failed" and task["error"] == WRITES
-
-
 def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}

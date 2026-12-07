@@ -52,6 +52,20 @@ starten Befehle ohne Netz. Ein Befehl läuft, bis er endet, die Person den Auftr
 erneut. Der Ordner liegt auf dem Datenträger der Lumen-Daten und bleibt nach dem Löschen
 eines Gesprächs bestehen. Die Speichergrenze des Dienstes ist in den Compose-Dateien 2 GB.
 
+### Am Rechner der Person
+
+Mit `computer` (Kennung eines Desktops aus `lumen_devices_list`) erreichen dieselben drei Werkzeuge
+die Sitzung der Person an diesem Rechner, ohne Sandbox. Der Code-Dienst ist nicht beteiligt: Die API
+legt den Befehl in den vorhandenen Dauerabruf des gekoppelten Desktops (`rust/src/mcp_desktop.rs`,
+`/bridge/programs/poll` und `/reply`; nur im Speicher des einen API-Prozesses, nie wiederholt). Der
+Desktop nimmt ihn nur an, solange dort „Lumen darf diesen Rechner benutzen“ an ist, und führt jeden
+Befehl in einer eigenen systemd-Benutzereinheit aus (Lumen Desktop, `native/service/README.md`).
+Bisher nur im eigenen Gespräch, dem die Person zuschaut (von einem anderen Gerät mit dem Recht
+„Geräte steuern“); keine Routinen, Wecken, Teilaufträge oder geteilten Gespräche. Fehlt die Antwort,
+ist der Ausgang unklar, nie ein Erfolg. Bricht die Person den Auftrag ab, nennt der Server dem
+Desktop die Befehle, die er beenden soll; ist der Rechner dann nicht erreichbar, wirkt es beim
+nächsten Abruf.
+
 ## Code-Dienst aus Quellen bauen
 
 Im Repository-Stamm auf einem Linux-x64-Rechner:

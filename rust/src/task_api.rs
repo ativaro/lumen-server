@@ -491,25 +491,19 @@ pub(crate) async fn history(
         .iter()
         .filter_map(|value| value["id"].as_str()?.parse().ok())
         .collect();
-    let marks: Vec<(Uuid, bool, bool)> = sqlx::query_as(concat!(
+    let marks: Vec<(Uuid, bool)> = sqlx::query_as(concat!(
         "SELECT t.id,",
         task_read::waits_for_part!("t"),
-        ",coalesce(",
-        task_read::has_computer_effects!("t"),
-        ",false) FROM tasks t WHERE t.id=ANY($1)"
+        " FROM tasks t WHERE t.id=ANY($1)"
     ))
     .bind(&ids)
     .fetch_all(tx.connection())
     .await?;
     for value in &mut values {
         let id = value["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
-        let (waits, effects) = marks
-            .iter()
-            .find(|mark| Some(mark.0) == id)
-            .map_or((false, false), |mark| (mark.1, mark.2));
+        let waits = marks.iter().any(|mark| Some(mark.0) == id && mark.1);
         if let Some(turn) = value.as_object_mut() {
             turn.insert("waits_for_part".into(), json!(waits));
-            turn.insert("has_computer_effects".into(), json!(effects));
         }
     }
     tx.commit().await?;

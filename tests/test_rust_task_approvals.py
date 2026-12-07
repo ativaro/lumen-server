@@ -19,8 +19,8 @@ KEYS = {}
 def test_the_panels_beside_a_waiting_request_have_their_own_react_keys():
     """Two siblings under one React key repeat their blocks: a waiting task showed its receipts twice and more."""
     source = (Path(__file__).resolve().parents[1] / "web/src/task-center.tsx").read_text()
-    keys = re.findall(r"<(?:ToolActivity|MemorySources|ComputerEffects|ToolApprovals) key=\{([^}]*)\}", source)
-    assert len(keys) == 4 and len(set(keys)) == 4, keys
+    keys = re.findall(r"<(?:ToolActivity|MemorySources|ToolApprovals) key=\{([^}]*)\}", source)
+    assert len(keys) == 3 and len(set(keys)) == 3, keys
 
 
 def device(owner, permissions):

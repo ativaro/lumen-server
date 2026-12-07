@@ -1,5 +1,7 @@
-//! Lumen's own computer on the Server (docs/lumen-agent/zielbild.md, point 8): a shell behind the kernel
-//! boundary of `isolate`, with one folder per conversation that stays for follow-ups and wakes.
+//! Lumen's computers (docs/lumen-agent/zielbild.md, point 8). The tools `lumen_computer_*` reach two
+//! places: without `computer` the one on the Server, a shell behind the kernel boundary of `isolate` with
+//! one folder per conversation that stays for follow-ups and wakes; with `computer` (a device id) the
+//! person's own paired desktop, her normal session, through `mcp_desktop` (`paired`, below).
 //!
 //! `lumen-backend code-runtime` serves it beside the project runtime on `127.0.0.1:8034`, behind the same
 //! private capability; the tools `lumen_computer_*` reach it from a run. Processes and their kept output
@@ -13,6 +15,7 @@ use crate::{
         Failure, Outcome, evidence,
         workload::{Jobs, Launch},
     },
+    mcp_desktop::Silence,
 };
 use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -669,6 +672,109 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
 // ---- the tools, inside the worker ----
 
+/// The person's own computer a call names; without one it means Lumen's computer on the Server.
+pub(crate) fn elsewhere(arguments: &Value) -> Option<&str> {
+    arguments["computer"].as_str().filter(|id| !id.is_empty())
+}
+
+const NOT_HERE: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Am Rechner der Person arbeitest du bisher nur in ihrem eigenen Gespräch, während sie zuschaut. In Routinen, nach einem Wecken, in Teilaufträgen und in geteilten Gesprächen geht das noch nicht. Nichts wurde ausgeführt.",
+);
+const NO_RIGHT: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Dem Gerät, von dem dieses Gespräch kommt, fehlt das Recht „Geräte steuern“ für einen anderen Rechner. Nichts wurde ausgeführt.",
+);
+const UNKNOWN_COMPUTER: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Diesen Rechner hat die Person nicht. Die Kennung eines ihrer Rechner nennt lumen_devices_list. Nichts wurde ausgeführt.",
+);
+const ABSENT: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Dieser Rechner ist gerade nicht verfügbar: Er ist aus oder nicht verbunden, „Lumen darf diesen Rechner benutzen“ ist dort ausgeschaltet, oder Lumen dort ist dafür zu alt. Es wurde nichts an ihn gesendet.",
+);
+const SILENT: &str = "Die Antwort vom Rechner fehlt, der Ausgang ist unklar. Wiederhole nichts blind: Sieh mit lumen_computer_status (computer und id) nach, ob der Befehl läuft oder geendet hat.";
+
+/// The same three tools on the person's own computer: only in her own watched conversation, never in a
+/// routine, a subtask or for a member. The desktop answers; it keeps output and end of each command.
+async fn paired(
+    database: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+    computer: Uuid,
+) -> Result<Value, ApiError> {
+    let task = call.task_id().ok_or_else(invalid)?;
+    let user = call.request.session.id;
+    // A shared project conversation was refused before (`ToolCall::workflow`); a subtask is never watched
+    // (`task_create::part`).
+    let (own, conversation): (bool, Uuid) = sqlx::query_as(
+        "SELECT watched AND actor_id=$2 AND coalesce(initiator_id,actor_id)=actor_id AND routine_id IS NULL,conversation_id FROM tasks WHERE id=$1",
+    )
+    .bind(task)
+    .bind(user)
+    .fetch_one(call.request.connection())
+    .await?;
+    if !own {
+        return Err(NOT_HERE);
+    }
+    // A phone, or a desktop that means another one, needs the device-control right: the one rule for every
+    // tool that names a device.
+    crate::ops_tools::target(&call, computer).map_err(|_| NO_RIGHT)?;
+    if !crate::mcp_desktop::desktops(&mut call.request)
+        .await?
+        .contains_key(&computer)
+    {
+        return Err(UNKNOWN_COMPUTER);
+    }
+    let arguments = &call.arguments;
+    let wait = |fallback| arguments["wait"].as_u64().unwrap_or(fallback).min(WAIT);
+    // The command's name on the computer is the tool call itself: asked twice, it starts once.
+    let (job, request) = match call.name.as_str() {
+        "lumen_computer_run" => {
+            let proof: Value = serde_json::from_slice(proof).map_err(|_| invalid())?;
+            let job = proof["call"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(invalid)?
+                .simple()
+                .to_string();
+            let request = json!({"op":"run","conversation":conversation,"job":job,
+                "command":arguments["command"],"wait":wait(30)});
+            (job, request)
+        }
+        "lumen_computer_status" => {
+            let job = arguments["id"].as_str().unwrap_or_default().to_owned();
+            let request = json!({"op":"status","conversation":conversation,"job":job,
+                "offset":arguments["offset"].as_u64(),"wait":wait(0)});
+            (job, request)
+        }
+        "lumen_computer_stop" => {
+            let job = arguments["id"].as_str().unwrap_or_default().to_owned();
+            let request = json!({"op":"stop","conversation":conversation,"job":job});
+            (job, request)
+        }
+        _ => return Err(invalid()),
+    };
+    let deadline = Duration::from_secs(request["wait"].as_u64().unwrap_or(0) + 25);
+    let (call, answer) = crate::tool::unlocked(database, call, proof, async {
+        Ok(crate::mcp_desktop::ask_computer(user, computer, request, deadline).await)
+    })
+    .await?;
+    call.finish().await?;
+    match answer {
+        Err(Silence::Absent) => Err(ABSENT),
+        Err(Silence::Unclear) => Ok(json!({"id":job,"unclear":SILENT})),
+        Ok(answer) => match answer["error"].as_str() {
+            Some(error) => Err(crate::api::carried(
+                StatusCode::CONFLICT,
+                error,
+                "Der Rechner hat den Aufruf abgelehnt.",
+            )),
+            None => Ok(answer),
+        },
+    }
+}
+
 const DOWN: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Lumens Rechner ist gerade nicht erreichbar. Ob ein eben gesendeter Befehl noch gestartet ist, zeigt lumen_computer_status.",
@@ -708,7 +814,8 @@ async fn ask(operation: &str, body: &Value, seconds: u64) -> Result<Value, ApiEr
 
 /// End the commands a task started, after the person cancelled it. A computer that cannot be reached
 /// runs none of them any more or ends them with its own restart.
-pub(crate) async fn cancelled(task: Uuid) {
+pub(crate) async fn cancelled(user: Uuid, task: Uuid) {
+    crate::mcp_desktop::recheck(user);
     if ask("cancel", &json!({ "task": task }), 5).await.is_err() {
         eprintln!("lumen-backend computer: commands of a cancelled task not ended");
     }
@@ -726,6 +833,10 @@ pub(crate) async fn tool(
         StatusCode::FORBIDDEN,
         "Lumens Rechner gibt es nur innerhalb eines Auftrags.",
     ))?;
+    if let Some(computer) = elsewhere(&call.arguments) {
+        let computer = Uuid::parse_str(computer).map_err(|_| UNKNOWN_COMPUTER)?;
+        return paired(database, call, proof, computer).await;
+    }
     let conversation: Uuid =
         sqlx::query_scalar("SELECT conversation_id FROM tasks WHERE id=lumen_root($1)")
             .bind(task)

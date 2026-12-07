@@ -100,22 +100,6 @@ macro_rules! waits_for_part {
 }
 pub(crate) use waits_for_part;
 
-/// Whether the person's own run proposed a command on a computer (`$t` names the table or its alias): the apps then
-/// show its cards. The one definition of the full row and the history.
-macro_rules! has_computer_effects {
-    ($t:literal) => {
-        concat!(
-            $t,
-            ".actor_id=lumen_uid() AND EXISTS(SELECT FROM assistant_tool_calls c WHERE c.task_id=",
-            $t,
-            ".id AND c.actor_id=",
-            $t,
-            ".actor_id AND c.confirmation->>'kind'='computer_effect')"
-        )
-    };
-}
-pub(crate) use has_computer_effects;
-
 pub(crate) const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
 pub(crate) const BUSY: &str = "Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.";
 pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
@@ -200,11 +184,7 @@ pub(crate) async fn selected_rows(
     };
     // The subtasks a run handed work to (title, state, id), on its full row: the person sees them as steps of the run.
     let parts = if columns == Columns::Full {
-        concat!(
-            ",'has_computer_effects',",
-            has_computer_effects!("t"),
-            ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id)"
-        )
+        ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id)"
     } else {
         ""
     };

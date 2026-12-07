@@ -7,7 +7,7 @@ import { PageTitle, Empty } from "./ui";
 import { ConversationMessages, ConversationHistory } from "./conversations";
 import { MemorySources } from "./memory-sources";
 import { ToolActivity } from "./tool-activity";
-import { ComputerEffects, ToolApprovals } from "./tool-approval";
+import { ToolApprovals } from "./tool-approval";
 import { TaskChanges } from "./proposals";
 import { SaveToFiles } from "./save-to-files";
 import "./conversations.css";
@@ -37,7 +37,6 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   const [stopping, setStopping] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [decisions, setDecisions] = useState<HTMLDivElement | null>(null);
   const [steps, setSteps] = useState(() => !resultView&&window.matchMedia("(min-width: 1001px)").matches);
   useEffect(() => {
     const wide = window.matchMedia("(min-width: 1001px)");
@@ -101,7 +100,6 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     finally { if (selectedId.current === id) setStopping(false); }
   }
   const changes = selected && !projectOnly && <TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>;
-  const effects = selected?.has_computer_effects && <ComputerEffects key={"effects-" + selected.id} task={selected.id} revision={selected.revision} writable={writable} decisions={needsDecision ? decisions : null}/>;
   return <>
     {!resultView&&<PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
       <button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} aria-controls="conversation-steps" onClick={() => setSteps(value => !value)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button>
@@ -122,12 +120,10 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           <div className="conversation-current-turn" ref={turn}>
           {needsDecision && <>
             <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>
-            <div ref={setDecisions}/>
-            <ToolApprovals key={selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects} waitsForService={selected.waits_for_service}/>
+            <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>
             {changes}
           </>}
-          {resultView&&effects}
-          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result} effects={effects}>
+          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result}>
           <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
             {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
             {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>

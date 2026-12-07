@@ -195,7 +195,11 @@ pub(crate) async fn execute_with(
 ) -> Result<(Value, usize), ApiError> {
     let (mut call, operation) = authorize(database, input).await?;
     let limit = output_limit(&call.name);
-    if proposals_only && !matches!(call.name.as_str(), "lumen_act" | "lumen_house_read") {
+    if proposals_only
+        && !matches!(call.name.as_str(), "lumen_act" | "lumen_house_read")
+        && !(call.name.starts_with("lumen_computer_")
+            && crate::own_computer::elsewhere(&call.arguments).is_some())
+    {
         return Err(ApiError(
             axum::http::StatusCode::FORBIDDEN,
             "Dieser Aufruf ist hier nicht zulässig.",
@@ -204,16 +208,6 @@ pub(crate) async fn execute_with(
     if let Some(handler) =
         crate::tool_contract::for_call(&call.name, call.task_id().is_some())?.get("confirmation")
     {
-        if handler == "desktop_effect" {
-            return crate::computer_effect::prepare(
-                database,
-                call,
-                operation.ok_or_else(invalid)?,
-                input,
-            )
-            .await
-            .map(|value| (value, limit));
-        }
         let value = crate::tool_approval::prepare(
             &mut call,
             operation.ok_or_else(invalid)?,
@@ -222,14 +216,6 @@ pub(crate) async fn execute_with(
         .await?;
         call.finish().await?;
         return Ok((value, limit));
-    }
-    if call.name == "lumen_desktop_result" {
-        call = crate::computer_effect::settled(database, call, input).await?;
-    }
-    if call.name == "lumen_desktop_list_folder" {
-        return crate::computer::request(database, call, operation.ok_or_else(invalid)?, input)
-            .await
-            .map(|value| (value, limit));
     }
     if call.name == "lumen_inbox_task_create" {
         return crate::inbox_task_tool::create(
@@ -668,17 +654,23 @@ pub(crate) async fn proposal(
     if value["purpose"] != "source-proposal" {
         return Err(denied());
     }
-    value.as_object_mut().ok_or_else(denied)?.remove("purpose");
+    let fields = value.as_object_mut().ok_or_else(denied)?;
+    fields.remove("purpose");
+    // How long the worker waits for this call, in the ticket it sealed itself.
+    let seconds = fields
+        .remove("seconds")
+        .and_then(|seconds| seconds.as_u64())
+        .ok_or_else(denied)?;
     let input = serde_json::to_vec(&value).map_err(|_| denied())?;
     tokio::time::timeout(
-        std::time::Duration::from_secs(38),
+        std::time::Duration::from_secs(seconds),
         execute_with(&database, &input, true),
     )
     .await
     .map_err(|_| {
         ApiError(
             axum::http::StatusCode::GATEWAY_TIMEOUT,
-            "Die Quellen antworten nicht rechtzeitig.",
+            "Die Antwort kam nicht rechtzeitig. Ob schon etwas ausgeführt wurde, ist unklar: nichts blind wiederholen.",
         )
     })?
     .map(|(value, _)| axum::Json(value))

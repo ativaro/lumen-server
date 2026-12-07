@@ -277,7 +277,6 @@ def test_system_access_defaults_once_and_keeps_offline_opt_out(tmp_path, monkeyp
     config = dict(server="https://server.example", device_id=str(uuid4()), token="test-device-key")
     path = tmp_path / "connection.json"
     monkeypatch.setattr(client, "CONFIG", path)
-    monkeypatch.setattr(client, "shared_inventory", lambda _: {})
     monkeypatch.setattr(client, "device_inventory", lambda: {"connector": "synthetic"})
     client.save_private(path, json.dumps(config))
     calls = []

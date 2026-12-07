@@ -971,11 +971,11 @@ class ConnectionDialog(QDialog):
         except ImportError:
             pass  # Standalone connector without the native apps.
         layout.addWidget(tabs, 1)
-        self.shared_folders = None
-        if (desktop_files / "folder_grant_dialog.py").is_file():
-            self.shared_folders = QPushButton(t("Freigegebene Ordner…", "Folders Lumen can access…"))
-            self.shared_folders.clicked.connect(self.open_shared_folders)
-            layout.addWidget(self.shared_folders)
+        self.computer = None
+        if (desktop_files / "computer_dialog.py").is_file():
+            self.computer = QPushButton(t("Lumen an diesem Rechner…", "Lumen on this computer…"))
+            self.computer.clicked.connect(self.open_computer)
+            layout.addWidget(self.computer)
         self.programs = None
         if (desktop_files / "program_dialog.py").is_file():
             self.programs = QPushButton(t("Programme für Lumen…", "Programs for Lumen…"))
@@ -1009,10 +1009,10 @@ class ConnectionDialog(QDialog):
         layout.addLayout(controls)
         self.refresh()
 
-    def open_shared_folders(self):
-        self.open_chooser(self.shared_folders, "shared-folders", t(
-            "Die Ordnerfreigaben konnten nicht geöffnet werden. Prüfe die Serververbindung.",
-            "Could not open folder access settings. Check the server connection."))
+    def open_computer(self):
+        self.open_chooser(self.computer, "computer", t(
+            "Die Einstellung „Lumen an diesem Rechner“ ließ sich nicht öffnen. Prüfe die Serververbindung.",
+            "Could not open “Lumen on this computer”. Check the server connection."))
 
     def open_programs(self):
         self.open_chooser(self.programs, "server-programs", t(
@@ -1020,7 +1020,7 @@ class ConnectionDialog(QDialog):
             "Could not open the programs for Lumen. Check the server connection."))
 
     def open_chooser(self, button, command, failure):
-        """A list that only the service's own command changes, in the chooser it opens."""
+        """A setting that only the service's own command changes, in the window it opens."""
         from PySide6.QtCore import QProcess
         import lumen_service
 
@@ -1077,8 +1077,8 @@ class ConnectionDialog(QDialog):
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText(self.config["server"] + "\n\n" + t("Das fällt für diesen Desktop weg:", "This desktop loses:") + "\n" + lost)
         dialog.setInformativeText(t(
-            "Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
-            "Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
+            "Lumen an diesem Rechner wird ausgeschaltet und laufende Befehle enden. Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
+            "Lumen on this computer is turned off and running commands end. Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
         cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
         proceed = dialog.addButton(t("Trennen und Daten behalten", "Disconnect and keep data"), QMessageBox.AcceptRole)
         dialog.setDefaultButton(cancel)
@@ -1152,12 +1152,12 @@ class ConnectionDialog(QDialog):
             self.system_access_button.setText(
                 t("Systemabfragen: zuerst verbinden", "System queries: connect first")
             )
-            for button in (self.shared_folders, self.programs):
+            for button in (self.computer, self.programs):
                 if button:
                     button.setEnabled(False)
             self.system_access_button.setEnabled(False)
             return
-        for button in (self.shared_folders, self.programs):
+        for button in (self.computer, self.programs):
             if button:
                 button.setEnabled(True)
         self.system_access_button.setEnabled(True)

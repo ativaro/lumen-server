@@ -50,6 +50,8 @@ pub(crate) const RESULT_LIMIT: usize = 16_000;
 const KEPT_LIMIT: usize = 1 << 20;
 /// What the model reads when it calls a tool while a request of the run waits for the person.
 const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request. It continues in this session when the answer arrives; until then no tool call is accepted.";
+const SOURCES_DOWN: &str = "Die native Quellenprüfung ist vorübergehend nicht erreichbar.";
+const COMPUTER_DOWN: &str = "Der Weg zum Rechner ist gerade nicht verfügbar. Ob ein eben gesendeter Befehl gestartet ist, zeigt lumen_computer_status mit computer. Wiederhole nichts blind.";
 /// Tools of a Code turn; any other task never sees them.
 const CODE_TOOLS: [&str; 7] = [
     "lumen_code_material_read",
@@ -230,17 +232,10 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_media_script" => ("tool", 45),
         // One request to a service: it answers within 15 seconds, the call is proven again around it.
         "lumen_service_read" => ("tool", 45),
-        // The two that wait for the person's computer end that wait themselves: its queue does, within
-        // `device_actions::WAITED_FOR`.
+        // These wait for a computer and end that wait themselves, below this time.
         _ if name.starts_with("lumen_computer_")
             || name.starts_with("lumen_code_process_")
-            || matches!(
-                name,
-                "lumen_code_ports"
-                    | "lumen_code_git"
-                    | "lumen_desktop_list_folder"
-                    | "lumen_desktop_result"
-            ) =>
+            || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
         {
             ("tool", 200)
         }
@@ -834,7 +829,14 @@ impl Tools {
             // Vault session grants live in the API process; it runs the steps of „Lumen handelt“
             // (the house is a remote connection) itself.
             "tool" if matches!(name, "lumen_act" | "lumen_house_read") => {
-                crate::worker::clock::internal("source-proposal", proof.clone(), 40).await?
+                crate::worker::clock::internal(proof.clone(), 38, SOURCES_DOWN).await?
+            }
+            // The mailbox of the person's computer lives there too. The API waits as long as the call may.
+            "tool"
+                if name.starts_with("lumen_computer_")
+                    && crate::own_computer::elsewhere(arguments).is_some() =>
+            {
+                crate::worker::clock::internal(proof.clone(), seconds - 2, COMPUTER_DOWN).await?
             }
             "tool" => {
                 let (db, input) = (self.db.clone(), proof.to_string().into_bytes());
@@ -1182,9 +1184,7 @@ impl Tools {
             .then(|| std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").map(|_| result.clone()))
             .flatten();
         let result = kept(result);
-        let sealed = if error.is_none() && tool_contract::get(name)?["handoff_only"] == true {
-            json!({"state":"read_again","message":"Only the live handoff can use this result. Request it again."})
-        } else if name == "lumen_conversation_read" {
+        let sealed = if name == "lumen_conversation_read" {
             json!({"_conversation_cipher":crate::file_storage::encrypt_config(python_json(&result).as_bytes())?})
         } else {
             result.clone()
@@ -1219,10 +1219,7 @@ impl Tools {
         tx.commit().await?;
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.
-        let internal = spec["writes"] == true
-            && spec["external"] != true
-            && spec["handoff_only"] != true
-            && self.code.is_none();
+        let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
         // A write outside Lumen (a command on its computer, say) that was carried out while the engine
         // that asked never saw its result is not made again after a continuation.
         let carried = if spec["writes"] == true && spec["external"] == true {
@@ -1253,17 +1250,12 @@ impl Tools {
             if crate::taskexec_resume::repeats(&carried, row, name, arguments) {
                 return Err(ENDED);
             }
-            // The count of the one limit rule: writes that completed; a refused one wrote nothing, and a request to the
-            // person's computer (a handoff) writes nothing in Lumen.
+            // The count of the one limit rule: writes that completed; a refused one wrote nothing.
             let earlier = row["name"]
                 .as_str()
                 .and_then(|name| tool_contract::get(name).ok());
             if row["state"] == "completed"
-                && earlier.is_some_and(|spec| {
-                    spec["writes"] == true
-                        && spec["external"] != true
-                        && spec["handoff_only"] != true
-                })
+                && earlier.is_some_and(|spec| spec["writes"] == true && spec["external"] != true)
             {
                 writes += 1;
             }

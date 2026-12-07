@@ -16,7 +16,7 @@ import { api, states, stateLabel, waitsForPart, type Task } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote } from "./conversations";
 import { TaskHandoff } from "./handoffs";
-import { ComputerEffects, ToolApprovals } from "./tool-approval";
+import { ToolApprovals } from "./tool-approval";
 import { TaskChanges } from "./proposals";
 import { ToolActivity } from "./tool-activity";
 import { MemorySources } from "./memory-sources";
@@ -569,8 +569,7 @@ export function TaskCenter({
                 {writable && <DesktopSend fileId={selected.artifact_id} />}
               </div>
             )}
-          {selected.has_computer_effects && <ComputerEffects key={"effects-"+selected.id} task={selected.id} revision={selected.revision} writable={writable}/>}
-          {selected.state === "waiting_approval" && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable} hasEffects={selected.has_computer_effects} waitsForService={selected.waits_for_service}/>}
+          {selected.state === "waiting_approval" && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable}/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">
