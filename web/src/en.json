@@ -7475,6 +7475,8 @@
   "Sprachnachricht {0} anhören": "Play voice message {0}",
   "Stumm schalten": "Mute",
   "Stumm: keine Mitteilungen aus diesem Chat.": "Muted: no notifications from this chat.",
+  "Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.": "Muted: you are only notified when someone mentions you with @.",
+  "Beim Ändern einer Nachricht lässt sich nichts anhängen.": "Nothing can be attached while you are editing a message.",
   "Stummschaltung aufheben": "Unmute",
   "angekommen": "delivered",
   "stumm": "muted",

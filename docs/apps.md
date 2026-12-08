@@ -202,7 +202,9 @@ Termin bekommt noch keinen Besprechungslink.
 
 Die eigene Nachricht lässt sich ohne Zeitgrenze ändern und zurücknehmen (Migration 288,
 `PATCH` und `DELETE /api/chats/{chat}/messages/{id}`). „Ändern“ im Menü der Nachricht (oder die Pfeiltaste nach oben im
-leeren Feld) holt den Text ins Eingabefeld; alle sehen danach „bearbeitet“, ältere Fassungen gibt es nicht. Eine
+leeren Feld) holt den Text ins Eingabefeld; alle sehen danach „bearbeitet“, ältere Fassungen gibt es nicht. Solange
+geändert wird, lässt sich nichts anhängen. Misslingt das Speichern, steht der alte Text wieder da und der neue kommt ins
+Feld zurück, sobald dort nichts anderes steht. Eine
 Sprachnachricht hat keinen Text zum Ändern. Eine Nachricht, die nicht rausging oder dahinter wartet, ändert man direkt
 an der Blase; sie geht mit demselben `client_key`, es bleibt also auch dann bei einer, wenn der erste Versuch doch
 angekommen war.
@@ -228,7 +230,7 @@ Je neue Nachricht entsteht für jedes andere Mitglied, das den Chat nicht stumm 
 je Chat, die neuere ersetzt sie): Name und Gruppe, nie der Wortlaut. Wer in einer Gruppe genannt wird, bekommt
 stattdessen die Mitteilung über die Erwähnung, eine eigene je Chat, die zur Nachricht führt. Beide sind erledigt,
 sobald die Person den Chat liest, schreibt oder verlässt oder nach dem Ändern und Zurücknehmen nichts mehr auf sie
-wartet. Aufs iPhone geht sie über den vorhandenen Apple-Push nach der eigenen Wahl bei
+wartet; auch eine Erwähnung, die erst durch Ändern in schon Gelesenes kam, erledigt das Ansehen. Aufs iPhone geht sie über den vorhandenen Apple-Push nach der eigenen Wahl bei
 „Chat und weitere Mitteilungen“ (Vorgabe: nur in Lumen) und mit der Ruhezeit.
 
 Jedes aktive Konto sieht Name und Kennung der anderen aktiven Konten, keine Mailadresse (`GET /api/chats/people`).

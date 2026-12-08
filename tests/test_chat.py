@@ -617,6 +617,41 @@ def test_who_is_named_in_a_group_is_told_even_when_they_muted_it(people):
     assert last(ben, direct)["mentions"] == [] and mitteilungen(ben)[-1]["title"] == "Neue Nachricht von Anna"
 
 
+def named_notice(who):
+    """The Mitteilung that this person was named."""
+    return next(row for row in mitteilungen(who) if row["title"].endswith("erwähnt"))
+
+
+def test_a_corrected_name_tells_whom_it_means_although_they_have_read_the_message(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    ok(send(anna, chat, "Bringst du Brot, @Cleo?"))
+    message = last(ben, chat)
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=message["seq"])))
+    # The wrong name is put right: taking Cleo's Mitteilung away must not take Ben's new one with it.
+    ok(edit(anna, chat, message["id"], "Bringst du Brot, @Ben?"))
+    assert not named_notice(ben)["resolved"] and named_notice(cleo)["resolved"]
+
+
+def test_reading_again_settles_a_name_put_into_words_already_read(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(anna, chat, "Wer bringt Brot?"))
+    message = last(ben, chat)
+    read = dict(seq=message["seq"])
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=read))
+    ok(edit(anna, chat, message["id"], "Wer bringt Brot, @Ben?"))
+    assert not named_notice(ben)["resolved"]
+    # The page that shows the new words says "read up to here" once more: nothing moves, the Mitteilung is settled.
+    start = cursor(anna)
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=read))
+    assert named_notice(ben)["resolved"] and changed(anna, start) == []
+    # Whatever is still unread keeps its own.
+    ok(send(anna, chat, "@Ben und Butter"))
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=read))
+    assert not named_notice(ben)["resolved"]
+
+
 def test_every_text_of_the_page_has_an_english_one():
     root = Path(__file__).resolve().parents[1] / "web/src"
     english = json.loads((root / "en.json").read_text())

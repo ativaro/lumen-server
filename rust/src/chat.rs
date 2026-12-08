@@ -905,11 +905,12 @@ async fn rewrite(
         .filter(|id| !old.mentions.contains(id))
         .copied()
         .collect();
-    if !new.is_empty() {
-        notify(tx, chat, (message, old.seq), &new, false, &known).await?;
-    }
+    // First away, then new: whoever is named only now may have read the message, and would lose the new one at once.
     if old.mentions.iter().any(|id| !named.contains(id)) {
         emptied(tx, chat, &known).await?;
+    }
+    if !new.is_empty() {
+        notify(tx, chat, (message, old.seq), &new, false, &known).await?;
     }
     tx.chat_announce(chat, None).await?;
     Ok(())
@@ -1081,8 +1082,11 @@ pub(crate) async fn read(
         .bind(body.seq)
         .execute(tx.connection())
         .await?;
-    if moved.rows_affected() == 1 {
-        settle(&mut tx, chat, false).await?;
+    // Nothing moves when someone was named by changing words they had read: that Mitteilung is settled all the same,
+    // and whatever is still unread keeps its own.
+    let moved = moved.rows_affected() == 1;
+    settle(&mut tx, chat, !moved).await?;
+    if moved {
         tx.chat_announce(chat, None).await?;
     }
     tx.commit().await?;
@@ -1095,7 +1099,7 @@ pub(crate) struct Muting {
     muted: bool,
 }
 
-/// A muted chat sends the caller no Mitteilungen; it is read and counted like any other.
+/// A muted chat sends the caller no Mitteilungen except that they were named; it is read and counted like any other.
 pub(crate) async fn mute(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,

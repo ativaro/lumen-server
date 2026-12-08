@@ -109,7 +109,8 @@ const sending = createOutbox<Sending>(
     }
     return (await api<{ seq: number }>(`/chats/${entry.chat}/messages`, {
       text: entry.text, reply_to: entry.reply?.id ?? null, key: entry.key, file: entry.attached?.upload ?? null, voice: entry.attached?.voice ?? null,
-      links: entry.links.map(({ kind, id }) => ({ kind, id })), changed: !!entry.changed,
+      // Only when it is so: a server that does not know the field (after going back) refuses every message with it.
+      links: entry.links.map(({ kind, id }) => ({ kind, id })), changed: entry.changed || undefined,
     })).seq;
   },
   async (error, entry) => {
@@ -194,6 +195,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [reply, setReply] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [withdrawing, setWithdrawing] = useState<Message | null>(null);
+  // Changes that did not save, until the input of their chat is free to take them back.
+  const [unsaved, setUnsaved] = useState<{ chat: string; attempt: Editing; said: string }[]>([]);
   // For "@": where the cursor is, whether the input has it, the marked person and the "@" that was waved off.
   const [caret, setCaret] = useState(0), [typing, setTyping] = useState(false), [choice, setChoice] = useState(0), [shut, setShut] = useState(-1);
   const [menu, setMenu] = useState("");
@@ -286,8 +289,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // An open chat on a visible page is read.
   const newest = room?.id === open ? room.messages.at(-1)?.seq ?? 0 : 0;
   const readTo = room?.members.find(member => member.id === me)?.read ?? 0;
-  useEffect(() => {
-    if (!open || newest <= readTo) return;
+  // Changed ones that name this person: one of them may have been named only after reading it.
+  const called = room?.id === open ? room.messages.filter(message => message.edited && message.mentions?.includes(me)).map(message => message.seq).join() : "";
+  const reading = (due: boolean) => () => {
+    if (!due) return;
     const mark = () => {
       if (document.visibilityState !== "visible") return;
       // With the event stream the server says what changed; reading once more here would be the second time.
@@ -296,7 +301,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);
-  }, [open, newest, readTo]);
+  };
+  useEffect(reading(!!open && newest > readTo), [open, newest, readTo]);
+  // Nothing moves then, but reading once more settles that Mitteilung.
+  useEffect(reading(!!called), [open, called]);
 
   /** Ends the running recording: send it, or drop it. */
   const stopRecording = useCallback((then: "send" | "drop") => {
@@ -313,7 +321,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   function keep() {
     if (open) { drafts.current.set(open, text); picked.current.set(open, pending); files.current.set(open, waiting); edits.current.set(open, editing); }
   }
-  function forget(id: string) { drafts.current.delete(id); picked.current.delete(id); files.current.delete(id); edits.current.delete(id); sending.drop(entry => entry.chat === id); }
+  function forget(id: string) { drafts.current.delete(id); picked.current.delete(id); files.current.delete(id); edits.current.delete(id); sending.drop(entry => entry.chat === id); setUnsaved(old => old.filter(row => row.chat !== id)); }
   function choose(id: string) {
     stopRecording("drop"); keep();
     setText(drafts.current.get(id) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
@@ -413,16 +421,19 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     setEditing(null); setError("");
     if (message && words !== message.text) void rewrite(open, message, editing);
   }
-  /** Shows the new words at once; if the server does not take them, the old ones come back and the input keeps the new. */
+  /** Shows the new words at once; if the server does not take them, the old ones come back and the input gets the new. */
   async function rewrite(chat: string, message: Message, attempt: Editing) {
     const put = (next: Message) => setRoom(old => old?.id === chat ? { ...old, messages: old.messages.map(row => row.seq === next.seq ? next : row) } : old);
     put({ ...message, text: attempt.text.trim(), edited: true });
+    // A newer try of the same message stands for the older one.
+    setUnsaved(old => old.filter(row => row.attempt.message!.id !== message.id));
     try {
       await api(`/chats/${chat}/messages/${message.id}`, { text: attempt.text }, "PATCH");
     } catch (e) {
       put(message);
-      if (current.current !== chat) edits.current.set(chat, attempt);
-      else { setEditing(attempt); setError(say("Nicht gespeichert. {0}", (e as Error).message)); }
+      const said = say("Nicht gespeichert. {0}", (e as Error).message);
+      setUnsaved(old => [...old, { chat, attempt, said }]);
+      if (current.current === chat) setError(said);
     }
     queue.current?.request();
   }
@@ -551,6 +562,14 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     const arrived = view.messages.find(message => message.key === key);
     setEditing(arrived ? { message: arrived, text: editing.text, bare: editing.bare } : null);
   }, [queued, view, editing]);
+  // Never over what the input holds by now: another change, a new message, what goes with it, a recording.
+  const free = !editing && !text.trim() && !pending.length && !waiting && !reply && recording === null;
+  useEffect(() => {
+    const back = unsaved.find(row => row.chat === open);
+    if (!back || !free) return;
+    setUnsaved(old => old.filter(row => row !== back));
+    setEditing(back.attempt); setError(back.said);
+  }, [unsaved, free, open]);
   /** The words of a message with the people they name set off. */
   function spoken(words: string, mentions?: string[]) {
     const called = (mentions ?? []).flatMap(id => names[id] ? [names[id]] : []).sort((a, b) => b.length - a.length);
@@ -620,7 +639,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     </nav>
 
     <section className={"ch-stage" + (dropping ? " drop" : "")} aria-label={head ? titleOf(head) : tr("Chat")}
-      onDragOver={event => { if (view && event.dataTransfer.types.includes("text/lumen")) { event.preventDefault(); setDropping(true); } }}
+      onDragOver={event => { if (view && !editing && event.dataTransfer.types.includes("text/lumen")) { event.preventDefault(); setDropping(true); } }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={event => { const dropped = event.dataTransfer.getData("text/lumen"); setDropping(false); if (!dropped) return; event.preventDefault(); addThing(JSON.parse(dropped) as Card); }}>
       {!head && <p className="ch-empty">{open ? tr("Wird geladen …") : tr("Wähle links einen Chat.")}</p>}
@@ -805,10 +824,13 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
         <button className="ch-close" aria-label={tr("Nebenansicht schließen")} onClick={() => setSide("")}><X size={18} aria-hidden="true" /></button>
       </div>
       {side === "add" ? <div className="ch-sidebody">
-        <small>{tr(matchMedia("(pointer: coarse)").matches ? "Tippe +. Es bleibt in seiner App; der Chat zeigt nur den Verweis."
-          : "Zieh etwas in den Chat oder drücke +. Es bleibt in seiner App; der Chat zeigt nur den Verweis.")}</small>
-        <button className="secondary" disabled={busy || recording !== null} onClick={() => picker.current?.click()}>{tr("Datei oder Bild vom Gerät")}</button>
-        <FromLumen add={addThing} />
+        {/* A change keeps what the message carries; whatever were picked now would only turn up with the next one. */}
+        {editing ? <small>{tr("Beim Ändern einer Nachricht lässt sich nichts anhängen.")}</small> : <>
+          <small>{tr(matchMedia("(pointer: coarse)").matches ? "Tippe +. Es bleibt in seiner App; der Chat zeigt nur den Verweis."
+            : "Zieh etwas in den Chat oder drücke +. Es bleibt in seiner App; der Chat zeigt nur den Verweis.")}</small>
+          <button className="secondary" disabled={busy || recording !== null} onClick={() => picker.current?.click()}>{tr("Datei oder Bild vom Gerät")}</button>
+          <FromLumen add={addThing} />
+        </>}
       </div> : <div className="ch-sidebody">
         {face(view, true)}
         {group && view.admin ? <>
@@ -823,7 +845,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
           <Pictures value={view.icon} pick={icon => { if (icon !== view.icon) void change("", { icon }, "PATCH"); }} />
         </> : <p className="ch-name">{titleOf(view)}</p>}
         <button className="secondary" disabled={busy} onClick={() => void change("/mute", { muted: !view.muted })}>{view.muted ? tr("Stummschaltung aufheben") : tr("Stumm schalten")}</button>
-        <small>{view.muted ? tr("Stumm: keine Mitteilungen aus diesem Chat.") : tr("Neue Nachrichten stehen auch in den Mitteilungen.")}</small>
+        <small>{!view.muted ? tr("Neue Nachrichten stehen auch in den Mitteilungen.") : group ? tr("Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.") : tr("Stumm: keine Mitteilungen aus diesem Chat.")}</small>
         {group && <>
         <h3>{say("{0} Personen", String(members.length))}</h3>
         <ul className="ch-members">
