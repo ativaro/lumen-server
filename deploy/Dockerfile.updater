@@ -40,7 +40,6 @@ COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=docker /out/docker /usr/local/bin/docker
 COPY --from=compose /out/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --from=build /build/target/release/lumen-updater /usr/local/bin/lumen-updater
-COPY deploy/container/compose.yaml /opt/lumen/compose.yaml
 COPY licenses/updater /usr/share/doc/lumen-updater
 COPY licenses/updater-tools /usr/share/doc/lumen-updater/tool-notices
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/lumen-updater/

@@ -26,7 +26,8 @@ pub struct Config {
 pub struct Runtime {
     pub root: PathBuf,
     pub home: PathBuf,
-    pub compose: PathBuf,
+    /// Where `docker` and `restic` are found; only the tests set another one.
+    pub programs: String,
     pub config: Config,
     pub state: Mutex<State>,
     pub operation: Arc<AsyncMutex<()>>,
@@ -137,7 +138,7 @@ impl Runtime {
             .context("Eine Installation am Host läuft bereits.")?;
         Ok(file)
     }
-    pub fn open(root: PathBuf, compose: PathBuf) -> Result<Self> {
+    pub fn open(root: PathBuf) -> Result<Self> {
         root_metadata(&root)?;
         let home = root.join("updater");
         let config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
@@ -154,7 +155,7 @@ impl Runtime {
         Ok(Self {
             root,
             home,
-            compose,
+            programs: "/usr/local/bin:/usr/bin:/bin".into(),
             config,
             state: Mutex::new(state),
             operation: Arc::new(AsyncMutex::new(())),
@@ -268,7 +269,7 @@ impl Runtime {
         let output = Command::new(binary)
             .args(args)
             .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("PATH", &self.programs)
             .env("HOME", &self.home)
             .env("DOCKER_HOST", "unix:///var/run/docker.sock")
             .env("DOCKER_CONFIG", self.home.join("docker"))
@@ -369,11 +370,31 @@ impl Runtime {
         Ok(())
     }
 
-    /// The built-in topology plus the operator's `compose.override.yaml`, as `./lumen` loads them: their own mounts
-    /// and settings survive a switch. The file is the host operator's; no release can bring or change it.
-    fn compose_command(&self, args: &[&str]) -> Result<Vec<String>> {
+    /// The services every version has besides the gateway, stopped without a deadline: the job worker must finish its
+    /// graceful shutdown. What a version or the operator adds stops with its own grace period, so that one that does
+    /// not react cannot hold up a switch.
+    async fn stop_core(&self) -> Result<()> {
+        self.compose(&[
+            "stop",
+            "--timeout",
+            "-1",
+            "worker",
+            "api",
+            "code-runtime",
+            "rest",
+            "db",
+        ])
+        .await?;
+        Ok(())
+    }
+
+    /// One version, its `compose.yaml` and `images.env` in the folder `version`, plus the operator's `.env` and
+    /// `compose.override.yaml`, as `./lumen` loads them. A release brings the first two (the data folder holds the
+    /// installed ones); the other two are the operator's and are never written here.
+    fn compose_command(&self, version: &Path, args: &[&str]) -> Result<Vec<String>> {
         let env = self.root.join(".env");
-        let images = self.root.join("images.env");
+        let images = version.join("images.env");
+        let settings = version.join("compose.yaml");
         let own = self.root.join("compose.override.yaml");
         let meta = root_metadata(&self.root)?;
         let mut command = vec![
@@ -387,7 +408,7 @@ impl Runtime {
             "--env-file",
             images.to_str().unwrap(),
             "-f",
-            self.compose.to_str().unwrap(),
+            settings.to_str().unwrap(),
         ];
         if let Ok(info) = fs::symlink_metadata(&own) {
             ensure!(info.is_file(), "Ungültige Betreiber-Konfiguration.");
@@ -397,10 +418,37 @@ impl Runtime {
         Ok(command.into_iter().map(str::to_owned).collect())
     }
 
-    async fn compose(&self, args: &[&str]) -> Result<String> {
-        let command = self.compose_command(args)?;
+    async fn compose_of(&self, version: &Path, args: &[&str]) -> Result<String> {
+        let command = self.compose_command(version, args)?;
         self.docker(&command.iter().map(String::as_str).collect::<Vec<_>>())
             .await
+    }
+
+    /// Compose with the installed version.
+    async fn compose(&self, args: &[&str]) -> Result<String> {
+        self.compose_of(&self.root, args).await
+    }
+
+    /// The settings a release brings: the `compose.yaml` inside its API image. The release signature covers that
+    /// image's digest, so the file is signed with it.
+    async fn release_settings(&self, release: &Release) -> Result<String> {
+        self.docker(&[
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--entrypoint",
+            "/bin/cat",
+            &release.images["api"],
+            "/app/compose.yaml",
+        ])
+        .await
+        .context("Die Einstellungen dieser Version fehlen in ihrem API-Image.")
     }
 
     pub async fn check(&self) -> Result<()> {
@@ -522,7 +570,9 @@ impl Runtime {
             .context("Sicherungsnachweis fehlt.")
     }
 
-    async fn validate(&self, worker: bool) -> Result<()> {
+    /// `all`: also the worker and every further service of this version, the gateway excepted, so that one that cannot
+    /// start undoes the switch. A recovery proves the core only; `reopen` starts the rest.
+    async fn validate(&self, all: bool) -> Result<()> {
         let services = [
             "up",
             "-d",
@@ -545,9 +595,11 @@ impl Runtime {
             "health",
         ])
         .await?;
-        if worker {
-            self.compose(&["up", "-d", "--wait", "--wait-timeout", "300", "worker"])
-                .await?;
+        if all {
+            let names = self.compose(&["config", "--services"]).await?;
+            let mut up = vec!["up", "-d", "--wait", "--wait-timeout", "300"];
+            up.extend(names.split_whitespace().filter(|name| *name != "web"));
+            self.compose(&up).await?;
         }
         let meta = root_metadata(&self.root)?;
         let name = meta["name"].as_str().unwrap();
@@ -582,14 +634,14 @@ impl Runtime {
         if maintenance.exists() {
             fs::remove_file(maintenance)?;
         }
+        // Every service of the installed version; a service only the version left behind had goes.
         self.compose(&[
             "up",
             "-d",
             "--wait",
             "--wait-timeout",
             "180",
-            "worker",
-            "web",
+            "--remove-orphans",
         ])
         .await?;
         Ok(())
@@ -617,16 +669,24 @@ impl Runtime {
 
     async fn switch_release(&self, release: Release, held_sequence: Option<u64>) -> Result<()> {
         self.verify_installation().await?;
-        // A compose file this service cannot read (the operator's may name files it does not see) says so
-        // while everything still runs.
-        self.compose(&["config", "--quiet"])
+        // The version's settings, tried with its images and the operator's two files while everything still runs: a
+        // file this service cannot read, or one that does not fit these settings, says so without an outage.
+        let next = self.home.join("next");
+        fs::create_dir_all(&next)?;
+        let settings = self.release_settings(&release).await?;
+        atomic(&next.join("compose.yaml"), settings.as_bytes())?;
+        write_images(&next.join("images.env"), &release.images)?;
+        self.compose_of(&next, &["config", "--quiet"])
             .await
-            .context("Der Update-Dienst kann compose.override.yaml oder .env nicht verwenden.")?;
+            .context("Der Update-Dienst kann die Einstellungen dieser Version nicht mit .env und compose.override.yaml verwenden.")?;
         self.verify_maintenance_protocol().await?;
         let before = read_images(&self.root.join("images.env"))?;
+        let before_settings = fs::read_to_string(self.root.join("compose.yaml"))
+            .context("compose.yaml fehlt im Datenordner. Am Server ./lumen install ausführen.")?;
         self.change(|s| {
             s.recovery = Some(Recovery {
                 images: before.clone(),
+                settings: before_settings,
                 current: s.current.clone(),
                 snapshot: None,
                 changed: false,
@@ -665,18 +725,9 @@ impl Runtime {
             "backing_up",
             "Dienste werden beendet und Daten verschlüsselt gesichert.",
         )?;
-        // No stop deadline: the job worker must finish its graceful shutdown.
-        self.compose(&[
-            "stop",
-            "--timeout",
-            "-1",
-            "worker",
-            "api",
-            "code-runtime",
-            "rest",
-            "db",
-        ])
-        .await?;
+        // The gateway already stopped above. After the core, whatever else runs.
+        self.stop_core().await?;
+        self.compose(&["stop"]).await?;
         let snapshot = self.backup().await?;
         self.change(|s| {
             let r = s.recovery.as_mut().unwrap();
@@ -685,6 +736,7 @@ impl Runtime {
             s.snapshot = Some(snapshot);
         })?;
         self.phase("installing", "Neue Version wird gestartet und geprüft.")?;
+        atomic(&self.root.join("compose.yaml"), settings.as_bytes())?;
         write_images(&self.root.join("images.env"), &release.images)?;
         self.validate(true).await?;
         // Persist commitment before opening writes; crash recovery must never rewind accepted data.
@@ -715,12 +767,19 @@ impl Runtime {
             return Ok(());
         };
         self.phase("recovering", "Bisheriger Stand wird wiederhergestellt.")?;
+        // The previous version comes back before `down`: the failed one's file may need values the previous images do
+        // not have, and what only it had goes as an orphan.
+        atomic(
+            &self.root.join("compose.yaml"),
+            recovery.settings.as_bytes(),
+        )?;
+        write_images(&self.root.join("images.env"), &recovery.images)?;
         if recovery.changed {
             // An interrupted Compose replacement leaves stale container identities and bindings.
             // Remove the project's containers and networks, preserving all bind-mounted data.
             self.stop_web().await?;
-            self.compose(&["down", "--remove-orphans", "--timeout", "-1"])
-                .await?;
+            self.stop_core().await?;
+            self.compose(&["down", "--remove-orphans"]).await?;
             let snapshot = recovery
                 .snapshot
                 .context("Sicherungsnachweis fehlt. Zugang bleibt geschlossen.")?;
@@ -756,7 +815,6 @@ impl Runtime {
             )
             .await?;
         }
-        write_images(&self.root.join("images.env"), &recovery.images)?;
         self.validate(false).await?;
         self.change(|s| {
             s.current = recovery.current;
@@ -821,7 +879,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::open(root.clone(), root.join("compose.yaml")).unwrap();
+        let runtime = Runtime::open(root.clone()).unwrap();
         let error = runtime.command("/bin/sh", &["-c", "echo 'private-token private-password dXNlcjpwcml2YXRlLXRva2Vu useful-error' >&2; exit 7"]).await.unwrap_err();
         assert!(!error.to_string().contains("useful-error"));
         let path = root.join("updater/diagnostic.json");
@@ -869,8 +927,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let runtime =
-            Runtime::open(root.clone(), PathBuf::from("/opt/lumen/compose.yaml")).unwrap();
+        let runtime = Runtime::open(root.clone()).unwrap();
+        let settings = root.join("compose.yaml");
         let files = |command: Vec<String>| {
             command
                 .windows(2)
@@ -879,25 +937,25 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            files(runtime.compose_command(&["config"]).unwrap()),
-            ["/opt/lumen/compose.yaml"]
+            files(runtime.compose_command(&root, &["config"]).unwrap()),
+            [settings.to_str().unwrap()]
         );
         let own = root.join("compose.override.yaml");
         fs::write(&own, "services: {}\n").unwrap();
-        let command = runtime.compose_command(&["up", "-d"]).unwrap();
-        // The operator's file comes after the built-in one, so it adds to it; the subcommand stays last.
+        let command = runtime.compose_command(&root, &["up", "-d"]).unwrap();
+        // The operator's file comes after the version's, so it adds to it; the subcommand stays last.
         assert_eq!(
             files(command.clone()),
-            ["/opt/lumen/compose.yaml", own.to_str().unwrap()]
+            [settings.to_str().unwrap(), own.to_str().unwrap()]
         );
         assert_eq!(command[command.len() - 2..], ["up", "-d"]);
         // Same rule as the launcher: a link or a folder is not an operator's file.
         fs::remove_file(&own).unwrap();
         std::os::unix::fs::symlink(root.join(".lumen-install.json"), &own).unwrap();
-        assert!(runtime.compose_command(&["config"]).is_err());
+        assert!(runtime.compose_command(&root, &["config"]).is_err());
         fs::remove_file(&own).unwrap();
         fs::create_dir(&own).unwrap();
-        assert!(runtime.compose_command(&["config"]).is_err());
+        assert!(runtime.compose_command(&root, &["config"]).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -949,7 +1007,7 @@ mod tests {
             serde_json::to_vec(&state).unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::open(root.clone(), root.join("compose.yaml")).unwrap();
+        let runtime = Runtime::open(root.clone()).unwrap();
         runtime.reconcile_images().unwrap();
         assert!(runtime.state.lock().unwrap().current.is_some());
         images.insert("api".into(), "example.test/lumen/image:manual".into());
@@ -1021,7 +1079,7 @@ mod tests {
             serde_json::to_vec(&envelope).unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::open(root.clone(), root.join("compose.yaml")).unwrap();
+        let runtime = Runtime::open(root.clone()).unwrap();
 
         images.insert("api".into(), "example.test/lumen/api:source".into());
         write_images(&root.join("images.env"), &images).unwrap();
@@ -1033,6 +1091,179 @@ mod tests {
         let state = runtime.state.lock().unwrap().clone();
         assert_eq!(state.current, Some(release));
         assert_eq!(state.highest_sequence, 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Update, way back and recovery against a stand-in `docker` and `restic`: each version brings its settings, the
+    /// operator's two files stay as they are, and a version that cannot be used changes nothing.
+    #[tokio::test]
+    async fn a_release_brings_its_settings_and_takes_them_back() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root =
+            std::env::temp_dir().join(format!("lumen-update-settings-{}", std::process::id()));
+        for folder in ["updater", "updater-api", "bin", "in-image"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+        let docker = r#"#!/bin/sh
+printf '%s\n' "$*" >> ROOT/calls
+case "$*" in
+ *"/bin/cat"*) for a; do case "$a" in *@sha256:*) digest=${a##*:};; esac; done; exec cat "ROOT/in-image/$digest";;
+ "ps "*) echo c1;;
+ inspect*working_dir*) echo ROOT;;
+ inspect*) exit 1;;
+ *"config --quiet"*) ! grep -q UNUSABLE ROOT/updater/next/compose.yaml;;
+ *"config --services"*) printf 'db\napi\nweb\nworker\nextra\n';;
+ *"update-probe protocol"*) echo 1;;
+ *"update-probe active"*) echo 0;;
+ *" down "*) cp ROOT/compose.yaml ROOT/at-down;;
+ *" up "*) ! grep -q BROKEN ROOT/compose.yaml;;
+esac
+"#;
+        let restic = r#"#!/bin/sh
+case "$1" in
+ backup) cp ROOT/compose.yaml ROOT/images.env ROOT/updater/; printf '{"snapshot_id":"%064d"}\n' 1;;
+ restore) cp ROOT/updater/compose.yaml ROOT/updater/images.env ROOT/;;
+esac
+"#;
+        for (name, script) in [("bin/docker", docker), ("bin/restic", restic)] {
+            write(name, &script.replace("ROOT", root.to_str().unwrap()));
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        // Release `n` is built from images with the digest `n`; its API image holds `settings`.
+        let release = |n: u64, settings: &str| {
+            let digest = n.to_string().repeat(64);
+            write(&format!("in-image/{digest}"), settings);
+            let release = Release {
+                format: 2,
+                sequence: n,
+                version: n.to_string(),
+                revision: "a".repeat(40),
+                expires: Utc::now().timestamp() + 3600,
+                schema: 1,
+                notes: String::new(),
+                // The database image stays the same, as the way back requires.
+                images: ROLES
+                    .into_iter()
+                    .map(|r| {
+                        let digest = if r == "db" {
+                            "d".repeat(64)
+                        } else {
+                            digest.clone()
+                        };
+                        (r.into(), format!("example.test/lumen/{r}@sha256:{digest}"))
+                    })
+                    .collect(),
+            };
+            let bytes = serde_json::to_vec(&release).unwrap();
+            let envelope = Envelope {
+                payload: BASE64_STANDARD.encode(&bytes),
+                signature: BASE64_STANDARD.encode(key.sign(&bytes).as_ref()),
+            };
+            (release, envelope)
+        };
+        let (installed, _) = release(1, "small\n");
+        write(
+            ".lumen-install.json",
+            &json!({"format":1,"host_dir":root,"name":"synthetic"}).to_string(),
+        );
+        write(".env", "OWN_LINE=1\n");
+        write("compose.override.yaml", "own file\n");
+        write("compose.yaml", "small\n");
+        write_images(&root.join("images.env"), &installed.images).unwrap();
+        write(
+            "updater/config.json",
+            &serde_json::to_string(&Config {
+                channel: "https://example.test/release.json".into(),
+                registry: "example.test/lumen".into(),
+                username: "synthetic".into(),
+                token: "synthetic".into(),
+                public_key: BASE64_STANDARD.encode(key.public_key().as_ref()),
+            })
+            .unwrap(),
+        );
+        let mut runtime = Runtime::open(root.clone()).unwrap();
+        runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        runtime
+            .change(|s| s.current = Some(installed.clone()))
+            .unwrap();
+        let offer = |(release, envelope): &(Release, Envelope)| {
+            runtime
+                .change(|s| {
+                    s.candidate = Some(envelope.clone());
+                    s.downloaded = Some(release.sequence);
+                })
+                .unwrap();
+            fs::write(root.join("calls"), "").unwrap();
+        };
+        let own_files = || (read(".env"), read("compose.override.yaml"));
+        let own = own_files();
+
+        // Settings that do not fit the operator's files: refused while everything still runs.
+        offer(&release(2, "UNUSABLE\n"));
+        assert!(runtime.install(2).await.is_err());
+        assert!(!read("calls").contains(" stop "));
+        assert_eq!(read("compose.yaml"), "small\n");
+        assert!(runtime.state.lock().unwrap().recovery.is_none());
+
+        let larger = release(3, "larger\n");
+        offer(&larger);
+        runtime.install(3).await.unwrap();
+        assert_eq!(read("compose.yaml"), "larger\n");
+        assert_eq!(
+            read_images(&root.join("images.env")).unwrap(),
+            larger.0.images
+        );
+        let calls = read("calls");
+        // The core stops without a deadline, then everything else with its own; before the switch is committed all but
+        // the gateway start; then all of them.
+        let files = format!(
+            "-f {0}/compose.yaml -f {0}/compose.override.yaml",
+            root.display()
+        );
+        let core = calls
+            .find(&format!(
+                "{files} stop --timeout -1 worker api code-runtime rest db\n"
+            ))
+            .unwrap();
+        assert!(core < calls.find(&format!("{files} stop\n")).unwrap());
+        assert!(calls.contains("up -d --wait --wait-timeout 300 db api worker extra\n"));
+        assert!(calls.contains("up -d --wait --wait-timeout 180 --remove-orphans\n"));
+        assert_eq!(own_files(), own);
+
+        // The way back takes the settings out of the previous version's image.
+        fs::write(root.join("calls"), "").unwrap();
+        runtime.rollback(1).await.unwrap();
+        assert_eq!(read("compose.yaml"), "small\n");
+        assert_eq!(
+            read_images(&root.join("images.env")).unwrap(),
+            installed.images
+        );
+
+        // A version that cannot start: its settings are gone again before `down` and stay gone.
+        offer(&release(4, "BROKEN\n"));
+        assert!(runtime.install(4).await.is_err());
+        assert_eq!(read("compose.yaml"), "BROKEN\n");
+        fs::write(root.join("calls"), "").unwrap();
+        runtime.recover().await.unwrap();
+        // What only the failed version had goes as an orphan, with its own grace period.
+        assert!(read("calls").contains(" down --remove-orphans\n"));
+        assert_eq!(read("at-down"), "small\n");
+        assert_eq!(read("compose.yaml"), "small\n");
+        assert_eq!(
+            read_images(&root.join("images.env")).unwrap(),
+            installed.images
+        );
+        assert_eq!(runtime.state.lock().unwrap().phase, "recovered");
+        assert_eq!(own_files(), own);
         fs::remove_dir_all(root).unwrap();
     }
 }

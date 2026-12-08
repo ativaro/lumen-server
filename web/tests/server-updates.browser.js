@@ -46,14 +46,5 @@ async page => {
  // Without the download there is no install button, so the way back stays.
  await page.evaluate(()=>{window.server={...window.server,downloaded:null};});
  await box.getByRole('button',{name:'Zurück zu zwei',exact:true}).waitFor({timeout:10000});
- // An update that left settings behind is not just "ready": the page names them and the two commands on the server.
- const behind=box.getByRole('group',{name:'Die Version läuft, diese Einstellungen noch nicht',exact:true});
- check(await behind.count()===0,'A hint although nothing is missing');
- await page.evaluate(()=>{window.server={...window.server,message:'Lumen wurde aktualisiert und ist bereit.',settings_missing:['Probesatz zur Einstellung']};});
- await behind.waitFor({timeout:10000});
- for(const text of ['Probesatz zur Einstellung','./lumen install --directory','./lumen updates start --directory'])
-  check((await behind.innerText()).includes(text),'Missing on the page: '+text);
- await page.evaluate(()=>{window.server={...window.server,settings_missing:undefined};});
- await behind.waitFor({state:'detached',timeout:10000});
  return 'ok';
 }

@@ -119,6 +119,24 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert native['environment']['FORWARDED_ALLOW_IPS']==services['web']['networks']['proxy']['ipv4_address']
 
 
+def test_the_api_image_brings_the_settings_an_update_installs():
+    import re
+    root = Path(__file__).resolve().parents[1]
+    final = (root / "deploy/Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
+    assert "\nCOPY deploy/container/compose.yaml /app/compose.yaml\n" in final
+    assert '"/app/compose.yaml"' in (root / "updater/src/runtime.rs").read_text()
+    # The one source: the update service has no copy of its own.
+    assert "compose.yaml" not in (root / "deploy/Dockerfile.updater").read_text()
+    # The update service derives no `.env` values: a variable a later version adds needs a default.
+    # What `container-install prepare` writes into every `.env`, and the images of images.env.
+    installed = {"DB_PASSWORD", "SECRET_KEY", "SETUP_TOKEN", "ORIGIN", "PORT", "BIND", "TLS", "INSTALL_ROOT",
+                 "GUIDED_SETUP", "PROXY_SUBNET", "PRIVATE_SUBNET", "OUTSIDE_SUBNET", "PROXY_WEB", "PROXY_API",
+                 "API_IMAGE", "WEB_IMAGE", "CODE_RUNTIME_IMAGE", "DB_IMAGE", "REST_IMAGE"}
+    text = (root / "deploy/container/compose.yaml").read_text()
+    required = set(re.findall(r"(?<!\$)\$\{([A-Z0-9_]+)(?:\}|:?\?)", text))
+    assert required <= {"COMPOSE_PROJECT_NAME", *("LUMEN_" + name for name in installed)}, required
+
+
 # vault2: native storage administration (method, path) for the release operator.
 STORAGE_ADMIN = [('GET','/api/storage'),('POST','/api/storage/targets'),('GET','/api/storage/targets/{id}'),
                  ('PUT','/api/storage/targets/{id}'),('POST','/api/storage/targets/{id}/check'),

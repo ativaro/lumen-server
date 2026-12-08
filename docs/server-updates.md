@@ -35,24 +35,31 @@ am Host ein. Das ist keine anonyme Downloadquelle und kein Open-Source-Release.
    vollständige Image-Gruppe und SHA-256-Verweise prüfen.
 2. Alle Images mit separater privater Docker-Anmeldung herunterladen. Bis dahin
    bleiben laufende Dienste und Daten unverändert.
-3. Öffentlichen Zugang schließen, aktive Aufgaben prüfen; bei Arbeit wieder öffnen
-   und später erneut versuchen. Alle schreibenden Dienste und PostgreSQL stoppen.
-4. Daten, Datenbank, TLS-Zustand, Konfiguration und Schlüssel mit restic verschlüsselt
+3. Die `compose.yaml` der Version aus ihrem API-Image lesen und mit den neuen
+   Images, `.env` und `compose.override.yaml` prüfen. Passt das nicht zusammen,
+   endet der Vorgang hier ohne Ausfall.
+4. Öffentlichen Zugang schließen, aktive Aufgaben prüfen; bei Arbeit wieder öffnen
+   und später erneut versuchen. Alle Dienste stoppen: die von Lumen ohne Zeitlimit,
+   weitere mit ihrer `stop_grace_period`.
+5. Daten, Datenbank, TLS-Zustand, Konfiguration und Schlüssel mit restic verschlüsselt
    sichern und die Sicherung prüfen. Kein Update ohne erfolgreiche Sicherung.
-5. Image-Verweise atomar ersetzen, Dienste ohne öffentlichen Webzugang starten und
-   deren Healthchecks sowie die tatsächliche HTTP-Anwendung prüfen.
-6. Den geprüften Stand dauerhaft verbuchen, dann Schreibzugriffe und Webzugang öffnen.
+6. `compose.yaml` und Image-Verweise atomar ersetzen, alle Dienste außer dem
+   öffentlichen Webzugang starten und deren Healthchecks sowie die tatsächliche
+   HTTP-Anwendung prüfen.
+7. Den geprüften Stand dauerhaft verbuchen, dann Schreibzugriffe und Webzugang öffnen.
+   Dienste, die nur die verlassene Version hatte, werden entfernt.
 
 Ein Abbruch vor dem erfolgreichen Abschluss führt beim Neustart zur Wiederaufnahme
-des bisherigen Stands. Nach einem fehlgeschlagenen Kandidaten wird die geprüfte
-Sicherung bei geschlossenem Zugang zurückgespielt. Dabei werden die Container
+des bisherigen Stands, mit dessen `compose.yaml` und Images. Nach einem
+fehlgeschlagenen Kandidaten wird die geprüfte Sicherung bei geschlossenem Zugang
+zurückgespielt. Dabei werden die Container
 dieser Installation neu angelegt, damit abgebrochene Compose-Zwischenstände und
 alte Verzeichniseinbindungen nicht übernommen werden. Nach erfolgreicher Installation
 wird keine Sicherung automatisch über neue Benutzerdaten geschrieben. Ein späterer
 Versionswechsel zurück ist nur bei identischer Datenvertragsnummer und identischem
 PostgreSQL-Image erlaubt; andernfalls ist eine ausdrücklich geplante Wiederherstellung
-erforderlich. Nach einem Abbruch beim Öffnen startet der Dienst nur Web und Worker
-neu; der bereits angenommene Datenstand bleibt bestehen. Auch ein fehlgeschlagener
+erforderlich. Nach einem Abbruch beim Öffnen legt der Dienst nur Web und Worker
+neu an und startet die Dienste; der bereits angenommene Datenstand bleibt bestehen. Auch ein fehlgeschlagener
 Wiederanlauf kann nach Behebung der Ursache durch einen Neustart fortgesetzt werden.
 Sicherungen werden nicht automatisch gelöscht.
 Nach einem fehlgeschlagenen Update oder einem bewussten Rückwechsel bleibt die
@@ -75,11 +82,12 @@ nicht ins API-Ergebnis. Der letzte fehlgeschlagene Unterprozess hinterlegt eine
 gekürzte Diagnose unter `updater/diagnostic.json` (nur am Host lesbar, Modus 0600).
 Registry-Token, Basic-Anmeldung und Installationsgeheimnisse werden dabei entfernt.
 
-Der Updater verwendet die fest eingebaute Compose-Topologie und dazu, wie `./lumen`,
-die `compose.override.yaml` des Betreibers im Datenordner. Änderungen an der
-Topologie und am Updater selbst erfolgen bewusst über den Host-Installer; ein
-App-Release darf dem privilegierten Dienst keine neuen Mounts oder Befehle geben.
-Vor einem Wechsel prüft er, dass die installierte API das Wartungsprotokoll
+Ein signiertes Release bestimmt die Einstellungen der Installation: Dienste,
+Befehle, Einbindungen, Rechte und Werte stehen in der `compose.yaml` seiner Version,
+und der privilegierte Dienst führt sie aus. Wer den Signierschlüssel und den
+Update-Kanal in die Hand bekommt, kann damit den ganzen Rechner übernehmen. Der
+Update-Dienst prüft Signatur und Digest, nicht den Inhalt der Datei. Er selbst wird
+bewusst nur am Host ersetzt (`./lumen updates start`). Vor einem Wechsel prüft er, dass die installierte API das Wartungsprotokoll
 unterstützt. Kandidaten werden vor dem Worker-Start ebenso geprüft. Die persistente
 Wartungsmarkierung blockiert Schreibzugriffe und Worker auch nach einem Host-Neustart.
 Kubernetes-Installationen bleiben unter ihrem vorhandenen Helm-/GitOps-Verwalter.
@@ -89,44 +97,54 @@ Externe Speicherziele werden nicht umgeschrieben. Die automatische Rückkehr set
 voraus, dass Releases mit unveränderter Datenvertragsnummer dort keine inkompatiblen
 Änderungen vornehmen. Ein solcher Wechsel benötigt eine eigene Betriebsfreigabe.
 
-## Was ein Update nicht mitbringt
+## Was ein Update mitbringt
 
-Ein Update tauscht die Images. Die `compose.yaml` im Update-Dienst und der Dienst
-selbst bleiben auf ihrem Stand, und `.env` wird nicht ergänzt. Bringt eine Version
-neue Einstellungen in der `compose.yaml` mit, nennt die Updates-Seite sie unter
-„Die Version läuft, diese Einstellungen noch nicht“. Am Server mit dem Paket oder
-Quellstand dieser Version ausführen:
+Die Images und die Einstellungen der Installation. Beide liegen im Datenordner:
+`images.env` und `compose.yaml`. Die `compose.yaml` ist die der installierten
+Version; der Update-Dienst liest sie aus dem API-Image (`/app/compose.yaml`), dessen
+Digest im signierten Release steht. Er hat keine eigene Fassung. „Zurück zu …“ bringt
+die Einstellungen der vorherigen Version wieder, eine Wiederherstellung die zuletzt
+gelaufenen. `./lumen` verwendet dieselbe Datei, auch aus einem älteren Paket.
+`./lumen install` schreibt sie zusammen mit den Images (Selbstbau mit `--build`);
+läuft ein Update-Dienst, übernimmt ein Paket weder Images noch Einstellungen.
+
+Die `compose.yaml` im Datenordner nicht von Hand ändern: Das nächste Update ersetzt
+sie. Eigenes gehört in `.env` und `compose.override.yaml`; beide schreibt der
+Update-Dienst nie, und beide gelten bei jedem Start. Der Dienst ergänzt keine Werte
+in `.env`: Eine neue Variable in der `compose.yaml` braucht dort einen Standardwert.
+
+Nicht dabei sind der Update-Dienst selbst und das Skript `./lumen`. Eine neuere
+Fassung kommt am Server mit dem Paket oder Quellstand:
 
 ```sh
-./lumen install --directory /srv/lumen
 ./lumen updates start --directory /srv/lumen
 ```
 
-`install` (ohne `--build`) startet die Dienste mit der neuen `compose.yaml` und
-behält die installierten Images. `updates start` ersetzt einen angehaltenen oder
-anderen Update-Dienst und lässt einen passenden laufen; während eines
-Updatevorgangs bricht es ab. Im Quellrepository baut es das Image vorher (der
-Docker-Buildcache wird verwendet), im Paket lädt Docker das neue Image mit der
-Anmeldung des Hosts (`docker login`). Nur den neueren Stand nehmen: Ein älteres
-Paket ersetzt auch einen neueren Dienst.
+`updates start` ersetzt einen angehaltenen oder anderen Update-Dienst und lässt
+einen passenden laufen; während eines Updatevorgangs bricht es ab. Es verlangt die
+`compose.yaml` im Datenordner (`./lumen install` legt sie an). Im Quellrepository
+baut es das Image vorher (der Docker-Buildcache wird verwendet), im Paket lädt
+Docker das neue Image mit der Anmeldung des Hosts (`docker login`). Nur den neueren
+Stand nehmen: Ein älteres Paket ersetzt auch einen neueren Dienst.
 
-Die Nummer der Einstellungen steht als `LUMEN_SETTINGS_REVISION` in
-`deploy/container/compose.yaml`, der Satz je Nummer in `rust/src/server_updates.rs`.
-Eine geänderte `compose.yaml` lässt dort einen Test fehlschlagen, bis Nummer und
-Satz entschieden sind.
+Eine geänderte Einstellung eines benannten Volumes übernimmt Compose nicht, solange
+das Volume besteht; das gilt für den Update-Dienst wie für `./lumen`.
 
 ### Eigene `compose.override.yaml`
 
 Der Update-Dienst lädt `<Datenordner>/compose.override.yaml` wie `./lumen`; eigene
 Einbindungen und Einstellungen bleiben bei Update, Rückwechsel und
-Wiederherstellung erhalten. Ein Update-Dienst von früher kennt die Datei nicht,
-bis `updates start` ihn ersetzt hat. Der Dienst läuft in einem Container, der vom
-Host nur den Datenordner sieht:
+Wiederherstellung erhalten. Der Dienst läuft in einem Container, der vom Host nur
+den Datenordner sieht:
 
 - Absolute Pfade verwenden; `~` und `${HOME}` zeigen dort woandershin.
 - Dateien, die Compose selbst liest (`env_file`, `extends`), gehören in den Datenordner.
-- Eigene zusätzliche Dienste startet der Update-Dienst nicht.
-- Kann er die Datei nicht lesen, bricht das Update ab, bevor etwas angehalten wird.
+- Eigene zusätzliche Dienste hält er beim Wechsel an und startet sie wieder. Startet
+  einer nicht, schlägt das Update fehl, und auch der Wiederanlauf kann scheitern.
+- Container desselben Projektnamens, die weder in `compose.yaml` noch in der eigenen
+  Datei stehen, entfernt ein Wechsel.
+- Kann er die Datei nicht lesen oder passt sie nicht zur neuen Version, bricht das
+  Update ab, bevor etwas angehalten wird.
 - Fehlt beim Starten die Quelle einer Einbindung mit `create_host_path: false`,
   schlägt das Update fehl und auch die Wiederherstellung; der Zugang bleibt
   geschlossen, bis die Quelle wieder da ist und der Update-Dienst neu gestartet wurde.
@@ -217,8 +235,9 @@ Weg ersetzt. Der eigenständige Export/Restore älterer Installationen über
 `deploy/recovery.py` bleibt separat; es werden keine alten Daten automatisch
 übernommen oder gelöscht.
 
-Quellen: `updater/src/` (Rust-Laufzeit), `rust/src/server_updates.rs` (Admin-Brücke,
-Wartungssperre und Mitteilung),
+Quellen: `updater/src/` (Rust-Laufzeit), `deploy/container/compose.yaml`
+(Einstellungen; `deploy/Dockerfile` legt sie ins API-Image),
+`rust/src/server_updates.rs` (Admin-Brücke, Wartungssperre und Mitteilung),
 `web/src/server-updates.tsx` (bestehende Panorama-Einstellungen),
 `deploy/container/updates` (Host-Einrichtung), `deploy/Dockerfile.updater` (Image).
 

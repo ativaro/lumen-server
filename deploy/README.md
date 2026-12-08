@@ -18,7 +18,7 @@ kennt das ausgewählte Datenverzeichnis und unterstützt `status`, `logs`, `stop
 [Adressen, Zertifikate und Containerbetrieb](container/README.md) erklären
 lokales HTTPS, vorhandene Reverse-Proxys und optionale Speicherziele.
 
-Der getrennte **Rust-Updater** verwaltet signierte private Image-Versionen,
+Der getrennte **Rust-Updater** verwaltet signierte private Versionen (Images und Einstellungen),
 verschlüsselte Sicherungen und den Rückweg nach fehlgeschlagenen Updates.
 [Einrichtung, Wartungsfenster und Sicherheitsgrenzen](../docs/server-updates.md).
 Gerätebackups im Menü **Sicherungen** bleiben davon getrennt und ersetzen keine

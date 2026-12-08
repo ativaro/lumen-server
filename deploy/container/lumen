@@ -135,7 +135,7 @@ prepare_images() {
 }
 read_images() {
 [ -f "$image_env" ] && [ ! -L "$image_env" ] || fail 'Installationsimages fehlen. Im Quellrepository ./lumen install --build verwenden.'
-if grep -Eqv '^LUMEN_(API|WEB|CODE_RUNTIME|DB|REST)_IMAGE=(lumen-(server-api|server-web|code-runtime|rest-server):build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' "$image_env"; then
+if grep -Eqv '^LUMEN_[A-Z0-9_]+_IMAGE=(lumen-(server-api|server-web|code-runtime|rest-server):build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' "$image_env"; then
  fail 'Ungültige Image-Konfiguration; Datei wurde nicht ausgeführt.'
 fi
 for role in API WEB CODE_RUNTIME DB REST; do
@@ -188,7 +188,7 @@ elif [ -f "$directory/images.env" ] && { [ "$action" != install ] || [ -d "$dire
  # The data folder records the running version and the update service writes it there. An older
  # package must never roll that back.
  image_env="$directory/images.env"
- [ "$action" != install ] || printf '%s\n' 'Der Update-Dienst führt die Version; die Images dieses Pakets werden nicht übernommen.'
+ [ "$action" != install ] || printf '%s\n' 'Der Update-Dienst führt die Version; Images und Einstellungen dieses Pakets werden nicht übernommen.'
 elif [ "$action" = install ]; then
  new_images="$package/images.env"
 fi
@@ -205,7 +205,7 @@ compose() {
   [ -f "$directory/compose.override.yaml" ] && [ ! -L "$directory/compose.override.yaml" ] || fail 'Ungültige Betreiber-Konfiguration.'
   set -- -f "$directory/compose.override.yaml" "$@"
  fi
- engine compose --project-name "$name" --project-directory "$directory" --env-file "$image_env" --env-file "$directory/.env" -f "$package/compose.yaml" "$@"
+ engine compose --project-name "$name" --project-directory "$directory" --env-file "$image_env" --env-file "$directory/.env" -f "$directory/compose.yaml" "$@"
 }
 probe() {
  web=$(compose ps -q web)
@@ -234,10 +234,16 @@ name=$(helper info --field name)
 origin=$(helper info --field origin)
 pull=${new_images:+true}
 new_images=${temporary:-$new_images}
+for file in images.env images.previous.env .images.env.new installed-release.json compose.yaml .compose.yaml.new; do
+ [ ! -L "$directory/$file" ] || fail 'Ungültige Image-Konfiguration.'
+done
+# compose.yaml in the data folder holds the settings of the installed version, like images.env its images: installing
+# writes both, the update service replaces both, and an older package changes neither.
+if [ -n "$new_images" ] || [ ! -f "$directory/compose.yaml" ]; then
+ cp -- "$package/compose.yaml" "$directory/.compose.yaml.new"
+ mv -- "$directory/.compose.yaml.new" "$directory/compose.yaml"
+fi
 if [ -n "$new_images" ]; then
- for file in images.env images.previous.env .images.env.new installed-release.json; do
-  [ ! -L "$directory/$file" ] || fail 'Ungültige Image-Konfiguration.'
- done
  if [ -f "$directory/images.env" ]; then cp -- "$directory/images.env" "$directory/images.previous.env"; fi
  cp -- "$new_images" "$directory/.images.env.new"
  mv -- "$directory/.images.env.new" "$directory/images.env"

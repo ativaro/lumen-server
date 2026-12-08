@@ -35,6 +35,7 @@ image_file="$directory/updater.image"
 # configure and start set up the update service that this package or source brings; the other commands only talk to
 # the one that runs. A self-built one is built again (from Docker's cache while the source is unchanged).
 case "$action" in configure|start)
+ [ -f "$directory/compose.yaml" ] || fail 'compose.yaml fehlt im Datenordner. Zuerst ./lumen install mit diesem Paket oder Quellstand ausführen.'
  if [ -n "$source_root" ]; then
   build_image="lumen-server-updater:building-$$"
   docker build -f "$source_root/deploy/Dockerfile.updater" -t "$build_image" "$source_root"
