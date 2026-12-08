@@ -1,5 +1,6 @@
 async page => {
-  // Chat messages that did not go. What waits behind one can be discarded, one really on its way cannot. After a change
+  // Chat messages the server did not take (without a connection they wait and go by themselves, see
+  // chat-outbox.test.ts). What waits behind one can be discarded, one really on its way cannot. After a change
   // of account in the same tab they hold back nothing of the second person, who does not see them, and still wait for the
   // first one who comes back.
   const origin=new URL(page.url()).origin;
@@ -11,7 +12,7 @@ async page => {
   const chat='60000000-0000-4000-8000-000000000001',names={[anna.id]:'Anna',[bert.id]:'Bert'};
   const members=[anna,bert].map(row=>({id:row.id,since:0,read:0,delivered:0}));
   const head={id:chat,kind:'group',name:'Küche',icon:'house',muted:false,members};
-  let user=anna,offline=true,release=null;
+  let user=anna,refusing=true,release=null;
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
@@ -25,7 +26,7 @@ async page => {
     if(path==='/api/chats'&&method==='GET')return send({chats:[{...head,unread:0,last:null}],names});
     if(path==='/api/chats/'+chat&&method==='GET')return send({...head,admin:false,messages:[],reactions:[],links:[],names});
     if(path==='/api/chats/'+chat+'/messages'){
-      if(offline&&user===anna)return route.abort('internetdisconnected');
+      if(refusing&&user===anna)return route.fulfill({status:500,json:{detail:'Gerade nicht möglich.'}});
       const text=request.postDataJSON().text;
       if(text==='Unterwegs')await new Promise(resolve=>release=resolve);
       posts.push([user.name,text]);return send({seq:posts.length});
@@ -75,7 +76,7 @@ async page => {
   assert(!(await main.innerText()).includes('Von Anna'),'Bert sees what Anna wrote');
   assert(await main.getByRole('button',{name:'Erneut senden'}).count()===0,'Bert is offered to send what is not his');
 
-  offline=false;
+  refusing=false;
   await change(anna);
   await main.getByRole('button',{name:'Erneut senden'}).click();
   await page.waitForTimeout(1000);

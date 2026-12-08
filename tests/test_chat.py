@@ -1,4 +1,4 @@
-"""Lumen Chat & Meet, the writing half (`rust/src/chat.rs`, migrations 282, 283 and 288): two or three accounts write
+"""Lumen Chat & Meet, the writing half (`rust/src/chat.rs`, migrations 282, 283, 288 and 290): two or three accounts write
 each other.
 
 Membership is the only right. Every case reads as a person would over the API; row security is checked once more
@@ -248,6 +248,7 @@ def test_only_real_input_from_a_signed_in_browser(people):
         db.execute("UPDATE sessions SET device_id=%s WHERE user_id=%s", (device, ben.id))
     for response in (ben.client.get(CHATS), ben.client.get(f"{CHATS}/people"), ben.client.get(f"{CHATS}/{chat}"),
                      send(ben, chat, "vom Telefon"), mute(ben, chat), react(ben, chat, str(uuid.uuid4())),
+                     pin(ben, chat, str(uuid.uuid4())),
                      ben.client.get(f"{CHATS}/{chat}/messages/{uuid.uuid4()}/file")):
         assert response.status_code == 403, response.text
 
@@ -650,6 +651,73 @@ def test_reading_again_settles_a_name_put_into_words_already_read(people):
     ok(send(anna, chat, "@Ben und Butter"))
     ok(ben.client.post(f"{CHATS}/{chat}/read", json=read))
     assert not named_notice(ben)["resolved"]
+
+
+def pin(who, chat, message, on=True):
+    return who.client.post(f"{CHATS}/{chat}/messages/{message}/pin", json=dict(on=on))
+
+
+def pins(who, chat, **span):
+    return [(row["id"], row["text"]) for row in show(who, chat, **span)["pins"]]
+
+
+def test_anyone_in_the_chat_pins_a_message_for_everyone_who_can_read_it(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    ok(send(anna, chat, "Türcode 4711"))
+    code = last(anna, chat)["id"]
+    ok(send(ben, chat, "Grillen am Freitag"))
+    barbecue = last(anna, chat)["id"]
+    assert pins(anna, chat) == []
+    start = cursor(anna)
+    ok(pin(ben, chat, code))
+    ok(pin(ben, chat, code))
+    assert changed(anna, start) == [chat], "the same pin again changes nothing"
+    ok(pin(anna, chat, barbecue))
+    assert pins(ben, chat) == [(barbecue, "Grillen am Freitag"), (code, "Türcode 4711")], "the one pinned last first"
+    # Also with an answer that holds no messages: a pin may be older than what the page shows.
+    seq = last(anna, chat)["seq"]
+    assert pins(ben, chat, after=seq) == pins(ben, chat, before=1) == pins(ben, chat)
+    assert show(ben, chat, before=1)["names"][anna.id] == "Anna"
+    ok(anna.client.patch(f"{CHATS}/{chat}/messages/{code}", json=dict(text="Türcode 4712")))
+    assert pins(ben, chat)[1] == (code, "Türcode 4712")
+    # Whoever pinned it, anyone there takes it away.
+    ok(pin(anna, chat, code, on=False))
+    assert pins(ben, chat) == [(barbecue, "Grillen am Freitag")]
+    ok(pin(ben, chat, code))
+
+    # A newcomer reads from joining on: no old pin, and none to set on what came before.
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert pins(cleo, chat) == [] and "4712" not in json.dumps(show(cleo, chat))
+    assert pin(cleo, chat, code).status_code == 404 and pin(cleo, chat, code, on=False).status_code == 404
+    added = next(m["id"] for m in show(anna, chat)["messages"] if m["note"] == "added")
+    assert pin(anna, chat, added).status_code == 404 and pin(anna, chat, str(uuid.uuid4())).status_code == 404
+    other = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    assert pin(anna, other, code).status_code == 404, "only in its own chat"
+    with connection(cleo.id) as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_pins").fetchone()["n"] == 0
+        assert db.execute("DELETE FROM chat_pins").rowcount == 0
+    with connection(cleo.id) as db, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        db.execute("INSERT INTO chat_pins(message_id) VALUES(%s) ON CONFLICT DO NOTHING", (code,))
+
+    # Taken back, a message loses its pin and gets none again.
+    ok(ben.client.delete(f"{CHATS}/{chat}/messages/{barbecue}"))
+    assert pins(anna, chat) == [(code, "Türcode 4712")] and pin(anna, chat, barbecue).status_code == 404
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_pins WHERE message_id=%s", (barbecue,)).fetchone()["n"] == 0
+        # Taken back by a server that does not know pins (a rollout, going back): its pin stays but does not show.
+        db.execute("INSERT INTO chat_pins(message_id) VALUES(%s)", (barbecue,))
+    assert pins(anna, chat) == [(code, "Türcode 4712")]
+
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert pin(ben, chat, code, on=False).status_code == 404
+    sees_nothing(ben, chat, "4712")
+    assert pins(anna, chat) == [(code, "Türcode 4712")], "a pin stays when who set it is gone"
+
+    # A message that is only a file is named by it.
+    ok(attach(anna, chat, drive(anna, "adresse.txt", b"Gartenweg 3")["id"]))
+    ok(pin(anna, chat, last(anna, chat)["id"]))
+    assert show(anna, chat)["pins"][0]["file"]["name"] == "adresse.txt"
 
 
 def test_every_text_of_the_page_has_an_english_one():

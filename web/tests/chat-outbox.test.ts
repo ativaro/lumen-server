@@ -57,4 +57,45 @@ await settle();
 add("h", "1", "du");
 await settle();
 assert.equal(calls.at(-1), "h", "another account in this tab does not wait behind what it cannot see");
-console.log("Chat outbox: order, failure, sending again, discarding and a second account passed.");
+
+// Without a connection nothing is refused: the entry waits, goes by itself, and what follows keeps its place. The
+// device holds exactly what has not left.
+const sent: string[] = [], device = new Map<string, string>();
+let down = true, wake: () => void = () => undefined;
+type Row = Outgoing & { text: string };
+const offline = createOutbox<Row>(
+  async entry => { if (down) throw new TypeError("weg"); sent.push(entry.text); return sent.length; },
+  async error => ({ error: (error as Error).message }),
+  { is: error => error instanceof TypeError, wait: () => new Promise<void>(done => { wake = done; }) },
+  {
+    put: entry => device.set(entry.key, entry.text),
+    delete: key => device.delete(key),
+    // What a page that is gone left behind; "a" is here already and does not come twice.
+    left: async owner => owner === "ich" ? [{ key: "a", owner, chat: "1", text: "doppelt" }, { key: "z", owner, chat: "9", text: "von früher", held: true }] : [],
+  },
+);
+const write = (key: string, text: string) => offline.add({ key, owner: "ich", chat: "1", text });
+write("a", "eins");
+write("b", "zwei");
+write("c", "weg damit");
+await settle();
+assert.deepEqual(offline.all().map(row => [row.key, row.held, row.error]), [["a", true, undefined], ["b", undefined, undefined], ["c", undefined, undefined]]);
+assert.deepEqual([...device.keys()], ["a", "b", "c"], "kept on the device while it waits");
+wake();
+await settle();
+assert.equal(offline.all()[0].held, true, "still no connection: it waits on");
+offline.patch("a", { text: "eins, geändert" });
+offline.drop(row => row.key === "c");
+assert.deepEqual([...device], [["a", "eins, geändert"], ["b", "zwei"]], "changed words are kept, discarded ones are not");
+down = false;
+assert.deepEqual(sent, [], "nothing before the wait is over");
+wake();
+await settle();
+assert.deepEqual(sent, ["eins, geändert", "zwei"], "by itself, once each, in order");
+assert.deepEqual([...device], [], "what has left is no longer kept");
+await offline.restore("du");
+await offline.restore("ich");
+await settle();
+assert.deepEqual(sent.slice(2), ["von früher"], "what a gone page left goes, what this one has already does not");
+assert.deepEqual([...device], []);
+console.log("Chat outbox: order, failure, sending again, discarding, a second account, no connection and a reload passed.");

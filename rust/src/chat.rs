@@ -3,7 +3,8 @@
 //! since they joined, and nothing after they are removed. A file or voice message stays in the sender's own Drive;
 //! whoever may read its message reads it from there. References to things of other apps are in `chat_links.rs`.
 //! The sender may change the words of an own message or take it back (migration 288): then its place stays and
-//! nothing of what it said. Browser sessions only; no run, no model, no tool.
+//! nothing of what it said. Anyone in a chat pins a message there for everyone (migration 290). Browser sessions
+//! only; no run, no model, no tool.
 //! Every write to a chat holds that chat's advisory lock, so `seq` grows in the order of the commits. Open
 //! pages learn of a change from the account's event stream (`chat.changed`) and read again.
 
@@ -250,22 +251,8 @@ pub(crate) async fn list(
         .fetch_all(tx.connection())
         .await?;
     let mut chats: Vec<Value> = chats.into_iter().map(|row| row.0).collect();
-    // A last message that is only references is named by its first one.
-    let bare = |last: &Value| {
-        (last["links"].as_i64() > Some(0) && last["text"] == "" && last["file"].is_null())
-            .then(|| last["id"].as_str()?.parse::<Uuid>().ok())
-            .flatten()
-    };
-    let only_linked: Vec<Uuid> = chats
-        .iter()
-        .filter_map(|chat| bare(&chat["last"]))
-        .collect();
-    let mut firsts = chat_links::firsts(&mut tx, &only_linked).await?;
-    for chat in &mut chats {
-        if let Some(link) = bare(&chat["last"]).and_then(|id| firsts.remove(&id)) {
-            chat["last"]["link"] = link;
-        }
-    }
+    let lasts = chats.iter_mut().filter_map(|chat| chat.get_mut("last"));
+    name_by_link(&mut tx, lasts.collect()).await?;
     let known = names(&mut tx).await?;
     tx.commit().await?;
     let named = chats.iter().flat_map(|chat| {
@@ -276,6 +263,29 @@ pub(crate) async fn list(
     });
     let named = only(named, &known);
     Ok(Json(json!({"chats": chats, "names": named})))
+}
+
+/// A message that is only references is named by its first one.
+async fn name_by_link(
+    tx: &mut RequestTransaction,
+    messages: Vec<&mut Value>,
+) -> Result<(), ApiError> {
+    let bare = |message: &Value| {
+        (message["links"].as_i64() > Some(0) && message["text"] == "" && message["file"].is_null())
+            .then(|| message["id"].as_str()?.parse::<Uuid>().ok())
+            .flatten()
+    };
+    let only_linked: Vec<Uuid> = messages
+        .iter()
+        .filter_map(|message| bare(message))
+        .collect();
+    let mut firsts = chat_links::firsts(tx, &only_linked).await?;
+    for message in messages {
+        if let Some(link) = bare(message).and_then(|id| firsts.remove(&id)) {
+            message["link"] = link;
+        }
+    }
+    Ok(())
 }
 
 /// The names of the accounts an answer mentions; one that is gone or disabled has none.
@@ -297,9 +307,9 @@ pub(crate) struct Span {
     from: Option<i64>,
 }
 
-/// One chat: its people and either the latest messages, the ones before `before`, or the ones after `after`, with
-/// the reactions of every message from `from` (or the first one answered) on. With `after` also `changed`: those
-/// from `from` up to `after` that were changed or taken back, and those that quote such a one.
+/// One chat: its people, its pinned messages and either the latest messages, the ones before `before`, or the ones
+/// after `after`, with the reactions of every message from `from` (or the first one answered) on. With `after` also
+/// `changed`: those from `from` up to `after` that were changed or taken back, and those that quote such a one.
 pub(crate) async fn show(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
@@ -367,6 +377,13 @@ pub(crate) async fn show(
         .bind(from)
         .fetch_all(tx.connection())
         .await?;
+    // All of them, however old, the one pinned last first; row security leaves out what is from before one joined.
+    let pins: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'file',m.file-'id','voice',m.voice,'links',m.links) FROM chat_pins p JOIN chat_messages m ON m.id=p.message_id WHERE m.chat_id=$1 AND m.withdrawn IS NULL ORDER BY p.created DESC,m.seq DESC")
+        .bind(chat)
+        .fetch_all(tx.connection())
+        .await?;
+    let mut pins: Vec<Value> = pins.into_iter().map(|row| row.0).collect();
+    name_by_link(&mut tx, pins.iter_mut().collect()).await?;
     let known = names(&mut tx).await?;
     let links = chat_links::shown(&mut tx, chat, from, &known).await?;
     let project = chat_links::project(&mut tx, chat).await?;
@@ -384,7 +401,8 @@ pub(crate) async fn show(
                 reactions
                     .iter()
                     .flat_map(|row| row.0["who"].as_array().into_iter().flatten()),
-            ),
+            )
+            .chain(pins.iter().map(|pin| &pin["sender"])),
         &known,
     );
     let mut value = head.0;
@@ -392,6 +410,7 @@ pub(crate) async fn show(
     value["muted"] = json!(muted);
     value["reactions"] = reactions.into_iter().map(|row| row.0).collect();
     value["links"] = links.into();
+    value["pins"] = pins.into();
     value["project"] = json!(project);
     value["members"] = members.into_iter().map(|row| row.0).collect();
     value["messages"] = messages.into_iter().map(|row| row.0).collect();
@@ -938,7 +957,7 @@ pub(crate) async fn edit(
 }
 
 /// The sender takes an own message back, at any time and for everyone: its place stays, and nothing of its words,
-/// file, references, quote and reactions. The file stays in the sender's Drive and what was made from the message
+/// file, references, quote, reactions and pin. The file stays in the sender's Drive and what was made from the message
 /// stays where it is; the chat gives access to neither any more.
 pub(crate) async fn withdraw(
     State(db): State<Database>,
@@ -961,6 +980,10 @@ pub(crate) async fn withdraw(
             .execute(tx.connection())
             .await?;
         sqlx::query("DELETE FROM chat_reactions WHERE message_id=$1")
+            .bind(message)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("DELETE FROM chat_pins WHERE message_id=$1")
             .bind(message)
             .execute(tx.connection())
             .await?;
@@ -1125,6 +1148,52 @@ pub(crate) struct Reacting {
     on: bool,
 }
 
+/// A message of this chat that the caller can read and that still says something, with the chat locked.
+async fn readable(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<(), ApiError> {
+    lock(tx, &chat.to_string()).await?;
+    room(tx, chat).await?;
+    // Row security answers only what the caller can read.
+    let there: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL AND withdrawn IS NULL)",
+    )
+    .bind(message)
+    .bind(chat)
+    .fetch_one(tx.connection())
+    .await?;
+    there.then_some(()).ok_or(NO_MESSAGE)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pinning {
+    on: bool,
+}
+
+/// Anyone in the chat pins a message there for everyone, or takes the pin away, whoever set it.
+pub(crate) async fn pin(
+    State(db): State<Database>,
+    Path((chat, message)): Path<(Uuid, Uuid)>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = input::<Pinning>(&db, request).await?;
+    let mut tx = begin(&db, &headers, Method::POST).await?;
+    readable(&mut tx, chat, message).await?;
+    let query = if body.on {
+        "INSERT INTO chat_pins(message_id) VALUES($1) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM chat_pins WHERE message_id=$1"
+    };
+    let done = sqlx::query(query)
+        .bind(message)
+        .execute(tx.connection())
+        .await?;
+    if done.rows_affected() == 1 {
+        tx.chat_announce(chat, None).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id": chat})))
+}
+
 /// Puts one of the signs on a message, or takes the caller's own away.
 pub(crate) async fn react(
     State(db): State<Database>,
@@ -1136,19 +1205,7 @@ pub(crate) async fn react(
         return Err(invalid());
     }
     let mut tx = begin(&db, &headers, Method::POST).await?;
-    lock(&mut tx, &chat.to_string()).await?;
-    room(&mut tx, chat).await?;
-    // Row security answers only what the caller can read.
-    let there: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL AND withdrawn IS NULL)",
-    )
-    .bind(message)
-    .bind(chat)
-    .fetch_one(tx.connection())
-    .await?;
-    if !there {
-        return Err(NO_MESSAGE);
-    }
+    readable(&mut tx, chat, message).await?;
     let query = if body.on {
         "INSERT INTO chat_reactions(message_id,user_id,sign) VALUES($1,lumen_uid(),$2) ON CONFLICT DO NOTHING"
     } else {

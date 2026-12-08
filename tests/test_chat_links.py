@@ -100,6 +100,11 @@ def test_a_card_for_who_may_see_it_and_nothing_but_a_lock_for_the_rest(people):
     ok(post(anna, chat, ref("note", private), text=""))
     assert listed(ben)[chat]["last"]["link"] == dict(locked=True)
     assert listed(anna)[chat]["last"]["link"]["title"] == "Materialliste geheim"
+    # Pinned, such a message is named the same way, each with their own rights.
+    ok(ben.client.post(f"{CHATS}/{chat}/messages/{last(ben, chat)['id']}/pin", json=dict(on=True)))
+    assert show(ben, chat)["pins"][0]["link"] == dict(locked=True)
+    assert show(anna, chat)["pins"][0]["link"]["title"] == "Materialliste geheim"
+    assert "Materialliste" not in json.dumps(show(ben, chat))
 
     # Only what the sender sees, only known kinds, at most ten, and never an empty message.
     assert post(ben, chat, ref("note", private)).status_code == 404
