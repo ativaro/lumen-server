@@ -49,7 +49,9 @@ pub(crate) const RESULT_LIMIT: usize = 16_000;
 /// still read to its end (it addresses up to 4 MiB of the text it writes, escapes included).
 const KEPT_LIMIT: usize = 1 << 20;
 /// What the model reads when it calls a tool while a request of the run waits for the person.
-const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request. It continues in this session when the answer arrives; until then no tool call is accepted.";
+const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request, or for its subtasks. It continues in this session when the answers arrive; until then it does nothing else.";
+/// The one call that still starts while a run waits for its subtasks alone: another subtask, to work beside them.
+const SUBTASK: &str = "lumen_subtask";
 const SOURCES_DOWN: &str = "Die native Quellenprüfung ist vorübergehend nicht erreichbar.";
 const COMPUTER_DOWN: &str = "Der Weg zum Rechner ist gerade nicht verfügbar. Ob ein eben gesendeter Befehl gestartet ist, zeigt lumen_computer_status mit computer. Wiederhole nichts blind.";
 /// Tools of a Code turn; any other task never sees them.
@@ -1235,10 +1237,10 @@ impl Tools {
     /// The engine's call: replay rules first, then at most one new execution.
     async fn call(&self, data: &Value) -> Result<Value, ApiError> {
         self.validate().await?;
-        if self.waiting() {
+        let name = data["name"].as_str().ok_or(ENDED)?;
+        if self.waiting() && name != SUBTASK {
             return Ok(json!({"error": WAITING}));
         }
-        let name = data["name"].as_str().ok_or(ENDED)?;
         let arguments = &data["arguments"];
         let spec = tool_contract::get(name).map_err(|_| ENDED)?;
         let mut tx = self.actor().await?;
@@ -1292,8 +1294,8 @@ impl Tools {
             return Err(ENDED);
         }
         // A request of this run waits (one that another call of the same step left, say): nothing
-        // new starts, whatever the way out of the call.
-        if self.asking().await? {
+        // new starts, whatever the way out of the call; beside a subtask only another subtask.
+        if self.asking(name).await? {
             return Ok(json!({"error": WAITING}));
         }
         let result = self.execute(name, arguments, call).await?;
@@ -1301,22 +1303,22 @@ impl Tools {
             return Err(ENDED);
         }
         // The call is answered as usual. If it left a request for the person's answer, the run
-        // waits: the exchange ends once no tool step is open.
-        self.asking().await?;
+        // waits: the exchange ends once the engine's step is over.
+        self.asking(name).await?;
         Ok(result)
     }
 
-    /// Whether a request of this run waits for the person's answer, or a subtask was handed work in this generation;
-    /// if so, the run waits too.
-    async fn asking(&self) -> Result<bool, ApiError> {
+    /// Whether the call `name` may not start: a request of this run waits for the person's answer, or work was
+    /// handed to subtasks in this generation and this is no further one. In both cases the run waits.
+    async fn asking(&self, name: &str) -> Result<bool, ApiError> {
         let mut tx = self.actor().await?;
-        let asking = crate::service_jobs::waiting(&mut tx, self.task).await?
-            || crate::subtask::waiting(&mut tx, self.task).await?;
+        let asking = crate::service_jobs::waiting(&mut tx, self.task).await?;
+        let parted = !asking && crate::subtask::waiting(&mut tx, self.task).await?;
         tx.commit().await?;
-        if asking {
+        if asking || parted {
             self.waiting.store(true, Ordering::Release);
         }
-        Ok(asking)
+        Ok(asking || parted && name != SUBTASK)
     }
 
     /// The receipts a continuation carried over: calls that were carried out and whose result the
@@ -1334,7 +1336,7 @@ impl Tools {
             .unwrap_or_default())
     }
 
-    /// A request of this run waits for the person's answer.
+    /// The run waits: for the person's answer to a request, or for its subtasks.
     pub(crate) fn waiting(&self) -> bool {
         self.waiting.load(Ordering::Acquire)
     }

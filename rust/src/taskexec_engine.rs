@@ -928,8 +928,15 @@ impl<G: Guard> Observer for Session<'_, G> {
         let Some(rows) = messages.as_array() else {
             return Ok(());
         };
+        // The runs of a family work side by side: what the others used grows while this one goes on.
+        let others = family(self.db, self.run)
+            .await
+            .map_err(|failure| self.stop(failure))?;
         let counted = match self.progress.lock() {
-            Ok(mut progress) => progress.messages(messages),
+            Ok(mut progress) => {
+                progress.share(others);
+                progress.messages(messages)
+            }
             Err(_) => Ok(false),
         };
         // What the run did is recorded before a limit ends it.
@@ -941,9 +948,9 @@ impl<G: Guard> Observer for Session<'_, G> {
         counted
             .map(drop)
             .map_err(|text| self.stop(Failure::Shown(text.into())))?;
-        // A request of the run waits for the person: the exchange ends once no tool step is open,
-        // so that the engine has every answer it was owed and the session holds the run's work.
-        if self.guard.pausing() && crate::taskexec_resume::open_parts(rows).is_empty() {
+        // The run waits (for the person, or for its subtasks): the exchange ends once the engine's step is over,
+        // so that every call of it was made, the engine has every answer it was owed and the session holds the work.
+        if self.guard.pausing() && crate::taskexec_resume::step_over(rows) {
             return Err(self.stop(Failure::Other));
         }
         Ok(())
@@ -1193,11 +1200,16 @@ async fn scripted(
                 )
                 .await
                 {
-                    Ok(()) => progress
-                        .as_mut()
-                        .map_or(Ok(true), |progress| progress.messages(&request["messages"]))
-                        .map(drop)
-                        .map_err(|text| Failure::Shown(text.into())),
+                    Ok(()) => family(db, run).await.and_then(|others| {
+                        progress
+                            .as_mut()
+                            .map_or(Ok(true), |progress| {
+                                progress.share(others);
+                                progress.messages(&request["messages"])
+                            })
+                            .map(drop)
+                            .map_err(|text| Failure::Shown(text.into()))
+                    }),
                     Err(failure) => Err(failure),
                 },
             ),

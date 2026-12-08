@@ -620,12 +620,13 @@ async fn submit_to(
 }
 
 /// A subtask: an ordinary task of the same person that the run `main` (in its `generation`) hands a bounded piece of
-/// work to. It has a conversation of its own, so it knows nothing of its run's but `prompt`, and the one limit rule
-/// of every run. It inherits what its run has and nothing more: the owner, the device the run was started on and the
-/// chain of automatic runs (the loop guard of what an automation may set up) are copied; what bounds the rights of a
-/// run and hangs on its row (the consent of a routine, the binding to the Infrastructure app) is read from the root of
-/// the subtask, the run that handed it work (`lumen_root`). It is Lumen's own start, so nobody asked
-/// for it and nobody watches it, whether the person watches its run or not: a subtask reads and thinks, its run acts
+/// work to. It has a conversation of its own, so it knows of its run's only `prompt` and the sources of that
+/// conversation, and the one limit rule of every run. It inherits what its run has and nothing more: the owner, those
+/// sources, the device the run was started on and the chain of automatic runs (the loop guard of what an automation
+/// may set up) are copied; what bounds the rights of a run and hangs on its row (the consent of a routine, the binding
+/// to the Infrastructure app) is read from the root of the subtask, the run that handed it work (`lumen_root`).
+/// It is Lumen's own start, so nobody asked for it and nobody watches it, whether the person watches its run or not:
+/// a subtask reads and thinks, its run acts
 /// (`tool_contract::parent_only`, `acts::offered`). The person's lists do not show it unless it needs her.
 pub(crate) async fn part(
     tx: &mut RequestTransaction,
@@ -636,24 +637,45 @@ pub(crate) async fn part(
     origin: &str,
 ) -> Result<Uuid, ApiError> {
     let (parent, generation) = main;
-    let model: Option<String> = sqlx::query_scalar("SELECT model FROM tasks WHERE id=$1")
-        .bind(parent)
-        .fetch_one(tx.connection())
-        .await?;
+    let row: sqlx::types::Json<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+            .bind(parent)
+            .fetch_one(tx.connection())
+            .await?;
     let mut value = json!({"prompt":prompt,"kind":"assistant","idempotency_key":key});
-    if let Some(model) = model {
+    if let Some(model) = row.0["model"].as_str() {
         value["model"] = json!(model);
     }
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
+    // The sources the person gave this conversation, as its turns work with them (a confirmed copy keeps its text).
+    // Set after the bounds of one message: a conversation may have gathered more over its turns. An app's own
+    // snapshot (the opened Inbox view) has no source behind it and stays with its conversation.
+    let given = crate::conversation_context::load(tx, &row.0).await?;
+    let attachments: Vec<Value> = given
+        .attachments
+        .into_iter()
+        .filter(|source| {
+            matches!(
+                source["kind"].as_str(),
+                Some("note" | "file" | "conversation")
+            )
+        })
+        .collect();
+    intent.attachments = attachments
+        .iter()
+        .map(|source| serde_json::from_value(source.clone()))
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid())?;
+    intent.context_ids = given.ids;
     let owner = Owner(tx.session.id, None);
     let id = submit_to(
         tx,
         &intent,
         origin,
-        &json!([]),
+        &json!(attachments),
         owner,
-        false,
+        true,
         Admission::Admitted,
         Start::Clock,
     )
