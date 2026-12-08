@@ -1,6 +1,7 @@
 // What this page is sending. An entry shows at once and keeps its key, so that sending it again stores nothing twice;
-// one chat's entries leave one after the other, in the order they were written. The list outlives the Chat page (another
-// app does not stop a sending), not a reload.
+// one chat's entries leave one after the other, in the order they were written: one that did not go holds back what was
+// written after it, until it is sent again or discarded. The list outlives the Chat page (another app does not stop a
+// sending), not a reload.
 // memory only, a reload forgets what has not left; keeping it on the device is the offline step.
 export type Outgoing = { key: string; chat: string; seq?: number; error?: string };
 
@@ -12,29 +13,39 @@ export function createOutbox<T extends Outgoing>(
 ) {
   let entries: readonly T[] = [];
   const listeners = new Set<() => void>();
-  const turns = new Map<string, Promise<void>>();
+  const busy = new Set<string>();
   const set = (next: readonly T[]) => { entries = next; for (const listener of listeners) listener(); };
   const patch = (key: string, change: Partial<T>) => set(entries.map(entry => entry.key === key ? { ...entry, ...change } : entry));
-  async function leave(key: string) {
-    const entry = entries.find(row => row.key === key);
-    // Discarded while it waited for its turn.
-    if (!entry) return;
-    try { patch(key, { seq: await deliver(entry) } as Partial<T>); }
-    catch (error) { patch(key, await refused(error, entry).catch(() => ({ error: (error as Error).message }) as Partial<T>)); }
+  async function leave(chat: string) {
+    if (busy.has(chat)) return;
+    busy.add(chat);
+    for (;;) {
+      // The oldest of this chat that is not stored yet. Refused, it waits for the person, and what follows with it.
+      const entry = entries.find(row => row.chat === chat && row.seq === undefined);
+      if (!entry || entry.error !== undefined) break;
+      try { patch(entry.key, { seq: await deliver(entry) } as Partial<T>); }
+      catch (error) { patch(entry.key, await refused(error, entry).catch(() => ({ error: (error as Error).message }) as Partial<T>)); }
+    }
+    busy.delete(chat);
   }
-  const line = ({ chat, key }: T) => { turns.set(chat, (turns.get(chat) ?? Promise.resolve()).then(() => leave(key))); };
   return {
     patch,
     all: () => entries,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    add(entry: T) { set([...entries, entry]); line(entry); },
+    add(entry: T) { set([...entries, entry]); void leave(entry.chat); },
     /** The same entry once more, with its key. */
     again(key: string, change: Partial<T>) {
       const entry = entries.find(row => row.key === key);
-      if (!entry?.error) return;
+      if (entry?.error === undefined) return;
       patch(key, { ...change, error: undefined });
-      line(entry);
+      void leave(entry.chat);
     },
-    drop(gone: (entry: T) => boolean) { if (entries.some(gone)) set(entries.filter(entry => !gone(entry))); },
+    drop(gone: (entry: T) => boolean) {
+      const lost = entries.filter(gone);
+      if (!lost.length) return;
+      set(entries.filter(entry => !lost.includes(entry)));
+      // What waited behind a discarded one goes now.
+      for (const chat of new Set(lost.map(entry => entry.chat))) void leave(chat);
+    },
   };
 }

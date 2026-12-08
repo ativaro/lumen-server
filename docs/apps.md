@@ -159,9 +159,10 @@ Lumen-Werkzeuge.
 
 Eine eigene Nachricht steht beim Senden sofort im Chat, mit Uhr („unterwegs“), danach mit Haken. Geht sie nicht raus,
 stehen darunter „Erneut senden“ und „Verwerfen“; erneutes Senden speichert nichts doppelt (`client_key`). Die
-Nachrichten eines Chats gehen nacheinander. Was noch nicht beim Server ist, hält nur die offene Seite: Neuladen
-verwirft es (`web/src/chat-outbox.ts`, Probe `web/tests/chat-outbox.test.ts`). Neues zeigt die Seite, sobald der
-Ereignisstrom es meldet (Migration 287). Tempo messen, nur mit Prüfkonten: `scripts/check_chat_speed.cjs`.
+Nachrichten eines Chats gehen nacheinander in der geschriebenen Reihenfolge: Eine, die nicht rausging, hält die
+danach geschriebenen zurück, bis sie erneut gesendet oder verworfen ist. Was noch nicht beim Server ist, hält nur die
+offene Seite: Neuladen verwirft es (`web/src/chat-outbox.ts`, Probe `web/tests/chat-outbox.test.ts`). Neues zeigt die
+Seite, sobald der Ereignisstrom es meldet (Migration 287). Tempo messen, nur mit Prüfkonten: `scripts/check_chat_speed.cjs`.
 
 „Aus Lumen“ hängt Verweise an eine Nachricht (höchstens zehn, auch ohne Text; Migration 284, `chat_links.rs`):
 Dateien und Ordner aus Drive, Notizen, Projekte und ihre Aufgaben, Inbox-Aufgaben und Termine aus Lumen-Kalendern.
