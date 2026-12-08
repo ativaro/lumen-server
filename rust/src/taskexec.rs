@@ -1079,11 +1079,11 @@ impl Body {
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
             // What the run waits for: its open requests, the one that lapses first named.
-            let open: Vec<(Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,operation,title,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),kind FROM (SELECT c.id,c.operation,s.title,c.expires,c.created,'service_call' AS kind FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->>'title',confirmation->>'name',decision_expires,created,'tool_approval' FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') q ORDER BY expires,created,id")
+            let open: Vec<(Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,operation,title,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),kind FROM (SELECT c.id,c.operation,s.title,c.expires,c.created,'service_call' AS kind FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->>'title',confirmation->>'name',decision_expires,created,CASE WHEN jsonb_exists(confirmation,'chat') THEN 'chat_message' ELSE 'tool_approval' END FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') q ORDER BY expires,created,id")
                 .bind(self.id).fetch_all(tx.connection()).await?;
             if let Some((call, operation, service, until, kind)) = open.first() {
                 // Clients that only know service approvals can navigate via the task instead.
-                let origin = if kind == "tool_approval" {
+                let origin = if kind == "tool_approval" || kind == "chat_message" {
                     json!({})
                 } else {
                     json!({"kind":kind,"id":call})
@@ -1108,8 +1108,12 @@ impl Body {
                     1 => String::new(),
                     count => format!(" und {} weitere", count - 1),
                 };
-                // The one yes of a run for commands and file transfers on her computer (`tool_approval`).
-                let body = if kind == "tool_approval" {
+                // Her yes to a message for a chat, or the one yes of a run for her computer (`tool_approval`).
+                let body = if kind == "chat_message" {
+                    format!(
+                        "Lumen möchte eine Nachricht in „{service}“ senden{more}. Offen bis {until}; ohne dein Ja wird nichts gesendet. Sieh dir den Text im Chat oder im Auftrag an."
+                    )
+                } else if kind == "tool_approval" {
                     format!(
                         "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne dein Ja startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
                     )
@@ -1122,7 +1126,9 @@ impl Body {
                     &mut tx,
                     crate::notification_delivery::Notice {
                         task_id: Some(self.id),
-                        title: if kind == "tool_approval" {
+                        title: if kind == "chat_message" {
+                            "Eine Nachricht wartet auf dein Ja"
+                        } else if kind == "tool_approval" {
                             "Der Auftrag wartet auf deine Erlaubnis"
                         } else {
                             "Eine Dienstanfrage wartet auf deine Freigabe"

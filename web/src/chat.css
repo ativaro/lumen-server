@@ -144,6 +144,28 @@
 .ch-replybar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .ch-page .ch-replybar .ch-quote { flex: 1; margin: 0; }
 .ch-replybar button { border: 0; background: transparent; color: var(--muted); }
+/* "@Lumen": what asking means before she sends; her own runs, shown to her alone; and what Lumen wrote for someone. */
+.ch-asking { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+.ch-asking > span[role=status] { flex: 1; min-width: 0; }
+.panorama .ch-page .ch-asking button { flex-shrink: 0; min-height: 32px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; }
+.panorama .ch-page .ch-asking button[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.ch-lumen { flex-shrink: 0; align-self: flex-start; width: min(100%, 600px); margin-top: 8px; padding: 4px 12px; border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: var(--radius); background: var(--window); overflow-wrap: anywhere; }
+.ch-lumen summary { display: flex; align-items: center; gap: 8px; min-height: 32px; list-style: none; cursor: pointer; }
+.ch-lumen summary::-webkit-details-marker { display: none; }
+.ch-lumen summary small { margin-left: auto; color: var(--muted); }
+.ch-lumen > p { margin: 4px 0; line-height: 22px; }
+.ch-lumen > .ch-asked { color: var(--muted); white-space: pre-wrap; }
+/* Folded, its question stands in the one line. */
+.ch-lumenq { min-width: 0; overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; }
+.ch-lumen[open] .ch-lumenq { display: none; }
+.ch-lumen summary > :not(.ch-lumenq) { flex-shrink: 0; }
+.ch-lumen .answer > :first-child { margin-top: 0; }
+.ch-lumen .answer > :last-child { margin-bottom: 0; }
+.ch-lumen .approval-card { margin: 8px 0; }
+.ch-lumenacts { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+.ch-by { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ch-by small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.ch-message.lumen .ch-bubble { border-style: dashed; border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .ch-input { display: flex; align-items: flex-end; gap: 8px; }
 .ch-composer .ch-status { padding: 0 0 8px; }
 .ch-waiting { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 0 4px 0 12px; border: 1px solid var(--line); border-radius: var(--radius); }

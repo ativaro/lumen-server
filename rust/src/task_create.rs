@@ -847,7 +847,7 @@ pub(crate) async fn infrastructure(
     personal_turn(tx, prompt, parent, key, &json!([]), origin, start).await
 }
 
-async fn personal_turn(
+pub(crate) async fn personal_turn(
     tx: &mut RequestTransaction,
     prompt: String,
     parent: Option<Uuid>,

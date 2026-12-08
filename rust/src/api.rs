@@ -933,6 +933,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat::send),
         )
         .route(
+            "/api/chats/{chat}/lumen",
+            axum::routing::post(crate::chat::ask),
+        )
+        .route(
             "/api/chats/{chat}/read",
             axum::routing::post(crate::chat::read),
         )

@@ -363,8 +363,8 @@ async fn code_revision(
 struct ReadScope {
     policy: String,
     project: Option<Uuid>,
-    /// Others read the result of this conversation: a project conversation or a run of a project.
-    shared: bool,
+    /// Who else reads the result of this conversation.
+    readers: crate::project_chat::Readers,
 }
 
 async fn reads(
@@ -390,7 +390,7 @@ async fn reads(
         // never in what others read, and all it recorded is checked below as ever. Only what hangs on the entry (the
         // policy and the device right of that tool) is gone, so that no removal ends an earlier conversation.
         let spec = crate::tool_contract::get(name).ok();
-        if scope.shared && !crate::tool_contract::shared(name) {
+        if !scope.readers.allows(name) {
             return Err(denied());
         }
         if spec.is_some() && !crate::tool_contract::permits_policy(&scope.policy, name)? {
@@ -472,7 +472,9 @@ async fn reads(
                     let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'gone',t.conversation_id<>origin.conversation_id AND EXISTS(SELECT 1 FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed)))) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
                     if source["elsewhere"] == true {
-                        if scope.shared || source["gone"] == true {
+                        if scope.readers != crate::project_chat::Readers::Nobody
+                            || source["gone"] == true
+                        {
                             return Err(denied());
                         }
                         let owner = crate::photo_publish::owner(&source)?;
@@ -545,11 +547,11 @@ async fn context(
             .bind(id(&current["id"])?)
             .fetch_optional(tx.connection())
             .await?;
-    let shared = crate::project_chat::shared(tx, id(&current["id"])?).await?;
+    let readers = crate::project_chat::readers(tx, id(&current["id"])?).await?;
     let scope = ReadScope {
         policy,
         project,
-        shared,
+        readers,
     };
     let mut pending = vec![task.clone()];
     let mut receipts = BTreeSet::new();

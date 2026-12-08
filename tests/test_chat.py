@@ -126,7 +126,7 @@ def test_two_accounts_write_each_other_and_a_third_sees_nothing(people):
     quoted = seen["messages"][0]["id"]
     ok(send(ben, chat, "Ja!", reply_to=quoted))
     reply = show(anna, chat)["messages"][-1]
-    assert reply["quote"] == dict(sender=anna.id, text="Hallo Ben,\nbist du da?", file=None, voice=None, withdrawn=False)
+    assert reply["quote"] == dict(sender=anna.id, lumen=False, text="Hallo Ben,\nbist du da?", file=None, voice=None, withdrawn=False)
     assert reply["reply"] == quoted
     assert texts(anna, chat) == ["Hallo Ben,\nbist du da?", "Ja!"]
     assert [m["text"] for m in show(anna, chat, after=first)["messages"]] == ["Ja!"]
@@ -527,7 +527,7 @@ def test_taking_back_keeps_the_place_and_nothing_of_what_was_said(people):
     gone, quoting = news(ben, chat, before)["changed"]
     assert (gone["id"], gone["withdrawn"], gone["edited"], gone["text"], gone["file"], gone["reply"], gone["mentions"]) \
         == (message, True, False, "", None, None, [])
-    assert quoting["quote"] == dict(sender=anna.id, text="", file=None, voice=None, withdrawn=True)
+    assert quoting["quote"] == dict(sender=anna.id, lumen=False, text="", file=None, voice=None, withdrawn=True)
     assert news(ben, chat, before)["reactions"] == []
     everything = json.dumps([show(ben, chat), ok(ben.client.get(CHATS)), ok(ben.client.get("/api/notifications"))])
     assert "Geheim" not in everything and "geheimplan" not in everything

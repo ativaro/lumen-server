@@ -1,5 +1,6 @@
-//! The person's one yes per run before a command or a file transfer on her computer, where a yes is needed
-//! (`own_computer::admit`).
+//! The person's yes that a tool call waits for, recorded on its receipt: once per run before commands and file
+//! transfers on her computer, where a yes is needed (`own_computer::admit`), and for each message to a chat before
+//! it is sent (`chat_tool`).
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -43,7 +44,7 @@ pub(crate) async fn computer(
     computer: Uuid,
     name: &str,
 ) -> Result<Option<ApiError>, ApiError> {
-    let (task, generation) = call.run().ok_or(crate::access::Error::Scope)?;
+    let task = call.run().ok_or(crate::access::Error::Scope)?.0;
     let states: Vec<String> = sqlx::query_scalar("SELECT decision_state FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND name IN ('lumen_computer_run','lumen_files_transfer') AND decision_state IS NOT NULL")
         .bind(task)
         .fetch_all(call.request.connection())
@@ -69,21 +70,28 @@ pub(crate) async fn computer(
         };
         let plan = json!({"title":format!("{title}. Dein Ja gilt für alle weiteren Befehle dieses Auftrags und seine Dateiübertragungen dort."),
             "body":body,"device":computer,"name":name});
-        let count=sqlx::query("UPDATE assistant_tool_calls SET confirmation=$1,decision_state='pending',decision_generation=$2,decision_expires=clock_timestamp()+make_interval(days=>$3) WHERE id=$4 AND task_id=$5 AND actor_id=lumen_uid() AND state='started' AND confirmation IS NULL")
-            .bind(SqlJson(&plan)).bind(generation).bind(crate::service_calls::RUN_WAITS_DAYS).bind(receipt).bind(task).execute(call.request.connection()).await?.rows_affected();
-        if count != 1 {
-            return Err(CHANGED);
-        }
+        ask(call, receipt, &plan).await?;
     }
     Ok(Some(ASKED))
+}
+
+/// Records on the call's own receipt that it asks the person: `plan` is what she is shown. The run then waits.
+pub(crate) async fn ask(call: &mut ToolCall, receipt: Uuid, plan: &Value) -> Result<(), ApiError> {
+    let (task, generation) = call.run().ok_or(crate::access::Error::Scope)?;
+    let count=sqlx::query("UPDATE assistant_tool_calls SET confirmation=$1,decision_state='pending',decision_generation=$2,decision_expires=clock_timestamp()+make_interval(days=>$3) WHERE id=$4 AND task_id=$5 AND actor_id=lumen_uid() AND state='started' AND confirmation IS NULL")
+        .bind(SqlJson(plan)).bind(generation).bind(crate::service_calls::RUN_WAITS_DAYS).bind(receipt).bind(task).execute(call.request.connection()).await?.rows_affected();
+    if count != 1 {
+        return Err(CHANGED);
+    }
+    Ok(())
 }
 
 pub(crate) async fn pending(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<Vec<SqlJson<Value>>, ApiError> {
-    // One question per run: one answer settles every request of it.
-    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title','body',confirmation->>'body','device',confirmation->>'device','device_name',confirmation->>'name') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation ORDER BY c.created,c.id LIMIT 1").bind(task).fetch_all(tx.connection()).await?)
+    // One at a time. For the computer one answer settles every request of the run, a message to a chat only itself.
+    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title','body',confirmation->>'body','device',confirmation->>'device','device_name',confirmation->>'name','chat',confirmation->>'chat') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation ORDER BY c.created,c.id LIMIT 1").bind(task).fetch_all(tx.connection()).await?)
 }
 
 pub(crate) async fn listing(
@@ -137,19 +145,28 @@ pub(crate) async fn reply(
     let outcome = if answer.allow {
         let source =
             crate::access::confirmation_authority(&mut tx, task, generation, &name).await?;
-        let target = serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;
-        crate::ops_tools::permitted_target(&source, target)?;
-        crate::ops_tools::permitted_target(&tx.session, target)?;
+        if let Some(chat) = plan.0["chat"].as_str() {
+            // Exactly the text she was shown, sent with her yes.
+            let chat = chat.parse().map_err(|_| invalid())?;
+            let text = plan.0["body"].as_str().ok_or_else(invalid)?;
+            crate::chat::deliver(&mut tx, chat, text, id).await?;
+        } else {
+            let target = serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;
+            crate::ops_tools::permitted_target(&source, target)?;
+            crate::ops_tools::permitted_target(&tx.session, target)?;
+        }
         // The stored word of a yes (migration 272).
         "queued"
     } else {
         "declined"
     };
     let stored = sqlx::query(
-        "UPDATE assistant_tool_calls SET decision_state=$2 WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp()",
+        "UPDATE assistant_tool_calls SET decision_state=$2 WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND CASE WHEN $4 THEN jsonb_exists(confirmation,'device') ELSE id=$3 END",
     )
     .bind(task)
     .bind(outcome)
+    .bind(id)
+    .bind(plan.0["device"].is_string())
     .execute(tx.connection())
     .await?;
     if stored.rows_affected() == 0 {

@@ -7664,5 +7664,20 @@
   "nicht mehr gelesen": "no longer read",
   "Anhänge gehen erst mit deiner nächsten Nachricht mit.": "Attachments only go with your next message.",
   "Dieser Auftrag nimmt keine Nachricht mehr an.": "This task no longer takes a message.",
-  "Der Wiederholschlüssel gehört zu einer anderen Nachricht.": "The repeat key belongs to another message."
+  "Der Wiederholschlüssel gehört zu einer anderen Nachricht.": "The repeat key belongs to another message.",
+  "Gefragt im Chat „{0}“ (Chat-Kennung {1}).": "Asked in the chat “{0}” (chat ID {1}).",
+  "Es geht um Nachricht Nummer {0}.": "It is about message number {0}.",
+  "Die Antwort sehe nur ich.": "Only I see the answer.",
+  "Alle dort sehen die Frage. Schick die Antwort als Nachricht in diesen Chat.": "Everyone there sees the question. Send the answer as a message into this chat.",
+  "Das siehst nur du": "Only you see this",
+  "Lumen arbeitet …": "Lumen is working …",
+  "Alle im Chat sehen deine Frage. Lumen sendet erst nach deinem Ja.": "Everyone in the chat sees your question. Lumen sends only after your yes.",
+  "Nur du siehst die Frage und die Antwort.": "Only you see the question and the answer.",
+  "Nur ich": "Only me",
+  "Nachricht in „{0}“ senden?": "Send this message to “{0}”?",
+  "Mit deinem Ja steht genau dieser Text in deinem Namen im Chat, als von Lumen geschrieben.": "With your yes exactly this text appears in the chat in your name, marked as written by Lumen.",
+  "auf deine Bitte": "at your request",
+  "auf Bitte von {0}": "at the request of {0}",
+  "Chats lesen": "Read chats",
+  "Chatnachricht vorbereiten": "Prepare a chat message"
 }
