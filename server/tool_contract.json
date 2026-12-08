@@ -7740,7 +7740,7 @@
       "reads_private": false,
       "effect": "steps",
       "area": null,
-      "description": "One step in an area of the person, in a run nobody watches (a routine, an event, a clock); a conversation the person watches has the tools themselves. Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now, only while the person has switched on that Lumen may act on its own and the run has read nothing that is not the person's (then the step waits for her yes). Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
+      "description": "One step in an area of the person, in a run nobody watches (a routine, an event, a clock); a conversation the person watches has the tools themselves. Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), task (an Aufgabe in her Inbox; source_id is the reference id of the mail it comes from), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now, only while the person has switched on that Lumen may act on its own and the run has read nothing that is not the person's (then the step waits for her yes). Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7807,6 +7807,38 @@
                   "kind",
                   "title",
                   "due"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 12000
+                  },
+                  "due": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "A day, YYYY-MM-DD."
+                  },
+                  "source_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The reference id of the mail the Aufgabe comes from."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "title"
                 ]
               },
               {

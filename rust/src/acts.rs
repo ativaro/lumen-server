@@ -105,7 +105,7 @@ impl Level {
 pub(crate) fn area(kind: &str) -> Option<&'static str> {
     match kind {
         "note" => Some("notes"),
-        "reminder" => Some("tasks"),
+        "reminder" | "task" => Some("tasks"),
         "mail_sort" => Some("mail"),
         "file" => Some("files"),
         "household" => Some("household"),
@@ -444,6 +444,9 @@ enum Step {
         title: String,
         due: String,
     },
+    /// An Aufgabe of her Inbox, with the mail it comes from if any: the fields of
+    /// `lumen_inbox_task_create`, read and checked by the one reader of those.
+    Task(Map<String, Value>),
     MailSort {
         message_id: Uuid,
         changes: Map<String, Value>,
@@ -493,6 +496,7 @@ fn checked(input: &Input) -> Result<(&'static str, &'static str, Step), ApiError
     let kind = match kind {
         "note" => "note",
         "reminder" => "reminder",
+        "task" => "task",
         "mail_sort" => "mail_sort",
         "file" => "file",
         _ => "household",
@@ -501,6 +505,9 @@ fn checked(input: &Input) -> Result<(&'static str, &'static str, Step), ApiError
     let valid = match &step {
         Step::Note { title, body } => fits(title, 200) && body.chars().count() <= 16000,
         Step::Reminder { title, due } => fits(title, 300) && due.parse::<jiff::Timestamp>().is_ok(),
+        Step::Task(fields) => {
+            crate::inbox_tasks::tool_body(fields.clone().into(), Uuid::nil()).is_ok()
+        }
         Step::MailSort { changes, .. } => {
             !changes.is_empty()
                 && changes.keys().all(|key| {
@@ -662,6 +669,20 @@ async fn perform(db: &Database, tx: &mut RequestTransaction, id: Uuid) -> Result
                 (
                     json!({"reminder":reminder["id"]}),
                     json!({"reminder":reminder["id"]}),
+                )
+            }
+            Step::Task(fields) => {
+                // The step's identity is the operation, so a retry creates no second Aufgabe.
+                let body = crate::inbox_tasks::tool_body(fields.into(), id)?;
+                let current = crate::inbox_tasks::prepare(tx, &body).await?;
+                let task = identity(&current["id"])?;
+                if current["state"] != "ready" {
+                    crate::inbox_tasks::write_pending(db, &current, body).await?;
+                }
+                let current = crate::inbox_tasks::publish(tx, task).await?;
+                (
+                    json!({"task":task}),
+                    json!({"task":task,"revision":current["revision"]}),
                 )
             }
             Step::MailSort {
@@ -955,6 +976,18 @@ async fn reverse(db: &Database, tx: &mut RequestTransaction, row: &Value) -> Res
             }
             crate::events::account(tx, "notification.changed", json!({"id":undo["reminder"]}))
                 .await
+        }
+        // Into the bin of the Aufgaben, while she has not touched it since.
+        "task" => {
+            let done = sqlx::query("UPDATE inbox_tasks SET trashed=true,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 AND NOT trashed")
+                .bind(identity(&undo["task"])?)
+                .bind(undo["revision"].as_i64().ok_or_else(invalid)?)
+                .execute(tx.connection())
+                .await?;
+            if done.rows_affected() != 1 {
+                return Err(ApiError(StatusCode::CONFLICT, "Inzwischen geändert."));
+            }
+            Ok(())
         }
         "mail_sort" => {
             let mut value = undo["before"].clone();
