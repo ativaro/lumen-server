@@ -18,6 +18,7 @@ import { TaskCenter } from "./task-center";
 import {lockInboxOffline} from "./inbox-offline-store";
 import { Media } from "./media";
 import { Dictation } from "./dictation";
+import { openSearch, Search } from "./search";
 import { tr, useLanguage, LanguageSwitch, textsReady } from "./i18n";
 import { NativeSystem } from "./native-apps";
 import { Translate } from "./translate";
@@ -42,7 +43,6 @@ import {
   X,
   ChevronRight,
   Layers,
-  Search,
   Grid2X2,
   ArrowUp,
   Square,
@@ -358,12 +358,12 @@ function App() {
     }
     const timer = setTimeout(
       () =>
-        api(
-          "/search?q=" +
+        api<{ groups: { app: string; hits: { id: string; title: string }[] }[] }>(
+          "/search?app=note,memory,file&q=" +
             encodeURIComponent(prompt.trim().slice(0, 200)),
         )
-          .then((rows) => {
-            if (active) setMatches(rows);
+          .then((found) => {
+            if (active) setMatches(found.groups.flatMap(group => group.hits.slice(0, 3).map(hit => ({ id: hit.id, title: hit.title, kind: group.app }))));
           })
           .catch(() => {}),
       200,
@@ -797,6 +797,7 @@ function App() {
   return (
     <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
+      {!desktop && !mobile && <Search key={profile.user.id} me={profile.user.id} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
@@ -827,16 +828,9 @@ function App() {
           <NotificationBell open={()=>go("notifications")}/>
           <button
             aria-label={tr("Suchen")}
-            title={tr("Suchen")}
-            onClick={() => {
-              if (["conversations", "reader", "translate"].includes(page)) setPage("conversations");
-              else if (!go("conversations")) return;
-              requestAnimationFrame(() =>
-                document
-                  .querySelector<HTMLTextAreaElement>(".composer textarea")
-                  ?.focus(),
-              );
-            }}
+            title={`${tr("Suchen")} (${tr("Strg K")})`}
+            aria-haspopup="dialog"
+            onClick={() => openSearch()}
           >
             <AppIcon name="search" />
           </button>

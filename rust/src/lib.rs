@@ -301,6 +301,7 @@ mod wake;
 
 mod project_file_updates;
 
+mod search; // one search for all apps
 mod service_access;
 mod service_calls;
 mod service_config;

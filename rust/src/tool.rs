@@ -548,8 +548,8 @@ pub(crate) async fn execute_with(
                 return Err(invalid());
             }
             let owners = call.file_owners().await?;
-            crate::drive::search_files(&mut call.request, &args.query, args.offset, owners, None)
-                .await?
+            let page = crate::drive::Page::at(args.offset);
+            crate::drive::search_files(&mut call.request, &args.query, page, owners, None).await?
         }
         "lumen_drive_folders" => {
             empty(&call.arguments)?;

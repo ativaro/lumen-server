@@ -1,11 +1,7 @@
 /* Chat & Meet after the approved click draft: list, chat, side view; two views on a phone. */
-:root { --p1: #9ad1ff; --p2: #ffc59a; --p3: #d6b8ff; --p4: #bde79a; --read: #4fd8ff; }
+:root { --read: #4fd8ff; }
 :root[data-theme=graphite] { --read: #6cc0ff; }
-:root[data-theme=atelier] { --p1: #1d5a86; --p2: #8a4210; --p3: #5b3a8c; --p4: #3d6216; --read: #0b6bb8; }
-.ch-page .p1, .ch-dialog .p1 { --who: var(--p1); }
-.ch-page .p2, .ch-dialog .p2 { --who: var(--p2); }
-.ch-page .p3, .ch-dialog .p3 { --who: var(--p3); }
-.ch-page .p4, .ch-dialog .p4 { --who: var(--p4); }
+:root[data-theme=atelier] { --read: #0b6bb8; }
 
 /* The app fills the window; its three parts scroll on their own. */
 .panorama[data-page=chat] { height: 100dvh; overflow: hidden; }
@@ -19,9 +15,6 @@
 .ch-page button:disabled, .ch-dialog button:disabled { opacity: .55; cursor: default; }
 .ch-empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
 
-.ch-face { display: inline-grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border: 1px solid var(--who, color-mix(in srgb, var(--accent) 60%, var(--line))); border-radius: 50%; background: color-mix(in srgb, var(--who, var(--accent)) 16%, var(--window)); color: var(--who, var(--text)); font-size: 16px; font-weight: 600; }
-.ch-face.large { width: 72px; height: 72px; align-self: center; font-size: 26px; }
-
 .ch-list { display: flex; flex-direction: column; width: 320px; flex-shrink: 0; min-height: 0; background: var(--window); border-right: 1px solid var(--line); }
 .ch-listhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 12px 8px; }
 .panorama .ch-listhead h1 { flex: 1; margin: 0; font-size: 20px; font-weight: 500; }
@@ -29,6 +22,7 @@
 .ch-filters { display: flex; gap: 8px; padding: 0 12px 8px; }
 .panorama .ch-filters button { min-height: 28px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text); font-size: 12px; }
 .panorama .ch-filters button[aria-pressed=true] { background: var(--soft); }
+.panorama .ch-filters .ch-search { margin-left: auto; }
 .ch-status { margin: 0; padding: 0 12px 8px; color: var(--muted); font-size: 12px; }
 .ch-status:empty { display: none; }
 .ch-rows { flex: 1; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; }
@@ -68,6 +62,7 @@
 /* A short chat rests on the input like in any messenger. */
 .ch-stream > :first-child { margin-top: auto; }
 .ch-older { align-self: center; flex-shrink: 0; }
+.panorama .ch-page .ch-latest { align-self: center; flex-shrink: 0; margin: 4px 0 8px; }
 .ch-day, .ch-note { align-self: center; flex-shrink: 0; max-width: 90%; margin: 12px 0 4px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--window); color: var(--muted); font-size: 12px; line-height: 18px; text-align: center; }
 .ch-note { margin: 4px 0; overflow-wrap: anywhere; }
 .ch-message { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; flex-shrink: 0; max-width: min(78%, 560px); margin-top: 8px; }

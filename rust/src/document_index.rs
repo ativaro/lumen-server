@@ -121,7 +121,8 @@ pub(crate) async fn search(
     if !(1..=200).contains(&query.chars().count()) || !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
-    let result = crate::drive::search_files(&mut tx, query, offset, None, folder).await?;
+    let page = crate::drive::Page::at(offset);
+    let result = crate::drive::search_files(&mut tx, query, page, None, folder).await?;
     tx.commit().await?;
     Ok(Json(result))
 }

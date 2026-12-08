@@ -1,0 +1,259 @@
+//! One search for all apps (`GET /api/search`): Chat & Meet, Notes, Gedächtnis and Drive, each as its own group,
+//! the newest first. A plain read with the person's rights: row security decides for notes, memories and files;
+//! chat messages are found by `lumen_chat_find` (migration 294), which asks for membership itself, and are then
+//! read under row security like everywhere. No run, no model, no tool. Browser sessions only.
+
+use crate::{
+    access::{Database, RequestTransaction, Scope},
+    api::{ApiError, invalid},
+    chat, chat_links,
+};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::{HeaderMap, Method, Uri},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use uuid::Uuid;
+
+/// The groups of an answer, in the order the page shows them.
+const APPS: [&str; 4] = ["chat", "note", "memory", "file"];
+/// Hits of one group when several apps are asked, and of the one app asked alone.
+const FIRST: usize = 5;
+const PAGE: usize = 20;
+/// Characters of text around the first word of a hit.
+const AROUND: &str = "CASE WHEN strpos(lower({text}),lower($1))>61 THEN '…' ELSE '' END||substring({text} FROM greatest(1,strpos(lower({text}),lower($1))-60) FOR 200)";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    #[serde(default)]
+    q: String,
+    /// One or several of `APPS`, separated by commas.
+    app: Option<String>,
+    /// Who wrote it. Like `attachment` and `chat` a question only a chat can answer.
+    person: Option<Uuid>,
+    /// Points in time (RFC 3339): from `from` on, before `to`.
+    from: Option<String>,
+    to: Option<String>,
+    #[serde(default)]
+    attachment: bool,
+    chat: Option<Uuid>,
+    /// `next` of a group answered before; only with that one app.
+    before: Option<i64>,
+}
+
+/// The words as LIKE patterns: each must be there, and `%`, `_` and `\` mean themselves.
+fn patterns(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|word| {
+            let plain = word
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{plain}%")
+        })
+        .collect()
+}
+
+pub(crate) async fn search(
+    State(db): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    // The session is judged before the question: a paired device learns nothing about it.
+    let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
+    crate::code_content_preferences::browser(&tx)?;
+    let Query(mut asked) = Query::<Asked>::try_from_uri(&uri).map_err(|_| invalid())?;
+    asked.q = asked.q.trim().to_owned();
+    for at in [&mut asked.from, &mut asked.to].into_iter().flatten() {
+        *at = at
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| invalid())?
+            .to_string();
+    }
+    let only_chats = asked.person.is_some() || asked.attachment || asked.chat.is_some();
+    let named: Vec<&str> = match &asked.app {
+        Some(list) => list.split(',').collect(),
+        None => APPS.to_vec(),
+    };
+    let filtered = only_chats || asked.app.is_some() || asked.from.is_some() || asked.to.is_some();
+    let length = asked.q.chars().count();
+    if named.iter().any(|app| !APPS.contains(app))
+        || length > 200
+        || length == 1
+        || (length == 0 && !filtered)
+    {
+        return Err(invalid());
+    }
+    let apps: Vec<&str> = APPS
+        .into_iter()
+        .filter(|app| named.contains(app) && (!only_chats || *app == "chat"))
+        .collect();
+    if asked.before.is_some_and(|at| at < 0 || apps.len() != 1) {
+        return Err(invalid());
+    }
+    let size = if apps.len() == 1 { PAGE } else { FIRST };
+    let mut groups = Vec::new();
+    let mut people = Vec::new();
+    for app in apps {
+        // One more than shown says whether there is more.
+        let (mut hits, next) = match app {
+            "chat" => {
+                let mut hits = messages(&mut tx, &asked, size + 1).await?;
+                let next = cut(&mut hits, size).then(|| hits[size - 1]["seq"].clone());
+                (hits, next)
+            }
+            "file" => {
+                let offset = asked.before.unwrap_or(0);
+                let mut hits = files(&mut tx, &asked, offset, size + 1).await?;
+                let next = cut(&mut hits, size).then(|| json!(offset + size as i64));
+                (hits, next)
+            }
+            kind => {
+                let offset = asked.before.unwrap_or(0);
+                let mut hits = documents(&mut tx, &asked, kind, offset, size + 1).await?;
+                let next = cut(&mut hits, size).then(|| json!(offset + size as i64));
+                (hits, next)
+            }
+        };
+        if app == "chat" {
+            // A message that is only references is named by the first one, as the reader may see it.
+            let bare = |hit: &Value| {
+                (hit["links"].as_i64() > Some(0) && hit["text"] == "" && hit["file"].is_null())
+                    .then(|| hit["id"].as_str()?.parse::<Uuid>().ok())
+                    .flatten()
+            };
+            let ids: Vec<Uuid> = hits.iter().filter_map(bare).collect();
+            let mut firsts = chat_links::firsts(&mut tx, &ids).await?;
+            for hit in &mut hits {
+                if let Some(link) = bare(hit).and_then(|id| firsts.remove(&id)) {
+                    hit["link"] = link;
+                }
+                people.extend([hit["sender"].clone(), hit["peer"].clone()]);
+            }
+        }
+        groups.push(json!({"app": app, "hits": hits, "next": next}));
+    }
+    let known = chat::names(&mut tx).await?;
+    tx.commit().await?;
+    let names = chat::only(people.iter(), &known);
+    Ok(Json(json!({"groups": groups, "names": names})))
+}
+
+/// Whether there is more than one page, and then only that page stays.
+fn cut(hits: &mut Vec<Value>, size: usize) -> bool {
+    let more = hits.len() > size;
+    hits.truncate(size);
+    more
+}
+
+async fn messages(
+    tx: &mut RequestTransaction,
+    asked: &Asked,
+    most: usize,
+) -> Result<Vec<Value>, ApiError> {
+    let found: Vec<i64> = sqlx::query_scalar(
+        "SELECT lumen_chat_find($1,$2,$3::timestamptz,$4::timestamptz,$5,$6,$7,$8)",
+    )
+    .bind(patterns(&asked.q))
+    .bind(asked.person)
+    .bind(&asked.from)
+    .bind(&asked.to)
+    .bind(asked.attachment)
+    .bind(asked.chat)
+    .bind(asked.before)
+    .bind(most as i32)
+    .fetch_all(tx.connection())
+    .await?;
+    // Read under row security: whatever the search found, only what the person may read comes out.
+    let query = format!(
+        "SELECT jsonb_build_object('id',m.id,'chat',m.chat_id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',{},'file',m.file-'id','voice',m.voice,'links',m.links,'created',m.created,'group',c.kind='group','name',c.name,'icon',c.icon,'peer',(SELECT o.user_id FROM chat_members o WHERE o.chat_id=c.id AND c.kind='direct' AND o.user_id<>lumen_uid())) FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2) ORDER BY m.seq DESC",
+        AROUND.replace("{text}", "m.body")
+    );
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(asked.q.split_whitespace().next().unwrap_or(""))
+        .bind(found)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+/// Notes or memories: every word stands in the title or the text.
+async fn documents(
+    tx: &mut RequestTransaction,
+    asked: &Asked,
+    kind: &str,
+    offset: i64,
+    most: usize,
+) -> Result<Vec<Value>, ApiError> {
+    let query = format!(
+        "SELECT jsonb_build_object('id',id,'title',title,'text',{},'updated',updated) FROM documents WHERE NOT deleted AND kind=$2 AND concat_ws(E'\\n',title,body) ILIKE ALL($3) AND ($4::timestamptz IS NULL OR updated>=$4::timestamptz) AND ($5::timestamptz IS NULL OR updated<$5::timestamptz) ORDER BY updated DESC,id LIMIT $6 OFFSET $7",
+        AROUND.replace("{text}", "body")
+    );
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(asked.q.split_whitespace().next().unwrap_or(""))
+        .bind(kind)
+        .bind(patterns(&asked.q))
+        .bind(&asked.from)
+        .bind(&asked.to)
+        .bind(most as i64)
+        .bind(offset)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+/// Files as Drive itself finds them (name, or the words inside), each with the passage or else its folder.
+async fn files(
+    tx: &mut RequestTransaction,
+    asked: &Asked,
+    offset: i64,
+    most: usize,
+) -> Result<Vec<Value>, ApiError> {
+    let offset = i32::try_from(offset).map_err(|_| invalid())?;
+    let page = crate::drive::Page {
+        offset,
+        most: most as i64,
+        from: asked.from.clone(),
+        to: asked.to.clone(),
+    };
+    let found = crate::drive::search_files(tx, &asked.q, page, None, None).await?;
+    let found = found.as_array().cloned().unwrap_or_default();
+    let folders: Vec<Uuid> = found
+        .iter()
+        .filter_map(|file| file["folder_id"].as_str()?.parse().ok())
+        .collect();
+    let folders: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id,name FROM file_folders WHERE id=ANY($1)")
+            .bind(folders)
+            .fetch_all(tx.connection())
+            .await?;
+    Ok(found
+        .into_iter()
+        .map(|file| {
+            let folder = folders
+                .iter()
+                .find(|(id, _)| file["folder_id"] == id.to_string())
+                .map(|(_, name)| name.as_str());
+            let text = file["matches"][0]["snippet"].as_str().or(folder);
+            json!({"id": file["id"], "title": file["name"], "text": text.unwrap_or(""), "updated": file["updated"]})
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_is_looked_for_and_signs_mean_themselves() {
+        assert_eq!(patterns(" 5% a_b\\ "), ["%5\\%%", "%a\\_b\\\\%"]);
+        assert!(patterns("  ").is_empty());
+        let mut hits = vec![json!(1), json!(2), json!(3)];
+        assert!(cut(&mut hits, 2) && hits.len() == 2 && !cut(&mut hits, 2));
+    }
+}

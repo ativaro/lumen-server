@@ -211,8 +211,8 @@ mobile Aufträge. Der strukturierte Worker-Recall verwendet denselben Adapter,
 wie auch `/bridge/knowledge-context` für gekoppelte Desktops. Leere Anfragen
 blättern ohne Bedeutungsbewertung. Bestehende Geräte-/Bereichsrechte gelten.
 
-Normale Suchfelder in Notizlisten (`/api/documents`), globale Dokument-/Dateinamen-
-Suche (`/api/search`) und Projekt-/Ressourcenlisten (`project_collections.py`)
-bleiben Textsuche. Der Dienst fügt keine semantische Datei-/Projektindexierung
+Normale Suchfelder in Notizlisten (`/api/documents`), die Suche über alle Apps
+(`/api/search`: Chat & Meet, Notes, Gedächtnis, Drive) und Projekt-/Ressourcenlisten
+(`project_collections.py`) bleiben Textsuche. Der Dienst fügt keine semantische Datei-/Projektindexierung
 hinzu. Die lokale Offline-Suche des Desktops verwendet weiterhin dessen eigenen
 Suchprozess; sie wird durch diesen Serverdienst nicht umgestellt.

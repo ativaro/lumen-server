@@ -29,7 +29,8 @@ def test_native_general_search_is_human_only_and_matches_current_visible_rows(ru
     expected=owner.get('/api/search',params=dict(q='Cobalt')).json()
     result=rust_server.get('/api/search',params=dict(q='Cobalt'),headers=auth(owner))
     assert result.status_code==200,result.text
-    assert result.json()==expected and result.json()[0]['id']==current['id']
+    assert result.json()==expected
+    assert [hit['id'] for group in expected['groups'] for hit in group['hits']]==[current['id']]
     assert rust_server.get('/api/search',params=dict(q='x'),headers=auth(owner)).status_code==422
     from test_mobile_scopes import paired_mobile
     from test_mobile_context_picker import grants
