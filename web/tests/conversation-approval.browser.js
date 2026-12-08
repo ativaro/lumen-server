@@ -48,7 +48,7 @@ async page => {
   await page.reload();
   await page.getByRole('link', {name: 'Anfragen und Freigaben'}).waitFor();
   task = {...task, waits_for_part: true};
-  await page.reload(); await page.getByText('Wartet auf einen Teilauftrag', {exact:true}).first().waitFor();
+  await page.reload(); await page.getByText('Wartet auf Teilaufträge', {exact:true}).first().waitFor();
   assert(await page.getByText('Lumen wartet auf deine Entscheidung.', {exact:true}).count() === 0, 'Waiting for a child is not a human decision');
   approvals = [decision];
   task = {...task, waits_for_part:false, can_write:false};

@@ -93,6 +93,8 @@ def test_a_change_waits_for_the_yes_and_the_run_goes_on_in_its_session(monkeypat
             seen["proposed"] = value(call(native, "lumen_service_propose", dict(service_id=service["id"], **CHANGE), 5))
             # Nothing new starts while the request waits.
             seen["refused"] = call(native, "lumen_service_read", dict(service_id=service["id"], operation="status"), 6)
+            # A subtask neither: only beside another subtask does one start while the run waits.
+            seen["no_part"] = call(native, "lumen_subtask", {"titel": "Prüfen", "auftrag": "Prüfe den Stand."}, 7)
             return "Never published"
         seen["resumed"] = (task["generation"], task["prompt"], context)
         return "Erledigt: die bestätigte Änderung wurde vom Dienst angenommen."
@@ -108,6 +110,7 @@ def test_a_change_waits_for_the_yes_and_the_run_goes_on_in_its_session(monkeypat
     assert seen["change_as_read"]["isError"] and "lumen_service_propose" in seen["change_as_read"]["content"][0]["text"]
     assert seen["proposed"]["state"] == "pending" and "nothing was sent" in seen["proposed"]["message"]
     assert seen["refused"]["isError"] and "waits for the person" in seen["refused"]["content"][0]["text"]
+    assert seen["no_part"]["isError"] and "waits for the person" in seen["no_part"]["content"][0]["text"]
     # The request stands before anything is sent: only the reading went out.
     assert len(peer["metadata_requests"]) == 1 and not peer.get("service_writes")
     (stored,) = requests("change")

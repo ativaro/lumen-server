@@ -165,4 +165,4 @@ export const takesWords = (task: Task) =>
   ["queued", "running", "waiting_approval"].includes(task.state);
 /** The state of a run in words (the key of `states`, or of the wait for a subtask). */
 export const stateLabel = (task: Pick<Task, "state" | "waits_for_part">) =>
-  waitsForPart(task) ? "Wartet auf einen Teilauftrag" : states[task.state] ?? task.state;
+  waitsForPart(task) ? "Wartet auf Teilaufträge" : states[task.state] ?? task.state;

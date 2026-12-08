@@ -265,20 +265,43 @@ def test_a_subtask_is_asked_by_nobody_and_never_watched():
         assert part["asked"] is False and part["watched"] is False and part["initiator_id"] is None
 
 
-def test_a_repeated_call_gives_the_same_subtask_and_a_second_one_waits_for_the_first():
+def test_a_repeated_call_gives_the_same_subtask_and_another_order_one_beside_it():
     client, user = account()
     main = running(client, user)
     call = uuid4()
     first = tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)
     again = tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)
     assert first["id"] == again["id"] and len(parts(main)) == 1
-    with pytest.raises(HTTPException) as busy:
-        invoke(main, "lumen_subtask", dict(ORDER, auftrag="Etwas anderes."))
-    assert busy.value.status_code == 409 and "schon ein Teilauftrag" in busy.value.detail
-    # When it has ended the next one may go.
+    # No number of subtasks: the next one starts while the first is still open, and both are queued.
+    second = invoke(main, "lumen_subtask", dict(ORDER, auftrag="Etwas anderes."))
+    assert second["id"] != first["id"] and [part["state"] for part in parts(main)] == ["queued", "queued"]
+
+
+def test_a_subtask_has_the_sources_the_person_gave_the_conversation():
+    client, user = account()
+    notes = []
+    for name in ("Angebot A", "Angebot B"):
+        made = client.post("/api/documents", json=dict(kind="note", title=name, body=f"{name}: 100 Euro im Jahr.", ai_allowed=True))
+        made.raise_for_status()
+        notes.append(made.json())
+    copy, reference = notes
+    from test_taskexec import submit
+
+    first = submit(client, "Hier sind die Angebote.", attachments=[
+        dict(kind="note", id=copy["id"], revision=copy["revision"], mode="copy"),
+        dict(kind="note", id=reference["id"], revision=reference["revision"], mode="reference")])
     with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
-    assert invoke(main, "lumen_subtask", dict(ORDER, auftrag="Etwas anderes."))["id"] != first["id"] and len(parts(main)) == 2
+        db.execute("UPDATE tasks SET state='completed',result='Gesehen.' WHERE id=%s", (first,))
+    # Given in an earlier turn of the conversation, they are part of what it works with.
+    later = submit(client, "Vergleiche sie.", parent_id=first, context_ids=[reference["id"]])
+    with connection(user["id"]) as db:
+        main = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *", (later,)).fetchone()
+    invoke(main, "lumen_subtask", ORDER)
+    (part,) = parts(main)
+    given = {item["id"]: item for item in part["attachments"]}
+    assert part["context_ids"] == [reference["id"]]
+    assert given[copy["id"]]["mode"] == "copy" and "Angebot A: 100 Euro" in given[copy["id"]]["text"]
+    assert "Hier sind die Angebote" not in part["prompt"] and "Gesehen." not in part["prompt"]
 
 
 def test_a_subtask_gets_no_more_than_its_run_has():
@@ -589,6 +612,120 @@ def test_a_run_that_restarts_after_its_subtask_ended_is_told_the_answer(monkeypa
     assert settle(main)["state"] == "completed"
     prompt_ = seen["main"][1][1]
     assert "server restarted" in prompt_ and json.dumps(ANSWER, ensure_ascii=False) in prompt_
+
+
+# ---- several pieces at once: handed over in one step, side by side, every answer back ----
+SIDE = [{"titel": f"Angebot {name}", "auftrag": f"Prüfe Angebot {name} und nenne den Preis."} for name in "ABCD"]
+
+
+def several(monkeypatch, tmp_path, orders=SIDE, answer=lambda task: f"{task['title']}: der Preis steht."):
+    """A run of the worker that hands several pieces over in one exchange and waits for all of them."""
+    from test_run_continuity import folder, keep
+    from test_taskexec import submit
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    main = submit(client, "Vergleiche die Angebote.", tools=True)
+    keep(folder(tmp_path, user, main))
+    seen = {"main": []}
+
+    def script(task, context, check, progress):
+        from test_taskexec_tools import call, value
+        if task["delegated_by"]:
+            return answer(task)
+        seen["main"].append((task["generation"], task["prompt"], context))
+        if task["generation"] == 1:
+            seen["started"] = [value(call(task["_native"], "lumen_subtask", order, 2 + index)) for index, order in enumerate(orders)]
+            seen["other"] = call(task["_native"], "lumen_notes_search", {"query": "x"}, 20)
+            return "Never published"
+        return "Der Vergleich"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(main)
+    with connection() as db:
+        made = db.execute("SELECT id FROM tasks WHERE delegated_by=%s ORDER BY created,id", (main,)).fetchall()
+    return client, user, main, [part["id"] for part in made], seen
+
+
+def test_a_run_hands_several_pieces_over_at_once_and_gets_every_answer_back(monkeypatch, tmp_path, isolated_database, rust_server):
+    def answer(task):
+        if task["title"] == "Angebot C":
+            raise RuntimeError("Die Quelle war nicht erreichbar.")
+        return f"{task['title']}: " + "x" * 9000
+
+    client, user, main, made, seen = several(monkeypatch, tmp_path, answer=answer)
+    assert [started["titel"] for started in seen["started"]] == [order["titel"] for order in SIDE] and len(made) == 4
+    # After a subtask only further subtasks start.
+    assert seen["other"]["isError"] and "waits for the person" in seen["other"]["content"][0]["text"]
+    waiting = settle(main)
+    assert (waiting["state"], waiting["generation"], waiting["lease_until"]) == ("waiting_approval", 1, None), waiting["error"]
+    # All four are on the queue at once; the run goes on only when the last one has ended.
+    assert [(settle(part)["state"], settle(part)["delegated_generation"]) for part in made] == [("queued", 1)] * 4
+    assert native_worker.dispatch() == 4
+    for part in made[:3]:
+        native_worker.execute(part)
+        assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    native_worker.execute(made[3])
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    proceed(main, 2)
+    assert settle(main)["state"] == "completed"
+    told = seen["main"][1][1]
+    # Every answer whole, in the order handed over; the one that failed with its reason.
+    places = [told.index(f'- subtask "Angebot {name}"') for name in "ABCD"]
+    assert places == sorted(places)
+    for name in "ABD":
+        assert json.dumps(f"Angebot {name}: " + "x" * 9000) in told
+    assert "(cut:" not in told and "failed, without an answer. Reason: Die Quelle war nicht erreichbar." in told
+
+
+def test_a_restart_between_the_answers_loses_none_of_them(monkeypatch, tmp_path, isolated_database, rust_server):
+    from test_run_continuity import started
+
+    client, user, main, made, seen = several(monkeypatch, tmp_path, orders=SIDE[:3])
+    native_worker.execute(made[0])  # one has ended, two are open
+    started(main)  # the worker died before the run could wait
+    native_worker.recover_expired()
+    native_worker.execute(main, generation=2)
+    assert (settle(main)["state"], settle(main)["generation"]) == ("waiting_approval", 2) and len(seen["main"]) == 1
+    assert [settle(part)["delegated_generation"] for part in made] == [2, 2, 2]
+    for part in made[1:]:
+        native_worker.execute(part)
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    proceed(main, 3)
+    told = seen["main"][1][1]
+    assert settle(main)["state"] == "completed" and told.count("completed. Its answer") == 3
+    assert all(f"Angebot {name}: der Preis steht." in told for name in "ABC")
+
+
+def test_one_of_several_that_waits_keeps_the_run_waiting_and_stopping_the_run_stops_every_open_one():
+    client, user = account()
+    main, failed = waits_for(user, "failed")
+    asking, working = part_of(user, main), part_of(user, main)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (asking["id"],))
+    # One ended in failure, one still works, one waits for the person: the run waits for all of them.
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (working["id"],))
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0} and row(main["id"])["state"] == "waiting_approval"
+    client.post(f"/api/tasks/{main['id']}/cancel").raise_for_status()
+    assert native_worker.step("subtasks") == {"stopped": 1, "continued": 0}
+    assert [row(part["id"])["state"] for part in (failed, asking, working)] == ["failed", "cancelled", "completed"]
+
+
+def test_pieces_working_side_by_side_count_against_the_one_rule_while_they_run(monkeypatch, tmp_path, isolated_database, rust_server):
+    def answer(task):
+        # The piece beside this one has used this much meanwhile, after this one had begun.
+        with connection() as db:
+            db.execute("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}'::jsonb)||%s WHERE delegated_by=%s AND id<>%s",
+                       (Jsonb({"spent": {"steps": 1, "tokens": 3_000_000}}), task["delegated_by"], task["id"]))
+        task["_trace"]([message("part", 2_500_000)], "test/model")
+        return ANSWER
+
+    client, user, main, made, seen = several(monkeypatch, tmp_path, orders=SIDE[:2], answer=answer)
+    native_worker.execute(made[0])
+    failed = settle(made[0])
+    assert failed["state"] == "failed" and "5 Millionen Token" in failed["error"], failed["error"]
 
 
 def test_a_call_whose_outcome_is_unclear_is_never_made_again():

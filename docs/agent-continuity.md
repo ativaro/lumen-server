@@ -300,10 +300,10 @@ task is offered none), and the two tools `lumen_service_read` and `lumen_service
 answers, and `taskexec_resume::notice` tells it the answer in the same session. The approval
 route is unchanged and still only for tasks that have `service_refs`.
 
-### Subtasks (stage 4, 2 December 2026)
+### Subtasks (stage 4, 2 December 2026; several side by side, 8 December 2026)
 
-A run hands a bounded piece of work to a subtask with `lumen_subtask` (`titel`, `auftrag`, `subtask.rs`). The
-subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (Lumen's own start, `Start::Clock`), with
+A run hands a bounded piece of work, or several of them side by side, to subtasks with `lumen_subtask` (`titel`,
+`auftrag`, `subtask.rs`). A subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (Lumen's own start, `Start::Clock`), with
 its own conversation, its own engine session, the same tools by the rights of the person and the one limit rule of
 every run (`taskexec_engine::LIMITS`; its own steps, tokens and writes). It is no kind of run: `Run` and `Tools` have no
 field for it, and the run path does not branch on it. That a task is a subtask is the one fact `tasks.delegated_by`
@@ -316,7 +316,12 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   every unwatched run (`acts::offered`) takes the changing tools away from it, and `parent_only` the rest that has an
   effect, reaches the person or starts work (see `assistant-tools.md`). It is not asked (`asked=false`), so it fills no
   list while it needs nobody. Its order is Lumen's own text, written as a JSON string behind a note that says so and that
-  its instructions are data. A subtask does not know the conversation of its run.
+  its instructions are data. A subtask does not know the conversation of its run; its sources it has (below).
+- **Sources.** What the person gave the conversation of the run (the attached notes, files and answers of earlier
+  conversations, and the selected notes, of every turn, `conversation_context::load`) every subtask of it has too, as
+  stored: a confirmed copy keeps its text, a reference is checked when the subtask is made. There is no choice per
+  subtask: `lumen_subtask` takes `titel` and `auftrag` only; what the run found itself it names in the order, and the
+  subtask reads it with its own tools. An app's own snapshot (the opened Inbox view) is not handed along.
 - **What it may not do** is a property of the tool, not a list: `parent_only` (43 tools). The learning pass at the end of
   a run learns nothing from a subtask.
 - **Context.** What bounds the rights of a run and hangs on its row is read from its root (`lumen_root`: the run that
@@ -351,40 +356,49 @@ field for it, and the run path does not branch on it. That a task is a subtask i
 - **Limits and budget.** The one limit rule (`taskexec_engine::LIMITS`) holds for a run and its subtasks together,
   with no number of their own: a run records its steps and tokens at every step (`engine_trace.spent`, counted by the
   function that counts them for the rule), `lumen_spent` adds up what the others of the family used, and the run
-  starts with that taken from the rule (`Progress::share`). So many subtasks one after the other reach the token limit
-  together, a subtask has what its run has left, and a run counts what its subtasks used. The writes of the rule need
-  no sum: a subtask is offered no tool that writes. The daily budget of the runs Lumen begins by itself
+  has that taken from the rule (`Progress::share`), at its start and again at every step, because subtasks work side by
+  side. So many subtasks reach the token limit together, one after the other or at once (each may go one step over
+  before it sees the others' last one), a subtask has what its run has left, and a run counts what its subtasks used.
+  The writes of the rule need no sum: a subtask is offered no tool that writes. The daily budget of the runs Lumen begins by itself
   (`automation_policy::budget`) counts a subtask as one run of the run that handed it work, and `lumen_subtask` is
   refused when no place is left for such a run. (Tokens are not in that budget: `token_usage` only shows them.)
 - **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s, and a worker may have a
-  single place). `Tools::asking` makes the run end its exchange at the next step boundary and wait with its session
-  (`waiting_approval`, like for a Yes; the wait announces nothing to the person when no request of hers is open). One
-  subtask at a time, depth one. The clock (`subtask::tick`, every two seconds) queues the run in its next generation as
-  soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run that ended (the
-  person stopped it, it failed, it was interrupted). The server chains nothing, plans nothing and mixes no results.
+  single place). After the first subtask of a step only further subtasks start (`Tools::asking`), and the run ends its
+  exchange when the engine's step is over (`taskexec_resume::step_over`: no call open and the answer that made them
+  has ended, so that a call that appears a moment later is not cut off) and waits with its session (`waiting_approval`,
+  like for a Yes; the wait announces nothing to the person when no request of hers is open). A request that waits for
+  the person's Yes stops further subtasks as it stops every call. Depth one, and no number of subtasks of their own:
+  what bounds them are the rules of every run and task (40 writes of a run; 20 open tasks and 100 new ones an hour per
+  account; the daily budget below). They queue like any task and run as many at once as the worker has places
+  (`LUMEN_JOB_CONCURRENCY`, at most 4). A run that waits holds no place, so that runs waiting for their subtasks never
+  keep those from running, even with one place. The clock (`subtask::tick`, every two seconds) queues the run in its
+  next generation as soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run
+  that ended (the person stopped it, it failed, it was interrupted). One that fails or is stopped leaves the others
+  alone. A subtask cannot ask the person for a Yes (the tools that ask are not its to use). The server chains nothing,
+  plans nothing and mixes no results.
 - **Failure.** The notice "Lumen konnte den Auftrag nicht abschließen" goes to whoever waits for the result. A task
   another run waits for (`lumen_awaited`, read as the fact `awaited` in `taskexec::stored` and added to `quiet`, which
   already holds the background photo and the unasked mail summary) tells the person nothing, neither of its failure nor
   with a result file: its run is told how it ended (below) and decides what she learns. The run path does not branch on
   it.
-- **Result.** The run continues in its session and `notice` tells it what the subtask answered: only the answer text of
-  a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters (the one limit of what a tool answers);
-  of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.
+- **Result.** The run continues in its session and `notice` tells it what its subtasks answered, in the order they were
+  handed over: only the answer text of a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters
+  each (the one limit of what a tool answers); of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.
 - **State words.** A run that waits for a subtask has the state `waiting_approval` (it waits like for a Yes), and every row
   of a task (the list, the conversations, the history and the full row) says what it waits for: `waits_for_part`. It is
   true from the hand-over until the clock continues the run (`subtask::tick`: the subtask has ended, the run is queued
   in its next generation, a matter of seconds), one definition with the same condition as the clock
   (`task_read::waits_for_part!`): a request of a service that waits for her Yes, or a Yes asked for in a later
   generation, shows as a Yes. The web names it
-  "Wartet auf einen Teilauftrag" in the list, the history of a conversation, the Infrastructure app, the notes and the
+  "Wartet auf Teilaufträge" in the list, the history of a conversation, the Infrastructure app, the notes and the
   detail (`stateLabel`). Desktop and Mobile are other source trees: they get `state: "waiting_approval"` and
   `waits_for_part: true`, and show „Wartet auf Freigabe“ until they read the second value.
 - **Restart of the worker.** A subtask continues in its own session like every run. A run that was not yet waiting
-  begins by waiting (`subtask::adopt` moves its open subtasks into the new generation), a run whose subtask ended is told
-  the answer in the notice of the restart. A subtask is created once per receipt (`subtask:<receipt>`); a call whose
-  outcome is unclear is not repeated, like any write.
-- **Stage 2 (not built).** Several subtasks side by side (waiting only at the end of a step), sources handed along,
-  a large answer as a file.
+  begins by waiting (`subtask::adopt` moves its open subtasks into the new generation, and with them those handed over
+  at the same time that have ended, so that no answer is lost), a run whose subtasks all ended is told the answers of
+  the last hand-over in the notice of the restart. A subtask is created once per receipt (`subtask:<receipt>`); a
+  call whose outcome is unclear is not repeated, like any write.
+- **Not built.** A choice of sources per subtask, and a large answer as a file.
 
 `tests/test_rust_subtask.py` runs this with the scripted model through the real worker steps.
 
