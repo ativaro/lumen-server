@@ -4661,6 +4661,8 @@
   "Frühere Nachrichten laden": "Load earlier messages",
   "Gespeicherter Dateistand": "Saved files",
   "Gespeicherter Stand": "Saved version",
+  "Postfach nicht aktualisiert.": "Mailbox not refreshed.",
+  "Neue Nachrichten können fehlen.": "New messages may be missing.",
   "Gespräche & Projekte": "Conversations and projects",
   "Git-Adresse": "Git address",
   "Git-Repository klonen": "Clone Git repository",
