@@ -42,7 +42,7 @@
 .approval-card pre { margin: 0 0 12px; padding: 12px; max-height: min(10rem, 15dvh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--window); border-radius: 8px; }
 .approval-card .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .approval-card button { min-height: 44px; }
-.conversation-latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); border-radius: 24px; box-shadow: 0 4px 16px #0002; background: var(--surface); }
+.conversation-latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); white-space: nowrap; border-radius: 24px; box-shadow: 0 4px 16px #0002; background: var(--surface); }
 .conversation-scroll.awaiting-decision { flex-direction: column; }
 .conversation-scroll.awaiting-decision .conversation-latest { position: static; align-self: center; flex: none; transform: none; margin: 4px 0; }
 .conversation-transcript { overflow-anchor: none; flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 20px; overscroll-behavior: contain; overflow-wrap: anywhere; container-type: inline-size; }
@@ -120,9 +120,8 @@
   .conversation-page-host:has(.awaiting-decision) .page-title h1 {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   }
-  .conversation-main:has(.awaiting-decision) .composer-send-label { display: none; }
-  /* Stop and send side by side leave the text its width. */
-  .conversation-composer form.composer:has(.composer-stop) .composer-send-label { display: none; }
+  /* On a narrow screen the buttons are their icons (the names stay for screen readers), so that the text keeps its width. */
+  .conversation-composer .composer-send-label { display: none; }
 
   .conversations-active .content { padding: 12px; }
   .conversations-active .page-title { flex-direction: row; gap: 8px; margin-bottom: 12px; }

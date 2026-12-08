@@ -1313,12 +1313,14 @@ function Composer({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [personaChoice, setPersonaChoice] = useState(initialPersona);
   const input = useRef<HTMLTextAreaElement>(null);
+  const placeholder = tr(active && say ? "Lumen noch etwas sagen …" : "Suchen oder Lumen fragen …");
+  // The placeholder counts too: on a narrow screen it can take a second line.
   useEffect(() => {
     const field = input.current;
     if (!field) return;
     field.style.height = "auto";
     field.style.height = Math.min(field.scrollHeight, 160) + "px";
-  }, [prompt]);
+  }, [prompt, placeholder]);
   useEffect(() => {
     setPersonaChoice(initialPersona);
   }, [parent, initialPersona]);
@@ -1351,7 +1353,7 @@ function Composer({
         <textarea
           ref={input}
           aria-label={tr("Nachricht an Lumen")}
-          placeholder={tr(active && say ? "Lumen noch etwas sagen …" : "Suchen oder Lumen fragen …")}
+          placeholder={placeholder}
           rows={1}
           disabled={voiceBusy}
           value={prompt}
