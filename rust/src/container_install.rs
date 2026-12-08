@@ -29,7 +29,7 @@ const KEYS: [&str; 10] = [
     "format", "origin", "bind", "name", "uid", "gid", "host_dir", "email", "network", "secrets",
 ];
 
-/// A refusal with the German text the launcher prints; I/O and JSON failures print no detail.
+/// A refusal with the German text the launcher prints; I/O and JSON failures print one general sentence.
 enum Failure {
     Value(String),
     Io,
@@ -171,14 +171,18 @@ fn preflight() -> Result<(), Failure> {
         .split_whitespace()
         .any(|flag| flag == "avx2");
     if !(cfg!(all(target_os = "linux", target_arch = "x86_64")) && avx2) {
-        return refuse("Dieses Paket benötigt Linux x86_64 mit AVX2.");
+        return refuse(
+            "Diesem Prozessor fehlt AVX2, das Lumen braucht (x86_64 mit AVX2). In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden.",
+        );
     }
     let release = rustix::system::uname()
         .release()
         .to_string_lossy()
         .into_owned();
     if !landlock_abi6(&release) {
-        return refuse("Die KI-Sandbox benötigt Landlock ABI 6 oder neuer.");
+        return Err(Failure::Value(format!(
+            "Der Linux-Kern dieses Rechners ({release}) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS."
+        )));
     }
     Ok(())
 }
@@ -276,7 +280,11 @@ fn email_ok(email: &str) -> bool {
 /// urlsplit-equivalent for the only accepted shape: `http(s)://host[:port][/]`.
 /// Returns whether it is HTTPS, the host and the port.
 fn web_origin(origin: &str) -> Result<(bool, String, u16), Failure> {
-    let plain = || refuse("Eine reine HTTP(S)-Adresse verwenden.");
+    let plain = || {
+        refuse(
+            "Die Webadresse muss so aussehen: https://lumen.example.org oder https://192.168.1.20, ohne etwas dahinter.",
+        )
+    };
     let (secure, rest) = match (
         origin.strip_prefix("https://"),
         origin.strip_prefix("http://"),
@@ -311,7 +319,7 @@ fn web_origin(origin: &str) -> Result<(bool, String, u16), Failure> {
             // `u.port or 443`: Python turns an explicit port 0 into the default.
             Ok(0) => default,
             Ok(value) if value <= 65535 => value as u16,
-            _ => return Err(Failure::Value("Port out of range 0-65535".to_owned())),
+            _ => return refuse("Der Port in der Webadresse muss zwischen 1 und 65535 liegen."),
         },
     };
     Ok((secure, host.to_ascii_lowercase(), port))
@@ -339,28 +347,29 @@ fn write_private(path: &Path, content: &[u8], uid: u32, gid: u32) -> Result<(), 
 
 fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     if !p.email.is_empty() && !email_ok(&p.email) {
-        return refuse("Ungültige Zertifikatsadresse.");
+        return refuse("Die E-Mail-Adresse ist ungültig. Beispiel: --email name@example.org");
     }
     let (secure, host, port) = web_origin(&p.origin)?;
+    let ip = host.parse::<Ipv4Addr>().ok();
     if p.uid.min(p.gid) < 0 || p.uid.max(p.gid) > 2147483647 {
         return refuse("Ungültiger Besitzer.");
     }
     let (uid, gid) = (p.uid as u32, p.gid as u32);
-    let Ok(address) = p.bind.parse::<std::net::IpAddr>() else {
-        return Err(Failure::Value(format!(
-            "'{}' does not appear to be an IPv4 or IPv6 address",
-            p.bind
-        )));
+    let Ok(address) = p.bind.parse::<Ipv4Addr>() else {
+        return refuse(
+            "--bind braucht eine IPv4-Adresse dieses Rechners, oder 0.0.0.0 für alle seine Adressen.",
+        );
     };
-    if !address.is_ipv4() {
-        return refuse("Eine IPv4-Bind-Adresse verwenden.");
-    }
     // Plain HTTP only for a browser on the same machine; nothing else ever sees it unencrypted.
     if !secure && (!["localhost", "127.0.0.1"].contains(&host.as_str()) || !address.is_loopback()) {
-        return refuse("HTTP ist ausschließlich für localhost mit lokaler Bind-Adresse erlaubt.");
+        return refuse(
+            "Mit http:// geht es nur auf diesem Rechner selbst (http://localhost). Für andere Geräte https:// verwenden, zum Beispiel https://192.168.1.20.",
+        );
     }
     if !secure && !p.email.is_empty() {
-        return refuse("Eine Zertifikatsadresse benötigt HTTPS.");
+        return refuse(
+            "Eine E-Mail-Adresse für das Zertifikat gehört nur zu https://. --email weglassen.",
+        );
     }
     if !name_ok(&p.name) {
         return refuse("Ungültiger Installationsname.");
@@ -397,6 +406,14 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     } else {
         if fs::read_dir(state)?.next().is_some() {
             return refuse("Einen leeren Datenordner für die neue Installation wählen.");
+        }
+        // Caddy cannot obtain a public certificate for such an address and would serve nothing.
+        if !p.email.is_empty()
+            && ip.is_some_and(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local())
+        {
+            return refuse(
+                "Für eine IP-Adresse aus dem eigenen Netz gibt es kein öffentliches Zertifikat. --email weglassen; dann stellt Lumen das Zertifikat selbst aus.",
+            );
         }
         let mut secrets = Map::new();
         for key in SECRETS {
@@ -496,6 +513,12 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
         }
         own(&path, owner, owner)?;
     }
+    // A browser sends no server name to an IP address, and Caddy behind Docker's port forwarding
+    // then finds no certificate. The packaged Caddyfile imports this file.
+    let sni = state.join("caddy-config/lumen-global.caddy");
+    if secure && ip.is_some() && fs::symlink_metadata(&sni).is_err() {
+        write_private(&sni, format!("default_sni {host}\n").as_bytes(), 0, 0)?;
+    }
     // The update service's socket folder: root writes, the API (group 10001) only reads.
     let control = state.join("updater-api");
     if fs::symlink_metadata(&control).is_err() {
@@ -513,7 +536,7 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
 /// After the start: the actual web page answers through Caddy. Runs in the web container's network
 /// namespace with its data mounted read-only, so the local CA (internal TLS) is trusted when present.
 fn probe(origin: &str) -> Result<(), Failure> {
-    web_origin(origin)?;
+    let (_, _, port) = web_origin(origin)?;
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -547,9 +570,9 @@ fn probe(origin: &str) -> Result<(), Failure> {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    refuse(
-        "Weboberfläche ist noch nicht erreichbar; Webadresse, Zertifikat und Containerlogs prüfen.",
-    )
+    Err(Failure::Value(format!(
+        "Unter {origin} antwortet noch nichts. Prüfen: Ist das die Adresse dieses Servers? Lässt seine Firewall (Ubuntu: sudo ufw allow {port}/tcp) und die des Anbieters Port {port} durch? Danach denselben Befehl noch einmal."
+    )))
 }
 
 const USAGE: &str = "usage: lumen-backend container-install {prepare,check,info,link,preflight,probe} [--directory DIR] \
@@ -655,9 +678,9 @@ pub fn main(arguments: &[String]) -> i32 {
         Err(failure) => {
             let detail = match failure {
                 Failure::Value(text) => text,
-                Failure::Io => String::new(),
+                Failure::Io => "Die Installation ließ sich nicht lesen oder schreiben. Freien Speicher (df -h) und den Datenordner prüfen, dann denselben Befehl noch einmal.".to_owned(),
             };
-            eprintln!("Lumen: Vorbereitung oder private Konfiguration prüfen. {detail}");
+            eprintln!("Lumen: {detail}");
             1
         }
     }
@@ -760,19 +783,19 @@ mod tests {
         let mut remote = prepared(dir);
         remote.origin = "http://lumen.example".into();
         assert!(
-            matches!(prepare(dir, remote), Err(Failure::Value(t)) if t.contains("ausschließlich für localhost"))
+            matches!(prepare(dir, remote), Err(Failure::Value(t)) if t.contains("nur auf diesem Rechner"))
         );
         let mut wide = prepared(dir);
         wide.origin = local.origin.clone();
         wide.bind = "0.0.0.0".into();
         assert!(
-            matches!(prepare(dir, wide), Err(Failure::Value(t)) if t.contains("ausschließlich für localhost"))
+            matches!(prepare(dir, wide), Err(Failure::Value(t)) if t.contains("nur auf diesem Rechner"))
         );
         let mut certificate = prepared(dir);
         certificate.origin = local.origin.clone();
         certificate.email = "ops@example.org".into();
         assert!(
-            matches!(prepare(dir, certificate), Err(Failure::Value(t)) if t.contains("benötigt HTTPS"))
+            matches!(prepare(dir, certificate), Err(Failure::Value(t)) if t.contains("gehört nur zu https://"))
         );
         prepare(dir, local).ok().unwrap();
         let env = fs::read_to_string(dir.join(".env")).unwrap();
@@ -780,6 +803,33 @@ mod tests {
             env.contains("LUMEN_PORT=\"18080\"\n")
                 && env.contains("LUMEN_COOKIE_SECURE=\"false\"\n")
         );
+    }
+
+    #[test]
+    fn an_ip_address_as_web_address_names_it_to_caddy() {
+        let sni = "caddy-config/lumen-global.caddy";
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let mut public = prepared(dir);
+        public.origin = "https://192.168.1.20".into();
+        public.email = "ops@example.org".into();
+        assert!(
+            matches!(prepare(dir, public), Err(Failure::Value(t)) if t.contains("--email weglassen"))
+        );
+        let mut address = prepared(dir);
+        address.origin = "https://192.168.1.20:8443/".into();
+        prepare(dir, address).ok().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(sni)).unwrap(),
+            "default_sni 192.168.1.20\n"
+        );
+        // An installation prepared before this file existed gets it on the next action.
+        fs::remove_file(dir.join(sni)).unwrap();
+        check(dir, Some(&dir.to_string_lossy())).ok().unwrap();
+        assert!(dir.join(sni).exists());
+        let other = tempfile::tempdir().unwrap();
+        prepare(other.path(), prepared(other.path())).ok().unwrap();
+        assert!(!other.path().join(sni).exists());
     }
 
     #[test]

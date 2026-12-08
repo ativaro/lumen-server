@@ -1,6 +1,8 @@
 {
  auto_https disable_redirects
  admin off
+ # With an IP address as web address the installer puts the matching default_sni here; else no file matches.
+ import /config/lumen-global*.caddy
 }
 {$LUMEN_WEB_ADDRESS} {
  {$LUMEN_WEB_TLS}
