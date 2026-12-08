@@ -154,6 +154,8 @@ fn check(state: &Path, host_dir: Option<&str>) -> Result<Map<String, Value>, Fai
 }
 
 /// Landlock ABI 6 shipped with Linux 6.12.
+// The launcher deploy/container/lumen applies the same rule and message before it builds or downloads;
+// change both together.
 // kernel release instead of the landlock_create_ruleset version call (the crate forbids unsafe
 // code and has no Landlock binding). A kernel that disables Landlock still passes here; the sandboxed
 // helpers then refuse to start with their own error.

@@ -36,7 +36,8 @@ elif args[:2]==['context','inspect']:
 elif args[:1]==['info']:
     fmt=args[args.index('--format')+1] if '--format' in args else ''
     cores=(fixture/'cores').read_text() if (fixture/'cores').exists() else '8'
-    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else cores if 'NCPU' in fmt else '[]')
+    kernel=(fixture/'kernel').read_text() if (fixture/'kernel').exists() else '7.0.0-1-test'
+    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else cores if 'NCPU' in fmt else kernel if 'KernelVersion' in fmt else '[]')
 elif args[:2]==['buildx','version']:
     if (fixture/'no-buildx').exists():
         sys.exit(1)
@@ -150,6 +151,17 @@ class SourceInstallerTests(unittest.TestCase):
         (self.root / "no-avx2").touch()
         self.assert_stopped_before_anything(
             self.run_installer("install", "--build"), "fehlt AVX2", "„host“")
+
+    def test_kernel_older_than_6_12_stops_before_anything(self):
+        for release in ("6.8.0-147-generic", "6.11.9", "5.15.0-1-generic"):
+            (self.root / "kernel").write_text(release)
+            self.assert_stopped_before_anything(
+                self.run_installer("install", "--build"), f"({release}) ist zu alt", "ab Linux 6.12")
+
+    def test_kernel_6_12_is_enough(self):
+        (self.root / "kernel").write_text("6.12.0")
+        result = self.run_installer("install", "--build")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_ip_web_address_is_named_to_the_web_server(self):
         result = self.run_installer("install", "--build", "--origin", "https://192.0.2.10")
