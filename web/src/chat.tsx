@@ -595,6 +595,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const marked = Math.max(0, Math.min(choice, callable.length - 1));
   const markedId = callable.length ? "ch-mention-" + callable[marked].id : undefined;
   useEffect(() => { if (markedId) document.getElementById(markedId)?.scrollIntoView({ block: "nearest" }); }, [markedId]);
+  // The actions of one of the last messages would open behind the input.
+  useEffect(() => { if (menu) stream.current?.querySelector(".ch-menu")?.scrollIntoView({ block: "nearest" }); }, [menu]);
   function call(id: string) {
     const input = field.current!;
     input.setRangeText(`@${names[id]} `, token!.index, input.selectionStart, "end");
