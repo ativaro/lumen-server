@@ -39,9 +39,8 @@ wird hieraus nicht abgeleitet.
 ## Daten- und Ausführungsmodell
 
 Konten, Ressourcenrechte, Projekte, Gerätefähigkeiten und ausdrückliche
-KI-Freigaben sind eigenständige Grenzen. Technische historische SQL-Felder wie
-`workspace_id` bleiben an dokumentierten Übergangsstellen bestehen; daraus wird
-kein bedienbarer Arbeitsraum. [Kontobezogene Ressourcen](docs/account-resources.md).
+KI-Freigaben sind eigenständige Grenzen.
+[Kontobezogene Ressourcen](docs/account-resources.md).
 
 Ein nativer Rust-Dienst und PostgreSQL verwalten Daten und Rechte. Dauerhafte Aufträge
 führt ein getrennter nativer Worker aus. OpenCode ist eine gepinnte,
