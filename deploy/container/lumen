@@ -85,6 +85,8 @@ trap cleanup 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
 prepare_images() {
+  # The old builder fails late (COPY --chmod) and silently skips the download checksums.
+  engine buildx version >/dev/null 2>&1 || fail 'Zum Selberbauen fehlt Docker Buildx. Auf Ubuntu: sudo apt install docker-buildx (bei Docker aus dem Docker-Repository: sudo apt install docker-buildx-plugin). Danach denselben Befehl noch einmal.'
   build_tag=building-$$
   temporary_images="lumen-install-check:$build_tag lumen-server-api:$build_tag lumen-server-web:$build_tag lumen-code-runtime:$build_tag lumen-rest-server:$build_tag"
   printf '%s\n' '1/4 · Docker, Prozessor und Kernel prüfen …'

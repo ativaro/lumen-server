@@ -22,7 +22,7 @@ Zum Beispiel: Du sammelst Unterlagen für einen Umbau in einem Projekt, fragst L
 
 ### Selbst bauen und mit einem Befehl starten
 
-Im geklonten Repository auf einem Linux-x86_64-Host mit Docker Engine und Docker Compose:
+Im geklonten Repository auf einem Linux-x86_64-Host mit Docker Engine, Docker Compose und Docker Buildx (Ubuntu: `docker-buildx`):
 
 ```sh
 ./lumen install --build

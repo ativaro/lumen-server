@@ -33,6 +33,9 @@ elif args[:2]==['context','inspect']:
 elif args[:1]==['info']:
     fmt=args[args.index('--format')+1] if '--format' in args else ''
     print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else '[]')
+elif args[:2]==['buildx','version']:
+    if (fixture/'no-buildx').exists():
+        sys.exit(1)
 elif args[:1]==['build']:
     if (fixture/'fail-build').exists():
         sys.exit(19)
@@ -106,6 +109,14 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertEqual((self.data / ".env").read_bytes(), settings)
         self.assertEqual((self.data / "app" / "keep").read_text(), "private content")
         self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 5)
+
+    def test_build_without_buildx_stops_before_any_build_and_names_the_package(self):
+        (self.root / "no-buildx").touch()
+        result = self.run_installer("install", "--build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sudo apt install docker-buildx", result.stderr)
+        self.assertFalse(any(c[0] == "build" for c in self.calls()))
+        self.assertFalse((self.data / ".lumen-install.json").exists())
 
     def test_failed_build_does_not_create_installation_keys(self):
         (self.root / "fail-build").touch()

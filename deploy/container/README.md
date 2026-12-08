@@ -19,8 +19,9 @@ mit zusätzlichen Clusterrechten installiert.
 
 ## Einfache Installation aus dem Repository
 
-Voraussetzungen: Linux x86_64, Docker Engine und Docker Compose, Zugriff auf den
-lokalen Docker-Dienst und Internet für öffentliche Build-Abhängigkeiten. Der
+Voraussetzungen: Linux x86_64, Docker Engine, Docker Compose und zum Selberbauen
+Docker Buildx (Ubuntu: `docker-buildx`), Zugriff auf den lokalen Docker-Dienst und
+Internet für öffentliche Build-Abhängigkeiten. Der
 Installer prüft AVX2 und Landlock ABI6 vor dem großen Image-Build. Python und Node
 müssen auf dem Host nicht installiert sein.
 
