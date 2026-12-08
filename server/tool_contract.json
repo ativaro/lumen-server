@@ -1295,6 +1295,7 @@
       "reads_private": true,
       "effect": "changes",
       "area": "files",
+      "only_adds": true,
       "description": "Copy one explicitly requested current Drive original to a new personal Drive file (up to 512 MiB). Use current metadata revision from lumen_drive_info and an explicit destination name. Existing names are never overwritten; no access rights are copied. The original is unchanged. A call is idempotent under its tool receipt.",
       "inputSchema": {
         "additionalProperties": false,
@@ -1352,6 +1353,7 @@
       "reads_private": true,
       "effect": "changes",
       "area": "files",
+      "only_adds": true,
       "description": "Create an explicitly requested Lumen Drive folder in your account. Existing opted-in desktops receive it automatically. Does not move files or enable desktop synchronization.",
       "inputSchema": {
         "additionalProperties": false,
@@ -1521,6 +1523,7 @@
       "reads_private": true,
       "effect": "changes",
       "area": "files",
+      "only_adds": true,
       "description": "Execute the user's explicit PDF page recipe as a NEW personal Drive PDF. Never overwrites originals. sources contain current file IDs and metadata revisions from lumen_drive_info. pages is the exact output order: source is the zero-based index in sources, page is one-based, rotation is 0/90/180/270; omitted pages are excluded, repeated pages are duplicated. boxes are normalized top-left [x0,y0,x1,y1] redactions after rotation. Any redaction rasterizes the ENTIRE export into fresh objects, removing original hidden text, annotations, attachments and metadata. ocr=True adds a local searchable text layer from the sanitized pixels. Explain loss of selectable vector text/links on redaction and ask the user to choose exact redaction areas; never guess sensitive regions. Up to 20 sources, 64 MiB total, 2000 pages within time/output budgets. No model or cloud OCR is used. Link the returned file, disclose partial failure and never retry an uncertain write under a new ID.",
       "inputSchema": {
         "$defs": {
@@ -1776,7 +1779,7 @@
       "reads_private": true,
       "effect": "sets_up",
       "area": null,
-      "description": "Move a copy of a file from one place to another, byte for byte, without reading it: from the person's Drive, from an attachment of one of her mails, or from a computer, to Drive or to a computer. computer chooses the computer as in lumen_computer_run: empty is your own computer on the Lumen Server (paths inside this conversation's folder, relative or absolute), else one of her desktops (paths relative to her home, ~/ or absolute). Use it instead of encoding a file into a command or its output. Within Drive use lumen_drive_copy and lumen_drive_edit. The source stays, and nothing is ever replaced: if another file of that name is there, the call fails; choose another name. At most 256 MiB. The answer names where the file now lies, its size and sha256; claim nothing beyond that. To look into it afterwards: lumen_files_read for a file in Drive, a command for one on a computer. Her computer is reached by the rules of lumen_computer_run: her own conversation, her routines and wakes, only while she lets Lumen use it, and unwatched after foreign content one yes per run (after it, make the same call again). In a run nobody watches nothing is written into Drive. A file cannot be attached to a mail with this.",
+      "description": "Move a copy of a file from one place to another, byte for byte, without reading it: from the person's Drive, from an attachment of one of her mails, or from a computer, to Drive or to a computer. computer chooses the computer as in lumen_computer_run: empty is your own computer on the Lumen Server (paths inside this conversation's folder, relative or absolute), else one of her desktops (paths relative to her home, ~/ or absolute). Use it instead of encoding a file into a command or its output. Within Drive use lumen_drive_copy and lumen_drive_edit. The source stays, and nothing is ever replaced: if another file of that name is there, the call fails; choose another name. At most 256 MiB. The answer names where the file now lies, its size and sha256; claim nothing beyond that. To look into it afterwards: lumen_files_read for a file in Drive, a command for one on a computer. Her computer is reached by the rules of lumen_computer_run: her own conversation, her routines and wakes, only while she lets Lumen use it, and unwatched after foreign content one yes per run (after it, make the same call again). Into Drive it writes in a conversation she watches and, without a yes, in her own routines and wakes (not in a subtask), also after foreign content; there only into her own Drive, and not while she set the area Dateien to nur lesen. A file cannot be attached to a mail with this.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -7738,7 +7741,7 @@
       "reads_private": false,
       "effect": "steps",
       "area": null,
-      "description": "One step in an area of the person, in a run nobody watches (a routine, an event, a clock); a conversation the person watches has the tools themselves. Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now, only while the person has switched on that Lumen may act on its own and the run has read nothing that is not the person's (then the step waits for her yes). Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
+      "description": "One step in an area of the person, in a run nobody watches (a routine, an event, a clock); a conversation the person watches has the tools themselves. A new file or folder in her Drive from her own routines and wakes is no step: use the offered Drive tool or lumen_files_transfer. Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now, only while the person has switched on that Lumen may act on its own and the run has read nothing that is not the person's (then the step waits for her yes). Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -563,6 +563,21 @@ pub(crate) async fn execute_with(
         "lumen_drive_create_folder" => {
             let args: Folder =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            // Where nobody watches only her own Drive grows, no project's and nobody else's (a copy, an export
+            // and a transfer write nowhere else anyway).
+            let own = crate::file_upload::Owner(call.request.session.id, None);
+            if !call.watched()
+                && let Some(parent) = args.parent_id
+                && !call
+                    .request
+                    .upload_folder_exists(&own, parent, false)
+                    .await?
+            {
+                return Err(ApiError(
+                    axum::http::StatusCode::FORBIDDEN,
+                    "Ohne Zuschauer legt Lumen nur im eigenen Drive der Person etwas an. Dieser Ordner liegt nicht dort. Nichts wurde angelegt.",
+                ));
+            }
             crate::drive_edit::edit_folder(
                 &mut call.request,
                 None,

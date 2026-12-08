@@ -7,7 +7,8 @@
 //! „Ohne Rückfrage“ holds only while the person has switched on that Lumen may act on its own
 //! (`effective`); without that switch every area is at most „mit Ja ändern“. A run that has read
 //! content that is not the person's takes no step without her yes either (`execute`, the outflow
-//! guard's finding).
+//! guard's finding). One thing needs neither step nor yes: her own routines and wakes add new files
+//! and folders to her Drive (`offered`).
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
@@ -220,11 +221,14 @@ pub(crate) fn refusal(error: &ApiError) -> bool {
 
 /// Whether a run may see this tool now, by its `effect` in the tool contract; the refusal says
 /// why. A conversation the person watches is offered every tool but the steps. A run nobody
-/// watches changes nothing at once: what changes goes through `lumen_act` at the level of its
-/// area, the house only while one serves, and a preparation (a draft, a proposal, a plan, all of
-/// which wait for the person's yes) only while its area is more than „nur lesen“. A call through
-/// a device's access has no task: it holds nothing a run has read (`exposed`), has no key to name
-/// (`device_key_missing`) and is no run of the Infrastructure app, but it is judged by this one rule.
+/// watches changes nothing at once, with one exception: a run of her own routines and wakes
+/// (`own_computer::her_run`) has the tools that `only_adds` something new (files and folders in her
+/// Drive), unless that area stands at „nur lesen“. What else changes goes through `lumen_act` at the
+/// level of its area, the house only while one serves, and a preparation (a draft, a proposal, a
+/// plan, all of which wait for the person's yes) only while its area is more than „nur lesen“. A call
+/// through a device's access has no task: it holds nothing a run has read (`exposed`), has no key to
+/// name (`device_key_missing`) and is no run of the Infrastructure app, but it is judged by this one
+/// rule.
 pub(crate) async fn offered(
     tx: &mut RequestTransaction,
     tool: &str,
@@ -270,10 +274,21 @@ pub(crate) async fn offered(
         // Inside a run of the Infrastructure app the tool's only target is the app's own collection
         // (`note_scope`): a record of the app, not a change of the person's own material.
         (Some("changes"), _) if infrastructure => Ok(()),
-        (Some("changes"), _) => {
+        (Some("changes"), area) => {
             let Some(task) = task else {
                 return no(OUTSIDE_TASK);
             };
+            // The owner's decision of 09.12.2026: nothing is replaced, so no yes, also after foreign content.
+            if let Some(area) = area
+                && spec["only_adds"] == true
+                && crate::own_computer::her_run(tx, task).await?.1
+            {
+                return if level(tx, area).await? == Level::Read {
+                    no(AREA_READS)
+                } else {
+                    Ok(())
+                };
+            }
             let (keyless, lapsed): (bool, bool) = sqlx::query_as(
                 "SELECT device_key_missing,device_confirmation_expired FROM tasks WHERE id=$1",
             )

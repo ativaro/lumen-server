@@ -339,15 +339,21 @@ def test_every_tool_that_writes_says_what_it_does_and_in_which_area():
 
 @pytest.mark.parametrize("origin", ["routine", "schedule", "event", "metric"])
 def test_nothing_changes_by_itself_in_any_run_nobody_watches(isolated_database, origin):
-    """Every tool that changes at once, also those without an area, in a run of every origin: not offered, refused, nothing ran."""
+    """Every tool that changes at once, also those without an area, in a run of every origin: not offered, refused, nothing ran.
+    The one exception: her own routine has the tools that only add something new to her Drive."""
     client, user = account()
-    runs = dict(routine=lambda: routine_task(client, user),
+    runs = dict(routine=lambda: routine_task(client, user, asked=False),
                 schedule=lambda: infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-schedule:{uuid4()}"),
                 event=lambda: infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-event:{uuid4()}:x"),
                 metric=lambda: infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-metric:{uuid4()}:1"))
     run = runs[origin]()
     # Inside the Infrastructure app a note goes only into the app's own collection (`note_scope`): the app's record, not a change.
-    changing = [name for name in CHANGING if name != "lumen_notes_create" or origin == "routine"]
+    adds = {name for name, spec in tool_dispatch.TOOLS.items() if spec.get("only_adds")}
+    assert adds == {"lumen_drive_copy", "lumen_drive_create_folder", "lumen_drive_pdf_export"}
+    if origin == "routine":
+        assert adds <= names(run)
+    changing = [name for name in CHANGING if (name != "lumen_notes_create" or origin == "routine")
+                and not (origin == "routine" and name in adds)]
     assert len(CHANGING) > 30 and not set(changing) & names(run)
     assert ("lumen_notes_create" in names(run)) == (origin != "routine")
     for name in changing:

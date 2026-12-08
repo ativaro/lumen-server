@@ -68,7 +68,9 @@ dieselben zwei Anfragen in Stücken von höchstens 512 KiB (`rust/src/computer_f
 Lumens Rechner nimmt nur Pfade im Ordner des Gesprächs und folgt keinem Link. Am Rechner der Person
 braucht es eine Lumen-Desktop-Fassung, die `take` und `put` kennt; eine ältere lehnt ab, ohne etwas
 auszuführen. Was vom eigenen Rechner der Person nach Drive wandert, zählt dort als ihres (wie die
-Ausgaben ihres Rechners), was aus einem Mail-Anhang oder von Lumens Rechner kommt, nicht.
+Ausgaben ihres Rechners), was aus einem Mail-Anhang oder von Lumens Rechner kommt, nicht. Nach Drive
+schreibt das Werkzeug in einem Gespräch, dem die Person zuschaut, und in ihren eigenen Routinen und Wecken
+ohne Ja ([Neues in Drive](../docs/acts.md#neues-in-drive)).
 
 ### Am Rechner der Person
 
