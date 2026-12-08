@@ -523,8 +523,8 @@ export function Devices({
                 <div>
                   <h3>{tr(device.confirmation_expired ? "Bestätigung abgelaufen" : "Gespräch am Desktop")}</h3>
                   <p>{tr(device.confirmation_expired
-                    ? "Seit {0} gilt das Gerät nicht mehr als du. Lumen antwortet dort weiter und schlägt Änderungen nur noch vor."
-                    : "Das Gerät gilt im Gespräch als du. Bestätigt bis {0}.").replace("{0}", stamp(device.confirmed_until))}</p>
+                    ? "Abgelaufen seit {0}. Lumen antwortet dort weiter. Änderungen behandelt es, als sähe niemand zu: Es schlägt sie vor, außer wo du „ohne Rückfrage“ erlaubt hast."
+                    : "Was du dort im Gespräch tippst, behandelt Lumen wie im Browser. Bestätigt bis {0}.").replace("{0}", stamp(device.confirmed_until))}</p>
                 </div>
                 {isMobilePresentation()
                   ? <p>{tr("Bestätigen kannst du im Browser unter Geräte.")}</p>

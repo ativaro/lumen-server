@@ -89,7 +89,7 @@ export function DevicePairing({
       </p>
       <p className="muted">
         {tr(
-          "Mit dieser Verbindung gilt das Gerät im Gespräch als du: Was du dort tippst, behandelt Lumen wie im Browser, und dein Ja zu einem Vorschlag, zum Versand einer Mail oder zu einer Kalenderänderung gilt nur mit dem Schlüssel dieser Verbindung. Programme auf dem Rechner, die nur den Gerätezugang haben, geben dieses Ja nicht für dich ab, schreiben aber weiter mit den Fähigkeiten, die du dem Gerät gibst.",
+          "Mit dieser Verbindung behandelt Lumen 30 Tage lang wie im Browser, was du dort im Gespräch tippst. Danach bestätigst du das Gerät unter Geräte mit einem Klick neu. Dein Ja zu einem Vorschlag, zum Versand einer Mail oder zu einer Kalenderänderung gilt nur mit dem Schlüssel dieser Verbindung. Programme auf dem Rechner, die nur den Gerätezugang haben, geben dieses Ja nicht für dich ab, schreiben aber weiter mit den Fähigkeiten, die du dem Gerät gibst.",
         )}
       </p>
       {device && <p className="dw-access-hint">{device.name} · {device.id.slice(0, 8)}<br/>{tr("Der bisherige Eintrag, seine Zuordnungen und Sicherungen bleiben erhalten. Erst nach der Bestätigung am Desktop wird der alte Zugang ersetzt.")}</p>}
