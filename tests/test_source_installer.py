@@ -1,10 +1,13 @@
 """Exercise the real launcher with a synthetic Docker boundary and private data."""
 
+from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -32,7 +35,11 @@ elif args[:2]==['context','inspect']:
     print('unix:///var/run/docker.sock')
 elif args[:1]==['info']:
     fmt=args[args.index('--format')+1] if '--format' in args else ''
-    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else '[]')
+    cores=(fixture/'cores').read_text() if (fixture/'cores').exists() else '8'
+    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else cores if 'NCPU' in fmt else '[]')
+elif args[:2]==['buildx','version']:
+    if (fixture/'no-buildx').exists():
+        sys.exit(1)
 elif args[:1]==['build']:
     if (fixture/'fail-build').exists():
         sys.exit(19)
@@ -71,6 +78,11 @@ class SourceInstallerTests(unittest.TestCase):
         docker.write_text(TOOL.replace("ROOT", repr(str(ROOT))).replace("FIXTURE", repr(str(self.root)))
                           .replace("BINARY", repr(native_binary())))
         docker.chmod(0o755)
+        # Only the launcher's processor question is answered here; every other search is the real grep.
+        grep = self.bin / "grep"
+        grep.write_text('#!/bin/sh\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && { [ ! -e '
+                        + str(self.root / "no-avx2") + ' ]; exit; }\nexec /usr/bin/grep "$@"\n')
+        grep.chmod(0o755)
         self.data = self.root / "instance"
         self.env = dict(os.environ, PATH=str(self.bin) + ":/usr/bin:/bin", HOME=str(self.root))
 
@@ -106,6 +118,85 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertEqual((self.data / ".env").read_bytes(), settings)
         self.assertEqual((self.data / "app" / "keep").read_text(), "private content")
         self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 5)
+
+    def test_build_without_buildx_stops_before_any_build_and_names_the_package(self):
+        (self.root / "no-buildx").touch()
+        result = self.run_installer("install", "--build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sudo apt install docker-buildx", result.stderr)
+        self.assertFalse(any(c[0] == "build" for c in self.calls()))
+        self.assertFalse((self.data / ".lumen-install.json").exists())
+
+    def assert_stopped_before_anything(self, result, *words):
+        self.assertNotEqual(result.returncode, 0)
+        for word in words:
+            self.assertIn(word, result.stderr)
+        self.assertFalse(any(c[0] in ("build", "pull", "run", "compose") and c[1:2] != ["version"]
+                             for c in self.calls()))
+        self.assertFalse(self.data.exists())
+
+    def test_one_processor_core_stops_before_anything_with_a_sentence(self):
+        (self.root / "cores").write_text("1")
+        self.assert_stopped_before_anything(
+            self.run_installer("install", "--build"), "nur einen Prozessorkern", "zweiten Kern")
+        self.assert_stopped_before_anything(self.run_installer("start"), "nur einen Prozessorkern")
+
+    def test_two_processor_cores_are_enough(self):
+        (self.root / "cores").write_text("2")
+        result = self.run_installer("install", "--build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_processor_without_avx2_stops_before_the_long_build(self):
+        (self.root / "no-avx2").touch()
+        self.assert_stopped_before_anything(
+            self.run_installer("install", "--build"), "fehlt AVX2", "„host“")
+
+    def test_ip_web_address_is_named_to_the_web_server(self):
+        result = self.run_installer("install", "--build", "--origin", "https://192.0.2.10")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.data / "caddy-config/lumen-global.caddy").read_text(), "default_sni 192.0.2.10\n")
+        self.assertIn("lumen certificate --directory", result.stdout)
+
+    @unittest.skipUnless(os.environ.get("LUMEN_CADDY_TEST_IMAGE"), "Explicit pinned gateway image required")
+    def test_ip_web_address_answers_through_docker_port_forwarding(self):
+        # Like a browser: no server name is sent for an IP, and Caddy's own address is another one.
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        origin = f"https://127.0.0.1:{port}"
+        result = self.run_installer("install", "--build", "--origin", origin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name = "lumen-ip-test-" + str(port)
+
+        def docker(*args, **options):
+            return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=30, **options)
+
+        self.addCleanup(docker, "rm", "-f", name)
+        docker("run", "-d", "--pull=never", "--name", name, "-p", f"127.0.0.1:{port}:{port}",
+               "-v", f"{ROOT}/deploy/Caddyfile:/etc/caddy/Caddyfile:ro",
+               "-v", f"{self.data}/caddy-config:/config:ro",
+               "-e", "LUMEN_WEB_ADDRESS=" + origin, "-e", "LUMEN_WEB_TLS=tls internal",
+               "-e", "LUMEN_PROXY_SCHEME=https", os.environ["LUMEN_CADDY_TEST_IMAGE"],
+               "caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", check=True)
+        end = time.monotonic() + 15
+        while True:
+            ca = docker("exec", name, "cat", "/data/caddy/pki/authorities/local/root.crt")
+            try:
+                connection = HTTPSConnection("127.0.0.1", port, timeout=3,
+                                             context=ssl.create_default_context(cadata=ca.stdout or None))
+                connection.request("GET", "/")
+                self.assertLess(connection.getresponse().status, 500)
+                break
+            except OSError as error:
+                self.assertLess(time.monotonic(), end, str(error) + docker("logs", name).stderr[-2000:])
+                time.sleep(0.2)
+
+    def test_a_refused_space_report_does_not_end_the_installation(self):
+        report = self.bin / "df"
+        report.write_text("#!/bin/sh\necho 'df: Permission denied' >&2\nexit 1\n")
+        report.chmod(0o755)
+        result = self.run_installer("install", "--build")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_failed_build_does_not_create_installation_keys(self):
         (self.root / "fail-build").touch()

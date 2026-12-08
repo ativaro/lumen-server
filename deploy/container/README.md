@@ -19,9 +19,12 @@ mit zusätzlichen Clusterrechten installiert.
 
 ## Einfache Installation aus dem Repository
 
-Voraussetzungen: Linux x86_64, Docker Engine und Docker Compose, Zugriff auf den
-lokalen Docker-Dienst und Internet für öffentliche Build-Abhängigkeiten. Der
-Installer prüft AVX2 und Landlock ABI6 vor dem großen Image-Build. Python und Node
+Voraussetzungen: Linux x86_64 mit mindestens zwei Prozessorkernen, AVX2 und
+Kern 6.12 oder neuer (Landlock ABI 6), Docker Engine, Docker Compose und zum Selberbauen
+Docker Buildx (Ubuntu: `docker-buildx`), Zugriff auf den lokalen Docker-Dienst und
+Internet für öffentliche Build-Abhängigkeiten. Vor
+dem Bauen prüft der Installer Kernzahl und AVX2; den Linux-Kern prüft er erst, wenn
+das Rust-Programm übersetzt ist, noch vor den übrigen Images. Python und Node
 müssen auf dem Host nicht installiert sein.
 
 ```sh
@@ -87,6 +90,13 @@ angelegte Daten bleiben für Diagnose und Wiederaufnahme erhalten.
 DNS muss auf diesen Host zeigen; der HTTPS-Port muss erreichbar sein. Eine
 bestehende Installation behält ihre gespeicherte Adresse. Ein Adresswechsel ist
 kein normaler Neustart und benötigt eine geprüfte Umstellung.
+
+Ohne eigene Domain genügt die IP-Adresse des Servers; das Zertifikat stellt Lumen
+selbst aus, ohne `--email`:
+
+```sh
+./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
+```
 
 Ohne `--email` verwendet der direkte Docker-Betrieb eine lokale Zertifizierungsstelle.
 Deren öffentliches Zertifikat kann exportiert und auf den eigenen Geräten

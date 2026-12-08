@@ -22,20 +22,27 @@ Zum Beispiel: Du sammelst Unterlagen für einen Umbau in einem Projekt, fragst L
 
 ### Selbst bauen und mit einem Befehl starten
 
-Im geklonten Repository auf einem Linux-x86_64-Host mit Docker Engine und Docker Compose:
+Im geklonten Repository auf einem Linux-x86_64-Host mit mindestens zwei Prozessorkernen, AVX2, Linux-Kern 6.12 oder neuer, Docker Engine, Docker Compose und Docker Buildx (Ubuntu: `docker-buildx`):
 
 ```sh
 ./lumen install --build
 ```
 
-Der Installer prüft Prozessor und Kernel, zeigt den freien Docker-Speicher, baut
-alle drei Lumen-Images und richtet Datenbank, Schlüssel und Datenordner ein. Nach
+Vor dem Bauen prüft der Installer Prozessorkerne und AVX2, den Linux-Kern erst,
+sobald das Rust-Programm übersetzt ist. Er zeigt den freien Docker-Speicher, baut
+die Lumen-Images und richtet Datenbank, Schlüssel und Datenordner ein. Nach
 erfolgreicher Prüfung öffnet er die Ersteinrichtung unter **http://localhost:18080**.
 Auf einem Server ohne grafische Sitzung zeigt er stattdessen den privaten Link.
 Eine private Registry, Python/Node auf dem Host und manuelle `.env`-Dateien sind
 für diesen Weg nicht nötig. Daten liegen standardmäßig unter
 `~/.local/share/lumen-server/instance`; mit `--directory` ist der Ort wählbar.
-`--no-open` verhindert den Browserstart. Externe Adressen benötigen HTTPS.
+`--no-open` verhindert den Browserstart.
+
+`localhost` erreicht nur der Server selbst. Für Browser auf anderen Geräten die
+Webadresse gleich beim ersten Aufruf angeben, zum Beispiel mit der IP-Adresse des
+Servers: `./lumen install --build --origin https://192.168.1.20`. Das Zertifikat
+stellt Lumen dann selbst aus, `--email` bleibt weg. Die Webadresse lässt sich später
+nicht ändern: Gib dem Server im Router eine feste IP-Adresse.
 
 Für einen vorhandenen Kubernetes-Cluster gibt es denselben Einstieg mit
 `--kubernetes`; Details und weitere Betriebsbefehle stehen in der
@@ -47,7 +54,7 @@ Das vorbereitete Paket enthält feste, geprüfte Container-Images. Du musst wede
 
 Du brauchst:
 
-- Einen **Linux-Server mit x86_64-Prozessor**, Docker Engine und Docker Compose sowie Zugriff auf den lokalen Docker-Dienst.
+- Einen **Linux-Server mit x86_64-Prozessor und mindestens zwei Kernen**, Docker Engine und Docker Compose sowie Zugriff auf den lokalen Docker-Dienst.
 - Einen passenden Kernel für die KI-Abschirmung (**Landlock ABI 6 oder neuer**) und **AVX2** für die enthaltene lokale Bedeutungssuche. Der Installer prüft diese Fähigkeiten.
 - Einen dauerhaft verfügbaren lokalen Datenordner und ausreichend Platz für Docker, Updates und eigene Inhalte. Allein das API-Image belegt entpackt ungefähr **5,7 GiB**. Die Bedeutungssuche verwendet gemeinsam für alle Konten ungefähr **500 MiB RAM**; weitere Dienste und Aufgaben brauchen zusätzlichen Speicher.
 - Das privat bereitgestellte Containerpaket und Zugang zur zugehörigen Image-Registry. ARM und Rootless Docker sind für dieses Paket noch nicht freigegeben.
@@ -58,7 +65,7 @@ Du brauchst:
 
 Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail-Adresse für ein öffentliches HTTPS-Zertifikat. Der gewählte Datenordner muss bei der ersten Einrichtung leer sein. Schlüssel und Daten werden dort einmalig angelegt und bei späteren Starts beibehalten.
 
-`localhost` ist nur auf dem Server selbst erreichbar. Für Browser und Mobilgeräte auf anderen Geräten brauchst du eine erreichbare HTTPS-Adresse. Bei einer eigenen Domain müssen DNS und der gewählte HTTPS-Port zum Server zeigen. Bei einer internen Adresse verwendet Lumen eine lokale Zertifizierungsstelle. Exportiere deren **öffentliches** Zertifikat und vertraue ihm auf deinen Geräten:
+`localhost` ist nur auf dem Server selbst erreichbar. Für Browser und Mobilgeräte auf anderen Geräten brauchst du eine erreichbare HTTPS-Adresse: eine eigene Domain oder die IP-Adresse des Servers, etwa `https://192.168.1.20`. Bei einer eigenen Domain müssen DNS und der gewählte HTTPS-Port zum Server zeigen. Bei einer IP-Adresse oder internen Adresse (E-Mail leer lassen) verwendet Lumen eine lokale Zertifizierungsstelle. Exportiere deren **öffentliches** Zertifikat und vertraue ihm auf deinen Geräten:
 
 ```sh
 ~/.local/share/lumen-server/lumen certificate > lumen-server-ca.crt

@@ -64,17 +64,25 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$kube_option" = false ] || [ "$kubernetes" = true ] || fail 'Kubernetes-Optionen benötigen --kubernetes.'
 [ "$build" = false ] || { [ -n "$source_root" ] && [ "$action" = install ]; } || fail '--build ist für install im Quellrepository vorgesehen.'
-[ "$(uname -s)" = Linux ] || fail 'Dieser Installer benötigt einen Linux-Host.'
-command -v docker >/dev/null 2>&1 || fail 'Docker fehlt. Docker Engine und Docker Compose zuerst installieren.'
-docker compose version >/dev/null 2>&1 || fail 'Docker Compose fehlt oder ist nicht verfügbar.'
-docker info >/dev/null 2>&1 || fail 'Docker ist nicht erreichbar. Dienst und Zugriffsrechte prüfen.'
+[ "$(uname -s)" = Linux ] || fail 'Lumen läuft nur auf Linux. Den Befehl auf dem Linux-Server ausführen.'
+command -v docker >/dev/null 2>&1 || fail 'Docker fehlt. Auf Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx. Danach denselben Befehl noch einmal.'
+docker compose version >/dev/null 2>&1 || fail 'Docker Compose fehlt. Auf Ubuntu: sudo apt install docker-compose-v2 (bei Docker aus dem Docker-Repository: sudo apt install docker-compose-plugin). Danach denselben Befehl noch einmal.'
+docker info >/dev/null 2>&1 || fail 'Docker antwortet nicht. Dienst starten: sudo systemctl enable --now docker. Fehlt deinem Benutzer das Recht: sudo usermod -aG docker "$USER", dann ab- und wieder anmelden. Danach denselben Befehl noch einmal.'
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
-case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) fail 'Für diese Installation den lokalen Docker-Host verwenden.';; esac
-case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) fail 'Rootless Docker ist für diese Installation noch nicht qualifiziert.';; esac
+case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) fail 'Docker zeigt auf einen anderen Rechner. Zurückstellen mit: unset DOCKER_HOST; docker context use default. Danach denselben Befehl noch einmal.';; esac
+case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) fail 'Rootless Docker geht mit Lumen noch nicht. Das Docker verwenden, das als Systemdienst läuft: docker context use default.';; esac
 engine() {
  env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
 }
-case $(engine info --format '{{.Architecture}}') in x86_64|amd64) ;; *) fail 'Diese Installation benötigt Linux x86_64.';; esac
+case $(engine info --format '{{.Architecture}}') in x86_64|amd64) ;; *) fail 'Lumen braucht einen 64-Bit-Rechner mit Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht.';; esac
+# Checked before anything is built or downloaded. Compose asks for two processors (cpus: 2), and Docker's
+# own refusal says neither that nor what to do. The kernel check stays in the program (container-install preflight).
+if [ "$kubernetes" = false ]; then
+ case "$action" in install|start)
+  [ "$(engine info --format '{{.NCPU}}')" -ge 2 ] || fail 'Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.'
+  grep -qw avx2 /proc/cpuinfo || fail 'Dem Prozessor fehlt AVX2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
+ esac
+fi
 temporary=
 temporary_images=
 cleanup() {
@@ -85,18 +93,22 @@ trap cleanup 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
 prepare_images() {
+  # The old builder fails late (COPY --chmod) and silently skips the download checksums.
+  engine buildx version >/dev/null 2>&1 || fail 'Zum Selberbauen fehlt Docker Buildx. Auf Ubuntu: sudo apt install docker-buildx (bei Docker aus dem Docker-Repository: sudo apt install docker-buildx-plugin). Danach denselben Befehl noch einmal.'
   build_tag=building-$$
+  retry='Die Fehlermeldung steht darüber. Bei abgebrochenem Download oder vollem Speicher (df -h) denselben Befehl noch einmal; fertige Schritte werden wiederverwendet.'
   temporary_images="lumen-install-check:$build_tag lumen-server-api:$build_tag lumen-server-web:$build_tag lumen-code-runtime:$build_tag lumen-rest-server:$build_tag"
   printf '%s\n' '1/4 · Docker, Prozessor und Kernel prüfen …'
-  engine build --target preflight -f "$source_root/deploy/Dockerfile" -t "lumen-install-check:$build_tag" "$source_root" || fail 'Die Vorbereitung des Systemchecks ist fehlgeschlagen.'
-  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges "lumen-install-check:$build_tag" preflight || fail 'Die Systemvoraussetzungen sind nicht erfüllt.'
+  engine build --target preflight -f "$source_root/deploy/Dockerfile" -t "lumen-install-check:$build_tag" "$source_root" || fail "Die Systemprüfung ließ sich nicht bauen. $retry"
+  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges "lumen-install-check:$build_tag" preflight || fail 'Lumen kann auf diesem Rechner so nicht laufen. Der Satz darüber nennt den Grund.'
   docker_root=$(engine info --format '{{.DockerRootDir}}')
-  if [ -d "$docker_root" ]; then df -h "$docker_root"; fi
+  # For information only: some file systems refuse this to a user who may use Docker but not look into its folder.
+  if [ -d "$docker_root" ]; then df -h "$docker_root" 2>/dev/null || true; fi
   printf '%s\n' '2/4 · Lumen-Images bauen …'
-  engine build -f "$source_root/deploy/Dockerfile" -t "lumen-server-api:$build_tag" "$source_root" || fail 'API-Image konnte nicht gebaut werden.'
-  engine build -f "$source_root/deploy/Dockerfile.web" -t "lumen-server-web:$build_tag" "$source_root" || fail 'Web-Image konnte nicht gebaut werden.'
-  engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail 'Code-Image konnte nicht gebaut werden.'
-  engine build -t "lumen-rest-server:$build_tag" "$source_root/deploy/rest-server" || fail 'Backup-Image konnte nicht gebaut werden.'
+  engine build -f "$source_root/deploy/Dockerfile" -t "lumen-server-api:$build_tag" "$source_root" || fail "API-Image konnte nicht gebaut werden. $retry"
+  engine build -f "$source_root/deploy/Dockerfile.web" -t "lumen-server-web:$build_tag" "$source_root" || fail "Web-Image konnte nicht gebaut werden. $retry"
+  engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail "Code-Image konnte nicht gebaut werden. $retry"
+  engine build -t "lumen-rest-server:$build_tag" "$source_root/deploy/rest-server" || fail "Backup-Image konnte nicht gebaut werden. $retry"
   db=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
   engine image inspect "$db" >/dev/null 2>&1 || engine pull "$db"
   temporary=$(mktemp)
@@ -138,7 +150,7 @@ fi
 if [ -z "$source_root" ] && [ "$action" = install ] && [ ! -e "$directory/.env" ] && [ "$interactive" = true ] && [ -t 0 ]; then
  printf 'Webadresse [%s]: ' "$origin";IFS= read -r answer;origin=${answer:-$origin}
  printf 'Datenordner [%s]: ' "$directory";IFS= read -r answer;directory=${answer:-$directory}
- printf 'E-Mail für öffentliches HTTPS [leer: lokales Zertifikat]: ';IFS= read -r email
+ printf 'E-Mail für ein öffentliches Zertifikat [ohne eigene Domain oder bei IP-Adresse leer lassen]: ';IFS= read -r email
 fi
 case "$directory" in /*) ;; *) directory="$PWD/$directory";; esac
 [ ! -L "$directory" ] || fail 'Einen echten Datenordner verwenden.'
@@ -160,7 +172,7 @@ new_images=
 if [ -n "$source_root" ]; then
  image_env="$directory/images.env"
  if [ ! -e "$directory/.lumen-install.json" ] && [ -n "$(ls -A "$directory")" ]; then
-  fail 'Der Datenordner enthält fremde Daten. Einen leeren Ordner für die neue Installation wählen.'
+  fail "Der Datenordner $directory ist nicht leer. Einen leeren oder neuen Ordner wählen: --directory PFAD."
  fi
  if [ "$action" = install ] && { [ "$build" = true ] || [ ! -f "$image_env" ]; }; then
   prepare_images
@@ -190,9 +202,9 @@ compose() {
 }
 probe() {
  web=$(compose ps -q web)
- [ -n "$web" ] || fail 'Web-Container fehlt. ./lumen logs zeigt die Ursache.'
+ [ -n "$web" ] || fail "Der Dienst web läuft nicht. Die Ursache zeigt: ./lumen logs --directory \"$directory\""
  engine run --rm --network="container:$web" --volumes-from "$web:ro" --read-only --user 0:0 --cap-drop=ALL --security-opt=no-new-privileges \
-  --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install probe --origin "$origin" || fail 'Die Weboberfläche antwortet nicht. ./lumen logs zeigt die Ursache.'
+  --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install probe --origin "$origin" || fail "Die Weboberfläche ist nicht erreichbar. Die Ursache zeigt: ./lumen logs --directory \"$directory\""
 }
 case "$action" in
  install)
@@ -207,7 +219,7 @@ case "$action" in
    export LUMEN_USED_NETWORKS LUMEN_HOST_ROUTES
    helper prepare --host-dir "$directory" --origin "$origin" --bind "$bind" --name "$name" --email "$email" --uid "$(id -u)" --gid "$(id -g)" >/dev/null
   fi
-  [ "$origin_given" = false ] || [ "$(helper info --field origin)" = "${origin%/}" ] || fail 'Bestehende Webadresse verwenden; ein Adresswechsel benötigt eine geprüfte Migration.'
+  [ "$origin_given" = false ] || [ "$(helper info --field origin)" = "${origin%/}" ] || fail 'Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.'
   ;;
 esac
 helper check --host-dir "$directory"
@@ -235,14 +247,14 @@ case "$action" in
  install|start)
   if [ "$pull" = true ]; then compose pull; fi
   printf '%s\n' '4/4 · Dienste starten und prüfen …'
-  compose up -d --wait --wait-timeout 180 || fail 'Dienststart fehlgeschlagen. Daten bleiben erhalten; ./lumen logs zeigt die Ursache.'
+  compose up -d --wait --wait-timeout 180 || fail "Ein Dienst ist nicht gestartet; deine Daten bleiben erhalten. Die Ursache zeigt: ./lumen logs --directory \"$directory\". Steht oben port is already allocated oder address already in use, belegt ein anderes Programm den Port: dieses beenden und denselben Befehl noch einmal."
   probe
   printf 'Lumen Server ist bereit: %s\nDatenordner: %s\n' "$origin" "$directory"
   if [ "$action" = install ]; then
    link=$(helper link)
-   printf 'Privater Einrichtungslink: %s\n' "$link"
+   printf 'Privater Einrichtungslink (im Browser öffnen, nicht weitergeben): %s\n' "$link"
    open_link
-   case "$origin" in https://*) printf '%s\n' 'Bei lokaler CA das öffentliche Zertifikat vertrauen: ./lumen certificate';; esac
+   case "$origin" in https://*) printf 'Warnt der Browser vor dem Zertifikat, hat Lumen es selbst ausgestellt. Ausgeben mit: ./lumen certificate --directory "%s" > lumen-server-ca.crt, dann diese Datei auf deinen Geräten als vertrauenswürdig eintragen.\n' "$directory";; esac
   fi
   ;;
  stop) compose stop;;
