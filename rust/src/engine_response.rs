@@ -77,6 +77,8 @@ mod tests {
         gives_up: Option<bool>,
         /// The engine reports an error, gets over it and has its reply there a few seconds after it went idle.
         recovers: bool,
+        /// The engine compacted the continuing session and answered under a message of its own.
+        compacts: bool,
         /// A run of this many tool steps: every message poll shows one more, then the answer.
         steps: usize,
         polls: AtomicUsize,
@@ -99,6 +101,7 @@ mod tests {
                 blocked: false,
                 gives_up: None,
                 recovers: false,
+                compacts: false,
                 steps: 0,
                 polls: AtomicUsize::new(0),
                 prompts: AtomicUsize::new(0),
@@ -174,6 +177,10 @@ mod tests {
                         send.closed().await;
                         return;
                     }
+                    if state.compacts {
+                        send.closed().await;
+                        return;
+                    }
                     if state.recovers {
                         let frame = json!({"type":"session.error","properties":{"sessionID":"turn_1","error":{"name":"ContextOverflowError","data":{"message":"Context is full."}}}});
                         let _ = send
@@ -204,6 +211,27 @@ mod tests {
                     ))
                     .unwrap()
             }
+            ("GET", "/session/turn_1/message") if state.compacts => {
+                let row = |id: &str, role: &str, at: u32, parent: &str, text: &str| {
+                    json!({"info":{"id":id,"sessionID":"turn_1","role":role,"parentID":parent,"summary":id == "msg_summary",
+                        "time":{"created":at,"completed":at},"finish":if text.is_empty() {"tool-calls"} else {"stop"}},
+                    "parts":[{"id":format!("{id}-p"),"messageID":id,"sessionID":"turn_1","type":"text","text":text}]})
+                };
+                reply(json!([
+                    row("msg_asked", "user", 1, "", "Go on"),
+                    row("msg_step", "assistant", 2, "msg_asked", ""),
+                    row("msg_full", "user", 3, "", ""),
+                    row(
+                        "msg_summary",
+                        "assistant",
+                        4,
+                        "msg_full",
+                        "Summary of the work"
+                    ),
+                    row("msg_on", "user", 5, "", "Continue"),
+                    row("msg_done", "assistant", 6, "msg_on", "Verified final"),
+                ]))
+            }
             ("GET", "/session/turn_1/message") if state.steps > 0 => {
                 let done = state.polls.fetch_add(1, Ordering::SeqCst);
                 let mut rows: Vec<Value> = (0..done.min(state.steps)).map(|i| json!(
@@ -227,7 +255,9 @@ mod tests {
                     json!([])
                 },
             ),
-            ("GET", "/session/status") if state.gives_up.is_some() || state.recovers => {
+            ("GET", "/session/status")
+                if state.gives_up.is_some() || state.recovers || state.compacts =>
+            {
                 reply(json!({}))
             }
             ("GET", "/session/status") => {
@@ -507,6 +537,26 @@ mod tests {
             panic!("the reply counts")
         };
         assert_eq!(reply["parts"][0]["text"], "Verified final");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_run_that_had_waited_gets_its_answer_after_the_engine_compacted() {
+        // A run that continues names its prompt. After compacting, the engine goes on under
+        // messages of its own, and the reply no longer hangs on that prompt.
+        let (engine, _, server) = peer(Peer {
+            compacts: true,
+            ..Peer::default()
+        })
+        .await;
+        let (worker, setup) = (Worker::default(), setup(true));
+        let payload = json!({"messageID":"msg_asked"});
+        let reply = run(&engine, &setup, payload, 25., &worker)
+            .await
+            .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+        assert_eq!(reply["parts"][0]["text"], "Verified final");
+        // The summary is the engine's own note, never the person's answer.
+        assert_eq!(*worker.texts.lock().unwrap(), ["Verified final"]);
         server.abort();
     }
 

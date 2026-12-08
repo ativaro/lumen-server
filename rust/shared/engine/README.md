@@ -33,10 +33,13 @@ side.
   sooner and is reopened when it drops, without repeating the prompt. An `Observer` sees text,
   messages and phases and may stop the loop at every step. Provider errors come back as a fixed
   message without the provider's text.
-  - A payload that names its `messageID` belongs to a session that continues: only replies whose
-    `parentID` is that message count (an earlier answer in the session is never taken for the new
-    one), and a finished reply completes even without text. Without a `messageID` the session is the
-    run's own and its last assistant message with text is the answer, as the server uses it.
+  - A payload that names its `messageID` belongs to a session that continues: only replies to that
+    prompt count (an earlier answer in the session is never taken for the new one), and a finished
+    reply completes even without text. Without a `messageID` the session is the run's own and its
+    last assistant message with text is the answer, as the server uses it.
+  - A reply to the prompt names it as `parentID` or was written after the engine stored it
+    (`answers`, `asked_at`): an engine that compacts the session on the way goes on under user
+    messages of its own. The summary of a compaction is neither shown nor taken as the answer.
   - `Observer::waiting()` is asked after every poll; while it answers `true` (an open permission or
     question) the reply does not complete.
   - An engine that is idle for 15 s without finishing the reply and without waiting has given up (a

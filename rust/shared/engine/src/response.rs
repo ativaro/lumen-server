@@ -71,6 +71,8 @@ async fn guarded<T, O: Observer>(
 struct Text {
     /// The user message the reply answers; without it every assistant message of the session counts.
     parent: Option<String>,
+    /// When the engine stored it (`asked_at`), from the first poll that holds it.
+    since: Option<f64>,
     assistant: HashSet<String>,
     parts: HashMap<String, (String, String)>,
     order: Vec<String>,
@@ -79,16 +81,42 @@ struct Text {
     /// The first line of the engine's last `session.error` for this session.
     said: Option<String>,
 }
-/// Whether an assistant message answers the named prompt; without one every message does.
-fn answers(parent: Option<&str>, info: &Value) -> bool {
-    parent.is_none_or(|parent| info["parentID"] == parent)
+/// When the engine stored the user message `prompt`, if `messages` (a session's list) hold it.
+pub fn asked_at(messages: &Value, prompt: &str) -> Option<f64> {
+    let messages = messages.as_array()?;
+    let prompt = messages.iter().find(|m| m["info"]["id"] == prompt)?;
+    prompt["info"]["time"]["created"].as_f64()
+}
+
+/// Whether the assistant message `info` answers `prompt`, stored `since` (`asked_at`): it names the
+/// prompt, or the engine wrote it after it. An engine that compacts the session on the way goes on
+/// under user messages of its own, and what it answers there still answers the prompt.
+pub fn answers(prompt: &str, since: Option<f64>, info: &Value) -> bool {
+    info["parentID"] == prompt
+        || since.is_some_and(|since| {
+            info["time"]["created"]
+                .as_f64()
+                .is_some_and(|at| at >= since)
+        })
+}
+
+/// The summary the engine writes when it compacts a session: part of the exchange, never its answer.
+fn summary(info: &Value) -> bool {
+    info["summary"] == true
 }
 
 impl Text {
+    /// Without a named prompt every assistant message of the session answers.
+    fn answers(&self, info: &Value) -> bool {
+        self.parent
+            .as_deref()
+            .is_none_or(|prompt| answers(prompt, self.since, info))
+    }
     fn info(&mut self, info: &Value, session: &str) {
         if info["sessionID"] == session
             && info["role"] == "assistant"
-            && answers(self.parent.as_deref(), info)
+            && !summary(info)
+            && self.answers(info)
             && let Some(id) = info["id"].as_str()
         {
             self.assistant.insert(id.to_owned());
@@ -209,8 +237,9 @@ fn provider_message(info: &Value) -> Value {
 /// The prompt is sent exactly once; a lost event stream is reopened, never the prompt repeated.
 ///
 /// A payload that names its `messageID` follows that prompt in a session that continues: only
-/// replies to it count, and a finished reply completes even without text. Without one, the session
-/// is the run's own and its last assistant message with text is the answer.
+/// replies to it count (`answers`), and a finished reply completes even without text. Without one,
+/// the session is the run's own and its last assistant message with text is the answer. The summary
+/// of a compaction is neither shown nor taken as the answer.
 ///
 /// With a `deadline` the reply ends there; without one (`None`) the observer ends it, which sees
 /// every message poll, or the engine by giving up (`Observer::abandoned`). The polls decide
@@ -264,10 +293,14 @@ pub async fn response<O: Observer>(
             .await?;
             let messages = value.as_array().ok_or(FAILED)?;
             observer.messages(&value).await?;
-            let mut replies = messages.iter().filter(|m| {
-                m["info"]["role"] == "assistant" && answers(parent.as_deref(), &m["info"])
-            });
-            for message in replies.clone() {
+            if let Some(prompt) = parent.as_deref() {
+                state.since = state.since.or_else(|| asked_at(&value, prompt));
+            }
+            let replies: Vec<&Value> = messages
+                .iter()
+                .filter(|m| m["info"]["role"] == "assistant" && state.answers(&m["info"]))
+                .collect();
+            for message in &replies {
                 state.info(&message["info"], session);
                 if let Some(parts) = message["parts"].as_array() {
                     for part in parts {
@@ -278,7 +311,7 @@ pub async fn response<O: Observer>(
             let waiting = observer.waiting().await?;
             // The reply that completes the prompt, once the engine is done with it.
             let mut complete = None;
-            if let Some(message) = replies.next_back() {
+            if let Some(&message) = replies.last() {
                 if provider_error(&message["info"]).is_some() {
                     return Ok(provider_message(&message["info"]));
                 }
@@ -290,14 +323,15 @@ pub async fn response<O: Observer>(
                     .filter_map(|p| p["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                if !text.is_empty() && text != previous {
+                if !summary(&message["info"]) && !text.is_empty() && text != previous {
                     observer.text(&text).await?;
                     previous = text.clone();
                     last_text = Instant::now();
                 }
-                if message["info"]["time"]["completed"]
-                    .as_f64()
-                    .is_some_and(|v| v > 0.)
+                if !summary(&message["info"])
+                    && message["info"]["time"]["completed"]
+                        .as_f64()
+                        .is_some_and(|v| v > 0.)
                     && (!text.trim().is_empty() || parent.is_some())
                     && (!streaming
                         || !matches!(

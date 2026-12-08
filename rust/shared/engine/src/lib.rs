@@ -13,7 +13,7 @@ use tokio::process::Child;
 pub mod frames;
 pub mod python;
 mod response;
-pub use response::{Observer, provider_error, response};
+pub use response::{Observer, answers, asked_at, provider_error, response};
 
 /// The OpenCode release this code is written against.
 pub const VERSION: &str = "1.18.34";
