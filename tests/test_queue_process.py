@@ -281,3 +281,119 @@ def test_jobs_are_handed_out_while_the_routine_tick_hangs(isolated_database, tmp
         finally:
             worker.kill()
             worker.wait()
+
+
+def ask(client, prompt):
+    response = client.post("/api/tasks", json=dict(prompt=prompt, idempotency_key=str(uuid4())))
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def state(client, task):
+    return client.get("/api/tasks/" + task).json()["state"]
+
+
+def ended(worker):
+    worker.terminate()
+    try:
+        worker.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        worker.kill()
+        worker.wait(timeout=5)
+
+
+def test_three_tasks_answer_at_once_a_fourth_waits_and_a_cancel_stays_its_own(isolated_database, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "3")
+    a, _ = account()
+    asked, release = [], Event()
+
+    def respond(task, context, check):
+        asked.append(str(task["id"]))
+        while not release.wait(0.1):
+            check()
+        return "Done."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    request.getfixturevalue("rust_server")
+    worker = native_worker.spawn(request.getfixturevalue("scripted_engine"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        first, second, third = [ask(a, f"Long task {n}") for n in range(3)]
+        wait_for(lambda: len(asked) == 3)
+        fourth = ask(a, "Fourth task")
+        time.sleep(2.5)  # Longer than one tick and one idle wait: it stays visibly waiting.
+        assert state(a, fourth) == "queued" and len(asked) == 3
+        assert a.post(f"/api/tasks/{second}/cancel", json={}).status_code == 200
+        wait_for(lambda: len(asked) == 4)  # The cancelled run's place goes to the one that waited.
+        assert [state(a, task) for task in (first, second, third, fourth)] == ["running", "cancelled", "running", "running"]
+        release.set()
+        wait_for(lambda: [state(a, task) for task in (first, third, fourth)] == ["completed"] * 3)
+        assert state(a, second) == "cancelled"
+    finally:
+        release.set()
+        ended(worker)
+
+
+def test_learning_from_an_answer_does_not_hold_the_next_question(isolated_database, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "1")
+    a, _ = account()
+    preferences = a.get("/api/memory/preferences").json()
+    a.put("/api/memory/preferences", json={**preferences, "enabled": True, "learn": True}).raise_for_status()
+    learning, learnt = [], Event()
+
+    def respond(task, context, check):
+        if task.get("_memory_learning"):
+            learning.append(str(task["id"]))
+            while not learnt.wait(0.1):
+                check()
+        return "Done."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    request.getfixturevalue("rust_server")
+    worker = native_worker.spawn(request.getfixturevalue("scripted_engine"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        first = ask(a, "I drink my tea without sugar.")
+        wait_for(lambda: learning == [first])
+        second = ask(a, "What is next?")
+        wait_for(lambda: state(a, second) == "completed")  # Answered while the first pass still learns.
+        assert not learnt.is_set()
+        learnt.set()
+        wait_for(lambda: a.get("/api/tasks/" + first).json()["memory_learning"] not in ("", "running"))
+    finally:
+        learnt.set()
+        ended(worker)
+
+
+def test_new_work_starts_on_its_notification_and_the_tick_still_finds_it_without_one(isolated_database, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    a, _ = account()
+    monkeypatch.setattr(native_worker, "respond", lambda *_: "Done.")
+    request.getfixturevalue("rust_server")
+    engine = request.getfixturevalue("scripted_engine")
+    clock = "hashtextextended('lumen-worker-clock',0)"
+    with connection() as held:
+        # This test holds the clock: no tick runs, only the notification can hand the task out.
+        held.execute(f"SELECT pg_advisory_lock({clock})")
+        held.commit()
+        worker = native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def listening():
+                with connection() as db:
+                    return db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'LISTEN%lumen_outbox%'").fetchone()
+
+            wait_for(listening)
+            first = ask(a, "Without a tick")
+            wait_for(lambda: state(a, first) == "completed")
+            # Without the notification the same work waits for the clock.
+            with connection() as db:
+                db.execute("DROP TRIGGER outbox_waiting ON outbox")
+                db.execute("DROP TRIGGER lane_freed ON tasks")
+            second = ask(a, "Without a notification")
+            time.sleep(2.5)
+            assert state(a, second) == "queued"
+            held.execute(f"SELECT pg_advisory_unlock({clock})")
+            held.commit()
+            wait_for(lambda: state(a, second) == "completed")
+        finally:
+            ended(worker)

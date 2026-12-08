@@ -153,12 +153,7 @@ async fn single(
     db: &Database,
     key: i64,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
-    let mut tx = db.worker_transaction().await?;
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(key)
-        .fetch_one(&mut *tx)
-        .await?;
-    if free { Ok(tx) } else { Err(BUSY) }
+    db.worker_lock(key).await?.ok_or(BUSY)
 }
 
 async fn admin(db: &Database, headers: &HeaderMap) -> Result<Uuid, ApiError> {
@@ -324,16 +319,10 @@ pub(crate) async fn dictate(
         ));
     }
     // one CPU recognition per server; add dedicated workers when demand warrants it.
-    let mut slot = db.worker_transaction().await?;
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249004)")
-        .fetch_one(&mut *slot)
-        .await?;
-    if !free {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Eine Spracherkennung läuft bereits. Bitte danach erneut starten.",
-        ));
-    }
+    let slot = db.worker_lock(86249004).await?.ok_or(ApiError(
+        StatusCode::CONFLICT,
+        "Eine Spracherkennung läuft bereits. Bitte danach erneut starten.",
+    ))?;
     let folder = tempfile::Builder::new()
         .prefix("lumen-dictation-")
         .tempdir()

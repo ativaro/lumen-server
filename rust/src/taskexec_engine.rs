@@ -244,6 +244,55 @@ async fn retire(selected: impl Fn(&Key, &Entry) -> bool) {
     }
 }
 
+/// When the entry's engine was last handed out, if it has one that no run holds.
+fn unheld(entry: &Entry) -> Option<Instant> {
+    let slot = entry.0.try_lock().ok()?;
+    let slot = slot.as_ref().filter(|slot| Arc::strong_count(slot) == 1)?;
+    slot.used.lock().ok().map(|used| *used)
+}
+
+/// The engine that has rested the longest among those no run holds.
+fn rested(pool: &HashMap<Key, Arc<Entry>>) -> Option<Key> {
+    pool.iter()
+        .filter_map(|(key, entry)| Some((unheld(entry)?, key)))
+        .min_by_key(|(used, _)| *used)
+        .map(|(_, key)| key.clone())
+}
+
+/// An engine started within the places there are (`engine_process::ENGINES`): while all are taken, a kept engine no run
+/// holds makes room, and without one the caller waits for the next free place. The places themselves are asked, not the
+/// pool: a run can hold an engine the pool no longer lists, and with several jobs at once the image expert can be one
+/// more than there are places.
+async fn placed<T, F: Future<Output = Result<T, ApiError>>>(
+    guard: &impl Guard,
+    mut start: impl FnMut() -> F,
+) -> Result<T, Failure> {
+    let mut waited = 0;
+    loop {
+        match start().await {
+            Err(error) if error.0 == StatusCode::TOO_MANY_REQUESTS => {}
+            other => return other.map_err(shown),
+        }
+        let resting = rested(&pool());
+        match resting {
+            Some(resting) => retire(|old, _| *old == resting).await,
+            // looks once a second, and for a minute only: the image expert must still answer within the
+            // 200 s of its tool call. A queue with wake-ups if waiting here ever becomes common.
+            None if waited < 60 => {
+                waited += 1;
+                guard.check().await?;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            None => {
+                return Err(Failure::Shown(
+                    "Die verfügbaren Engine-Plätze sind belegt. Bitte später erneut versuchen."
+                        .into(),
+                ));
+            }
+        }
+    }
+}
+
 /// The account's engine for this configuration, or the private engine of a bound tool session.
 async fn engine(
     db: &Database,
@@ -279,24 +328,11 @@ async fn engine(
             && !old.1.starts_with("native:")
             && class(&old.1) == class(&key.1)
             && *old != key)
-            || entry.0.try_lock().is_ok_and(|slot| {
-                slot.as_ref().is_some_and(|slot| {
-                    slot.used
-                        .lock()
-                        .is_ok_and(|used| used.elapsed() > Duration::from_secs(600))
-                })
-            })
+            // An engine a run still holds is not idle, however long ago it was handed out.
+            || unheld(entry).is_some_and(|used| used.elapsed() > Duration::from_secs(600))
     })
     .await;
-    let entry = {
-        let mut pool = pool();
-        if !pool.contains_key(&key) && pool.len() >= 4 {
-            return Err(Failure::Shown(
-                "Die verfügbaren Engine-Plätze sind belegt. Bitte später erneut versuchen.".into(),
-            ));
-        }
-        pool.entry(key.clone()).or_default().clone()
-    };
+    let entry = pool().entry(key.clone()).or_default().clone();
     let mut slot = entry.0.lock().await;
     if let Some(cached) = slot.take() {
         let healthy = tokio::time::timeout(
@@ -329,9 +365,7 @@ async fn engine(
             }),
             vision,
         };
-        let mut engine = Engine::start_runtime(run.actor, cfg, &runtime)
-            .await
-            .map_err(shown)?;
+        let mut engine = placed(guard, || Engine::start_runtime(run.actor, cfg, &runtime)).await?;
         let ready = async {
             guard.check().await?;
             engine.ready().await.map_err(shown)?;
@@ -707,6 +741,18 @@ fn quote(message: &str) -> Option<String> {
     } else {
         line
     })
+}
+
+/// What a run shows, and the worker logs, when the engine ended its request without any reply
+/// (`engine_response::abandoned`). The engine's words pass the same mask as the provider's (`quote`), which hides long
+/// names: the model is named apart.
+fn gave_up(model: &str, said: Option<String>) -> String {
+    let said = said.and_then(|said| quote(&said));
+    crate::worker::log("engine.abandoned", said.as_deref().unwrap_or(""));
+    let said = said.map_or_else(String::new, |said| format!(" Die Engine meldet: „{said}“"));
+    format!(
+        "Die Engine hat den Auftrag mit dem Modell {model} abgebrochen, ohne zu antworten.{said} Bitte Modell und Anbindung unter Einstellungen → KI & Modelle prüfen."
+    )
 }
 
 impl<G: Guard> Session<'_, G> {
@@ -1245,15 +1291,11 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     if let Ok(mut progress) = session.progress.lock() {
         progress.moved();
     }
-    let message = crate::engine_response::exchange(
-        &slot.engine,
-        &setup,
-        body,
-        None,
-        session,
-        std::future::pending(),
-    )
-    .await;
+    let message =
+        crate::engine_response::exchange(&slot.engine, &setup, body, None, session, |said| {
+            session.stop(Failure::Shown(gave_up(model, said)))
+        })
+        .await;
     let message = match message {
         Ok(message) => message,
         Err(error) => {
@@ -1405,7 +1447,7 @@ pub(crate) async fn describe(
             actor,
             model,
         },
-        std::future::pending(),
+        |_| INCOMPLETE,
     )
     .await
     .map_err(|error| {
@@ -1436,6 +1478,75 @@ pub(crate) async fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_pool_makes_room_with_the_engine_no_run_holds_that_rested_longest() {
+        let slot = |age: u64| {
+            Arc::new(Slot {
+                engine: Engine::test_client("http://127.0.0.1:1"),
+                used: Mutex::new(Instant::now() - Duration::from_secs(age)),
+            })
+        };
+        let key = |name: &str| (Uuid::nil(), name.to_owned());
+        let entry = |slot: Option<Arc<Slot>>| Arc::new(Entry(tokio::sync::Mutex::new(slot)));
+        let held = slot(500);
+        let mut pool = HashMap::from([
+            (key("held by a run"), entry(Some(held.clone()))),
+            (key("starting"), entry(None)),
+            (key("rested"), entry(Some(slot(60)))),
+            (key("just used"), entry(Some(slot(1)))),
+        ]);
+        assert_eq!(rested(&pool), Some(key("rested")));
+        pool.retain(|name, _| name.1 != "rested" && name.1 != "just used");
+        assert_eq!(rested(&pool), None);
+        drop(held);
+        assert_eq!(rested(&pool), Some(key("held by a run")));
+    }
+
+    #[tokio::test]
+    async fn a_start_without_a_free_place_takes_a_rested_engines_or_waits() {
+        struct Allowed;
+        impl Guard for Allowed {
+            async fn check(&self) -> Result<(), Failure> {
+                Ok(())
+            }
+        }
+        let slot = |age: u64| {
+            Arc::new(Slot {
+                engine: Engine::test_client("http://127.0.0.1:1"),
+                used: Mutex::new(Instant::now() - Duration::from_secs(age)),
+            })
+        };
+        let key = |name: &str| (Uuid::new_v4(), name.to_owned());
+        // Held by a run for longer than the 600 s an idle engine is kept.
+        let held = slot(700);
+        let (busy, idle) = (key("busy"), key("idle"));
+        for (name, kept) in [(&busy, held.clone()), (&idle, slot(60))] {
+            pool().insert(
+                name.clone(),
+                Arc::new(Entry(tokio::sync::Mutex::new(Some(kept)))),
+            );
+        }
+        // One lock of the pool per statement.
+        assert!(unheld(&pool()[&busy]).is_none());
+        assert!(unheld(&pool()[&idle]).is_some());
+        // No place for the first two tries: first the idle engine goes, then nothing rests and the caller waits.
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let started = placed(&Allowed, || {
+            let nth = tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if nth < 2 {
+                    Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "full"))
+                } else {
+                    Ok(nth)
+                }
+            }
+        });
+        let started = tokio::time::timeout(Duration::from_secs(5), started).await;
+        assert!(matches!(started, Ok(Ok(2))));
+        assert!(!pool().contains_key(&idle));
+        assert!(pool().remove(&busy).is_some());
+    }
 
     #[test]
     fn steps_and_tokens_of_a_run_are_counted_once_per_message() {

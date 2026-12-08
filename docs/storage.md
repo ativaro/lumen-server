@@ -231,11 +231,24 @@ Bestehende angefangene Uploads werden wegen neuer Grenzen nicht gelöscht. Ein
 Absturz nach Dateischreiben vor der Offsetbestätigung kann kurzfristig konservativ
 mehr Platz reservieren; keine Daten werden dafür verworfen.
 
-Ein gepufferter HTTP-Upload gleichzeitig (weitere erhalten 503), max. 180 Sekunden,
-ein Hintergrundauftrag als Vorgabe (`LUMEN_JOB_CONCURRENCY`, 1–4). Docker-Logs:
-3 × 10 MB pro Dienst. Speicherobergrenzen API 1 GiB und Worker 2 GiB sind über
-`LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY` anpassbar; dies sind Limits, kein reservierter
-RAM und keine Zusage, dass lokale Sprachmodelle in eine kleine VM passen.
+Ein gepufferter HTTP-Upload gleichzeitig (weitere erhalten 503), max. 180 Sekunden.
+Docker-Logs: 3 × 10 MB pro Dienst. Speicherobergrenzen API 1 GiB und Worker 4 GiB sind
+über `LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY` anpassbar; dies sind Limits, kein
+reservierter RAM und keine Zusage, dass lokale Sprachmodelle in eine kleine VM passen.
+
+**Aufträge zugleich:** Compose führt drei Aufträge zugleich aus
+(`LUMEN_JOB_CONCURRENCY`, 1–4; ohne Vorgabe, etwa im Helm-Chart, einen). Aufträge
+desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
+einzeln; die Audioausgabe eines Projekts wartet, bis die Sprachausgabe frei ist. Das
+Lernen nach einer Antwort belegt keinen dieser Plätze, Lernläufe derselben Person folgen
+nacheinander. Laufen noch Lernläufe, kann eine neue Frage trotzdem warten: unter vier
+Plätzen gibt es dafür nur einen zusätzlichen Abholer, bei vier keinen. Neue Aufträge nimmt
+der Worker auf die Datenbankmeldung hin sofort auf; bleibt sie aus, greift der Takt von
+zwei Sekunden. Gemessen mit drei Aufträgen zugleich und einem Modell-Ersatz: Spitze
+2,1 GiB im Worker, rund 0,5 GiB je laufender Engine (höchstens vier). Mit 2 GiB beendet
+der Kernel Engines und Aufträge scheitern; wer das Limit klein hält, setzt
+`LUMEN_JOB_CONCURRENCY=1`. Bildanalyse, Spracherkennung und Sprachausgabe brauchen
+ihren Speicher zusätzlich.
 
 **Wiederherstellung:** Datenbankkatalog, unverändertes `LUMEN_SECRET_KEY` und alle
 Objektziele zusammen erhalten. Das vorhandene Server-Recoverypaket enthält lokale

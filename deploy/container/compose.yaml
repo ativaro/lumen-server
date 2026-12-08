@@ -17,7 +17,7 @@ x-app: &app
     LUMEN_SERVICE_ORIGINS: ${LUMEN_SERVICE_ORIGINS:-}
     LUMEN_AUTOMATIC_MODEL_MAX: ${LUMEN_AUTOMATIC_MODEL_MAX:-512}
     LUMEN_AUTOMATIC_MODEL_BUDGET: ${LUMEN_AUTOMATIC_MODEL_BUDGET:-96}
-    LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-1}
+    LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-3}
     LUMEN_SOURCE_ROOTS: ${LUMEN_SOURCE_ROOTS:-}
     LUMEN_STORAGE_ROOTS: ${LUMEN_STORAGE_ROOTS:-}
     LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
@@ -116,7 +116,7 @@ services:
     network_mode: service:api
     depends_on:
       code-runtime: {condition: service_healthy}
-    mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
+    mem_limit: ${LUMEN_WORKER_MEMORY:-4g}
     # The native clock and queue owner.
     command: [/usr/local/bin/lumen-backend, worker]
     healthcheck:

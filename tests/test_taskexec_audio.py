@@ -279,3 +279,42 @@ def test_two_voices_are_told_apart_within_the_recording_only(isolated_database, 
     plain = finished(queued(user, kind="transcription", media_file=recording(client, Path(SPEAKER_SAMPLE).read_bytes()), speech_language="de"))
     assert plain["result"].startswith("[00:00] Teil 0\n\n[00:03] Teil 1") and "**" not in plain["result"]
 
+
+def test_a_speech_run_waits_for_the_one_synthesis_and_keeps_it_however_long_it_takes(
+        isolated_database, rust_server, media, monkeypatch):
+    # A project's audio holds the lock of speech tasks without their place in the queue: the run waits instead of
+    # failing, and its own lock outlives the pool's 15 s limit on idle transactions.
+    _, user = account()
+    monkeypatch.setenv("LUMEN_TTS_BIN", script(
+        media / "slow", "/bin/sleep 20\necho 'generated 12 frames' >&2\nprintf '" + VOICE_WAV + "' > audio.wav"))
+    task = queued(user, kind="speech", prompt="Kurz", speech_language="de")
+
+    def one(query, *arguments):
+        with connection() as db:
+            return db.execute(query, arguments).fetchone()
+
+    def holders():
+        return one("SELECT count(*) AS n FROM pg_locks WHERE locktype='advisory' AND objid=86249006 AND granted")["n"]
+
+    with connection() as other:
+        other.execute("SELECT pg_advisory_xact_lock(86249006)")
+        worker = subprocess.Popen([str(native_worker.binary()), "worker", "--once", f"execute:{task['id']}:1"],
+                                  env=native_worker.environment(), cwd=ROOT, stdout=subprocess.DEVNULL)
+        deadline = time.monotonic() + 60
+        while one("SELECT state FROM tasks WHERE id=%s", task["id"])["state"] == "queued":
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        time.sleep(3)
+        assert worker.poll() is None, one("SELECT state,error FROM tasks WHERE id=%s", task["id"])
+    try:
+        deadline = time.monotonic() + 30
+        while not list(media.glob("voice-jobs/*")):
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        time.sleep(17)
+        assert holders() == 1
+        assert worker.wait(timeout=120) == 0
+    finally:
+        worker.kill()
+    row = one("SELECT state,error FROM tasks WHERE id=%s", task["id"])
+    assert row["state"] == "completed", row["error"]

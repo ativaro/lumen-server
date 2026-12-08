@@ -356,8 +356,8 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   no sum: a subtask is offered no tool that writes. The daily budget of the runs Lumen begins by itself
   (`automation_policy::budget`) counts a subtask as one run of the run that handed it work, and `lumen_subtask` is
   refused when no place is left for such a run. (Tokens are not in that budget: `token_usage` only shows them.)
-- **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s and the worker has one
-  place by default). `Tools::asking` makes the run end its exchange at the next step boundary and wait with its session
+- **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s, and a worker may have a
+  single place). `Tools::asking` makes the run end its exchange at the next step boundary and wait with its session
   (`waiting_approval`, like for a Yes; the wait announces nothing to the person when no request of hers is open). One
   subtask at a time, depth one. The clock (`subtask::tick`, every two seconds) queues the run in its next generation as
   soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run that ended (the

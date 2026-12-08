@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
+import time
 from uuid import uuid4
 from test_auth import account
 from database import connection
@@ -159,3 +161,39 @@ def test_learning_trace_preserves_the_foreground_trace(monkeypatch):
     assert row['memory_learning'] == 'completed' and trace['model'] == 'foreground-model'
     assert trace['learning']['model'] == 'learning-model' and trace['learning']['usage'] == [{'input': 1}]
     assert 'activity' not in trace['learning'] and 'private' not in json.dumps(trace)
+
+
+def test_two_learning_passes_of_one_person_take_turns(monkeypatch):
+    client, user = account()
+    settings = client.get("/api/memory/preferences").json()
+    client.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True, automatic=True)).raise_for_status()
+    first, second = completed(client, user, "短く"), completed(client, user, "詳しく")
+    item = dict(title="回答", text="短く答える。", evidence="短く", kind="preference", scope="global")
+    asked, existing, later = [], [], []
+
+    def call(task, name, arguments, number):
+        result = rpc(task["_native"], "tools/call", dict(name=name, arguments=arguments), number).json()["result"]
+        assert not result.get("isError"), result
+        return result
+
+    with ThreadPoolExecutor(1) as other:
+        def respond(task, context, check):
+            asked.append(task["id"])
+            if task["id"] == first["id"]:
+                later.append(other.submit(learn, second))
+                # Long enough for the second pass to start and ask its model, if nothing held it back.
+                time.sleep(8)
+                assert asked == [first["id"]]
+                return submit(task, [item])
+            existing.append(call(task, "lumen_memory_learning_context", {}, 2)["content"][0]["text"])
+            call(task, "lumen_memory_learn", dict(memories=[]), 3)
+            return "Tool submission completed"
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        learn(first)
+        later[0].result(timeout=120)
+    # The second pass reads what the first one saved, and both learn.
+    assert asked == [first["id"], second["id"]] and item["text"] in existing[0]
+    with connection() as db:
+        states = db.execute("SELECT memory_learning FROM tasks WHERE id=ANY(%s)", ([first["id"], second["id"]],)).fetchall()
+    assert [row["memory_learning"] for row in states] == ["completed", "completed"]

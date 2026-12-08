@@ -17,10 +17,12 @@ Wiedergabe startet durch den Nutzer, Download und Desktop-Übergabe bleiben erha
   Inventar liegen im Repository. Keine Qwen-Python-/Transformers-Abhängigkeiten.
 - Mindestens 8 GiB Host-RAM; der ausführende Worker benötigt ein Speicherlimit
   von mindestens 6 GiB oder kein kleineres hartes Limit. Der aktuelle Compose-
-  Standard beträgt 2 GiB für den Worker und 1 GiB für die API; für Vertonung muss
-  `LUMEN_WORKER_MEMORY` ausdrücklich angepasst werden. Ein Limit reserviert
-  keinen Arbeitsspeicher. Ohne passende Ausstattung wird die Vertonung abgewiesen;
-  sonstige Apps bleiben nutzbar.
+  Standard beträgt 4 GiB für den Worker und 1 GiB für die API; für Vertonung muss
+  `LUMEN_WORKER_MEMORY` ausdrücklich angepasst werden. Andere Aufträge laufen
+  währenddessen weiter und brauchen ihren Speicher zusätzlich
+  ([Aufträge zugleich](storage.md)). Ein Limit reserviert keinen Arbeitsspeicher.
+  Ohne passende Ausstattung wird die Vertonung abgewiesen; sonstige Apps bleiben
+  nutzbar.
 - Maximal 18.000 Zeichen, 64 MB WAV und 30 Minuten Rechenzeit. Die native
   Vocoder-Speichernutzung verlangt kurze, begrenzte Unicode-Abschnitte: ganze Sätze
   bis 100 Zeichen, der erste Satz allein, längere Sätze umbrochen. Datum, Uhrzeit,

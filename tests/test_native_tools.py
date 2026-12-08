@@ -81,12 +81,13 @@ def memory(client, user, body="Prefer the bus", confirmed=True):
 
 
 
-def test_tool_history_rejects_replaced_revisions_and_disabled_memory(isolated_database):
+def test_tool_history_keeps_a_changed_memory_and_rejects_disabled_memory(isolated_database):
     client,user=account();old=memory(client,user);task=running(client,user)
     assistant_tools.execute(task,'lumen_memory_read',dict(id=old['id']),uuid4(),lambda:None)
     assert len(assistant_tools.history(task))==1
     client.patch('/api/documents/'+old['id'],json=dict(title=old['title'],body='New decision',revision=old['revision'],confirmed=True)).raise_for_status()
-    # Reuse after the change is refused when the run publishes, see test_taskexec_tools.
+    # A memory that only changed keeps counting, see test_memory_in_every_run.
+    assistant_tools.execute(task,'lumen_wait',dict(seconds=0),uuid4(),lambda:None)
     fresh=running(client,user)
     assistant_tools.execute(fresh,'lumen_memory_read',dict(id=old['id']),uuid4(),lambda:None)
     prefs=client.get('/api/memory/preferences').json()
