@@ -3,7 +3,8 @@
 import hashlib
 from pathlib import Path
 import sys
-import urllib.request
+
+from fetch_photo_models import download
 
 # Only the inputs of convert_photo_edit.py; lumen-photo-ai names the same checksums as the identity of its
 # exports (rust/photo-ai/src/edit.rs).
@@ -40,18 +41,10 @@ def fetch(destination):
                     continue
         temporary = root / (name + ".download")
         try:
-            count = 0
-            with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as output:
-                while block := response.read(1024 * 1024):
-                    count += len(block)
-                    if count > size:
-                        raise ValueError("Unexpected model size")
-                    output.write(block)
-            if count != size:
-                raise ValueError("Incomplete model download")
+            download(url, temporary, size)
             with temporary.open("rb") as source:
                 if hashlib.file_digest(source, "sha256").hexdigest() != MODEL_FILES[name]:
-                    raise ValueError("Model checksum mismatch")
+                    raise ValueError("Model checksum mismatch: " + name)
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)

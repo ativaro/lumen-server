@@ -2,8 +2,10 @@
 
 import bz2
 import hashlib
+import http.client
 from pathlib import Path
 import sys
+import time
 import urllib.request
 
 # dlib's two files are read by lumen-photo-ai, which pins the same checksums (rust/photo-ai/src/main.rs).
@@ -31,6 +33,35 @@ SOURCES = {
 }
 
 
+def download(url, target, size, attempts=5, pause=time.sleep):
+    """Write exactly `size` bytes of `url` to `target`; a broken transfer continues where it stopped."""
+    target.unlink(missing_ok=True)
+    reason = ""
+    for attempt in range(attempts):
+        pause(5 * attempt)
+        have = target.stat().st_size if target.exists() else 0
+        request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                if response.headers.get_content_type() == "text/html":
+                    reason = "the server sent a web page instead of the file (quota or block)"
+                else:
+                    reason = "the transfer ended early"
+                    with target.open("ab" if response.status == 206 else "wb") as output:
+                        while block := response.read(1024 * 1024):
+                            output.write(block)
+                            if output.tell() > size:
+                                raise ValueError(f"Model download exceeds expected size: {url}")
+        except (OSError, http.client.HTTPException) as error:
+            reason = str(error)
+        got = target.stat().st_size if target.exists() else 0
+        if got == size:
+            return
+        message = f"Incomplete model download: {got} of {size} bytes from {url} ({reason})"
+        print(f"Attempt {attempt + 1} of {attempts}: {message}", file=sys.stderr, flush=True)
+    raise ValueError(message)
+
+
 def fetch(destination):
     root = Path(destination)
     root.mkdir(parents=True, exist_ok=True)
@@ -44,15 +75,7 @@ def fetch(destination):
             continue
         temporary = root / (name + ".download")
         try:
-            count = 0
-            with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as output:
-                while block := response.read(1024 * 1024):
-                    count += len(block)
-                    if count > size:
-                        raise ValueError("Model download exceeds expected size")
-                    output.write(block)
-            if count != size:
-                raise ValueError("Incomplete model download")
+            download(url, temporary, size)
             if url.endswith(".bz2"):
                 content = bz2.decompress(temporary.read_bytes())
                 if len(content) != unpacked:
