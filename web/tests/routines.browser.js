@@ -190,6 +190,20 @@ async page => {
   await page.goto(origin+'/?app=routines');
   await main.getByText('Dein KI-Budget erlaubt nur einen Lauf am Tag',{exact:false}).waitFor();
   budgetLimit=8;
+  // A wake that waits for a computer or a command says for what, and names no time.
+  const kept=rows;
+  rows=[wake('60000000-0000-4000-8000-000000000004',{prompt:'Erledige es.',trigger:'computer.back',once:true,awaits:{name:'Büro'}}),
+    wake('60000000-0000-4000-8000-000000000005',{prompt:'Sag, wie es ausging.',trigger:'command.done',once:true,awaits:{name:''}})];
+  await page.goto(origin+'/?app=routines');
+  await main.getByText('Lumen meldet sich wieder, sobald dieser Rechner da ist: Büro',{exact:true}).waitFor();
+  await main.getByText('Lumen meldet sich wieder, wenn der Befehl fertig ist auf: Lumens Rechner',{exact:true}).waitFor();
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the waiting wakes at '+width);
+    if(page.lumenShot)await page.lumenShot('warten-'+width);
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  rows=kept;
   // A wake leads to its conversation.
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click().catch(()=>{});
   await page.goto(origin+'/?app=routines');

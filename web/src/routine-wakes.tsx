@@ -17,12 +17,18 @@ const events: Record<string, string> = {
 export function wakeLine(routine: Routine): string {
   if (!routine.enabled) return tr("Angehalten");
   const date = (value: string) => new Date(value).toLocaleString();
+  const until = routine.until ? " · " + tr("Bis ") + date(routine.until) : "";
+  if (routine.awaits) {
+    const what = routine.trigger === "computer.back" ? "Lumen meldet sich wieder, sobald dieser Rechner da ist: "
+      : "Lumen meldet sich wieder, wenn der Befehl fertig ist auf: ";
+    return tr(what) + (routine.awaits.name || tr("Lumens Rechner")) + until;
+  }
   const event = events[routine.trigger];
   // An event wake has no time of its own: its next_run only paces the check for changes.
   const head = event ? tr("Lumen meldet sich wieder ") + tr(event)
     : routine.next_run ? tr("Lumen meldet sich wieder am ") + date(routine.next_run) : tr("Lumen meldet sich wieder");
   const how = routine.once || event ? "" : " · " + startLabel(routine)[1];
-  return head + how + (routine.until ? " · " + tr("Bis ") + date(routine.until) : "");
+  return head + how + until;
 }
 
 /** The name Lumen gave the wake (`titel`), if it is one: an older wake has the first line of its text as its name, and shows as before. */

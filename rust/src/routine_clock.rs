@@ -191,6 +191,16 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
     if let Some(clock) = row.get("code_plan").and_then(|v| v.get("clock")) {
         return Ok(code_starts(clock, now, &timezone, 1)?.into_iter().next());
     }
+    // A wake that waits for a computer or a command has no time of its own: the clock keeps looking.
+    if matches!(
+        row["trigger"].as_str(),
+        Some("computer.back" | "command.done")
+    ) {
+        return Ok(Some(
+            now.checked_add(SignedDuration::from_secs(15))
+                .map_err(|_| invalid())?,
+        ));
+    }
     // A once-only wake has its one start and no next one.
     if row["trigger"] == "external" || row["once"] == true {
         return Ok(None);

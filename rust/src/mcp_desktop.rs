@@ -16,6 +16,7 @@ use axum::{
     extract::{Request, State},
     http::{HeaderMap, Method, StatusCode},
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -78,6 +79,8 @@ struct Desk {
     arrived: Arc<Notify>,
     /// The last question said that its person lets Lumen use this computer.
     computer: bool,
+    /// What it then listed as still running, and when that question arrived.
+    listed: Option<(Timestamp, Vec<Uuid>)>,
     /// A task of this person was cancelled: the open question is answered now, so that it hears of it.
     recheck: bool,
 }
@@ -307,6 +310,17 @@ pub(crate) async fn reach(tx: &mut RequestTransaction) -> Result<Value, ApiError
     ))
 }
 
+/// The commands that still run on this computer, as it listed them after `since`. `None` while that is
+/// not known: it is not there, Lumen may not use it, or it has not asked since.
+pub(crate) fn running_since(user: Uuid, device: Uuid, since: Timestamp) -> Option<Vec<Uuid>> {
+    let all = desks();
+    let desk = all
+        .get(&(user, device))
+        .filter(|desk| desk.asking() && desk.computer)?;
+    let (at, running) = desk.listed.as_ref()?;
+    (*at > since).then(|| running.clone())
+}
+
 /// The person's paired desktops that are not revoked, by name.
 pub(crate) async fn desktops(
     tx: &mut RequestTransaction,
@@ -396,6 +410,7 @@ pub(crate) async fn poll(
         let desk = all.entry(key).or_default();
         desk.offers = body.programs;
         desk.computer = computer;
+        desk.listed = computer.then(|| (Timestamp::now(), running.clone()));
         desk.recheck = false;
         desk.asked = Some(Instant::now());
         desk.arrived.clone()

@@ -19,6 +19,8 @@ export type Routine = {
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
   origin?: string; wake_conversation?: string | null; once?: boolean; until?: string | null;
+  /** What a wake waits for: a computer or a command; `name` is empty for Lumen's own computer. */
+  awaits?: { name: string } | null;
   /** Set after Lumen read content that is not the person's; `edited`: Lumen changed the text after setting it; `pending`: events waiting for the end of the quiet time. */
   after_foreign?: boolean; edited?: string | null; pending?: unknown[];
 };

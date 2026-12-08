@@ -130,16 +130,32 @@ dann und beendet auch Wecken mit abgelaufenem Enddatum oder gelöschtem Gespräc
 **Rückweg.** Vor einem Rückbau auf ein älteres Programm müssen die Zeilen mit Herkunft „lumen“ entfernt
 werden (`DELETE FROM routines WHERE origin='lumen'`): Ein älteres Programm kennt `once` und `ended` nicht
 und würde einmalige Wecken täglich wiederholen und beendete externe Wecken weiter Ereignisse annehmen
-lassen. Das gehört in den Abnahmebeleg.
+lassen. Das gehört in den Abnahmebeleg. Für einen Rückbau nur hinter Stufe 2c genügt es, die offenen
+Wecken mit den zwei neuen Auslösern zu beenden (`UPDATE routines SET ended=now(),next_run=NULL WHERE
+origin='lumen' AND ended IS NULL AND trigger IN ('computer.back','command.done')`).
 
 **Werkzeug.** `action` ist `set`, `change` oder `end`. Der Start ist genau eines aus `at` (ein
 Zeitpunkt mit Zeitzone, höchstens ein Jahr voraus; danach ist das Wecken beendet), `every`
 (`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Benachrichtigungen; kein Abstand
-im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `external`; es gibt
-keine neuen Auslöser). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
+im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `external`,
+`computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
 und unsichtbare Zeichen werden abgelehnt), `bis` ein Enddatum. `change` und `end` betreffen nur Wecken des eigenen
 Gesprächs. Die Antwort nennt in Worten, wann sich Lumen wieder meldet. Das Werkzeug gibt es nur in
 persönlichen Gesprächen.
+
+**Rechner wieder da und Befehl fertig** (Stufe 2c, 08.12.2026). `on: computer.back` mit `computer`
+(Kennung eines ihrer Desktops) und `on: command.done` mit `command_id` (die `id` aus der Antwort von
+`lumen_computer_run` in diesem Gespräch; ohne `computer` auf Lumens Rechner) starten genau einmal. Beim
+Setzen prüft der Server den Rechner (Regel „Geräte steuern“) und dass dieses Gespräch den Befehl dort
+gestartet hat; worauf gewartet wird, steht in `routines.awaits`. Die Uhr sieht alle 15 Sekunden nach
+(`wake::happened`): Beim eigenen Rechner zählt nur, was er **nach** dem Setzen selbst abgefragt hat,
+mit eingeschaltetem „Lumen darf diesen Rechner benutzen“; fertig ist der Befehl, wenn er nicht mehr
+in seiner Liste der laufenden steht. Bei Lumens Rechner zählt dessen Auskunft (läuft nicht mehr oder
+unbekannt); ist er nicht erreichbar, wird weiter gewartet. „Nicht mehr läuft“ ist kein Erfolg: Der
+geweckte Lauf liest das Ende mit `lumen_computer_status`. Ist der Rechner schon da, wenn
+`computer.back` gesetzt wird, startet es gleich. Ruhezeit, Mindestabstand, Budget und Enddatum gelten
+wie bei jedem Wecken; ein gescheiterter geweckter Lauf kommt nicht von selbst wieder. Eine Mitteilung
+schickt nur das Modell.
 
 **Der geweckte Lauf** ist ein gewöhnlicher Lauf ohne Zuschauer und ein neuer Zug in dem Gespräch, in
 dem das Wecken gesetzt wurde. Er trägt sein Kennzeichen dauerhaft an der Aufgabe (`engine_trace.woken`),

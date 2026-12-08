@@ -13,6 +13,7 @@ use crate::{
     automation_policy as policy,
     file_upload::Owner,
     notification_delivery::Delivery,
+    own_computer::{NO_RIGHT, UNKNOWN_COMPUTER},
 };
 use axum::http::StatusCode;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
@@ -375,6 +376,36 @@ pub(crate) async fn started(
     Ok(())
 }
 
+/// Whether what a waiting wake (`awaits`) waits for is so now. Without the database and without a lock: the
+/// last question of a paired computer is in this process (`mcp_desktop`), Lumen's computer is asked. `false`
+/// for every other row and while it is not known.
+pub(crate) async fn happened(row: &Value) -> bool {
+    let awaits = &row["awaits"];
+    let (Some(computer), Some(command), Ok(user)) = (
+        awaits["computer"].as_str(),
+        awaits["command"].as_str(),
+        policy::id(row, "user_id"),
+    ) else {
+        return false;
+    };
+    if computer.is_empty() {
+        let Ok(conversation) = policy::id(row, "wake_conversation") else {
+            return false;
+        };
+        return crate::own_computer::ended(user, conversation, command).await;
+    }
+    let since = awaits["since"].as_str().and_then(|v| v.parse().ok());
+    let (Ok(device), Some(since)) = (Uuid::parse_str(computer), since) else {
+        return false;
+    };
+    // Waiting only for the computer (`command` empty), no command it lists is the awaited one.
+    crate::mcp_desktop::running_since(user, device, since).is_some_and(|running| {
+        running
+            .iter()
+            .all(|job| job.simple().to_string() != command)
+    })
+}
+
 fn local(at: Timestamp, zone: &str) -> String {
     let zone = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
     at.to_zoned_datetime(zone)
@@ -385,7 +416,15 @@ fn local(at: Timestamp, zone: &str) -> String {
 /// Wann und warum ein Wecken startet, in Worten für Person und Modell.
 fn when(row: &Value, zone: &str) -> String {
     let minutes = row["interval_minutes"].as_i64().unwrap_or(0);
+    let computer = row["awaits"]["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| "Lumens Rechner".into(), |name| format!("„{name}“"));
     match row["trigger"].as_str().unwrap_or("") {
+        "computer.back" => {
+            format!("sobald der Rechner {computer} da ist und Lumen ihn benutzen darf")
+        }
+        "command.done" => format!("sobald der Befehl auf {computer} nicht mehr läuft"),
         _ if row["once"] == true => "einmalig".into(),
         "interval" if minutes % 1440 == 0 => format!("alle {} Tage", minutes / 1440),
         "interval" if minutes % 60 == 0 => format!("alle {} Stunden", minutes / 60),
@@ -409,7 +448,17 @@ async fn prompt(tx: &mut RequestTransaction, row: &Value, input: &str) -> Result
     let prefs = crate::notification_delivery::settings(tx).await?;
     let zone = prefs.quiet().2.to_owned();
     let set = policy::time(row, "created")?.map_or_else(String::new, |at| local(at, &zone));
+    // Only what the server checked when the wake was set: ids, never a device's name.
+    let awaits = &row["awaits"];
     let why = match row["trigger"].as_str().unwrap_or("") {
+        "computer.back" => format!(
+            "weil der Rechner da ist, auf den das Wecken gewartet hat (computer {})",
+            awaits["computer"]
+        ),
+        "command.done" => format!(
+            "weil der erwartete Befehl nicht mehr läuft. Wie er ausgegangen ist, zeigt erst lumen_computer_status (id {}, computer {})",
+            awaits["command"], awaits["computer"]
+        ),
         _ if row["once"] == true => "weil der gesetzte Zeitpunkt gekommen ist".to_owned(),
         "interval" | "schedule" => format!("weil es fällig ist ({})", when(row, &zone)),
         "document.changed" => "weil eine Notiz geändert wurde".to_owned(),
@@ -480,6 +529,8 @@ struct Input {
     at: Option<String>,
     every: Option<Every>,
     on: Option<String>,
+    computer: Option<String>,
+    command_id: Option<String>,
     titel: Option<String>,
     auftrag: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -556,13 +607,26 @@ fn start(input: &Input, zone: &str, now: Timestamp) -> Result<Option<Start>, Api
         }));
     }
     if let Some(on) = &input.on {
+        // Waiting for a computer or a command: no time and no event, one start (`awaited`, `happened`).
+        if let Some(trigger) = ["computer.back", "command.done"]
+            .into_iter()
+            .find(|known| known == on)
+        {
+            return Ok(Some(Start {
+                trigger,
+                interval_minutes: 1440,
+                cron: default(),
+                once: true,
+                next: Some(now),
+            }));
+        }
         let trigger = match on.as_str() {
             "document.changed" => "document.changed",
             "file.created" => "file.created",
             "external" => "external",
             _ => {
                 return Err(refuse(
-                    "on kennt document.changed, file.created und external.",
+                    "on kennt document.changed, file.created, external, computer.back und command.done.",
                 ));
             }
         };
@@ -576,6 +640,59 @@ fn start(input: &Input, zone: &str, now: Timestamp) -> Result<Option<Start>, Api
         }));
     }
     Ok(None)
+}
+
+/// What a wake on `computer.back` or `command.done` waits for, checked when it is set: a computer the person
+/// has and this run may name (the rule of every tool that names a device), and a command this conversation
+/// started there. `None` for every other start.
+async fn awaited(
+    call: &mut ToolCall,
+    input: &Input,
+    conversation: Uuid,
+    now: Timestamp,
+) -> Result<Option<Value>, ApiError> {
+    let computer = input.computer.as_deref().unwrap_or("");
+    let command = input.command_id.as_deref().unwrap_or("");
+    match input.on.as_deref() {
+        Some("computer.back") if !computer.is_empty() && command.is_empty() => {}
+        Some("command.done") if !command.is_empty() => {}
+        Some("computer.back" | "command.done") => {
+            return Err(refuse(
+                "computer.back braucht computer und sonst nichts; command.done braucht command_id, und computer, wenn der Befehl dort läuft.",
+            ));
+        }
+        _ if computer.is_empty() && command.is_empty() => return Ok(None),
+        _ => {
+            return Err(refuse(
+                "computer und command_id gehören zu on computer.back und command.done.",
+            ));
+        }
+    }
+    let (device, name) = if computer.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let id = Uuid::parse_str(computer).map_err(|_| UNKNOWN_COMPUTER)?;
+        crate::ops_tools::target(call, id).map_err(|_| NO_RIGHT)?;
+        let name = crate::mcp_desktop::desktops(&mut call.request)
+            .await?
+            .remove(&id)
+            .ok_or(UNKNOWN_COMPUTER)?;
+        (id.to_string(), name)
+    };
+    if !command.is_empty() {
+        // On Lumen's computer the command's id is in the answer; on a paired one it is the call itself.
+        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN tasks r ON r.id=lumen_root(t.id) WHERE c.actor_id=lumen_uid() AND c.name='lumen_computer_run' AND c.state='completed' AND r.conversation_id=$1 AND lower(replace(coalesce(c.arguments->>'computer',''),'-',''))=$2 AND CASE WHEN $2='' THEN c.result->>'id' ELSE replace(c.id::text,'-','') END=$3)")
+            .bind(conversation).bind(device.replace('-', "")).bind(command)
+            .fetch_one(call.request.connection()).await?;
+        if !known {
+            return Err(refuse(
+                "Diesen Befehl hat dieses Gespräch dort nicht gestartet. command_id ist die id aus der Antwort von lumen_computer_run.",
+            ));
+        }
+    }
+    Ok(Some(
+        json!({"computer":device,"name":name,"command":command,"since":now.to_string()}),
+    ))
 }
 
 /// Zeichen, die man nicht sieht, das Modell aber liest: Format- und Steuerzeichen (Nullbreite,
@@ -663,7 +780,12 @@ async fn foreign_notice(
 /// tatsächlichen: Dort hält die Uhr das Wecken bis zu deren Ende (`gate`); die Zeile behält den gewünschten.
 fn answer(row: &Value, prefs: &Delivery, headline: &str) -> Result<Value, ApiError> {
     let (from, to, zone) = prefs.quiet();
-    let wanted = policy::time(row, "next_run").ok().flatten();
+    // A wake that waits for something has no time of its own: its next_run only paces the looking.
+    let awaiting = !row["awaits"].is_null();
+    let wanted = policy::time(row, "next_run")
+        .ok()
+        .flatten()
+        .filter(|_| !awaiting);
     let next = wanted
         .map(|at| crate::notification_delivery::quiet(zone, from, to, at))
         .transpose()?;
@@ -696,7 +818,7 @@ fn answer(row: &Value, prefs: &Delivery, headline: &str) -> Result<Value, ApiErr
     }
     let next_run = match moved {
         Some(_) => json!(next.filter(|_| !never).map(|at| at.to_string())),
-        None => row["next_run"].clone(),
+        None => json!(wanted.map(|_| &row["next_run"])),
     };
     Ok(
         json!({"id":row["id"],"text":text,"next_run":next_run,"until":row["until"],"once":row["once"],"conversation_id":row["wake_conversation"]}),
@@ -773,6 +895,7 @@ pub(crate) async fn tool(
             titel(name)?;
             let start = start(&input, &zone, now)?
                 .ok_or_else(|| refuse("Bitte at, every oder on angeben."))?;
+            let awaits = awaited(call, &input, conversation, now).await?;
             if let (Some(Some(until)), Some(next)) = (until, start.next)
                 && until <= next
             {
@@ -817,12 +940,12 @@ pub(crate) async fn tool(
                 ));
             }
             let foreign = crate::outflow::foreign(&mut call.request, task).await?;
-            let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,'[]'::jsonb,'lumen',$11,$12,$13::text::timestamptz,$14,$15) RETURNING to_jsonb(routines)")
+            let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign,awaits) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,'[]'::jsonb,'lumen',$11,$12,$13::text::timestamptz,$14,$15,$16) RETURNING to_jsonb(routines)")
                 .bind(id).bind(user).bind(&call.destination).bind(name.trim()).bind(text)
                 .bind(start.trigger).bind(start.interval_minutes).bind(&start.cron).bind(&zone)
                 .bind(start.next.map(|v| v.to_string())).bind(conversation).bind(start.once)
                 .bind(until.flatten().map(|v| v.to_string()))
-                .bind(Json(&chain.0)).bind(foreign)
+                .bind(Json(&chain.0)).bind(foreign).bind(awaits.map(Json))
                 .fetch_one(call.request.connection()).await?;
             if foreign {
                 foreign_notice(&mut call.request, task, id, text, now).await?;
@@ -845,6 +968,7 @@ pub(crate) async fn tool(
                 titel(name)?;
             }
             let start = start(&input, &zone, now)?;
+            let awaits = awaited(call, &input, conversation, now).await?;
             let next = start
                 .as_ref()
                 .map_or_else(|| policy::time(&row, "next_run"), |s| Ok(s.next))?;
@@ -862,7 +986,7 @@ pub(crate) async fn tool(
                 Some(_) => crate::outflow::foreign(&mut call.request, task).await?,
                 None => false,
             };
-            let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL THEN edited ELSE now() END,last_event=CASE WHEN $4::text IS NULL THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END WHERE id=$1 RETURNING to_jsonb(routines)")
+            let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL THEN edited ELSE now() END,last_event=CASE WHEN $4::text IS NULL THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END,awaits=CASE WHEN $4::text IS NULL THEN awaits ELSE $11 END WHERE id=$1 RETURNING to_jsonb(routines)")
                 .bind(id)
                 .bind(input.auftrag.as_deref())
                 .bind(input.titel.as_deref().map(str::trim))
@@ -873,6 +997,7 @@ pub(crate) async fn tool(
                 .bind(next.map(|v| v.to_string()))
                 .bind(until_now.map(|v| v.to_string()))
                 .bind(foreign)
+                .bind(awaits.map(Json))
                 .fetch_one(call.request.connection()).await?;
             if let (true, Some(text)) = (foreign, &input.auftrag) {
                 foreign_notice(&mut call.request, task, id, text, now).await?;
@@ -919,6 +1044,14 @@ mod tests {
             (
                 json!({"trigger":"document.changed"}),
                 "wenn eine Notiz geändert wird",
+            ),
+            (
+                json!({"once":true,"trigger":"computer.back","awaits":{"name":"Büro"}}),
+                "sobald der Rechner „Büro“ da ist und Lumen ihn benutzen darf",
+            ),
+            (
+                json!({"once":true,"trigger":"command.done","awaits":{"name":""}}),
+                "sobald der Befehl auf Lumens Rechner nicht mehr läuft",
             ),
         ] {
             assert_eq!(when(&row, zone), expected);

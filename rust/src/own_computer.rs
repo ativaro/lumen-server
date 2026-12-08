@@ -681,17 +681,17 @@ const NOT_HERE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Am Rechner der Person arbeitest du in ihrem eigenen Gespräch, dem sie zuschaut, und in ihren eigenen Routinen und Weckern. Nicht in Teilaufträgen, in geteilten Gesprächen, in Code- und Projekt-Automationen und nicht, wo ein Programm in ihrem Namen einen Auftrag begonnen hat. Nichts wurde ausgeführt.",
 );
-const NO_RIGHT: ApiError = ApiError(
+pub(crate) const NO_RIGHT: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dem Gerät, von dem dieses Gespräch kommt, fehlt das Recht „Geräte steuern“ für einen anderen Rechner. Nichts wurde ausgeführt.",
 );
-const UNKNOWN_COMPUTER: ApiError = ApiError(
+pub(crate) const UNKNOWN_COMPUTER: ApiError = ApiError(
     StatusCode::NOT_FOUND,
     "Diesen Rechner hat die Person nicht. Die Kennung eines ihrer Rechner nennt lumen_devices_list. Nichts wurde ausgeführt.",
 );
 const ABSENT: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
-    "Dieser Rechner ist gerade nicht verfügbar: Er ist aus oder nicht verbunden, „Lumen darf diesen Rechner benutzen“ ist dort ausgeschaltet, oder Lumen dort ist dafür zu alt. Es wurde nichts an ihn gesendet.",
+    "Dieser Rechner ist gerade nicht verfügbar: Er ist aus oder nicht verbunden, „Lumen darf diesen Rechner benutzen“ ist dort ausgeschaltet, oder Lumen dort ist dafür zu alt. Es wurde nichts an ihn gesendet. Soll es erledigt werden, sobald er wieder da ist: lumen_wake mit on computer.back und computer.",
 );
 const SILENT: &str = "Die Antwort vom Rechner fehlt, der Ausgang ist unklar. Wiederhole nichts blind: Sieh mit lumen_computer_status (computer und id) nach, ob der Befehl läuft oder geendet hat.";
 
@@ -828,6 +828,16 @@ async fn ask(operation: &str, body: &Value, seconds: u64) -> Result<Value, ApiEr
         ));
     }
     Ok(value)
+}
+
+/// Whether a command on Lumen's computer runs no more: it ended, or the computer does not know it any more.
+/// A computer that cannot be reached says neither.
+pub(crate) async fn ended(owner: Uuid, conversation: Uuid, job: &str) -> bool {
+    let body = json!({"owner":owner,"conversation":conversation,"id":job,"wait":0});
+    match ask("status", &body, 5).await {
+        Ok(answer) => answer["running"] == false,
+        Err(error) => error.0 == StatusCode::NOT_FOUND,
+    }
 }
 
 /// End the commands a task started, after the person cancelled it. A computer that cannot be reached

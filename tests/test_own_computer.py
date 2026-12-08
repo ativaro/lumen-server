@@ -15,9 +15,11 @@ from psycopg.types.json import Jsonb
 
 import native_worker
 import tool_dispatch
+from accounts import no_quiet
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools
 from test_auth import account
+from test_paired_computer import done, looked
 from test_rust_api import rust_server as rust_server
 from test_taskexec_routine import due
 
@@ -314,3 +316,24 @@ def test_without_the_computer_the_tool_says_so(monkeypatch, isolated_database, d
     with pytest.raises(HTTPException) as down:
         use(chat(user), "true")
     assert down.value.status_code == 503 and "nicht erreichbar" in down.value.detail
+
+
+def test_a_wake_for_a_command_here_starts_once_when_it_ended_also_a_failed_one(computer, isolated_database, rust_server):
+    client, user = account()
+    no_quiet(client)
+    task = chat(user)
+    mine = (str(user["id"]), str(task["conversation_id"]))
+    long = use(task, "while [ ! -e go ]; do sleep 0.1; done; exit 3", wait=0)
+    wake = tool_dispatch.invoke(task, "lumen_wake", {"action": "set", "titel": "Fertig", "auftrag": "Sag, wie es ausging.",
+                                                     "on": "command.done", "command_id": long["id"]})
+    assert "auf Lumens Rechner nicht mehr läuft" in wake["text"]
+    done(task)
+    assert looked(wake) == []  # still running
+    (computer.folder(mine) / "box" / "go").touch()
+    assert computer.ask("status", mine, id=long["id"], wait=20)["exit_code"] == 3
+    computer.stop()
+    assert looked(wake) == []  # a computer that cannot be reached says neither
+    computer.start()
+    [woken] = looked(wake)
+    assert long["id"] in woken["prompt"] and "lumen_computer_status" in woken["prompt"]
+    assert len(looked(wake)) == 1

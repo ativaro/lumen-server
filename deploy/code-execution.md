@@ -63,7 +63,9 @@ Befehl in einer eigenen systemd-Benutzereinheit aus (Lumen Desktop, `native/serv
 Fehlt die Antwort, ist der Ausgang unklar, nie ein Erfolg. Bricht die Person den Auftrag ab, nennt
 der Server dem Desktop die Befehle, die er beenden soll; ist der Rechner dann nicht erreichbar, wirkt
 es beim nächsten Abruf. `lumen_devices_list` sagt je eigenem Desktop, ob er gerade da ist
-(`reachable`) und benutzt werden darf (`lumen_may_use`).
+(`reachable`) und benutzt werden darf (`lumen_may_use`). War er nicht da oder läuft ein Befehl
+länger als der Lauf, wartet ein Wecken darauf (`lumen_wake` mit `computer.back` oder `command.done`,
+[Code & Automation](../docs/code-automation.md#von-lumen-gesetzte-wecken-01122026)).
 
 **Wer:** das eigene Gespräch, dem die Person zuschaut (von einem anderen Gerät mit dem Recht „Geräte
 steuern“), und ihre eigenen Routinen und Wecken. Nicht: Teilaufträge, geteilte Gespräche, Mitglieder,

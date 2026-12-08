@@ -648,6 +648,10 @@ pub(crate) async fn begin(
     Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
 }
 fn public(mut value: Value) -> Value {
+    // A wake that waits for a computer or a command has no next run: its next_run only paces the looking.
+    if !value["awaits"].is_null() {
+        value["next_run"] = Value::Null;
+    }
     for key in ["created", "updated", "next_run", "due"] {
         if let Some(time) = value[key].as_str().and_then(|v| v.parse().ok()) {
             value[key] = json!(crate::calendar_recurrence::iso(time, jiff::tz::Offset::UTC));
@@ -750,7 +754,7 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let owners = call.file_owners().await?;
     if call.name == "lumen_routines_list" {
         crate::code_source::fields(&call.arguments, &[])?;
-        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
             .bind(owners).fetch_all(call.request.connection()).await?;
         return Ok(json!(
             rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()

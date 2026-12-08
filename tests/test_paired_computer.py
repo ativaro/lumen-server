@@ -641,3 +641,118 @@ def test_a_restart_keeps_the_run_waiting_and_the_model_hears_her_answer(rust_ser
         execute(identity, generation=settle(identity)["generation"])
         assert "she allowed commands on her computer for this run" in heard[0], heard
         assert "call lumen_computer_run again" in heard[0] and host.requests == []
+
+
+# „Rechner wieder da“ and „Befehl fertig“ (`lumen_wake` on computer.back / command.done): one start, when it is so.
+
+def waiting(turn, **fields):
+    return tool_dispatch.invoke(turn, "lumen_wake",
+                                {"action": "set", "titel": "Danach", "auftrag": "Erledige es und melde es.", **fields})
+
+
+def done(turn):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Antwort',lease_until=NULL WHERE id=%s", (turn["id"],))
+
+
+def looked(wake):
+    """The clock looks at this wake now; every run it has started so far."""
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s AND ended IS NULL", (wake["id"],))
+    routine_tick(datetime.now(timezone.utc))
+    with connection() as db:
+        return db.execute("SELECT * FROM tasks WHERE routine_id=%s", (wake["id"],)).fetchall()
+
+
+def asked_again(user, desk):
+    """Something to take ends the open question; the computer's next one lists what runs now."""
+    run(running_task(user), desk["id"], name="lumen_computer_status", id="0" * 32)
+    time.sleep(1)
+
+
+def test_a_wake_for_the_computer_starts_once_when_it_is_there_and_may_be_used_also_after_a_restart(rust_server):
+    owner, user, desk = person()
+    no_quiet(owner)
+    turn = running_task(user, tools_enabled=True)
+    refused(turn, desk["id"], "lumen_wake", "computer.back", status=503)
+    wake = waiting(turn, on="computer.back", computer=desk["id"])
+    assert "sobald der Rechner „Rechner“ da ist" in wake["text"] and wake["next_run"] is None and wake["once"]
+    listed = next(r for r in owner.get("/api/routines").json() if r["id"] == wake["id"])
+    assert (listed["trigger"], listed["next_run"], listed["awaits"]["name"]) == ("computer.back", None, "Rechner")
+    mine = next(r for r in tool_dispatch.invoke(turn, "lumen_routines_list", {}) if r["id"] == wake["id"])
+    assert (mine["next_run"], mine["awaits"]["computer"]) == (None, desk["id"])
+    done(turn)
+    rust_server.rust_restart()
+    assert looked(wake) == []  # not there
+    with pc(rust_server, desk, switched_on=False):
+        assert looked(wake) == []  # there, but Lumen may not use it
+    with pc(rust_server, desk) as host:
+        [woken] = looked(wake)
+        assert not woken["watched"] and not woken["asked"] and woken["conversation_id"] == turn["conversation_id"]
+        assert f'computer "{desk["id"]}"' in woken["prompt"] and "Erledige es" in woken["prompt"]
+        assert len(looked(wake)) == 1 and host.requests == []  # once, and the clock itself sends nothing there
+        with connection() as db:
+            woken = db.execute("UPDATE tasks SET state='running',tools_enabled=true,lease_until=now()+interval "
+                               "'10 minutes' WHERE id=%s RETURNING *", (woken["id"],)).fetchone()
+            assert db.execute("SELECT ended FROM routines WHERE id=%s", (wake["id"],)).fetchone()["ended"]
+        assert run(woken, desk["id"], "echo erledigt")["exit_code"] == 0
+
+
+def test_a_wake_for_a_command_starts_once_when_the_computer_lists_it_no_more(rust_server):
+    owner, user, desk = person()
+    no_quiet(owner)
+
+    def long(pc, request):
+        if request["op"] == "run":
+            pc.running.append(request["job"])
+        return {"id": request["job"], "exit_code": None, "running": True, "output": "", "offset": 0, "more": False}
+
+    turn, call = running_task(user, tools_enabled=True), uuid4()
+    with pc(rust_server, desk, answer=long) as host:
+        run(turn, desk["id"], "make", call=call, wait=0)
+        wake = waiting(turn, on="command.done", computer=desk["id"], command_id=call.hex)
+        assert "sobald der Befehl auf „Rechner“ nicht mehr läuft" in wake["text"]
+        done(turn)
+        assert looked(wake) == []  # nothing the computer said since the wake was set
+        asked_again(user, desk)
+        assert looked(wake) == []  # it still runs
+        host.running.clear()
+        asked_again(user, desk)
+        [woken] = looked(wake)
+        assert call.hex in woken["prompt"] and "lumen_computer_status" in woken["prompt"]
+        assert len(looked(wake)) == 1
+
+
+def test_a_wake_waits_only_for_a_computer_of_hers_and_a_command_of_this_conversation(rust_server):
+    owner, user, desk = person()
+    second = device(owner, "Zweiter")
+    no_quiet(owner)
+    turn, call = running_task(user, tools_enabled=True), uuid4()
+    with pc(rust_server, desk):
+        run(turn, desk["id"], call=call)
+
+    def no(task, status, *words, **fields):
+        with pytest.raises(HTTPException) as refusal:
+            waiting(task, **fields)
+        assert refusal.value.status_code == status, refusal.value.detail
+        assert all(word in refusal.value.detail for word in words), refusal.value.detail
+
+    no(turn, 422, "computer.back braucht computer", on="computer.back")
+    no(turn, 422, "computer.back braucht computer", on="computer.back", computer=desk["id"], command_id=call.hex)
+    no(turn, 422, "command.done braucht command_id", on="command.done", computer=desk["id"])
+    no(turn, 422, "gehören zu", at="2027-01-01T09:00:00+00:00", computer=desk["id"])
+    no(turn, 404, "lumen_devices_list", on="computer.back", computer=str(uuid4()))
+    # Never run, run on another computer or on none, and asked for in another conversation.
+    for task, fields in ((turn, {"computer": desk["id"], "command_id": "f" * 32}),
+                         (turn, {"computer": second["id"], "command_id": call.hex}),
+                         (turn, {"command_id": call.hex}),
+                         (running_task(user, tools_enabled=True), {"computer": desk["id"], "command_id": call.hex})):
+        no(task, 422, "nicht gestartet", on="command.done", **fields)
+    no(running_task(user, UUID(second["id"]), tools_enabled=True), 403, "Geräte steuern",
+       on="computer.back", computer=desk["id"])
+    # A change to another start waits for nothing any more.
+    wake = waiting(turn, on="computer.back", computer=desk["id"])
+    tool_dispatch.invoke(turn, "lumen_wake", {"action": "change", "id": wake["id"], "every": {"minutes": 60}})
+    with connection() as db:
+        row = db.execute("SELECT trigger,once,awaits FROM routines WHERE id=%s", (wake["id"],)).fetchone()
+    assert (row["trigger"], row["once"], row["awaits"]) == ("interval", False, None)

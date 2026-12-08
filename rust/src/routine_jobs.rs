@@ -188,6 +188,9 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
     let mut count = 0;
     let actor = policy::id(seed, "user_id")?;
     let id = policy::id(seed, "id")?;
+    // What a wake waits for is looked up before any lock: Lumen's computer is asked over the network.
+    // one wake after the other; a hanging computer holds the clock up to 5 s per waiting wake.
+    let happened = crate::wake::happened(seed).await;
     let mut tx = match db.mcp_actor(actor).await {
         Ok(tx) => tx,
         Err(crate::access::Error::Login) => return Ok(0),
@@ -273,7 +276,9 @@ async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiEr
             count += 1;
         }
     } else {
-        count += usize::from(ordinary(&mut tx, &row, now).await?);
+        // Seen for what the wake waited for then; a change in between waits for the next look.
+        let happened = happened && row["awaits"] == seed["awaits"];
+        count += usize::from(ordinary(&mut tx, &row, now, happened).await?);
     }
     tx.commit().await?;
     Ok(count)
@@ -290,6 +295,7 @@ async fn ordinary(
     tx: &mut RequestTransaction,
     row: &Value,
     now: Timestamp,
+    happened: bool,
 ) -> Result<bool, ApiError> {
     let id = policy::id(row, "id")?;
     let trigger = row["trigger"].as_str().ok_or_else(invalid)?;
@@ -299,12 +305,17 @@ async fn ordinary(
         // Only an authenticated event starts this routine; a policy pause merely woke the clock.
         return Ok(false);
     }
+    // A wake on a computer or a command starts when that is so, with no event of its own.
+    let awaiting = !row["awaits"].is_null();
+    if awaiting && !happened {
+        return Ok(false);
+    }
     let scheduled = !waiting.is_empty() || matches!(trigger, "interval" | "schedule");
     let latest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE kind=$1")
         .bind(trigger)
         .fetch_one(tx.connection())
         .await?;
-    if !scheduled && latest <= row["last_event"].as_i64().ok_or_else(invalid)? {
+    if !scheduled && !awaiting && latest <= row["last_event"].as_i64().ok_or_else(invalid)? {
         return Ok(false);
     }
     // A wake of Lumen's own: end date, quiet time, distance between starts and a busy conversation.
@@ -327,7 +338,7 @@ async fn ordinary(
         None
     };
     let (latest, input) = news.unwrap_or((latest, String::new()));
-    let parent = if scheduled {
+    let parent = if scheduled || awaiting {
         vec![]
     } else {
         policy::event_origin(tx, latest).await?
@@ -345,7 +356,13 @@ async fn ordinary(
     }
     sqlx::query("UPDATE routines SET last_event=$2,project_error=CASE WHEN project_error=$3 THEN '' ELSE project_error END WHERE id=$1")
         .bind(id).bind(latest).bind(policy::BURST).execute(tx.connection()).await?;
-    let occurrence = if scheduled {
+    let occurrence = if awaiting {
+        // One start per wake and per thing it waited for.
+        row["awaits"]["since"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .to_owned()
+    } else if scheduled {
         let old = policy::time(row, "next_run")?.ok_or_else(invalid)?;
         old.to_zoned_datetime(crate::routine_clock::zone(row)?)
             .strftime("%Y-%m-%dT%H:%M")
