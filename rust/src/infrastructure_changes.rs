@@ -4,7 +4,8 @@
 //! the plan's own (`free`), found in the vendor's documentation, of the kind Lumen gives and with
 //! its source. Nothing runs until a person says yes in the browser, and that one yes is the
 //! execution of exactly this plan: bound to the system and its lines in their order (`plan_hash`),
-//! for a line of a guide also to the guide's approved content, once, before it expires. Every
+//! for a line of a guide also to the guide's approved content, once, before it expires (after
+//! seven days, like every run that waits for the person; a newer plan may replace it). Every
 //! check of the proposal is made again at the yes. The server sends the steps one after the other
 //! over the system's own access, asks the guard again before each, and ends the run at the first
 //! step that does not end well; what follows is not sent. The server, not the model, tells the
@@ -24,6 +25,7 @@ use crate::{
     infrastructure_guides::{self as guides, Outcome, Reach},
     infrastructure_shares::{Need, Person},
     notification_delivery::{self, Notice},
+    service_calls::RUN_WAITS_DAYS,
 };
 use axum::{
     Json,
@@ -56,8 +58,14 @@ const STOPPED: ApiError = refused(
 );
 const CROWDED: ApiError = ApiError(
     StatusCode::CONFLICT,
-    "Für dieses System warten schon fünf Vorschläge auf den Besitzer. Warte auf seine Entscheidung.",
+    "Für dieses System warten schon fünf Vorschläge auf den Besitzer. Warte auf seine Entscheidung oder nenne in replaces die offenen, die dein Plan ersetzt.",
 );
+const NOT_OPEN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Ersetzen kannst du nur offene Vorschläge für die Systeme dieses Plans. Lies den Stand mit lumen_infrastructure_read. Nichts wurde vorgeschlagen.",
+);
+/// What a replaced proposal says about its end.
+const REPLACED: &str = "Durch einen neueren Vorschlag ersetzt.";
 const DECIDED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Der Vorschlag ist abgelaufen, abgelehnt oder bereits entschieden.",
@@ -143,6 +151,9 @@ struct Propose {
     /// … a plan: lines in the order they run.
     #[serde(default)]
     steps: Vec<Line>,
+    /// Open proposals for these systems that this one replaces: they close with it.
+    #[serde(default)]
+    replaces: Vec<Uuid>,
     /// The same short key for the plans of several systems that are to run one after the other
     /// after one yes.
     #[serde(default)]
@@ -379,7 +390,7 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
         .await?)
 }
 
-/// The proposals of the caller, newest first: the open ones and what became of the others. The
+/// The proposals of the caller, newest first: every open one and what became of the latest others. The
 /// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
 /// only: a proposal past its time counts as expired here even before `expire` wrote it down.
 pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
@@ -396,7 +407,7 @@ pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiE
 }
 
 async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'standing_id',standing_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'standing_id',standing_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() AND (state='pending' AND expires>clock_timestamp() OR id IN (SELECT id FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40)) ORDER BY created DESC,id")
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -883,6 +894,7 @@ pub(crate) async fn propose(
         || single && several
         || several && body.finding.is_some()
         || body.steps.len() > 12
+        || body.replaces.len() > 50
         || !single && !body.values.is_empty()
         || body.series.len() > 40
         || !body
@@ -959,6 +971,8 @@ pub(crate) async fn propose(
         })?;
         planned.push((*system, resolved, steps));
     }
+    // Before the open ones are counted; a refusal below keeps them (one transaction).
+    replace(tx, &systems, &body.replaces).await?;
     let mut made = Vec::new();
     for (index, (system, resolved, steps)) in planned.iter().enumerate() {
         // The first plan has the operation's id; the others ids drawn from it, the same on a retry.
@@ -1113,7 +1127,7 @@ pub(crate) async fn propose(
                 } else {
                     "Infrastruktur: Eine Änderung wartet auf dein Ja"
                 },
-                body: "Lumen schlägt eine Änderung vor. Öffne die Infrastruktur-App, sieh dir die genauen Zeilen an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach 15 Minuten.",
+                body: "Lumen schlägt eine Änderung vor. Öffne die Infrastruktur-App, sieh dir die genauen Zeilen an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach sieben Tagen.",
                 kind: "decision",
                 key: &key(&json!(id)),
                 origin: json!({"kind":"infrastructure","id":id}),
@@ -1133,14 +1147,36 @@ pub(crate) async fn propose(
             .map(|((_, resolved, _), (proposal, _))| json!({"id":proposal,"system":resolved.name}))
             .collect();
         return Ok(
-            json!({"id":id,"status":"proposed","executed":false,"series":body.series,"plans":names,"steps":lines,"expires_in_minutes":15,
+            json!({"id":id,"status":"proposed","executed":false,"series":body.series,"plans":names,"steps":lines,"expires_in_days":RUN_WAITS_DAYS,
                 "note":"Nothing was executed. Only the user can say yes, in the app, once for this plan at all its systems, with exactly these lines in this order at each. The systems run one after the other in the order given; one that does not end well stops the plan there. lumen_infrastructure_read shows what became of each; never say a change was made unless its state there is completed."}),
         );
     }
     Ok(
-        json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,"expires_in_minutes":15,
+        json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,"expires_in_days":RUN_WAITS_DAYS,
             "note":"Nothing was executed. Only the user can say yes, in the app, for exactly these lines in this order. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
     )
+}
+
+/// Close the open proposals a newer plan replaces: each one of these systems, still open (or, on a
+/// retry, already replaced). Their notices need the owner no more.
+async fn replace(
+    tx: &mut RequestTransaction,
+    systems: &[Uuid],
+    old: &[Uuid],
+) -> Result<(), ApiError> {
+    if old.is_empty() {
+        return Ok(());
+    }
+    let closed: Vec<Uuid> = sqlx::query_scalar("UPDATE infrastructure_proposals SET state='expired',detail=$3 WHERE id=ANY($1) AND system_id=ANY($2) AND user_id=lumen_uid() AND (state='pending' OR state='expired' AND detail=$3) RETURNING id")
+        .bind(old)
+        .bind(systems)
+        .bind(REPLACED)
+        .fetch_all(tx.connection())
+        .await?;
+    if closed.len() != old.len() {
+        return Err(NOT_OPEN);
+    }
+    settle(tx, &closed.iter().map(|id| json!(id)).collect::<Vec<_>>()).await
 }
 
 /// A refusal for one system of a plan over several: which one, by its place in `systems`.

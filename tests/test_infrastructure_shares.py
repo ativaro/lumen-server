@@ -13,7 +13,8 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_infrastructure import (ORIGINS, SECRET, administrator, call, device as device, enter_api, enter_ssh, guide,  # noqa: F401
-                                 propose_in_task, run, sectioned, settled, shown_plan, start, target as target, value)
+                                 order, propose_in_task, refusal, run, sectioned, settled, shown_plan, start, target as target, value)
+from test_native_tools import rpc
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -316,3 +317,86 @@ def test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_
     assert (shown["desired"][0]["state"], shown["wishes"][0]["state"]) == ("confirmed", "declined")
     with connection() as db:
         assert db.execute("SELECT dismissed FROM infrastructure_advisories WHERE id=%s", (meldung,)).fetchone()["dismissed"]
+
+
+def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_of_the_owners(monkeypatch, target, rust_server):
+    """The run of someone who looks after a Bestand is the owner's, begun by that person: it works at the Bestand, finds and opens no
+    other conversation of the owner and teaches the owner nothing."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    owner.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    assert enter_ssh(owner, target)[1].status_code == 200
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    changer, changing = named("Bo Bauer")
+    reader, reading = named("Ali Demir")
+    for person, role in ((changing, "change"), (reading, "read")):
+        assert owner.post(SHARES, json=dict(email=person["email"], role=role)).status_code == 200
+    at = f"?owner={user['id']}"
+    settings = owner.get("/api/memory/preferences").json()
+    owner.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True)).raise_for_status()
+    with connection() as db:
+        native_worker.apply_schema(db)
+
+    def taught(task):
+        """The learning passes queued for the answer of this task."""
+        with connection() as db:
+            return db.execute("SELECT count(*) n FROM procrastinate_jobs WHERE task_name='lumen.memory.learn' AND args->>'task_id'=%s", (str(task["id"]),)).fetchone()["n"]
+
+    def finished(answer, respond):
+        assert answer.status_code == 200, answer.text
+        monkeypatch.setattr(native_worker, "respond", respond)
+        _, task = run(answer.json()["id"])
+        assert task["state"] == "completed", task["error"]
+        return task
+
+    def record(task, context, check, progress):
+        value(call(task["_native"], "lumen_infrastructure_record", dict(kind="finding", area="compute", aspect="security", severity="important",
+                                                                       title="Veraltete Fassung", text="Fassung 1.0.", system_id=system["id"]), 1))
+        check()
+        return "Der Code der Tür ist Zitronenfalter."
+
+    private = finished(start(owner, "ask", prompt="Merke dir Zitronenfalter."), record)
+    assert taught(private) == 1, "the owner's own question teaches: the control for what follows"
+    finding, = owner.get("/api/infrastructure").json()["findings"]
+
+    def asking(client, **fields):
+        return client.post("/api/infrastructure/tasks" + at, json=dict(kind="ask", idempotency_key=str(uuid4()), **fields))
+
+    def pressed(client):
+        return [order(client, "bestand-einlesen", [system["id"]], at), order(client, "alle-patchen", [system["id"]], at),
+                order(client, "befund-beheben", [system["id"]], at, finding=finding["id"])]
+
+    assert [answer.status_code for answer in (*pressed(reader), asking(reader, prompt="Wie steht es?"))] == [403] * 4
+
+    def quiet(task, context, check, progress):
+        check()
+        return "Gelesen."
+
+    for answer in pressed(changer):
+        assert answer.status_code == 200, answer.text
+        assert (answer.json()["kind"], answer.json()["state"]) == ("assistant", "queued") and "prompt" not in answer.json()
+        task = finished(answer, quiet)
+        assert (task["actor_id"], task["initiator_id"], task["watched"]) == (user["id"], changing["id"], False)
+
+    seen = {}
+
+    def look(task, context, check, progress):
+        native = task["_native"]
+        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        read = lambda number, **arguments: call(native, "lumen_conversation_read", arguments, number)  # noqa: E731
+        seen["search"] = refusal(read(20, view="search", query="Zitronenfalter"))
+        seen["other"] = refusal(read(21, view="turns", conversation=str(private["conversation_id"])))
+        value(read(22, view="turns"))
+        check()
+        return "Alles läuft."
+
+    asked = finished(asking(changer, prompt="Wie steht es?"), look)
+    assert "durchsucht und öffnet keine anderen Gespräche" in seen["search"] and "durchsucht und öffnet keine anderen Gespräche" in seen["other"]
+    assert "lumen_infrastructure_read" in seen["names"] and not seen["names"] & {"lumen_inbox_search", "lumen_notes_read", "lumen_memory_list"}
+    assert (asked["initiator_id"], asked["watched"], taught(asked)) == (changing["id"], True, 0)
+    followed = changer.get(f"/api/infrastructure/runs/{asked['id']}{at}")
+    assert (followed.json()["state"], followed.json()["result"]) == ("completed", "Alles läuft."), followed.text
+    # A further question continues their own conversation, never one of the owner's.
+    again = finished(asking(changer, prompt="Und warum?", parent_id=str(asked["id"])), quiet)
+    assert (again["conversation_id"], taught(again)) == (asked["conversation_id"], 0)
+    assert asking(changer, prompt="Und dort?", parent_id=str(private["id"])).status_code == 404

@@ -318,9 +318,11 @@ pub(crate) async fn execute(
         .conversation
         .filter(|id| current["conversation_id"] != id.to_string());
     if (searching || other.is_some())
-        && crate::project_chat::shared(tx, uuid(&current["id"])?).await?
+        && (crate::tool_dispatch::asked_by_member(current, tx.session.id)
+            || crate::project_chat::shared(tx, uuid(&current["id"])?).await?)
     {
-        // As the task list: a conversation others read shows nothing of other conversations.
+        // As the task list: a conversation others read shows nothing of other conversations. A member's
+        // question in a shared Bestand runs as its owner, whose conversations are not the member's.
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Ein Gespräch, das andere mitlesen, durchsucht und öffnet keine anderen Gespräche.",

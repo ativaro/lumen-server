@@ -32,7 +32,8 @@ async (page, screenshot) => {
     detail: "", decided_name: "", created: now, expires: later, plan: String(n).padStart(64, "f"), risk: "low", rollback: "rm /etc/nginx/conf.d/lumen-test.conf && systemctl reload nginx",
     sources: [page1], state, decided: null, finished: null, result: null, action: "", object_id: null, part: null, series: "", queued: false, finding_id: null, unasked: false,
     allowance_id: null, allowable: null, steps: steps.map(row => ({...row})), ...more});
-  const open = proposal(1, "pending"), other = proposal(2, "pending", {line: "touch /tmp/lumen-zwei", steps: [step("changes", "touch /tmp/lumen-zwei"), step("reads", "test -f /tmp/lumen-zwei")]});
+  // The first one has waited three days: its row and its dialog say when Lumen made it.
+  const open = proposal(1, "pending", {created: new Date(Date.now() - 3 * 86400e3).toISOString()}), other = proposal(2, "pending", {line: "touch /tmp/lumen-zwei", steps: [step("changes", "touch /tmp/lumen-zwei"), step("reads", "test -f /tmp/lumen-zwei")]});
   const ran = proposal(3, "completed", {decided_name: "Infra QA", decided: earlier, finished: earlier, detail: "alle 4 Schritte ausgeführt", result: {ended: 0, output: "", truncated: false, logged: true},
     steps: steps.map(row => ({...row, state: "completed"}))});
   // A run over two systems: the one yes releases every line of both plans, so both stand in full before it.
@@ -81,6 +82,11 @@ async (page, screenshot) => {
   const rows = await needs.locator("li").allInnerTexts();
   assert(rows.length === 4 && rows.every(row => row.includes("Plan von Lumen")) && !rows.join().includes("Wartung"), "Only the plans need the owner: " + rows.join(" | "));
 
+  for (const [line, age] of [[long, "vor 3 Tagen"], ["touch /tmp/lumen-zwei", "heute"]]) {
+    const row = await needs.locator("li").filter({hasText: line}).first().innerText();
+    assert(/Vorschlag von Lumen \d{1,2}\.\d{1,2}\./.test(row) && row.includes(age), "The row says when it was proposed: " + row);
+  }
+
   // The dialog: every line word for word, in order, with its kind and where it comes from.
   await needs.locator("li").filter({hasText: long}).getByRole("button").click();
   await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
@@ -94,6 +100,7 @@ async (page, screenshot) => {
     "aus der freigegebenen Aufgabe „Kennenlernen“", "Rückweg", open.rollback, "Quellen: Dienste verwalten – Herstellerdoku", "Begründung von Lumen", "Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese 4 Zeilen aus, in dieser Reihenfolge."])
     assert(text.includes(part), "The dialog says: " + part + "\n" + text);
   assert(await dialog.getByRole("link", {name: page1.title}).first().getAttribute("href") === page1.url, "The source opens the vendor's page");
+  assert(/Vorschlag von Lumen [^\n]*· vor 3 Tagen/.test(text) && /Der Vorschlag verfällt am \d{1,2}\.\d{1,2}\./.test(text), "Age, date and until when: " + text);
   await shot("plan-hell");
   await page.evaluate(() => { document.documentElement.dataset.theme = "graphite"; });
   await shot("plan-dunkel");

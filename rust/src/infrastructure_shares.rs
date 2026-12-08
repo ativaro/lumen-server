@@ -339,15 +339,19 @@ pub(crate) async fn run(
         .await?;
     enter(&mut tx, &uri, Need::Read).await?;
     ours(&mut tx, id).await?;
-    // Only what the app shows of a run; the task reader of the person's own tasks is bound to their
-    // own session and does not reach a run of someone else's Bestand.
+    let row = shown(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+/// What the app shows of a run. The task reader of the person's own tasks is bound to their own
+/// session and does not reach a run of someone else's Bestand.
+pub(crate) async fn shown(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'state',state,'result',result,'error',error,'generation',generation,'created',created,'engine_trace',jsonb_build_object('provider',engine_trace->'provider')) FROM tasks WHERE id=$1")
         .bind(id)
         .fetch_one(tx.connection())
         .await?;
-    let row = row.0;
-    tx.commit().await?;
-    Ok(Json(row))
+    Ok(row.0)
 }
 
 /// `GET /api/infrastructure/runs/{id}/tools`: the tool steps of such a run, as

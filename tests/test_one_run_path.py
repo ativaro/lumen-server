@@ -129,6 +129,19 @@ def test_a_button_with_a_text_is_no_kind_of_run():
     assert not [name for name in orders if name in everything], HINT
 
 
+def test_a_plan_has_no_time_of_its_own():
+    """Stufe 2: Ein Plan wartet auf das Ja so lange wie jeder Lauf, der auf die Person wartet, sieben Tage. Kein Anlegen
+    setzt eine eigene Zeit; sie ist die Vorgabe der Spalte."""
+    days = re.search(r"const RUN_WAITS_DAYS: i32 = (\d+);", production("service_calls.rs")).group(1)
+    defaults = [default for path in sorted((ROOT / "server/migrations").glob("*.sql")) for default in re.findall(
+        r"ALTER TABLE infrastructure_proposals ALTER COLUMN expires SET DEFAULT now\(\)\+interval '([^']+)'", path.read_text())]
+    assert defaults == [f"{days} days"], HINT
+    changes = production("infrastructure_changes.rs")
+    assert not [columns for columns in re.findall(r"INSERT INTO infrastructure_proposals\(([^)]*)\)", changes)
+                if "expires" in columns], HINT
+    assert "expires_in_minutes" not in changes and '"expires_in_days":RUN_WAITS_DAYS' in changes, HINT
+
+
 def test_infrastructure_knows_no_rounds():
     """Eine Arbeit über mehrere Systeme ist ein Auftrag, dessen Text die Systeme nennt; der Server zerlegt und kettet nichts."""
     text = production("infrastructure.rs")

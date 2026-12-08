@@ -1166,8 +1166,11 @@ impl Body {
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
             // Only conversations teach. A routine's turn and a turn whose text Lumen wrote (a woken turn, a subtask: marked
-            // on the task, the wake row may be gone) teach nothing.
-            if row["kind"] != "assistant" || !row["routine_id"].is_null() || row["lumens_text"] == true {
+            // on the task, the wake row may be gone) teach nothing, and neither does a member's question in a shared
+            // Bestand: it runs as the owner, whose memory is not the member's to write.
+            if row["kind"] != "assistant" || !row["routine_id"].is_null() || row["lumens_text"] == true
+                || crate::tool_dispatch::asked_by_member(&row, self.actor)
+            {
                 return Ok(());
             }
             // A project conversation teaches the personal memory nothing, and nobody whose learning is off is queued for.
