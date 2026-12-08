@@ -220,6 +220,12 @@ Enter oder Tab, Escape; antippen). Ob jemand genannt ist, liest der Server aus d
 Mitglieds, das die Nachricht lesen kann. Die genannte Person bekommt eine eigene Mitteilung (wer, welche Gruppe, ohne
 Wortlaut), auch bei stumm geschalteter Gruppe, und sieht in der Chatliste ein „@“. Es gibt kein „@alle“.
 
+„Anheften“ im Menü einer Nachricht stellt sie für alle im Chat in die Zeile „Angeheftet“ über dem Verlauf (Migration
+290, `POST /api/chats/{chat}/messages/{id}/pin` mit `on`). Wer im Chat ist, heftet an und löst, auch was andere
+angeheftet haben. Die Zeile zeigt die zuletzt angeheftete; aufgeklappt stehen alle da, und Antippen führt zur
+Nachricht, auch weit zurück. Eine zurückgenommene Nachricht verliert ihren Platz. Wer später dazukommt, sieht
+Angeheftetes aus der Zeit vor seinem Beitritt nicht.
+
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Bis zum
 Senden wartet das Gewählte in seinem Chat, solange Chat & Meet offen ist. Wer die

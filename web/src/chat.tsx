@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { flushSync } from "react-dom";
-import { BellOff, Check, CheckCheck, ChevronLeft, Clock, FileText, Mic, MoreHorizontal, PanelRight, Pause, Play, Plus, SendHorizontal, X } from "lucide-react";
+import { BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, FileText, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, X } from "lucide-react";
 import { api, csrf } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
@@ -36,6 +36,8 @@ type Room = {
   reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; project?: Card | null; older?: boolean; more?: boolean; names: Record<string, string>;
   /** Among those the page has already: changed or taken back, or quoting such a one. */
   changed?: Message[];
+  /** Pinned for everyone in the chat, however old; the one pinned last first. */
+  pins: (Carried & { id: string; sender: string; text: string; link?: Card })[];
 };
 type Person = { id: string; name: string };
 /** A file or recording that waits to be sent; once in the Drive, its id there. */
@@ -547,6 +549,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     sending.drop(entry => entry.key === back.key);
   }, [queued, view?.id]);
   const linked = (id: string | null | undefined, how: Link["how"] = "shared") => view?.links.filter(link => link.message === id && link.how === how) ?? [];
+  const pins = view?.pins ?? [];
+  const pin = (id: string, on: boolean) => void change(`/messages/${id}/pin`, { on });
   // A message as it is by now: it may have been changed or taken back since it was picked.
   const latest = (picked: Message) => messages.find(message => message.id === picked.id) ?? picked;
   // Taken back meanwhile (on another device): nothing of it stays in the input or in a dialog.
@@ -655,6 +659,23 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
           </button>
           <button className="secondary ch-panel" aria-expanded={!!side} aria-controls="ch-side" aria-label={side ? tr("Nebenansicht zu") : tr("Aus Lumen")} onClick={() => setSide(side ? "" : "add")}><PanelRight size={18} aria-hidden="true" /><span>{side ? tr("Nebenansicht zu") : tr("Aus Lumen")}</span></button>
         </header>
+        {pins.length > 0 && <details className="ch-pins" key={open}>
+          <summary>
+            <Pin size={16} aria-hidden="true" />
+            <span><b>{tr("Angeheftet")}</b> {snippet(pins[0], pins[0].link)}</span>
+            {pins.length > 1 && <small>{pins.length}</small>}
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          <ul>
+            {pins.map(row => <li key={row.id}>
+              {/* The way to the message: older pages are loaded until it is there. */}
+              <button className="ch-pin" onClick={event => { event.currentTarget.closest("details")!.open = false; setWanted(row.id); }}>
+                <b>{quoteName(row.sender)}</b><span>{snippet(row, row.link)}</span>
+              </button>
+              <button className="ch-quiet" disabled={busy} aria-label={say("Lösen: {0}", snippet(row, row.link).slice(0, 60))} onClick={() => pin(row.id, false)}>{tr("Lösen")}</button>
+            </li>)}
+          </ul>
+        </details>}
         <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0}>
           {view?.older && <button className="secondary ch-older" onClick={() => void older()}>{tr("Ältere Nachrichten laden")}</button>}
           {view && !messages.length && !unsent.length && <p className="ch-empty">{tr("Noch keine Nachricht")}</p>}
@@ -665,6 +686,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             const same = !first && !!previous && !previous.note && !message.note && previous.sender === message.sender;
             const key = message.id ?? String(message.seq);
             const given = view?.reactions.filter(row => row.message === message.id) ?? [];
+            const pinned = pins.some(row => row.id === message.id);
             const mine = (sign: string) => !!given.find(row => row.sign === sign)?.who.includes(me);
             const react = (sign: string) => { setMenu(""); void change(`/messages/${message.id}/reactions`, { sign, on: !mine(sign) }); };
             const src = `/api/chats/${open}/messages/${message.id}/file`;
@@ -682,7 +704,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                       {message.text && <p>{spoken(message.text, message.mentions)}</p>}
                       {message.file && (message.voice ? <Voice src={src} seconds={message.voice} /> : <Attached src={src} file={message.file} />)}
                       {linked(message.id).map((link, at) => <LinkCard key={at} card={link} />)}
-                      <span className="ch-meta">{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time>{own && !message.withdrawn && <Ticks state={arrival(message, members, names, me)} />}</span>
+                      <span className="ch-meta">{pinned && <span role="img" aria-label={tr("angeheftet")} title={tr("angeheftet")}><Pin size={11} aria-hidden="true" /></span>}{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time>{own && !message.withdrawn && <Ticks state={arrival(message, members, names, me)} />}</span>
                     </div>
                     {!message.withdrawn && <button className="ch-more" aria-label={say("Aktionen: {0}", snippet(message, linked(message.id)[0]).slice(0, 60))} aria-expanded={menu === key} onClick={() => setMenu(menu === key ? "" : key)}><MoreHorizontal size={16} aria-hidden="true" /></button>}
                   </div>
@@ -702,6 +724,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                     {signs.map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
                     <button className="ch-quiet" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
                     <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
+                    <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); pin(message.id!, !pinned); }}>{pinned ? tr("Lösen") : tr("Anheften")}</button>
                     {changeable(message) && recording === null && <button className="ch-quiet" onClick={() => editSent(message)}>{tr("Ändern")}</button>}
                     {own && <button className="ch-quiet" onClick={() => { setWithdrawing(message); setMenu(""); setDialog("withdraw"); }}>{tr("Zurücknehmen")}</button>}
                   </div>}

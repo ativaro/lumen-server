@@ -49,6 +49,21 @@
 .panorama .ch-title h2 { font-size: 17px; font-weight: 600; line-height: 22px; }
 .panorama .ch-page .ch-back { display: none; width: 40px; padding: 0; border: 0; background: transparent; color: var(--text); }
 
+/* Pinned for everyone: one line above the chat, opened all of them. */
+.ch-pins { flex-shrink: 0; background: var(--window); border-bottom: 1px solid var(--line); }
+.ch-pins summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 16px; list-style: none; cursor: pointer; }
+.ch-pins summary::-webkit-details-marker { display: none; }
+.ch-pins summary svg { flex-shrink: 0; color: var(--muted); }
+.ch-pins summary > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ch-pins summary b { margin-right: 4px; font-weight: 600; }
+.ch-pins[open] summary > svg:last-child { transform: rotate(180deg); }
+.ch-pins ul { max-height: min(260px, 40dvh); margin: 0; padding: 0 8px 8px; overflow: auto; list-style: none; }
+.ch-pins li { display: flex; align-items: center; gap: 4px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.panorama .ch-page .ch-pins .ch-pin { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; padding: 4px 8px; border: 0; background: transparent; color: var(--text); font-weight: 400; text-align: left; }
+.panorama .ch-page .ch-pins .ch-pin:hover { background: var(--soft); }
+.ch-pin b { color: var(--muted); font-size: 12px; font-weight: 600; }
+.ch-pin span { max-width: 100%; overflow-wrap: anywhere; }
+
 .ch-stream { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; padding: 4px 24px 16px; overflow: auto; }
 /* A short chat rests on the input like in any messenger. */
 .ch-stream > :first-child { margin-top: auto; }
@@ -191,6 +206,7 @@
   .ch-head { gap: 8px; padding: 6px 8px; }
   .ch-head .ch-face { width: 36px; height: 36px; }
   .ch-stream { padding: 4px 8px 12px; }
+  .ch-pins summary { padding: 0 12px; }
   .ch-message { max-width: 92%; }
   .ch-composer { padding: 8px; }
 }

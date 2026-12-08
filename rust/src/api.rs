@@ -941,6 +941,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat::react),
         )
         .route(
+            "/api/chats/{chat}/messages/{message}/pin",
+            axum::routing::post(crate::chat::pin),
+        )
+        .route(
             "/api/chats/{chat}/messages/{message}/file",
             get(crate::file_content::chat_attachment).head(not_allowed),
         )
