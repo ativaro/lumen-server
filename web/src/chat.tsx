@@ -146,6 +146,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const current = useRef("");
   const shown = useRef<Room | null>(null);
   const drafts = useRef(new Map<string, string>());
+  // The references picked for a chat wait there, like its words.
+  const picked = useRef(new Map<string, Card[]>());
   const attempt = useRef<{ chat: string; text: string; reply: string; links: string; key: string; file?: File; upload?: string }>({ chat: "", text: "", reply: "", links: "", key: "" });
   const stream = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -156,6 +158,9 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   shown.current = room;
 
   const failed = useCallback((e: unknown) => setError((e as Error).message), []);
+  // A read that works again takes back only what a failed read said, never why sending or sharing did not work.
+  const unread = useRef("");
+  const readFailed = useCallback((e: unknown) => { unread.current = (e as Error).message; failed(e); }, [failed]);
   const named = useCallback((more: Record<string, string>) => setNames(old => ({ ...old, ...more })), []);
   const nameOf = (id: string) => names[id] ?? tr("Abgeschaltetes Konto");
 
@@ -181,20 +186,20 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
         const added = next.messages.filter(message => !old.messages.some(row => row.seq === message.seq));
         return { ...old, ...next, older: old.older, messages: [...old.messages, ...added] };
       });
-      setError("");
+      setError(old => old === unread.current ? "" : old);
       if (next.more) queue.current?.request();
     } catch (e) {
       if (current.current !== id) return;
       // Removed from the chat: nothing of it stays on the screen.
       if ((e as { status?: number }).status === 404) {
         setOpen(""); setRoom(null); setSide(""); setDialog(""); setStatus(tr("Du gehörst nicht mehr zu diesem Chat."));
-        drafts.current.delete(id);
-      } else failed(e);
+        drafts.current.delete(id); picked.current.delete(id);
+      } else readFailed(e);
     }
-  }, [named, failed]);
+  }, [named, readFailed]);
 
   useEffect(() => {
-    const updates = refreshQueue(() => Promise.all([loadList().catch(failed), loadRoom()]).then(() => undefined));
+    const updates = refreshQueue(() => Promise.all([loadList().catch(readFailed), loadRoom()]).then(() => undefined));
     queue.current = updates;
     updates.request();
     const back = () => { if (document.visibilityState === "visible") updates.request(); };
@@ -202,7 +207,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     // The event stream says when to read; the slow interval catches an event it may have passed over.
     const stop = liveRefresh(updates.request, 15000, kind => kind.startsWith("chat."), true);
     return () => { stop(); updates.dispose(); queue.current = null; document.removeEventListener("visibilitychange", back); };
-  }, [loadList, loadRoom, failed]);
+  }, [loadList, loadRoom, readFailed]);
 
   useLayoutEffect(() => {
     const element = stream.current, at = place.current;
@@ -233,10 +238,13 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   }, []);
   useEffect(() => () => stopRecording("drop"), [stopRecording]);
 
+  // What a closed dialog said does not stay under the chat.
+  useEffect(() => { if (!dialog) setError(""); }, [dialog]);
+
   function choose(id: string) {
-    stopRecording("drop"); setWaiting(null); setPending([]);
-    if (open) drafts.current.set(open, text);
-    setText(drafts.current.get(id) ?? "");
+    stopRecording("drop"); setWaiting(null);
+    if (open) { drafts.current.set(open, text); picked.current.set(open, pending); }
+    setText(drafts.current.get(id) ?? ""); setPending(picked.current.get(id) ?? []);
     current.current = id; shown.current = null; place.current = "end";
     setOpen(id); setRoom(null); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
     void loadRoom();
@@ -252,7 +260,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       // The way back to a message may ask for the same page again while it is on its way: nothing comes twice.
       setRoom(old => old?.id === page.id ? { ...old, older: page.older, reactions: page.reactions, links: page.links,
         messages: [...page.messages.filter(message => !(message.seq >= old.messages[0]?.seq)), ...old.messages] } : old);
-    } catch (e) { failed(e); }
+    } catch (e) { readFailed(e); }
   }
   /** One change of the open chat: send it, then read what the server holds now. */
   async function change(path: string, body?: unknown, method?: string) {
@@ -311,7 +319,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if (attached) sending.upload ??= await upload(attached.file);
       await api(`/chats/${id}/messages`, { text: value, reply_to: quoted || null, key: sending.key, file: sending.upload ?? null, voice: attached?.voice ?? null, links });
       attempt.current = { chat: "", text: "", reply: "", links: "", key: "" };
-      if (!attached?.voice) drafts.current.delete(id);
+      if (!attached?.voice) { drafts.current.delete(id); picked.current.delete(id); }
       if (current.current === id) {
         // A recording goes on its own and leaves the words being written where they are.
         if (!attached?.voice) setText("");
@@ -460,7 +468,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       {!head && <p className="ch-empty">{open ? tr("Wird geladen …") : tr("Wähle links einen Chat.")}</p>}
       {head && <>
         <header className="ch-head">
-          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("drop"); setWaiting(null); setPending([]); drafts.current.set(open, text); setOpen(""); setRoom(null); setSide(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
+          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("drop"); setWaiting(null); drafts.current.set(open, text); picked.current.set(open, pending); setPending([]); setOpen(""); setRoom(null); setSide(""); setError(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
           <button className="ch-who" aria-label={say(group ? "Gruppeninfo öffnen: {0}" : "Info öffnen: {0}", titleOf(head))} onClick={() => setSide("info")}>
             {face(head)}
             <span className="ch-title">
@@ -531,6 +539,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
               onClick={() => setPending(old => old.filter(row => row !== card))}>
               <AppSign kind={card.kind!} size={18} /><span>{cardLabel(card)}</span><X size={15} aria-hidden="true" />
             </button>)}
+            {pending.length >= 10 && <small role="status">{tr("Mehr als zehn Verweise gehen nicht in eine Nachricht.")}</small>}
           </div>}
           {reply && <div className="ch-replybar">
             <span className={"ch-quote p" + tint(reply.sender)}><b>{quoteName(reply.sender)}</b><span>{snippet(reply, linked(reply.id)[0])}</span></span>
@@ -657,7 +666,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       action={<button className="secondary ch-leave" disabled={busy} onClick={async () => {
         const name = view.name;
         if (!await change(`/members/${me}`, undefined, "DELETE")) return;
-        current.current = ""; drafts.current.delete(view.id);
+        current.current = ""; drafts.current.delete(view.id); picked.current.delete(view.id);
         setOpen(""); setRoom(null); setSide(""); setDialog(""); setText(""); setPending([]); setStatus(say("Du hast „{0}“ verlassen.", name));
         void loadList().catch(failed);
       }}>{tr("Verlassen")}</button>}>

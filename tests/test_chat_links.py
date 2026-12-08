@@ -255,6 +255,23 @@ def test_only_the_sender_learns_who_cannot_see_it_and_may_let_them_read_a_file(p
     assert [row["blind"] for row in show(anna, later)["links"]] == [[ben.id]]
 
 
+def test_a_file_with_a_newer_version_since_it_was_sent_can_still_be_opened_up(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    plan = drive(anna, "Plan.txt", b"Plan 1")
+    ok(post(anna, chat, ref("file", plan)))
+    sent = last(anna, chat)["id"]
+    newer = ok(anna.client.post("/api/files", data=dict(replaces=plan["id"]), files={"file": ("Plan.txt", b"Plan 2", "text/plain")}))
+    card = links(anna, chat, sent)[0]
+    assert card["id"] == newer["id"] and card["blind"] == [ben.id] and card["share"] is True
+    # The page sends back what its card names: the newest version, not the one the message was sent with.
+    assert ok(anna.client.post(f"{CHATS}/{chat}/messages/{sent}/access", json=ref("file", card))) == dict(people=[ben.id])
+    assert "blind" not in links(anna, chat, sent)[0]
+    theirs = links(ben, chat, sent)[0]
+    assert (theirs["id"], theirs["title"]) == (newer["id"], "Plan.txt")
+    assert ben.client.get(f"/api/files/{theirs['id']}/content").content == b"Plan 2"
+
+
 def test_who_manages_links_a_project_to_the_group_and_nobody_gets_a_right(people):
     anna, ben, _ = people
     chat = group(anna, ben)

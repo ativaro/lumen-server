@@ -260,6 +260,22 @@ pub(crate) async fn things(
     Ok(Json(json!({"items": items})))
 }
 
+/// A reference keeps the id it was made with, while its card names the newest version of a file: every id the file
+/// has had, so that each of them finds the reference. Other things have the one.
+async fn versions(
+    tx: &mut RequestTransaction,
+    kind: &str,
+    id: Uuid,
+) -> Result<Vec<Uuid>, ApiError> {
+    if kind != "file" {
+        return Ok(vec![id]);
+    }
+    Ok(sqlx::query_scalar("SELECT f.id FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=$1")
+        .bind(id)
+        .fetch_all(tx.connection())
+        .await?)
+}
+
 /// "In Chat & Meet", next to a thing in its own app: where in the caller's chats it comes up, and the chats it could
 /// go into. Whoever may not see the thing learns of no place.
 pub(crate) async fn linked(
@@ -270,14 +286,7 @@ pub(crate) async fn linked(
     let mut tx = begin(&db, &headers, Method::GET).await?;
     let key = chosen(&mut tx, vec![thing]).await?.remove(0);
     // A file keeps its places when it gets a new version.
-    let ids: Vec<Uuid> = if key.0 == "file" {
-        sqlx::query_scalar("SELECT f.id FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=$1")
-            .bind(key.1)
-            .fetch_all(tx.connection())
-            .await?
-    } else {
-        vec![key.1]
-    };
+    let ids = versions(&mut tx, &key.0, key.1).await?;
     // The second half are files a message carries from the sender's device. Row security keeps both to the
     // caller's chats and to what was written since they joined.
     // that half reads every message the caller may see; keep a column to index once chats grow large.
@@ -318,11 +327,13 @@ pub(crate) async fn open_up(
     if !matches!(thing.kind.as_str(), "file" | "folder") {
         return Err(invalid());
     }
-    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND l.how='shared' AND l.kind=$3 AND l.resource_id=$4")
+    // The page names what its card shows; the message may have been sent with an earlier version of that file.
+    let ids = versions(&mut tx, &thing.kind, thing.id).await?;
+    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND l.how='shared' AND l.kind=$3 AND l.resource_id=ANY($4)")
         .bind(chat)
         .bind(message)
         .bind(&thing.kind)
-        .bind(thing.id)
+        .bind(&ids)
         .fetch_optional(tx.connection())
         .await?
         .ok_or(NOT_VISIBLE)?;
