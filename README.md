@@ -294,7 +294,7 @@ Die Weboberfläche verwendet React/TypeScript, die API einen nativen Rust-Dienst
 - [Herkunft und Auslieferungsbelege](PUBLICATION.md)
 - [Prüfprotokolle](docs/verification.md)
 - [Weitere App-Details](docs/apps.md)
-- [Lumen-EULA](LICENSE) und [Hinweise zu Drittkomponenten](THIRD_PARTY_NOTICES.md)
+- [Lizenz: AGPL-3.0-only](LICENSE), [Geltungsbereich](LICENSE-PLAN.md) und [Hinweise zu Drittkomponenten](THIRD_PARTY_NOTICES.md)
 
 Zugangsdaten, persönliche Inhalte, `.env`, Container-Volumes und lokale Laufzeitdaten gehören nicht in dieses Repository.
 

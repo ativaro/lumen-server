@@ -27,7 +27,7 @@ Im API-Container prüft der Updater nur über `lumen-backend update-probe`
 Veröffentlichungen verwenden `git.example.com/lumen/{server-api,server-web,code-runtime}`.
 `lumen` ist die Paketorganisation, Forgejo die Plattform. Die Registry bleibt privat.
 Ein Betreiber richtet den lesenden Paketbenutzer und den Ed25519-Vertrauensschlüssel
-am Host ein. Das ist keine anonyme Downloadquelle und kein Open-Source-Release.
+am Host ein. Das ist keine anonyme Downloadquelle.
 
 ## Installationstransaktion
 

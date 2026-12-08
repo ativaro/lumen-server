@@ -77,6 +77,7 @@ def test_sections_come_from_the_real_sources_for_the_caller_only(isolated_databa
     assert "Gedächtnis & Lernen" in titles and "Updates" not in titles  # no administrator
     version = section(task, "version")
     assert version["installed"]["stage"] == ABOUT["news"][0]["stage"] and version["news"][0] == ABOUT["news"][0]
+    assert version["license"] == "AGPL-3.0"
     assert section(task, "limits")["limits"] == ABOUT["limits"]
 
     state = section(task, "account")

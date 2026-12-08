@@ -20,6 +20,7 @@ async page => {
  const check=(value,message)=>{if(!value)throw Error(message);};
  const box=page.locator('.server-updates');
  await box.getByRole('button',{name:'Zurück zu null-null',exact:true}).waitFor();
+ await box.locator('.settings-row',{hasText:'Lizenz'}).getByText('AGPL-3.0',{exact:true}).waitFor();
  await box.getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  await box.getByRole('button',{name:'Sichern und installieren',exact:true}).click();
  await box.locator('[aria-current="step"]',{hasText:'Sichern'}).waitFor();

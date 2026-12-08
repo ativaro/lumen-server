@@ -55,7 +55,7 @@ Historische Prüfung vom 06.10.2026: alle damals 54 Python-Pakete mit festgelegt
 heruntergeladen; Docker-API-Image mit erzwungenen Hashes gebaut. `pip-audit` und
 `npm audit --omit=dev` melden zum Prüfzeitpunkt keine bekannten Schwachstellen.
 Audits müssen für jeden Release wiederholt werden. Lizenztexte bleiben separat
-unter `licenses/`; eigene EULA ersetzt keine Bedingungen von Abhängigkeiten.
+unter `licenses/`; Lumens eigene Lizenz ersetzt keine Bedingungen von Abhängigkeiten.
 
 Quellen: [PyPI-Release-Metadaten](https://docs.pypi.org/api/json/),
 [pip: sichere Installation](https://pip.pypa.io/en/stable/topics/secure-installs/),
