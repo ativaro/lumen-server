@@ -201,13 +201,13 @@ Termin bekommt noch keinen Besprechungslink.
 Die eigene Nachricht lässt sich ohne Zeitgrenze ändern und zurücknehmen (Migration 288,
 `PATCH` und `DELETE /api/chats/{chat}/messages/{id}`). „Ändern“ im Menü der Nachricht (oder die Pfeiltaste nach oben im
 leeren Feld) holt den Text ins Eingabefeld; alle sehen danach „bearbeitet“, ältere Fassungen gibt es nicht. Eine
-Sprachnachricht hat keinen Text zum Ändern. Eine Nachricht, die noch nicht raus ist, ändert man direkt an der Blase;
+Sprachnachricht hat keinen Text zum Ändern. Eine Nachricht, die nicht rausging, ändert man direkt an der Blase;
 sie geht mit demselben `client_key`, es bleibt also auch dann bei einer, wenn der erste Versuch doch angekommen war.
 „Zurücknehmen“ fragt nach und lässt für alle nur „Nachricht zurückgenommen“ an der Stelle stehen: Text, Zitat,
 Reaktionen, Erwähnungen, Anhang und mitgeschickte Verweise sind vom Chat entfernt, auch aus der Chatliste und aus den
 Zitaten in Antworten. Eine mitgeschickte Datei bleibt im Drive der sendenden Person, ist über den Chat aber nicht mehr
-zu öffnen. Was aus der Nachricht angelegt wurde, bleibt samt Rückweg „In Chat & Meet“, und eine in Drive gegebene
-Lese-Freigabe bleibt bestehen. Was schon gelesen, kopiert oder heruntergeladen wurde, holt das nicht zurück. Wer eine
+zu öffnen. Was aus der Nachricht angelegt wurde, bleibt samt Rückweg „In Chat & Meet“ und gilt weiter als aus ihr angelegt,
+und eine in Drive gegebene Lese-Freigabe bleibt bestehen. Was schon gelesen, kopiert oder heruntergeladen wurde, holt das nicht zurück. Wer eine
 Gruppe verlassen hat, kann dort nichts mehr ändern oder zurücknehmen, auch nach erneutem Beitritt nicht das Frühere.
 
 In Gruppen nennt „@Name“ eine Person: Beim Tippen von „@“ steht die Liste der Mitglieder über dem Feld (Pfeiltasten,
