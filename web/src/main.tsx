@@ -653,13 +653,15 @@ function App() {
     window.addEventListener("lumen-open", show);
     return () => window.removeEventListener("lumen-open", show);
   });
-  // Chat: a message has arrived once an open Lumen of the recipient has read the list („angekommen“).
+  // Chat: a message has arrived once an open Lumen of the recipient has read the list („angekommen“). The open Chat
+  // page reads the list itself.
+  const chatting = page === "chat";
   useEffect(() => {
-    if (desktop || mobile || !profile) return;
+    if (desktop || mobile || !profile || chatting) return;
     const receive = () => void api("/chats").catch(() => undefined);
     receive();
     return liveRefresh(receive, 60000, kind => kind.startsWith("chat."));
-  }, [desktop, mobile, profile?.user.id]);
+  }, [desktop, mobile, profile?.user.id, chatting]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&

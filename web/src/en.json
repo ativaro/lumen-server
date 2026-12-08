@@ -7538,5 +7538,9 @@
   "Projektbezug": "Project reference",
   "Anhang": "Attachment",
   "Aus dem Chat": "From the chat",
-  "Dauer in Minuten": "Duration in minutes"
+  "Dauer in Minuten": "Duration in minutes",
+  "unterwegs": "sending",
+  "Erneut senden": "Send again",
+  "Nicht gesendet": "Not sent",
+  "Nicht gesendet. {0}": "Not sent. {0}"
 }

@@ -65,7 +65,7 @@ const NOT_YOURS: ApiError = ApiError(
 );
 
 /// One message as the member may see it: a quoted text from before they joined stays away.
-const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id','voice',m.voice,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'text',left(q.body,200),'file',q.file-'id','voice',q.voice) END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
+const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id','voice',m.voice,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'text',left(q.body,200),'file',q.file-'id','voice',q.voice) END,'key',CASE WHEN m.sender_id=lumen_uid() THEN m.client_key END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
 
 pub(crate) async fn begin(
     db: &Database,
@@ -232,12 +232,13 @@ pub(crate) async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, Method::GET).await?;
-    // What the others wrote reaches this device with this answer: their pages then show „angekommen“.
+    // What the others wrote reaches this device with this answer: their pages then show „angekommen“. The caller's
+    // own pages show nothing of it, so they are not told to read everything once more.
     let arrived: Vec<Uuid> = sqlx::query_scalar("UPDATE chat_members m SET delivered=(SELECT max(seq) FROM chat_messages x WHERE x.chat_id=m.chat_id) WHERE m.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM chat_messages y WHERE y.chat_id=m.chat_id AND y.seq>GREATEST(m.delivered,m.read) AND y.sender_id<>m.user_id AND y.note IS NULL) RETURNING m.chat_id")
         .fetch_all(tx.connection())
         .await?;
     for chat in arrived {
-        tx.chat_announce(chat, None).await?;
+        tx.chat_announce_others(chat).await?;
     }
     let chats: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'muted',me.muted,'unread',(SELECT count(*) FROM chat_messages u WHERE u.chat_id=c.id AND u.seq>me.read AND u.note IS NULL AND u.sender_id<>me.user_id),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read,'delivered',o.delivered) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('id',m.id,'links',m.links,'seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'file',m.file-'id','voice',m.voice,'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY coalesce(l.created,c.created) DESC,c.id")
         .fetch_all(tx.connection())

@@ -53,12 +53,25 @@ impl RequestTransaction {
         chat: Uuid,
         former: Option<Uuid>,
     ) -> Result<(), ApiError> {
+        self.chat_event(chat, former, true).await
+    }
+    /// The same for what changes nothing the caller's own pages show.
+    pub(crate) async fn chat_announce_others(&mut self, chat: Uuid) -> Result<(), ApiError> {
+        self.chat_event(chat, None, false).await
+    }
+    async fn chat_event(
+        &mut self,
+        chat: Uuid,
+        former: Option<Uuid>,
+        caller: bool,
+    ) -> Result<(), ApiError> {
         let payload = self.event_payload(serde_json::json!({"id": chat}));
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(who,NULL)::lumen_data_owner,'chat.changed',$2 FROM (SELECT user_id AS who FROM chat_members WHERE chat_id=$1 UNION SELECT $3::uuid WHERE $3::uuid IS NOT NULL) w")
+        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(who,NULL)::lumen_data_owner,'chat.changed',$2 FROM (SELECT user_id AS who FROM chat_members WHERE chat_id=$1 UNION SELECT $3::uuid WHERE $3::uuid IS NOT NULL) w WHERE $4 OR who IS DISTINCT FROM lumen_uid()")
             .bind(chat)
             .bind(Json(payload))
             .bind(former)
+            .bind(caller)
             .execute(self.connection())
             .await?;
         sqlx::query("SET LOCAL ROLE lumen_app")

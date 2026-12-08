@@ -217,6 +217,29 @@ def test_mobile_events_scope_change_and_live_revocation(rust_server):
         assert list(lines) == []
 
 
+def test_mobile_stream_keeps_a_late_commit_and_its_place(rust_server):
+    """Like the browser stream: a lower id that commits after a higher one still arrives, and the SSE ID stays high."""
+    from psycopg.types.json import Jsonb
+
+    _, user, mobile, _ = paired_mobile()
+    start = event(user, "irrelevant", {})
+
+    def insert(db):
+        return db.execute("INSERT INTO events(data_owner,kind,payload) VALUES(%s,'ignored',%s) RETURNING id",
+                          (DataOwner(user["id"]), Jsonb({}))).fetchone()["id"]
+
+    with rust_server.stream("GET", "/api/mobile/events/stream", headers=auth(mobile), params={"after": start}) as response:
+        lines = response.iter_lines()
+        assert decode(read_frame(lines))["event"] == "ready"
+        with connection(user["id"]) as slow:
+            early = insert(slow)
+            with connection(user["id"]) as quick:
+                late = insert(quick)
+            assert decode(read_frame(lines)) == cursor(late)
+        raw = read_frame(lines)
+        assert decode(raw) == cursor(early) and f"id: {late}" in raw
+
+
 @pytest.mark.parametrize("cursor", ["-1", "bad", str(2**63), "9" * 300])
 def test_mobile_events_invalid_headers_and_browser_denied(rust_server, cursor):
     owner, _, mobile, _ = paired_mobile()

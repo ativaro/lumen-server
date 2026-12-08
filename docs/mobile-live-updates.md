@@ -17,12 +17,18 @@ Frames contain only metadata, never event payloads, note text or credentials:
   and reconnect. `revoked`: discard the session. Both close the stream.
 
 Replay is bounded to 200 rows and duplicate resource invalidations are coalesced.
-Overflow resets the view instead of replaying an unbounded history. Authorization
-is rechecked in a short transaction every second, with an idle comment every
-15 seconds and no database connection retained while sleeping. Publication locks
-prevent skipping an earlier uncommitted event; stale batches under backpressure
-are rechecked. This remains one database poll per active foreground client per
-second; shared wakeups would be needed for substantially higher concurrency.
+Overflow resets the view instead of replaying an unbounded history.
+
+The browser, mobile and desktop streams read when PostgreSQL announces new events
+or a change of access (sessions, device rights, accounts, project members;
+migration 287), through one listening connection per server process, and at least
+every 15 seconds. Authorization is rechecked in a short transaction with each of
+these reads; no database connection is retained while a stream sleeps. A lost
+notification only delays: without the listener a stream looks every second.
+Event ids are taken before commit, so a notification names the lowest new id and
+a stream that already sent a higher one reads back to it, sending nothing twice;
+the SSE ID never moves backwards. Publication locks prevent skipping an earlier
+uncommitted event; stale batches under backpressure are rechecked.
 
 Build 17 coalesces reloads, refreshes the visible view on foreground return and
 retains periodic fallback for older/disconnected servers and event coverage gaps.

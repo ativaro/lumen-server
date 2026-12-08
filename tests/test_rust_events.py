@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from file_fixtures import event
 from database import DataOwner
@@ -148,6 +149,56 @@ def test_native_stream_tail_and_live_revocation(rust_server):
         assert owner.post("/api/auth/logout").status_code == 200
         assert "event: revoked" in read_frame(lines)
         assert list(lines) == []
+
+
+def test_native_stream_is_told_at_once_and_loses_nothing(rust_server):
+    """PostgreSQL wakes the stream (migration 287). A transaction that commits late carries a lower id than one
+    already sent, and a notification can go unheard while the listener is away: neither event may be lost."""
+    import json
+    import time
+
+    owner, user = account()
+
+    def insert(db):
+        # Like chat's announcement: no advisory lock of the owner, so nothing orders the two commits.
+        return db.execute(
+            "INSERT INTO events(data_owner,kind,payload) VALUES(%s,'test.late',%s) RETURNING id",
+            (DataOwner(user["id"]), Jsonb({"id": str(uuid4())})),
+        ).fetchone()["id"]
+
+    def arrives(lines):
+        frame = read_frame(lines)
+        while "keepalive" in frame:
+            frame = read_frame(lines)
+        return json.loads(frame.split("data: ", 1)[1])["id"], frame
+
+    with rust_server.stream("GET", "/api/events/stream", headers=auth(owner), params={"tail": "true"}) as response:
+        lines = response.iter_lines()
+        assert "keepalive" in read_frame(lines)
+        with connection(user["id"]) as slow:
+            early = insert(slow)
+            with connection(user["id"]) as quick:
+                late = insert(quick)
+            assert arrives(lines)[0] == late
+        found, frame = arrives(lines)
+        assert found == early and f"id: {late}" in frame, "the client's place never moves back"
+        time.sleep(0.2)
+        with connection(user["id"]) as db:
+            prompt = insert(db)
+        began = time.monotonic()
+        assert arrives(lines)[0] == prompt, "and nothing came twice"
+        assert time.monotonic() - began < 0.7
+        with connection() as db:
+            gone = db.execute(
+                "SELECT count(pg_terminate_backend(pid)) AS n FROM pg_stat_activity "
+                "WHERE datname=current_database() AND query LIKE 'LISTEN %lumen_events%' AND pid<>pg_backend_pid()"
+            ).fetchone()["n"]
+        assert gone >= 1
+        with connection(user["id"]) as db:
+            unheard = insert(db)
+        began = time.monotonic()
+        assert arrives(lines)[0] == unheard
+        assert time.monotonic() - began < 5
 
 
 @pytest.mark.parametrize("last", ["-1", "1.0", "bogus", str(2**63)])

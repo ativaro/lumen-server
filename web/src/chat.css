@@ -74,6 +74,11 @@
 .ch-meta { display: flex; justify-content: flex-end; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; line-height: 16px; }
 .ch-ticks { display: inline-flex; vertical-align: -2px; color: var(--muted); }
 .ch-ticks.read { color: var(--read); }
+.ch-message.refused .ch-bubble { border-color: var(--danger); }
+.ch-refused { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 8px; margin: 4px 0 8px; font-size: 12px; line-height: 18px; }
+.ch-refused > span { flex-basis: 100%; color: var(--danger); text-align: right; }
+.panorama .ch-page .ch-refused button { min-height: 32px; padding: 2px 10px; font-size: 12px; }
+.ch-unsent { color: var(--danger); }
 .ch-muted { display: inline-flex; flex-shrink: 0; color: var(--muted); }
 .ch-count.muted { background: var(--line); color: var(--text); }
 .ch-page .ch-more { width: 28px; min-height: 28px; flex-shrink: 0; padding: 0; border: 0; background: transparent; color: var(--muted); opacity: .7; }

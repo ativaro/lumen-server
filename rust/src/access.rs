@@ -400,6 +400,7 @@ pub struct Database {
     origin: String,
     storage_url: String,
     upload_slots: std::sync::Arc<tokio::sync::Semaphore>,
+    live: std::sync::Arc<std::sync::OnceLock<crate::events::Live>>,
 }
 
 pub(crate) struct PdfReadSlot {
@@ -687,6 +688,12 @@ impl Database {
         Ok(())
     }
 
+    /// The listener of this database's open event streams, started with the first of them.
+    pub(crate) fn live(&self) -> &crate::events::Live {
+        self.live
+            .get_or_init(|| crate::events::Live::start(self.clone()))
+    }
+
     pub async fn connect(url: &str, origin: &str) -> Result<Self, Error> {
         Self::connect_with_limit(url, origin, 8).await
     }
@@ -786,6 +793,7 @@ impl Database {
             origin: origin.to_owned(),
             storage_url: url.to_owned(),
             upload_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            live: Default::default(),
         };
         let _ = PROCESS.set(database.clone());
         Ok(database)

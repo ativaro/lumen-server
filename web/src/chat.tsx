@@ -1,13 +1,14 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { BellOff, Check, CheckCheck, ChevronLeft, FileText, Mic, MoreHorizontal, PanelRight, Pause, Play, Plus, SendHorizontal, X } from "lucide-react";
-import { api } from "./api";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { BellOff, Check, CheckCheck, ChevronLeft, Clock, FileText, Mic, MoreHorizontal, PanelRight, Pause, Play, Plus, SendHorizontal, X } from "lucide-react";
+import { api, csrf } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
 import { MakeDialog, Modal } from "./chat-make";
+import { createOutbox, type Outgoing } from "./chat-outbox";
 import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
-import { liveRefresh } from "./live-refresh";
+import { liveConnected, liveRefresh } from "./live-refresh";
 import { refreshQueue } from "./refresh-queue";
 import "./chat.css";
 
@@ -19,6 +20,8 @@ type Message = Carried & {
   reply?: string | null; quote?: (Carried & { sender: string; text: string }) | null;
   /** In the chat list: the first reference of a last message that is nothing but references. */
   link?: Card;
+  /** On one's own message: what it was sent with, to recognise it as the entry that is on its way. */
+  key?: string | null;
 };
 /** A reference of a message, as this person sees the thing. */
 type Link = Card & { message: string; how: "shared" | "made"; blind?: string[]; share?: boolean };
@@ -28,8 +31,8 @@ type Room = {
   reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; project?: Card | null; older?: boolean; more?: boolean; names: Record<string, string>;
 };
 type Person = { id: string; name: string };
-/** A file or recording that waits to be sent. */
-type Waiting = { file: File; voice?: number };
+/** A file or recording that waits to be sent; once in the Drive, its id there. */
+type Waiting = { file: File; voice?: number; upload?: string };
 
 const signs = ["👍", "❤️", "😄", "🙏"];
 // The longest recording of one voice message, in seconds.
@@ -61,6 +64,51 @@ const moment = () => new Date().toLocaleString("sv-SE").replaceAll(":", ".");
 // The same colour for the same person on every device.
 const tint = (id: string) => 1 + [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
 const initial = (name: string) => [...name.trim()][0]?.toLocaleUpperCase() ?? "?";
+
+/** Puts a file into the sender's own Drive and answers its id. */
+async function upload(file: File, owner: string, step: (progress: string) => void) {
+  const run = (value: File) => uploadDrive<{ id: string }>(value, owner, null, undefined,
+    (done, total) => step(`${total ? Math.round(done / total * 100) : 100} %`));
+  try { return (await run(file)).id; }
+  catch (e) {
+    if ((e as { status?: number }).status !== 409) throw e;
+    // The Drive already has a file of this name: the same one with the time in its name.
+    const dot = file.name.lastIndexOf("."), at = dot > 0 ? dot : file.name.length;
+    return (await run(new File([file], `${file.name.slice(0, at)} ${moment()}${file.name.slice(at)}`, { type: file.type }))).id;
+  }
+}
+/** The server refuses a message without saying which reference: ask for each, as "In Chat & Meet" does. */
+async function unavailable(things: Card[]) {
+  const names = await Promise.all(things.map(card => api("/chats/linked?" + new URLSearchParams({ kind: card.kind!, id: card.id! }))
+    .then(() => "", e => (e as { status?: number }).status === 404 ? cardLabel(card) : "")));
+  return names.filter(Boolean);
+}
+/** A message of this page that the chat has not read back yet. */
+type Sending = Outgoing & {
+  owner: string; session: string; created: string; text: string; reply: Message | null; links: Card[]; attached: Waiting | null;
+  /** How far its file is; and that a reference of it is not there any more. */
+  progress?: string; gone?: boolean;
+};
+const sending = createOutbox<Sending>(
+  async entry => {
+    // Only under the sign-in it was written in: after a change nothing goes out by itself.
+    if (entry.session !== csrf) throw new Error("");
+    if (entry.attached) {
+      entry.attached.upload ??= await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }));
+      sending.patch(entry.key, { progress: undefined });
+    }
+    return (await api<{ seq: number }>(`/chats/${entry.chat}/messages`, {
+      text: entry.text, reply_to: entry.reply?.id ?? null, key: entry.key, file: entry.attached?.upload ?? null, voice: entry.attached?.voice ?? null,
+      links: entry.links.map(({ kind, id }) => ({ kind, id })),
+    })).seq;
+  },
+  async (error, entry) => {
+    const gone = (error as { status?: number }).status === 404 ? await unavailable(entry.links) : [];
+    return gone.length
+      ? { gone: true, error: say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(locale()).format(gone)) }
+      : { error: say("Nicht gesendet. {0}", (error as Error).message).trim() };
+  },
+);
 
 type Arrival = "sent" | "delivered" | "read";
 /** How far a message got with everyone who is in the chat, has an account and could see it. With nobody left of those
@@ -139,7 +187,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [waiting, setWaiting] = useState<Waiting | null>(null);
-  const [progress, setProgress] = useState("");
+  const queued = useSyncExternalStore(sending.subscribe, sending.all);
   const [recording, setRecording] = useState<number | null>(null);
   const take = useRef<{ stop: AbortController; then: "" | "send" | "drop" } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -151,7 +199,6 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const files = useRef(new Map<string, Waiting | null>());
   // "In Chat teilen" without a chat: this thing goes into the one begun next.
   const first = useRef<Card>(undefined);
-  const attempt = useRef<{ chat: string; text: string; reply: string; links: string; key: string; file?: File; upload?: string }>({ chat: "", text: "", reply: "", links: "", key: "" });
   const stream = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const queue = useRef<ReturnType<typeof refreshQueue> | null>(null);
@@ -202,7 +249,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   }, [named, readFailed]);
 
   useEffect(() => {
-    const updates = refreshQueue(() => Promise.all([loadList().catch(readFailed), loadRoom()]).then(() => undefined));
+    // A short rest: a message that follows another one at once should not wait a quarter of a second to show.
+    const updates = refreshQueue(() => Promise.all([loadList().catch(readFailed), loadRoom()]).then(() => undefined), 50);
     queue.current = updates;
     updates.request();
     const back = () => { if (document.visibilityState === "visible") updates.request(); };
@@ -217,7 +265,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (!element || !at || room?.id !== open) return;
     element.scrollTop = at === "end" ? element.scrollHeight : element.scrollHeight - at.height + at.top;
     place.current = null;
-  }, [room, open]);
+  }, [room, open, queued]);
 
   // An open chat on a visible page is read.
   const newest = room?.id === open ? room.messages.at(-1)?.seq ?? 0 : 0;
@@ -226,7 +274,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (!open || newest <= readTo) return;
     const mark = () => {
       if (document.visibilityState !== "visible") return;
-      void api("/chats/" + open + "/read", { seq: newest }).then(() => queue.current?.request(), () => undefined);
+      // With the event stream the server says what changed; reading once more here would be the second time.
+      void api("/chats/" + open + "/read", { seq: newest }).then(() => { if (!liveConnected()) queue.current?.request(); }, () => undefined);
     };
     mark();
     document.addEventListener("visibilitychange", mark);
@@ -248,7 +297,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   function keep() {
     if (open) { drafts.current.set(open, text); picked.current.set(open, pending); files.current.set(open, waiting); }
   }
-  function forget(id: string) { drafts.current.delete(id); picked.current.delete(id); files.current.delete(id); }
+  function forget(id: string) { drafts.current.delete(id); picked.current.delete(id); files.current.delete(id); sending.drop(entry => entry.chat === id); }
   function choose(id: string) {
     stopRecording("drop"); keep();
     setText(drafts.current.get(id) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
@@ -301,61 +350,24 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     else setWanted("");
   }, [wanted, room]);
 
-  /** Puts a file into the sender's own Drive and answers its id. */
-  async function upload(file: File) {
-    const run = (value: File) => uploadDrive<{ id: string }>(value, me, null, undefined,
-      (done, total) => setProgress(`${value.name} · ${total ? Math.round(done / total * 100) : 100} %`));
-    try { return (await run(file)).id; }
-    catch (e) {
-      if ((e as { status?: number }).status !== 409) throw e;
-      // The Drive already has a file of this name: the same one with the time in its name.
-      const dot = file.name.lastIndexOf("."), at = dot > 0 ? dot : file.name.length;
-      return (await run(new File([file], `${file.name.slice(0, at)} ${moment()}${file.name.slice(at)}`, { type: file.type }))).id;
-    } finally { setProgress(""); }
-  }
-  /** The server refuses a message without saying which reference: ask for each, as "In Chat & Meet" does. */
-  async function unavailable(things: Card[]) {
-    const names = await Promise.all(things.map(card => api("/chats/linked?" + new URLSearchParams({ kind: card.kind!, id: card.id! }))
-      .then(() => "", e => (e as { status?: number }).status === 404 ? cardLabel(card) : "")));
-    return names.filter(Boolean);
-  }
-  /** Sends words, a file, references or several of these into a chat. The same again after a failure keeps its
-   * key and its upload, so a message that did arrive is not stored twice. */
-  async function post(id: string, value: string, attached: Waiting | null, things: Card[] = []) {
-    const quoted = reply?.id ?? "";
-    const links = things.map(({ kind, id }) => ({ kind, id }));
-    const last = attempt.current, named = JSON.stringify(links);
-    if (last.chat !== id || last.text !== value || last.reply !== quoted || last.links !== named || last.file !== attached?.file)
-      attempt.current = { chat: id, text: value, reply: quoted, links: named, file: attached?.file, key: crypto.randomUUID() };
-    const sending = attempt.current;
-    setBusy(true); setError(""); setMadeSaid("");
-    try {
-      if (attached) sending.upload ??= await upload(attached.file);
-      await api(`/chats/${id}/messages`, { text: value, reply_to: quoted || null, key: sending.key, file: sending.upload ?? null, voice: attached?.voice ?? null, links });
-      attempt.current = { chat: "", text: "", reply: "", links: "", key: "" };
-      if (attached) files.current.delete(id);
-      if (!attached?.voice) { drafts.current.delete(id); picked.current.delete(id); }
-      if (current.current === id) {
-        // A recording goes on its own and leaves the words being written where they are.
-        if (!attached?.voice) setText("");
-        if (!attached?.voice) setPending([]);
-        setWaiting(null); setReply(null); place.current = "end";
-      }
-      queue.current?.request();
-      return true;
-    } catch (e) {
-      const gone = (e as { status?: number }).status === 404 ? await unavailable(things) : [];
-      if (gone.length) setError(say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(locale()).format(gone)));
-      else failed(e);
-      return false;
+  /** Words, a file, references or several of these: they leave the input at once and show in the chat as on their way. */
+  function post(id: string, value: string, attached: Waiting | null, things: Card[] = []) {
+    // A recording goes on its own and leaves the words being written where they are.
+    if (!attached?.voice) { drafts.current.delete(id); picked.current.delete(id); }
+    if (attached) files.current.delete(id);
+    if (current.current === id) {
+      if (!attached?.voice) { setText(""); setPending([]); }
+      setWaiting(null); setReply(null); place.current = "end";
     }
-    finally { setBusy(false); field.current?.focus(); }
+    setError(""); setMadeSaid("");
+    sending.add({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf, created: new Date().toISOString(), text: value, reply, links: things, attached });
+    field.current?.focus();
   }
   function send(event?: FormEvent) {
     event?.preventDefault();
     if (!open || busy || !text.trim() && !waiting && !pending.length) return;
     // A voice message that waits goes alone: its words and references stay where they are.
-    void post(open, waiting?.voice ? "" : text, waiting, waiting?.voice ? [] : pending);
+    post(open, waiting?.voice ? "" : text, waiting, waiting?.voice ? [] : pending);
   }
   // On a phone the side view covers the chat: after picking something it makes way.
   const aside = () => { if (matchMedia("(max-width: 760px)").matches) setSide(""); field.current?.focus(); };
@@ -371,9 +383,9 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       const { blob } = await recordAudio(mine.stop.signal, (_, at) => { seconds = at; setRecording(Math.floor(at)); }, false, 0, longest);
       if (mine.then === "drop" || current.current !== chat || seconds < 0.5) return;
       const taken = { file: new File([blob], `${tr("Sprachnachricht")} ${moment()}.wav`, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
+      if (mine.then === "send") post(chat, "", taken);
       // Ended by the limit or the browser, not by the person: it waits for them to send it.
-      if (mine.then === "send" && await post(chat, "", taken)) return;
-      if (current.current === chat) setWaiting(taken); else files.current.set(chat, taken);
+      else if (current.current === chat) setWaiting(taken); else files.current.set(chat, taken);
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError(tr("Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben."));
     } finally {
@@ -442,6 +454,28 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const messages = view?.messages ?? [];
   const absent = people.filter(person => !members.some(member => member.id === person.id));
   const quoteName = (id: string) => id === me ? tr("Du") : nameOf(id);
+  const outgoing = queued.filter(entry => entry.owner === me);
+  const stored = new Set(messages.map(message => message.key));
+  // An entry leaves once the chat itself shows its message.
+  const shownNow = (entry: Sending) => !!view && entry.chat === open && (stored.has(entry.key) || !!entry.seq && newest >= entry.seq);
+  const unsent = view ? outgoing.filter(entry => entry.chat === open && !shownNow(entry)) : [];
+  useEffect(() => { sending.drop(shownNow); }, [queued, view]);
+  // Without the event stream nobody says that something was stored.
+  const storedKeys = outgoing.filter(entry => entry.seq).map(entry => entry.key).join();
+  useEffect(() => { if (storedKeys && !liveConnected()) queue.current?.request(); }, [storedKeys]);
+  // The words under a message that did not go grow at the end: whoever is there stays there.
+  const refusedKeys = unsent.filter(entry => entry.error).map(entry => entry.key).join();
+  useLayoutEffect(() => {
+    const element = stream.current;
+    if (element && refusedKeys && element.scrollHeight - element.scrollTop - element.clientHeight < 200) element.scrollTop = element.scrollHeight;
+  }, [refusedKeys]);
+  // A reference that is gone: the message comes back into the empty input, to take it out there.
+  useEffect(() => {
+    const back = unsent.find(entry => entry.gone);
+    if (!back || text || pending.length || waiting || reply) return;
+    setText(back.text); setPending(back.links); setWaiting(back.attached); setReply(back.reply); setError(back.error!);
+    sending.drop(entry => entry.key === back.key);
+  }, [queued, view?.id]);
   const linked = (id: string | null | undefined, how: Link["how"] = "shared") => view?.links.filter(link => link.message === id && link.how === how) ?? [];
   function jumpTo(id: string) {
     const element = stream.current?.querySelector<HTMLElement>(`[data-message="${id}"]`);
@@ -470,7 +504,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
               <span><b>{titleOf(chat)}</b>{last && <small>{stamp(last.created)}</small>}</span>
               <span>
                 <small className="ch-preview">
-                  {!last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
+                  {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
                     {last.sender === me ? <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
                     {" "}{snippet(last, last.link)}</>}
                 </small>
@@ -503,7 +537,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
         </header>
         <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0}>
           {view?.older && <button className="secondary ch-older" onClick={() => void older()}>{tr("Ältere Nachrichten laden")}</button>}
-          {view && !messages.length && <p className="ch-empty">{tr("Noch keine Nachricht")}</p>}
+          {view && !messages.length && !unsent.length && <p className="ch-empty">{tr("Noch keine Nachricht")}</p>}
           {messages.map((message, index) => {
             const previous = messages[index - 1];
             const first = !previous || day(previous.created) !== day(message.created);
@@ -551,10 +585,37 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                 </article>}
             </Fragment>;
           })}
+          {unsent.map((entry, index) => {
+            const previous = index ? { created: unsent[index - 1].created, own: true } : messages.length ? { created: messages.at(-1)!.created, own: messages.at(-1)!.sender === me && !messages.at(-1)!.note } : null;
+            const first = !previous || day(previous.created) !== day(entry.created);
+            return <Fragment key={entry.key}>
+              {first && <p className="ch-day">{day(entry.created)}</p>}
+              <article className={"ch-message own" + (!first && previous?.own ? " same" : "") + (entry.error ? " refused" : "")} aria-label={`${tr("Du")}, ${clock(entry.created)}`}>
+                <div className="ch-line">
+                  <div className="ch-bubble">
+                    {entry.reply && <span className={"ch-quote p" + tint(entry.reply.sender)}><b>{quoteName(entry.reply.sender)}</b><span>{snippet(entry.reply, linked(entry.reply.id)[0])}</span></span>}
+                    {entry.text.trim() && <p>{entry.text.trim()}</p>}
+                    {entry.attached && <span className="ch-file"><FileText size={22} aria-hidden="true" /><span>
+                      <b>{entry.attached.voice ? say("Sprachnachricht {0}", mmss(entry.attached.voice)) : entry.attached.file.name}</b><small>{bytes(entry.attached.file.size)}</small>
+                    </span></span>}
+                    {entry.links.map(card => <LinkCard key={card.kind! + card.id} card={card} />)}
+                    <span className="ch-meta"><time dateTime={entry.created}>{clock(entry.created)}</time>
+                      {!entry.error && (entry.seq ? <Ticks state="sent" /> : <>{entry.progress}<span className="ch-ticks pending" role="img" aria-label={tr("unterwegs")} title={tr("unterwegs")}><Clock size={13} aria-hidden="true" /></span></>)}
+                    </span>
+                  </div>
+                </div>
+                {entry.error && <div className="ch-refused">
+                  <span role="alert">{entry.error}</span>
+                  <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
+                  <button className="ch-quiet" onClick={() => sending.drop(row => row.key === entry.key)}>{tr("Verwerfen")}</button>
+                </div>}
+              </article>
+            </Fragment>;
+          })}
         </div>
         <form className="ch-composer" onSubmit={send}>
           {error && !dialog && <p className="error" role="alert">{error}</p>}
-          <p className="ch-status" role="status">{progress || madeSaid}</p>
+          <p className="ch-status" role="status">{madeSaid}</p>
           {waiting && <div className="ch-waiting">
             <span>{waiting.voice ? say("Sprachnachricht {0}", mmss(waiting.voice)) : waiting.file.name}</span>
             <button type="button" disabled={busy} aria-label={tr("Anhang entfernen")} onClick={() => setWaiting(null)}><X size={18} aria-hidden="true" /></button>

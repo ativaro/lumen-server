@@ -1,5 +1,6 @@
-// The caller reports failures; this queue coalesces events and permits later retries.
-export function refreshQueue(refresh: () => Promise<void>) {
+// The caller reports failures; this queue coalesces events and permits later retries. `pause` is the rest between
+// two reads: what arrives during it waits that long.
+export function refreshQueue(refresh: () => Promise<void>, pause = 250) {
   let disposed = false, running = false, pending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const settled = () => {
@@ -7,7 +8,7 @@ export function refreshQueue(refresh: () => Promise<void>) {
     if (!disposed) timer = setTimeout(() => {
       timer = undefined;
       if (pending) request();
-    }, 250);
+    }, pause);
   };
   const request = () => {
     if (disposed) return;

@@ -1,6 +1,7 @@
 // One stream state per page. Consumers share invalidations and poll only while offline.
 let connected = false;
 const listeners = new Set<(kind?: string) => void>();
+export const liveConnected = () => connected;
 export function invalidateLive(kind: string) { for (const listener of listeners) listener(kind); }
 export function liveChanged(value: boolean, kind?: string) {
   const opened = value && !connected;

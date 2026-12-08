@@ -2,6 +2,7 @@
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
+    events::{Follow, PATIENCE},
 };
 use axum::{
     extract::{Query, State},
@@ -346,11 +347,14 @@ struct Batch {
     scope: Vec<String>,
     areas: Vec<String>,
     frames: VecDeque<(String, Value)>,
+    /// The events the frames stand for.
+    read: Vec<i64>,
 }
 async fn batch(
     db: &Database,
     headers: &HeaderMap,
     after: i64,
+    (from, known): (i64, Vec<i64>),
     revision: Option<i32>,
     previous: Option<&Vec<String>>,
     desktop: bool,
@@ -362,6 +366,7 @@ async fn batch(
             scope: vec![],
             areas: vec![],
             frames: VecDeque::from([("permissions".into(), json!({"reason":"changed"}))]),
+            read: vec![],
         });
     }
     let areas = AREAS
@@ -383,7 +388,7 @@ async fn batch(
         None
     };
     let rows: Vec<SqlJson<Value>> = if reason.is_none() {
-        sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',left(kind,64),'payload',jsonb_build_object('id',left(payload->>'id',37)),'project_id',project_id) FROM events WHERE id>$1 AND id<=$2 ORDER BY id LIMIT 201").bind(after).bind(latest).fetch_all(tx.connection()).await?
+        sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',left(kind,64),'payload',jsonb_build_object('id',left(payload->>'id',37)),'project_id',project_id) FROM events WHERE id>$1 AND id<=$2 AND NOT id=ANY($3) ORDER BY id LIMIT 201").bind(from).bind(latest).bind(known).fetch_all(tx.connection()).await?
     } else {
         vec![]
     };
@@ -391,6 +396,11 @@ async fn batch(
         Some("gap")
     } else {
         reason
+    };
+    let read = if reason.is_some() {
+        vec![]
+    } else {
+        rows.iter().filter_map(|row| row.0["id"].as_i64()).collect()
     };
     let mut frames = VecDeque::new();
     if let Some(reason) = reason {
@@ -454,6 +464,7 @@ async fn batch(
         scope: keys,
         areas,
         frames,
+        read,
     })
 }
 
@@ -467,7 +478,9 @@ struct Stream {
     checked: Instant,
     wait: bool,
     done: bool,
-    quiet: u8,
+    spoke: Instant,
+    follow: Follow,
+    unsent: Vec<i64>,
     desktop: bool,
 }
 pub(crate) async fn stream(
@@ -498,6 +511,8 @@ pub(crate) async fn stream(
             StatusCode::BAD_REQUEST,
             "Ungültiger Ereigniscursor.",
         ))?;
+    let mut follow = Follow::new(db.live());
+    follow.begin(after.max(last));
     let state = Stream {
         db,
         headers,
@@ -508,7 +523,9 @@ pub(crate) async fn stream(
         checked: Instant::now(),
         wait: false,
         done: false,
-        quiet: 0,
+        spoke: Instant::now(),
+        follow,
+        unsent: Vec::new(),
         desktop,
     };
     let stream = futures_util::stream::unfold(state, |mut s| async move {
@@ -518,27 +535,45 @@ pub(crate) async fn stream(
         loop {
             if s.checked.elapsed() >= Duration::from_millis(500) {
                 s.pending.clear();
+                s.unsent.clear();
             }
             if let Some((kind, value)) = s.pending.pop_front() {
-                if let Some(id) = value["id"].as_i64() {
-                    s.cursor = id;
+                let id = value["id"].as_i64();
+                if let Some(id) = id {
+                    if kind == "reset" {
+                        s.cursor = id;
+                        s.follow.begin(id);
+                    } else {
+                        // A late commit's lower id never moves the client's place back.
+                        s.cursor = s.cursor.max(id);
+                    }
+                }
+                if s.pending.is_empty() {
+                    for id in s.unsent.drain(..) {
+                        s.follow.sent(id);
+                    }
                 }
                 if kind == "permissions" {
                     s.done = true;
                 }
                 let mut frame = Event::default().event(kind).data(value.to_string());
-                if let Some(id) = value["id"].as_i64() {
-                    frame = frame.id(id.to_string());
+                if id.is_some() {
+                    frame = frame.id(s.cursor.to_string());
                 }
+                s.spoke = Instant::now();
                 return Some((Ok::<_, Infallible>(frame), s));
             }
             if s.wait {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                s.follow
+                    .wait(PATIENCE.saturating_sub(s.spoke.elapsed()))
+                    .await;
             }
+            let look = s.follow.look(s.cursor);
             let result = match batch(
                 &s.db,
                 &s.headers,
                 s.cursor,
+                look,
                 s.revision,
                 s.scope.as_ref(),
                 s.desktop,
@@ -564,14 +599,14 @@ pub(crate) async fn stream(
             }
             s.revision = Some(result.revision);
             s.scope = Some(result.scope);
-            s.quiet = if result.frames.is_empty() {
-                s.quiet + 1
-            } else {
-                0
-            };
+            let quiet = result.frames.is_empty();
+            if quiet {
+                s.follow.settled();
+            }
+            s.unsent = result.read;
             s.pending.extend(result.frames);
-            if s.quiet >= 15 {
-                s.quiet = 0;
+            if quiet && s.spoke.elapsed() >= PATIENCE {
+                s.spoke = Instant::now();
                 return Some((Ok(Event::default().comment("keepalive")), s));
             }
         }

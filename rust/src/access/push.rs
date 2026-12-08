@@ -10,6 +10,7 @@ use std::{str::FromStr, time::Duration};
 use uuid::Uuid;
 
 impl Database {
+    /// A connection of its own to listen on, outside the request pool: for push work and for open event streams.
     pub(crate) async fn push_listener(&self) -> Result<(PgPool, PgListener), Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(&self.storage_url)?
             .disable_statement_logging();

@@ -111,6 +111,8 @@ def test_two_accounts_write_each_other_and_a_third_sees_nothing(people):
     assert [m["text"] for m in seen["messages"]] == ["Hallo Ben,\nbist du da?"] and seen["older"] is False
     mine = {m["id"]: m for m in seen["members"]}
     assert mine[ben.id]["read"] < first <= mine[anna.id]["read"], "sent, not read yet"
+    # The sender's page recognises its own pending bubble by the key; nobody else gets it.
+    assert show(anna, chat)["messages"][0]["key"] == key and seen["messages"][0]["key"] is None
 
     before = cursor(anna)
     ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
@@ -358,8 +360,9 @@ def test_arrived_means_a_page_of_the_person_has_loaded_it(people):
         return {member["id"]: member[key] for member in show(anna, chat)["members"]}
 
     assert state("delivered")[ben.id] < seq
-    start = cursor(anna)
+    start, own = cursor(anna), cursor(ben)
     assert listed(ben)[chat]["unread"] == 1
+    assert changed(ben, own) == [], "the page that fetched it is not told to read everything again"
     assert state("delivered")[ben.id] == seq > state("delivered")[cleo.id] and state("read")[ben.id] < seq
     assert changed(anna, start) == [chat], "the sender's page learns that it arrived"
     after = cursor(anna)
