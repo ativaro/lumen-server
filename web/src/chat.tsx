@@ -92,7 +92,7 @@ async function unavailable(things: Card[]) {
 }
 /** A message of this page that the chat has not read back yet. */
 type Sending = Outgoing & {
-  owner: string; session: string; created: string; text: string; reply: Message | null; links: Card[]; attached: Waiting | null;
+  session: string; created: string; text: string; reply: Message | null; links: Card[]; attached: Waiting | null;
   /** How far its file is; that a reference of it is not there any more; that its words were changed after a try. */
   progress?: string; gone?: boolean; changed?: boolean;
 };
@@ -403,10 +403,16 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (!editing || !view) return;
     const { entry, message, text: value, bare } = editing, words = value.trim();
     if (!words && !bare) return;
+    // One that has not left takes the new words along: refused, it goes again with its key; waiting its turn, it keeps
+    // its place. One on its way right now is changed once it is there: until then the input keeps the words.
+    if (entry) {
+      const at = unsent.findIndex(row => row.key === entry.key), change = { text: value, changed: entry.changed || words !== entry.text.trim() };
+      if (unsent[at]?.error) sending.again(entry.key, { ...change, session: csrf });
+      else if (at >= 0 && waits(at)) sending.patch(entry.key, change);
+      else return;
+    }
     setEditing(null); setError("");
-    // One that did not go leaves again, with its key and the new words.
-    if (entry) sending.again(entry.key, { text: value, changed: entry.changed || words !== entry.text.trim(), session: csrf });
-    else if (words !== message!.text) void rewrite(open, message!, editing);
+    if (message && words !== message.text) void rewrite(open, message, editing);
   }
   /** Shows the new words at once; if the server does not take them, the old ones come back and the input keeps the new. */
   async function rewrite(chat: string, message: Message, attempt: Editing) {
@@ -511,6 +517,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // An entry leaves once the chat itself shows its message.
   const shownNow = (entry: Sending) => !!view && entry.chat === open && (stored.has(entry.key) || !!entry.seq && newest >= entry.seq);
   const unsent = view ? outgoing.filter(entry => entry.chat === open && !shownNow(entry)) : [];
+  // Behind one that did not go.
+  const waits = (at: number) => unsent.slice(0, at).some(row => row.error);
   useEffect(() => { sending.drop(shownNow); }, [queued, view]);
   // Without the event stream nobody says that something was stored.
   const storedKeys = outgoing.filter(entry => entry.seq).map(entry => entry.key).join();
@@ -701,9 +709,12 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                     </span>
                   </div>
                 </div>
-                {entry.error && <div className="ch-refused">
-                  <span role="alert">{entry.error}</span>
-                  <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
+                {/* What waits behind one that did not go can be changed or taken out; the one really on its way cannot. */}
+                {(entry.error || waits(index)) && <div className="ch-refused">
+                  {entry.error && <>
+                    <span role="alert">{entry.error}</span>
+                    <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
+                  </>}
                   {/* A reference that is gone cannot be taken out here: such a one comes back into the empty input. */}
                   {!entry.gone && !entry.attached?.voice && recording === null && <button className="ch-quiet" onClick={() => editUnsent(entry)}>{tr("Ändern")}</button>}
                   <button className="ch-quiet" onClick={() => sending.drop(row => row.key === entry.key)}>{tr("Verwerfen")}</button>
@@ -777,8 +788,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
               }} />
             {/* As usual: without words or a file the microphone, with them the send button. */}
             {editing
-              ? <button className="primary ch-send" aria-label={tr(editing.entry ? "Senden" : "Speichern")} title={tr(editing.entry ? "Senden" : "Speichern")} disabled={!view || busy || !value.trim() && !editing.bare}>
-                {editing.entry ? <SendHorizontal size={20} aria-hidden="true" /> : <Check size={20} aria-hidden="true" />}
+              ? <button className="primary ch-send" aria-label={tr(editing.entry?.error ? "Senden" : "Speichern")} title={tr(editing.entry?.error ? "Senden" : "Speichern")} disabled={!view || busy || !value.trim() && !editing.bare}>
+                {editing.entry?.error ? <SendHorizontal size={20} aria-hidden="true" /> : <Check size={20} aria-hidden="true" />}
               </button>
               : !text.trim() && !waiting && !pending.length
               ? <button type="button" className="ch-round" disabled={!view || busy} aria-label={tr("Sprachnachricht aufnehmen")} title={tr("Sprachnachricht aufnehmen")} onClick={() => void record()}><Mic size={20} aria-hidden="true" /></button>

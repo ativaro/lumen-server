@@ -20,11 +20,12 @@ Replay is bounded to 200 rows and duplicate resource invalidations are coalesced
 Overflow resets the view instead of replaying an unbounded history.
 
 The browser, mobile and desktop streams read when PostgreSQL announces new events
-or a change of access (sessions, device rights, accounts, project members;
-migration 287), through one listening connection per server process, and at least
-every 15 seconds. Authorization is rechecked in a short transaction with each of
-these reads; no database connection is retained while a stream sleeps. A lost
-notification only delays: without the listener a stream looks every second.
+or a change of access (sessions, device rights, accounts, project members, Drive
+shares, and a move or restore in Drive; migration 287), through one listening
+connection per server process, and at least every 15 seconds. Authorization is
+rechecked in a short transaction with each of these reads; no database connection
+is retained while a stream sleeps. A lost notification only delays: without the
+listener a stream looks every second.
 Event ids are taken before commit, so a notification names the lowest new id and
 a stream that already sent a higher one reads back to it, sending nothing twice;
 the SSE ID never moves backwards. Publication locks prevent skipping an earlier
