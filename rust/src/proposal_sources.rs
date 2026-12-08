@@ -129,9 +129,11 @@ pub(crate) async fn revision(
     if accepted { Ok(()) } else { Err(changed()) }
 }
 
-/// A source a run was given along (`tasks.context_sources`), once `documents` has proven that it still exists and
-/// is released to the run. A memory that only changed since keeps counting: neither the run nor its conversation
-/// ends for it. A note must still be the version that was read.
+/// A source a run was given along (`tasks.context_sources`) or read with a tool (its receipt), once `documents` has
+/// proven that it still exists and is released to the run. A memory that only changed since keeps counting: neither the
+/// run nor its conversation ends for it, however it got the memory (Lumen's own learning changes memories while the
+/// next question runs). A write is still held to the version it was made for. A note must still be the version that
+/// was read.
 pub(crate) async fn given(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -421,7 +423,7 @@ async fn reads(
             serde_json::from_value(row["sources"].clone()).map_err(|_| invalid())?;
         for document in documents(tx, &ids, destination).await? {
             let key = document["id"].as_str().ok_or_else(invalid)?;
-            revision(
+            given(
                 tx,
                 task_id,
                 &document,

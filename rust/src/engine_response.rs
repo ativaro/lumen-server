@@ -40,7 +40,7 @@ async fn abandoned(
                     let data = &event["properties"];
                     if event["type"] == "session.error" && data["sessionID"] == session {
                         let words = data["error"]["data"]["message"].as_str().unwrap_or("");
-                        said.get_or_insert(words.lines().next().unwrap_or("").to_owned());
+                        said = Some(words.lines().next().unwrap_or("").to_owned());
                     }
                 },
                 None => stream = None,
@@ -51,8 +51,9 @@ async fn abandoned(
                 let Ok(status) = status else { continue };
                 let busy = matches!(status[session]["type"].as_str(), Some("busy" | "retry"));
                 idle = if busy { 0 } else { idle + 1 };
-                // The reply loop reads once a second and takes a reply that is there well within this.
-                if idle >= if said.is_some() { 3 } else { 15 } {
+                // The reply loop reads once a second and takes a reply that is there well within this. Said or not, the
+                // same time: the engine gets over some errors (a full context) and answers after all.
+                if idle >= 15 {
                     return said;
                 }
                 if stream.is_none() {
@@ -143,6 +144,8 @@ mod tests {
         blocked: bool,
         /// The engine accepts the prompt and gives up on it, saying why (`true`) or not at all.
         gives_up: Option<bool>,
+        /// The engine reports an error, gets over it and has its reply there a few seconds after it went idle.
+        recovers: bool,
         /// A run of this many tool steps: every message poll shows one more, then the answer.
         steps: usize,
         polls: AtomicUsize,
@@ -167,6 +170,7 @@ mod tests {
                 finished: AtomicBool::new(false),
                 blocked: false,
                 gives_up: None,
+                recovers: false,
                 steps: 0,
                 polls: AtomicUsize::new(0),
                 incomplete: false,
@@ -262,6 +266,14 @@ mod tests {
                         send.closed().await;
                         return;
                     }
+                    if state.recovers {
+                        let frame = json!({"type":"session.error","properties":{"sessionID":"turn_1","error":{"name":"ContextOverflowError","data":{"message":"Context is full."}}}});
+                        let _ = send
+                            .send(Ok(Bytes::from(format!("data: {frame}\n\n"))))
+                            .await;
+                        send.closed().await;
+                        return;
+                    }
                     for frame in [
                         json!({"type":"message.updated","properties":{"info":{"id":"a","sessionID":"turn_1","role":"assistant"}}}),
                         json!({"type":"message.part.updated","properties":{"part":{"id":"p","messageID":"a","sessionID":"turn_1","type":"text","text":"Live text"}}}),
@@ -297,13 +309,19 @@ mod tests {
                 }
                 reply(json!(rows))
             }
-            ("GET", "/session/turn_1/message") => reply(if state.finished.load(Ordering::SeqCst) {
-                json!([{"info":{"id":"a","sessionID":"turn_1","role":"assistant","time":{"completed":1},"finish":"stop"},
+            ("GET", "/session/turn_1/message") => reply(
+                if state.finished.load(Ordering::SeqCst)
+                    || state.recovers && state.polls.fetch_add(1, Ordering::SeqCst) >= 5
+                {
+                    json!([{"info":{"id":"a","sessionID":"turn_1","role":"assistant","time":{"completed":1},"finish":"stop"},
                     "parts":[{"id":"p","messageID":"a","sessionID":"turn_1","type":"text","text":"Verified final"}]}])
-            } else {
-                json!([])
-            }),
-            ("GET", "/session/status") if state.gives_up.is_some() => reply(json!({})),
+                } else {
+                    json!([])
+                },
+            ),
+            ("GET", "/session/status") if state.gives_up.is_some() || state.recovers => {
+                reply(json!({}))
+            }
             ("GET", "/session/status") => {
                 let queries = state.status_queries.fetch_add(1, Ordering::SeqCst) + 1;
                 if state.structured.load(Ordering::SeqCst) && queries >= 2 {
@@ -572,6 +590,22 @@ mod tests {
             assert_eq!(state.aborts.load(Ordering::SeqCst), 1);
             server.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn an_error_the_engine_got_over_does_not_cut_the_time_its_reply_has() {
+        let (engine, _, server) = peer(Peer {
+            recovers: true,
+            ..Peer::default()
+        })
+        .await;
+        let (worker, setup) = (Worker::default(), setup(true));
+        let result = run(&engine, &setup, json!({}), 25., &worker).await;
+        let Ok(reply) = result else {
+            panic!("the reply counts")
+        };
+        assert_eq!(reply["parts"][0]["text"], "Verified final");
+        server.abort();
     }
 
     #[tokio::test]

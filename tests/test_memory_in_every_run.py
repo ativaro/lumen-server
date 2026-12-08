@@ -266,6 +266,32 @@ def test_a_memory_that_only_changed_ends_neither_the_run_nor_the_conversation(mo
     assert "Neumann" in model.seen[1][1] and second["context_sources"] == [{"id": held["id"], "revision": 2}]
 
 
+@pytest.mark.parametrize("name", ["lumen_memory_read", "lumen_memory_list"])
+def test_a_memory_that_changed_after_a_tool_read_it_ends_neither_the_run_nor_the_conversation(model, name):
+    # As it happens when the learning from the last answer saves while the next question reads: the receipt keeps
+    # revision 1, the memory is at revision 2.
+    client, _ = account()
+    held = memory(client)
+
+    def read(task, context, check):
+        if len(model.seen) == 1:
+            arguments = {"id": held["id"]} if name == "lumen_memory_read" else {"query": "Zahnarzt"}
+            result = rpc(task["_native"], "tools/call", {"name": name, "arguments": arguments}, 2).json()["result"]
+            assert not result.get("isError") and "Quellmann" in json.dumps(result), result
+            change(client, held)
+            check()
+
+    model.during = read
+    first = executed(submit(client, QUESTION, tools=True))
+    assert first["state"] == "completed", first["error"]
+    with connection() as db:
+        receipts = db.execute("SELECT source_revisions FROM assistant_tool_calls WHERE task_id=%s", (first["id"],))
+        assert [row["source_revisions"][held["id"]] for row in receipts] == [1]
+    # The stored receipt does not lock the conversation either.
+    second = executed(submit(client, "Und jetzt?", tools=True, parent_id=str(first["id"])))
+    assert second["state"] == "completed", second["error"]
+
+
 def delete(client, held):
     client.delete(f"/api/documents/{held['id']}", params={"revision": held["revision"]}).raise_for_status()
 

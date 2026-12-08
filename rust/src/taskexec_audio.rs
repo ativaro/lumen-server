@@ -288,6 +288,23 @@ impl<G: Guard> Guard for Consent<'_, G> {
     }
 }
 
+/// The server's one speech recognition or synthesis, for a run. A run waits for it: the job queue keeps speech tasks
+/// apart, but a dictation or a project's audio holds the same lock. Consent is checked while it waits, so stopping the
+/// task ends the wait.
+async fn turn(
+    db: &Database,
+    key: i64,
+    guard: &impl Guard,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
+    loop {
+        if let Some(slot) = db.worker_lock(key).await? {
+            return Ok(slot);
+        }
+        guard.check().await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 /// The timestamped transcript of the task's recording.
 pub(crate) async fn transcribe(
     db: &Database,
@@ -313,13 +330,7 @@ pub(crate) async fn transcribe(
     };
     consent.check().await?;
     // one CPU recognition per server; add dedicated workers when demand warrants it.
-    let mut slot = db.worker_transaction().await?;
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249004)")
-        .fetch_one(&mut *slot)
-        .await?;
-    if !free {
-        return Err(Failure::Other);
-    }
+    let slot = turn(db, 86249004, &consent).await?;
     let directory = scratch("speech-jobs", id)?;
     let (location, row) = recording(db, actor, owner, file).await?;
     let stored = crate::file_storage::Object::open(location, false)
@@ -814,15 +825,7 @@ pub(crate) async fn render(
         }
         paths.push(path);
     }
-    let mut slot = db.worker_transaction().await?;
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249006)")
-        .fetch_one(&mut *slot)
-        .await?;
-    if !free {
-        return Err(shown(
-            "Eine Vertonung läuft bereits. Bitte danach erneut starten.",
-        ));
-    }
+    let slot = turn(db, 86249006, guard).await?;
     let directory = scratch("voice-jobs", id)?;
     let started = Instant::now();
     let (threads, chunk_budget) = synthesis_budget(

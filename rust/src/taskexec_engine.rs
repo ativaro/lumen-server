@@ -244,31 +244,36 @@ async fn retire(selected: impl Fn(&Key, &Entry) -> bool) {
     }
 }
 
+/// When the entry's engine was last handed out, if it has one that no run holds.
+fn unheld(entry: &Entry) -> Option<Instant> {
+    let slot = entry.0.try_lock().ok()?;
+    let slot = slot.as_ref().filter(|slot| Arc::strong_count(slot) == 1)?;
+    slot.used.lock().ok().map(|used| *used)
+}
+
 /// The engine that has rested the longest among those no run holds.
 fn rested(pool: &HashMap<Key, Arc<Entry>>) -> Option<Key> {
     pool.iter()
-        .filter_map(|(key, entry)| {
-            let slot = entry.0.try_lock().ok()?;
-            let slot = slot.as_ref().filter(|slot| Arc::strong_count(slot) == 1)?;
-            let used = *slot.used.lock().ok()?;
-            Some((used, key))
-        })
+        .filter_map(|(key, entry)| Some((unheld(entry)?, key)))
         .min_by_key(|(used, _)| *used)
         .map(|(_, key)| key.clone())
 }
 
-/// This key's place in the pool. A kept engine no run holds makes room; while every engine is in use the caller waits
-/// for the next one, since with several jobs at once the image expert can be one more than there are places.
-async fn admit(key: &Key, guard: &impl Guard) -> Result<Arc<Entry>, Failure> {
+/// An engine started within the places there are (`engine_process::ENGINES`): while all are taken, a kept engine no run
+/// holds makes room, and without one the caller waits for the next free place. The places themselves are asked, not the
+/// pool: a run can hold an engine the pool no longer lists, and with several jobs at once the image expert can be one
+/// more than there are places.
+async fn placed<T, F: Future<Output = Result<T, ApiError>>>(
+    guard: &impl Guard,
+    mut start: impl FnMut() -> F,
+) -> Result<T, Failure> {
     let mut waited = 0;
     loop {
-        let resting = {
-            let mut pool = pool();
-            if pool.contains_key(key) || pool.len() < crate::engine_process::ENGINES {
-                return Ok(pool.entry(key.clone()).or_default().clone());
-            }
-            rested(&pool)
-        };
+        match start().await {
+            Err(error) if error.0 == StatusCode::TOO_MANY_REQUESTS => {}
+            other => return other.map_err(shown),
+        }
+        let resting = rested(&pool());
         match resting {
             Some(resting) => retire(|old, _| *old == resting).await,
             // looks once a second, and for a minute only: the image expert must still answer within the
@@ -323,16 +328,11 @@ async fn engine(
             && !old.1.starts_with("native:")
             && class(&old.1) == class(&key.1)
             && *old != key)
-            || entry.0.try_lock().is_ok_and(|slot| {
-                slot.as_ref().is_some_and(|slot| {
-                    slot.used
-                        .lock()
-                        .is_ok_and(|used| used.elapsed() > Duration::from_secs(600))
-                })
-            })
+            // An engine a run still holds is not idle, however long ago it was handed out.
+            || unheld(entry).is_some_and(|used| used.elapsed() > Duration::from_secs(600))
     })
     .await;
-    let entry = admit(&key, guard).await?;
+    let entry = pool().entry(key.clone()).or_default().clone();
     let mut slot = entry.0.lock().await;
     if let Some(cached) = slot.take() {
         let healthy = tokio::time::timeout(
@@ -365,9 +365,7 @@ async fn engine(
             }),
             vision,
         };
-        let mut engine = Engine::start_runtime(run.actor, cfg, &runtime)
-            .await
-            .map_err(shown)?;
+        let mut engine = placed(guard, || Engine::start_runtime(run.actor, cfg, &runtime)).await?;
         let ready = async {
             guard.check().await?;
             engine.ready().await.map_err(shown)?;
@@ -1506,37 +1504,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fifth_engine_waits_for_a_place_instead_of_being_refused() {
+    async fn a_start_without_a_free_place_takes_a_rested_engines_or_waits() {
         struct Allowed;
         impl Guard for Allowed {
             async fn check(&self) -> Result<(), Failure> {
                 Ok(())
             }
         }
-        let key = |name: String| (Uuid::new_v4(), name);
-        let held: Vec<_> = (0..crate::engine_process::ENGINES)
-            .map(|number| {
-                let key = key(format!("busy {number}"));
-                let entry = pool().entry(key.clone()).or_default().clone();
-                (key, entry)
+        let slot = |age: u64| {
+            Arc::new(Slot {
+                engine: Engine::test_client("http://127.0.0.1:1"),
+                used: Mutex::new(Instant::now() - Duration::from_secs(age)),
             })
-            .collect();
-        let fifth = key("one more".into());
-        let waiting = admit(&fifth, &Allowed);
-        tokio::pin!(waiting);
-        // Every place is taken by an engine that is starting: nothing to retire, so the caller stays.
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1500), &mut waiting)
-                .await
-                .is_err()
-        );
-        pool().remove(&held[0].0);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(3), waiting)
-                .await
-                .is_ok_and(|entry| entry.is_ok())
-        );
-        pool().retain(|key, _| *key != fifth && held.iter().all(|(busy, _)| busy != key));
+        };
+        let key = |name: &str| (Uuid::new_v4(), name.to_owned());
+        // Held by a run for longer than the 600 s an idle engine is kept.
+        let held = slot(700);
+        let (busy, idle) = (key("busy"), key("idle"));
+        for (name, kept) in [(&busy, held.clone()), (&idle, slot(60))] {
+            pool().insert(
+                name.clone(),
+                Arc::new(Entry(tokio::sync::Mutex::new(Some(kept)))),
+            );
+        }
+        // One lock of the pool per statement.
+        assert!(unheld(&pool()[&busy]).is_none());
+        assert!(unheld(&pool()[&idle]).is_some());
+        // No place for the first two tries: first the idle engine goes, then nothing rests and the caller waits.
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let started = placed(&Allowed, || {
+            let nth = tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if nth < 2 {
+                    Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "full"))
+                } else {
+                    Ok(nth)
+                }
+            }
+        });
+        let started = tokio::time::timeout(Duration::from_secs(5), started).await;
+        assert!(matches!(started, Ok(Ok(2))));
+        assert!(!pool().contains_key(&idle));
+        assert!(pool().remove(&busy).is_some());
     }
 
     #[test]

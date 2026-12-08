@@ -104,10 +104,7 @@ def test_native_memory_reader_uses_current_revision_and_solution_consent(drive_t
     changed = owner.patch('/api/documents/' + current['id'],
                           json=dict(revision=1, title='Changed', body='New source', confirmed=True))
     changed.raise_for_status()
-    # The run that read revision 1 is refused; a new run reads the current revision.
-    with pytest.raises(HTTPException):
-        invoke(task, 'lumen_memory_read', {'id': current['id']})
-    task = running(owner, user)
+    # A memory that only changed ends no run: the one that read revision 1 reads the current revision next.
     assert invoke(task, 'lumen_memory_read', {'id': current['id']})['revision'] == 2
     preferences = owner.get('/api/memory/preferences').json()
     owner.put('/api/memory/preferences', json={**preferences, 'solutions': False}).raise_for_status()

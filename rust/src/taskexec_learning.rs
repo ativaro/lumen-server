@@ -231,6 +231,13 @@ pub(crate) async fn learn(db: &Database, task: &Value) -> Result<(), ApiError> {
         .map(|id| id.parse())
         .transpose()
         .map_err(|_| invalid())?;
+    let actor = task["actor_id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    // The next pass of this person reads what this one saved: it neither fails on a memory that changed under it nor
+    // saves the same thing again in other words. Held until the pass is settled.
+    let _turn = db.learning_turn(actor).await?;
     let prepared = operate(db, id, generation, device, "prepare", json!({})).await?;
     if prepared.is_null() {
         return Ok(());
