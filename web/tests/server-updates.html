@@ -1,0 +1,6 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Server updates test</title></head><body><div id="root"></div><script type="module">
+import {createElement} from 'react';
+import {createRoot} from 'react-dom/client';
+import {ServerUpdates} from '../src/server-updates.tsx';
+window.__mount=()=>createRoot(document.getElementById('root')).render(createElement(ServerUpdates));
+</script></body></html>
