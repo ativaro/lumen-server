@@ -25,3 +25,14 @@ CREATE TRIGGER account_access_changed AFTER UPDATE OF active ON users
  FOR EACH STATEMENT EXECUTE FUNCTION lumen_access_changed();
 CREATE TRIGGER project_access_changed AFTER INSERT OR UPDATE OR DELETE ON project_collection_members
  FOR EACH STATEMENT EXECUTE FUNCTION lumen_access_changed();
+-- A stream examines other people's events once, so whatever can make an older event visible has to wake it. The read
+-- rules of events look at accounts and project members (above) and, for a Drive recipient, at the shares and at where
+-- a file or folder lies and whether it is in the bin. Other shares and memberships do not enter these rules.
+CREATE TRIGGER drive_shares_changed AFTER INSERT OR UPDATE OR DELETE ON drive_shares
+ FOR EACH STATEMENT EXECUTE FUNCTION lumen_access_changed();
+CREATE TRIGGER file_place_changed AFTER UPDATE OF folder_id,trashed ON files
+ FOR EACH ROW WHEN (OLD.folder_id IS DISTINCT FROM NEW.folder_id OR OLD.trashed AND NOT NEW.trashed)
+ EXECUTE FUNCTION lumen_access_changed();
+CREATE TRIGGER folder_place_changed AFTER UPDATE OF parent_id,trashed ON file_folders
+ FOR EACH ROW WHEN (OLD.parent_id IS DISTINCT FROM NEW.parent_id OR OLD.trashed AND NOT NEW.trashed)
+ EXECUTE FUNCTION lumen_access_changed();

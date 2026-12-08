@@ -85,7 +85,7 @@ async function unavailable(things: Card[]) {
 }
 /** A message of this page that the chat has not read back yet. */
 type Sending = Outgoing & {
-  owner: string; session: string; created: string; text: string; reply: Message | null; links: Card[]; attached: Waiting | null;
+  session: string; created: string; text: string; reply: Message | null; links: Card[]; attached: Waiting | null;
   /** How far its file is; and that a reference of it is not there any more. */
   progress?: string; gone?: boolean;
 };
@@ -604,9 +604,12 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                     </span>
                   </div>
                 </div>
-                {entry.error && <div className="ch-refused">
-                  <span role="alert">{entry.error}</span>
-                  <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
+                {/* What waits behind one that did not go can be taken out; the one really on its way cannot. */}
+                {(entry.error || unsent.slice(0, index).some(row => row.error)) && <div className="ch-refused">
+                  {entry.error && <>
+                    <span role="alert">{entry.error}</span>
+                    <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
+                  </>}
                   <button className="ch-quiet" onClick={() => sending.drop(row => row.key === entry.key)}>{tr("Verwerfen")}</button>
                 </div>}
               </article>

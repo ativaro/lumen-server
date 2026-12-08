@@ -268,6 +268,28 @@ def test_mobile_stream_keeps_an_event_below_others_it_has_already_examined(rust_
         assert decode(read_frame(lines)) == cursor(own)
 
 
+def test_mobile_stream_brings_an_upload_shared_after_it_was_examined(rust_server):
+    import time
+
+    _, person, mobile, _ = paired_mobile()
+    owner, _ = account()
+    start = event(person, "irrelevant", {})
+    with rust_server.stream("GET", "/api/mobile/events/stream", headers=auth(mobile), params={"after": start}) as response:
+        lines = response.iter_lines()
+        assert decode(read_frame(lines))["event"] == "ready"
+        time.sleep(0.5)  # a new server's listener is up, and its first wake behind the stream
+        file = owner.post("/api/files", files={"file": ("Beleg.txt", b"content")}).json()
+        time.sleep(0.5)  # the stream has looked and found nothing of this person's
+        owner.post("/api/drive/shares/file/" + file["id"],
+                   json={"email": person["email"], "revision": file["revision"]}).raise_for_status()
+        # Without the wake only a sign of life follows, which is no frame to decode.
+        raw = read_frame(lines)
+        assert "event: " in raw, "the earlier upload never came"
+        frame = decode(raw)
+        assert frame["event"] == "invalidate" and frame["data"]["kind"] == "file.created"
+        assert frame["data"]["area"] == "drive" and frame["data"]["resource_id"] == file["id"]
+
+
 @pytest.mark.parametrize("cursor", ["-1", "bad", str(2**63), "9" * 300])
 def test_mobile_events_invalid_headers_and_browser_denied(rust_server, cursor):
     owner, _, mobile, _ = paired_mobile()
