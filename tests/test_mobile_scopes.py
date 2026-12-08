@@ -14,7 +14,10 @@ def mobile_storage(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     with connection() as db:
         old = db.execute("SELECT budget_bytes,reserve_bytes,reserve_percent FROM storage_targets WHERE id='local-data'").fetchone()
-        db.execute("UPDATE storage_targets SET budget_bytes=1048576,reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+        # One MiB on top of what other tests of the same database have stored: which files run before this one changes.
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0,budget_bytes=1048576+"
+                   "(SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)"
+                   " FROM storage_objects WHERE target_id='local-data') WHERE id='local-data'")
     try:
         yield
     finally:
