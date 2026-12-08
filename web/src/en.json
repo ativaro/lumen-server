@@ -7637,5 +7637,12 @@
   "davon {0} Gäste": "{0} of them guests",
   "von dir gestartet": "started by you",
   "von {0} gestartet": "started by {0}",
-  "{0} lädt dich ein": "{0} invites you"
+  "{0} lädt dich ein": "{0} invites you",
+  "Lumen noch etwas sagen …": "Tell Lumen something more …",
+  "Lumen liest das beim nächsten Schritt": "Lumen reads this at its next step",
+  "Lumen liest das nach deiner Entscheidung": "Lumen reads this after your decision",
+  "nicht mehr gelesen": "no longer read",
+  "Anhänge gehen erst mit deiner nächsten Nachricht mit.": "Attachments only go with your next message.",
+  "Dieser Auftrag nimmt keine Nachricht mehr an.": "This task no longer takes a message.",
+  "Der Wiederholschlüssel gehört zu einer anderen Nachricht.": "The repeat key belongs to another message."
 }

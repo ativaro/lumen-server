@@ -236,8 +236,9 @@ impl Client {
         self.get("/session/status").await
     }
 
-    /// One prompt, sent by `response`: the engine accepts it and works on its own.
-    pub(crate) async fn prompt(&self, session: &str, payload: Value) -> Result<Answer, Error> {
+    /// One prompt: the engine accepts it and works on its own. `response` sends its prompt with
+    /// it; a further one to a busy session joins its run and is read before the next model step.
+    pub async fn prompt(&self, session: &str, payload: Value) -> Result<Answer, Error> {
         self.post(
             &format!("/session/{}/prompt_async", segment(session)),
             payload,

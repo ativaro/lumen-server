@@ -88,7 +88,10 @@ export type Profile = {
   can_create: boolean;
 };
 export type TokenCounts = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
+/** What the person wrote while a run worked; `read` once Lumen answered after it. */
+export type Said = { key: string; text: string; read?: boolean };
 export type Task = {
+  said?: Said[];
   engine_trace?: {
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
     provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;
@@ -151,6 +154,15 @@ export const states: Record<string, string> = {
 };
 /** A run that waits for a subtask it handed work to: it waits for no Yes (the server says it in every row). */
 export const waitsForPart = (task: Pick<Task, "waits_for_part">) => !!task.waits_for_part;
+let person = "";
+/** Who is signed in. */
+export function setPerson(id: string) {
+  person = id;
+}
+/** Dazwischenreden: whether this run takes the person's messages while it works (`POST /tasks/{id}/say`). */
+export const takesWords = (task: Task) =>
+  task.kind === "assistant" && task.target === "server" && task.actor_id === person && !task.delegated_by &&
+  ["queued", "running", "waiting_approval"].includes(task.state);
 /** The state of a run in words (the key of `states`, or of the wait for a subtask). */
 export const stateLabel = (task: Pick<Task, "state" | "waits_for_part">) =>
   waitsForPart(task) ? "Wartet auf einen Teilauftrag" : states[task.state] ?? task.state;

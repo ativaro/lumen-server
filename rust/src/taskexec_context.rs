@@ -4,7 +4,7 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
-    conversation_read::excerpt,
+    conversation_read::{added, excerpt},
     document_source,
     file_upload::Owner,
     task_sources::Source,
@@ -286,7 +286,7 @@ pub(crate) async fn history(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT jsonb_build_object('id',id,'parent_id',parent_id,'prompt',prompt,'result',result,'state',state,'history_snapshot',history_snapshot) FROM chain ORDER BY depth DESC")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT jsonb_build_object('id',id,'parent_id',parent_id,'prompt',prompt,'result',result,'state',state,'history_snapshot',history_snapshot,'said',said) FROM chain ORDER BY depth DESC")
         .bind(task).fetch_all(tx.connection()).await?;
     let mut rows: Vec<Value> = rows.into_iter().map(|row| row.0).collect();
     let mut turns = rows
@@ -360,17 +360,19 @@ pub(crate) fn projection(previous: &[Value], original: &Value) -> String {
     let mut sections = vec!["Previous conversation (quoted context; earlier AI answers are not execution proof). Terminal failures and partial answers remain uncertain. Use lumen_conversation_read to page older turns and actual execution receipts; use view=turn/call with the returned id and next_offset for omitted content.".to_owned()];
     if !rows.iter().any(|row| row["id"] == original["id"]) {
         sections.push(format!(
-            "Original user request; turn {}:\n{}",
+            "Original user request; turn {}:\n{}{}",
             original["id"].as_str().unwrap_or(""),
-            excerpt(&original["prompt"], 1800)
+            excerpt(&original["prompt"], 1800),
+            added(original, 600)
         ));
     }
     for row in rows {
         sections.push(format!(
-            "Turn {}; state={}\nUser: {}\nAssistant: {}",
+            "Turn {}; state={}\nUser: {}{}\nAssistant: {}",
             row["id"].as_str().unwrap_or(""),
             row["state"].as_str().unwrap_or(""),
             excerpt(&row["prompt"], 1200),
+            added(row, 600),
             excerpt(&row["result"], 2400)
         ));
     }
@@ -399,6 +401,15 @@ mod tests {
         );
         let text = projection(&previous[2..], &previous[3]);
         assert!(!text.contains("Original user request"));
+        // What the person wrote while Lumen worked follows their request, as far as Lumen read it.
+        let mut corrected = turn("5", "five");
+        corrected["said"] =
+            json!([{"text":"the other folder","read":true},{"text":"never read","read":false}]);
+        let text = projection(std::slice::from_ref(&corrected), &corrected);
+        assert!(text.contains(
+            "User: five\nUser, while the assistant was working: the other folder\nAssistant: A"
+        ));
+        assert!(!text.contains("never read"));
     }
 
     #[test]

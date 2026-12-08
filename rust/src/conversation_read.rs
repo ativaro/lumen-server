@@ -87,6 +87,21 @@ async fn open(
         .await?;
     Ok(shown)
 }
+/// What the person wrote while Lumen worked on a turn (`tasks.said`), as far as Lumen read it: it follows
+/// their request wherever a turn is quoted. What was not read may still be sent as a message of its own.
+pub(crate) fn added(turn: &Value, limit: usize) -> String {
+    turn["said"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|said| said["read"] == true)
+        .map(|said| {
+            let text = excerpt(&said["text"], limit);
+            format!("\nUser, while the assistant was working: {text}")
+        })
+        .collect()
+}
+
 fn evidence_of(turn: &Value) -> Value {
     json!({"id":turn["id"],"revision":turn["context_revision"],"generation":turn["generation"]})
 }
@@ -126,7 +141,7 @@ async fn search(
     }
     let destination = crate::photo_publish::owner(current)?.sql();
     let rows: Vec<Json<Value>> = sqlx::query_scalar(concat!(
-        "WITH hits AS (SELECT t.id,t.conversation_id,t.created,(SELECT coalesce(sum(length(w)),0) FROM unnest($3::text[]) w WHERE strpos(lower(concat_ws(' ',t.title,t.prompt,t.result)),w)>0) AS score FROM tasks t WHERE ",
+        "WITH hits AS (SELECT t.id,t.conversation_id,t.created,(SELECT coalesce(sum(length(w)),0) FROM unnest($3::text[]) w WHERE strpos(lower(concat_ws(' ',t.title,t.prompt,t.result,(SELECT string_agg(s->>'text',' ') FROM jsonb_array_elements(t.said) s WHERE s->>'read'='true'))),w)>0) AS score FROM tasks t WHERE ",
         elsewhere!(),
         " AND t.conversation_id<>$2 AND ($4::text IS NULL OR t.created>=$4::text::timestamptz)),",
         " best AS (SELECT DISTINCT ON(conversation_id) id,created,score FROM hits WHERE score>0 OR cardinality($3::text[])=0 ORDER BY conversation_id,score DESC,created DESC,id DESC)",
@@ -150,7 +165,8 @@ async fn search(
             continue;
         }
         evidence.push(evidence_of(turn));
-        items.push(json!({"conversation":turn["conversation_id"],"id":turn["id"],"title":turn["title"],"created":turn["created"],"prompt":excerpt(&turn["prompt"],300),"result":excerpt(&turn["result"],500)}));
+        let prompt = excerpt(&turn["prompt"], 300) + &added(turn, 300);
+        items.push(json!({"conversation":turn["conversation_id"],"id":turn["id"],"title":turn["title"],"created":turn["created"],"prompt":prompt,"result":excerpt(&turn["result"],500)}));
     }
     let next = (rows.len() > looked).then(|| args.offset + looked);
     Ok(json!({"items":items,"next":next,"evidence":{"turns":evidence}}))
@@ -466,7 +482,8 @@ pub(crate) async fn execute(
                 }
                 items.push(json!({"id":row["id"],"task_id":row["task_id"],"name":row["name"],"state":row["state"],"created":row["created"],"finished":row["finished"],"uncertain":uncertain(row)}));
             } else if readable.contains(&uuid(&row["id"])?) {
-                items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"prompt":excerpt(&row["prompt"],400),"result":excerpt(&row["result"],600)}));
+                let prompt = excerpt(&row["prompt"], 400) + &added(row, 400);
+                items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"prompt":prompt,"result":excerpt(&row["result"],600)}));
             } else {
                 let reason = if span.own {
                     "Earlier source context was replaced."
@@ -514,8 +531,9 @@ pub(crate) async fn execute(
         receipt(&row["arguments"], &result).0
     } else {
         format!(
-            "User:\n{}\n\nEarlier assistant answer (not execution proof):\n{}",
+            "User:\n{}{}\n\nEarlier assistant answer (not execution proof):\n{}",
             row["prompt"].as_str().unwrap_or_default(),
+            added(row, usize::MAX),
             row["result"].as_str().unwrap_or_default()
         )
     };

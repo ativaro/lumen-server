@@ -568,6 +568,8 @@ struct Session<'a, G> {
     id: OnceLock<String>,
     wait: Mutex<Wait>,
     progress: Mutex<Progress>,
+    /// Dazwischenreden: what the person wrote while the run works.
+    said: tokio::sync::Mutex<crate::taskexec_said::Delivery>,
 }
 const STOPPED: ApiError = ApiError(StatusCode::CONFLICT, "Der Auftrag wurde beendet.");
 
@@ -943,10 +945,36 @@ impl<G: Guard> Observer for Session<'_, G> {
             .map_err(|text| self.stop(Failure::Shown(text.into())))?;
         // A request of the run waits for the person: the exchange ends once no tool step is open,
         // so that the engine has every answer it was owed and the session holds the run's work.
-        if self.guard.pausing() && crate::taskexec_resume::open_parts(rows).is_empty() {
-            return Err(self.stop(Failure::Other));
+        if self.guard.pausing() {
+            if crate::taskexec_resume::open_parts(rows).is_empty() {
+                return Err(self.stop(Failure::Other));
+            }
+            // What the person writes now is read when the run goes on.
+            return Ok(());
+        }
+        if let (Some(generation), Some(slot), Some(id)) =
+            (self.run.stored(), self.engine.get(), self.id.get())
+        {
+            let row = crate::taskexec_said::Row {
+                db: self.db,
+                actor: self.run.actor,
+                task: self.run.task,
+                generation,
+            };
+            self.said
+                .lock()
+                .await
+                .look(&row, &slot.engine, id, rows)
+                .await
+                .map_err(|failure| self.stop(failure))?;
         }
         Ok(())
+    }
+    async fn waiting(&self) -> Result<bool, ApiError> {
+        let (Some(slot), Some(id)) = (self.engine.get(), self.id.get()) else {
+            return Ok(false);
+        };
+        Ok(self.said.lock().await.hold(&slot.engine, id).await)
     }
     async fn phase(&self, name: &str) -> Result<(), ApiError> {
         for known in [
@@ -1110,6 +1138,7 @@ pub(crate) async fn respond(
         id: OnceLock::new(),
         wait: Mutex::default(),
         progress: Mutex::new(progress),
+        said: Default::default(),
     };
     session.mark("config_ready");
     let result = exchange(&session).await;
@@ -1277,6 +1306,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
         resume,
     };
     let _ = session.engine.set(slot.clone());
+    session.said.lock().await.turn = body["messageID"].as_str().map(str::to_owned);
     // Engine start and setup are behind the run: its standstill counts from here.
     if let Ok(mut progress) = session.progress.lock() {
         progress.moved();

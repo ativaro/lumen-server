@@ -47,7 +47,7 @@ import {
   ArrowUp,
   Square,
 } from "lucide-react";
-import { api, setCsrf, Profile, Task } from "./api";
+import { api, setCsrf, setPerson, Profile, Task } from "./api";
 import { PersonaChoice } from "./persona";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
@@ -424,6 +424,7 @@ function App() {
       }
       setInboxOfflineFallback(false);
       setCsrf(p.user.csrf);
+      setPerson(p.user.id);
       setProfile(p);
       if (desktop) return;
       const requestedTask=new URLSearchParams(location.search).get("task");
@@ -963,7 +964,7 @@ function App() {
               refresh={refresh}
               savedTool={id=>{if(go("code"))setJump({id,kind:"code"});}}
             >
-              {({ active, stopping, stop }) => <>
+              {({ active, stopping, stop, say }) => <>
               <Composer
                 key={conversationVersion}
 
@@ -979,6 +980,7 @@ function App() {
                 waiting={selected?.state === "waiting_approval"}
                 stopping={stopping}
                 stop={stop}
+                say={say}
                 label={tr("Nachricht senden")}
                 submit={(choice) => submit("assistant", selected?.id, choice)}
               />
@@ -1290,6 +1292,7 @@ function Composer({
   waiting = false,
   stopping = false,
   stop,
+  say,
   submit,
 }: {
   label?: string;
@@ -1305,21 +1308,40 @@ function Composer({
   waiting?: boolean;
   stopping?: boolean;
   stop?: () => Promise<void>;
+  /** Present while the run takes messages as it works. */
+  say?: (text: string) => Promise<boolean>;
   submit: (choice: string) => void;
 }) {
   const stopLabel = tr(waiting ? "Auftrag abbrechen" : "Antwort stoppen");
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [personaChoice, setPersonaChoice] = useState(initialPersona);
   const input = useRef<HTMLTextAreaElement>(null);
+  const placeholder = tr(active && say ? "Lumen noch etwas sagen …" : "Suchen oder Lumen fragen …");
+  // The placeholder counts too: on a narrow screen it can take a second line.
   useEffect(() => {
     const field = input.current;
     if (!field) return;
     field.style.height = "auto";
     field.style.height = Math.min(field.scrollHeight, 160) + "px";
-  }, [prompt]);
+  }, [prompt, placeholder]);
   useEffect(() => {
     setPersonaChoice(initialPersona);
   }, [parent, initialPersona]);
+  const [saying, setSaying] = useState(false);
+  const written = useRef(prompt);
+  written.current = prompt;
+  const send = () => {
+    const text = prompt.trim();
+    if (busy || voiceBusy || saying || !text) return;
+    if (!active) return submit(personaChoice);
+    if (!say) return;
+    setSaying(true);
+    void say(text)
+      .then((taken) => {
+        if (taken && written.current.trim() === text) setPrompt("");
+      })
+      .finally(() => setSaying(false));
+  };
   return (
     <>
       {projectContext&&<p className="muted">{tr("Projektgespräch")}: {projectContext.title}</p>}
@@ -1327,14 +1349,14 @@ function Composer({
         className="composer"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!busy && !voiceBusy && !active && prompt.trim()) submit(personaChoice);
+          send();
         }}
       >
         <LumenHalo active={active && !waiting}/>
         <textarea
           ref={input}
           aria-label={tr("Nachricht an Lumen")}
-          placeholder={tr("Suchen oder Lumen fragen …")}
+          placeholder={placeholder}
           rows={1}
           disabled={voiceBusy}
           value={prompt}
@@ -1346,7 +1368,7 @@ function Composer({
               !e.nativeEvent.isComposing
             ) {
               e.preventDefault();
-              if (!busy && !voiceBusy && !active && prompt.trim()) submit(personaChoice);
+              send();
             }
           }}
         />
@@ -1370,21 +1392,32 @@ function Composer({
             );
           }}
         />
-        <button
-          className="send"
-          type={active ? "button" : "submit"}
-          onClick={active ? () => void stop?.() : undefined}
-          disabled={active ? stopping : busy || voiceBusy || !prompt.trim()}
-          aria-label={active ? stopLabel : label || tr("Nachricht senden")}
+        {active && <button
+          className={say ? "send composer-stop" : "send"}
+          type="button"
+          onClick={() => void stop?.()}
+          disabled={stopping}
+          aria-label={stopLabel}
         >
-          {active ? <Square size={18}/> : busy ? (
+          <Square size={18}/>
+          {label && <span className="composer-send-label">{stopLabel}</span>}
+        </button>}
+        {(!active || say) && <button
+          className="send"
+          type="submit"
+          disabled={busy || voiceBusy || saying || !prompt.trim()}
+          aria-label={label || tr("Nachricht senden")}
+        >
+          {busy || saying ? (
             <LoaderCircle className="spin" size={22} />
           ) : (
             <ArrowUp size={21} />
           )}
-          {label && <span className="composer-send-label">{active ? stopLabel : label}</span>}
-        </button>
+          {/* Beside Stop it is the arrow alone, so that the text keeps its width. */}
+          {label && !say && <span className="composer-send-label">{label}</span>}
+        </button>}
       </form>
+      {active && say && attachments.length > 0 && <p className="muted composer-note">{tr("Anhänge gehen erst mit deiner nächsten Nachricht mit.")}</p>}
       <PersonaChoice
         value={personaChoice}
         change={setPersonaChoice}

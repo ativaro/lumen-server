@@ -34,9 +34,11 @@ export function ProjectConversation({task,changed,close,dirty,project,createdTas
     void load();const timer=window.setInterval(load,1500);
     return()=>{controller.abort();clearInterval(timer);};
   },[task.id,active,changed]);
-  async function send(){
-    if(pending.current||active||!prompt.trim())return;
-    const text=prompt.trim();let request=submission.current;
+  async function send(say?:(text:string)=>Promise<boolean>){
+    if(pending.current||active&&!say||!prompt.trim())return;
+    const text=prompt.trim();
+    if(active&&say){pending.current=true;try{if(await say(text))setPrompt(current=>current.trim()===text?'':current);}finally{pending.current=false;}return;}
+    let request=submission.current;
     if(!request||request.parent!==task.id||request.prompt!==text)submission.current=request={parent:task.id,prompt:text,id:crypto.randomUUID()};
     pending.current=true;setBusy(true);setError('');
     try{const next=await api<Task>('/tasks',{prompt:text,parent_id:task.id,idempotency_key:request.id});changed(next);setPrompt('');submission.current=null;}
@@ -76,12 +78,15 @@ export function ProjectConversation({task,changed,close,dirty,project,createdTas
       followup:text=>{setPrompt(text);document.getElementById('project-followup')?.focus();},
       research,regenerate,openTask:createdTask,editable:project.role!=='reader'&&!project.archived&&task.can_write===true
     }}/>:undefined} draft={prompt} fileAnswer={(next,sent)=>{changed(next);setPrompt(current=>current.trim()===sent?'':current);}} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
-      {({stopping,stop}) =>
-      <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send();}}>
+      {({stopping,stop,say}) =>
+      <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send(say);}}>
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>
         <textarea id="project-followup" value={prompt} rows={3} maxLength={12000} disabled={busy} onChange={e=>setPrompt(e.target.value)}
-          placeholder={tr('Was möchtest du über dein Projekt wissen?')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/>
-        <button type={active?'button':'submit'} disabled={active?stopping:busy||!prompt.trim()} onClick={active?()=>void stop():undefined}>{active?<Square size={16}/>:<ArrowUp size={16}/ >}{tr(active?(task.state==='waiting_approval'?'Auftrag abbrechen':'Antwort stoppen'):busy?'Frage wird gesendet …':'Frage senden')}</button>
+          placeholder={tr(active&&say?'Lumen noch etwas sagen …':'Was möchtest du über dein Projekt wissen?')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(say);}}}/>
+        <div className="lpj-composer-actions">
+          {active&&<button type="button" disabled={stopping} onClick={()=>void stop()}><Square size={16}/>{tr(task.state==='waiting_approval'?'Auftrag abbrechen':'Antwort stoppen')}</button>}
+          {(!active||say)&&<button type="submit" disabled={busy||!prompt.trim()}><ArrowUp size={16}/>{tr(busy?'Frage wird gesendet …':active?'Nachricht senden':'Frage senden')}</button>}
+        </div>
       </form>
       }
     </ConversationPage>

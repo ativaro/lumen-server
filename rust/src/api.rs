@@ -1177,6 +1177,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::task_control::change),
         )
         .route(
+            "/api/tasks/{id}/say",
+            axum::routing::post(crate::task_control::say),
+        )
+        .route(
             "/api/tasks/{id}/rerun",
             axum::routing::post(crate::task_rerun::rerun),
         )

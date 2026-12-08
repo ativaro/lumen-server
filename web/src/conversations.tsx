@@ -2,12 +2,12 @@ import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, stateLabel, Task } from "./api";
+import { api, stateLabel, waitsForPart, type Said, Task } from "./api";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
 
-export function ConversationMessages({ task, children, result }: { task: Task; children?: ReactNode; result?:ReactNode }) {
+export function ConversationMessages({ task, children, result, resend }: { task: Task; children?: ReactNode; result?:ReactNode; resend?: (said: Said) => Promise<void> }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
   useEffect(() => { setCopied(false); setError(""); }, [task.id, task.result]);
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
@@ -18,6 +18,7 @@ export function ConversationMessages({ task, children, result }: { task: Task; c
       <div className="conversation-message conversation-message--user user-message">{task.prompt}</div>
       {time}
     </div>
+    <SaidMessages task={task} resend={resend}/>
     <div className="conversation-message-row conversation-message-row--assistant">
       <div className="conversation-speaker"><LumenHalo active={active && task.state !== "waiting_approval"}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
@@ -36,6 +37,24 @@ export function ConversationMessages({ task, children, result }: { task: Task; c
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   </>;
+}
+
+/** What the person wrote while the run worked, and whether Lumen read it. */
+function SaidMessages({ task, resend }: { task: Task; resend?: (said: Said) => Promise<void> }) {
+  const [sending, setSending] = useState("");
+  const over = ["completed", "failed", "cancelled", "interrupted"].includes(task.state);
+  return <>{task.said?.map(said => <div className="conversation-message-row conversation-message-row--user" key={said.key}>
+    <div className="conversation-message conversation-message--user user-message">{said.text}</div>
+    <div className="conversation-said-state">
+      <span role="status">{tr(said.read ? "gelesen" : over ? "nicht mehr gelesen"
+        : task.state === "waiting_approval" && !waitsForPart(task) ? "Lumen liest das nach deiner Entscheidung"
+        : "Lumen liest das beim nächsten Schritt")}</span>
+      {!said.read && over && resend && <button className="secondary" disabled={sending === said.key} onClick={async () => {
+        setSending(said.key);
+        try { await resend(said); } finally { setSending(""); }
+      }}>{tr("Senden")}</button>}
+    </div>
+  </div>)}</>;
 }
 
 /** What a limit of the model provider means for the run: Lumen waits for the next attempt, or
@@ -81,7 +100,7 @@ export function ConversationHistory({ task, dialog = false }: { task: Task; dial
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <div className="conversation-turn" key={row.id}>
-          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{row.prompt}</div><Answer text={row.result || ""}/></>}
+          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{row.prompt}</div><SaidMessages task={row}/><Answer text={row.result || ""}/></>}
         </div>
       ))}
     </>
