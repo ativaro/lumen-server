@@ -54,6 +54,7 @@ function begins(routine: Routine): [string, string] {
   if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
   if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];
   if (routine.trigger === "file.created") return [tr("Änderung"), tr("Bei einer neuen Datei")];
+  if (routine.trigger === "mail.received") return [tr("Änderung"), tr("Bei neuer Mail")];
   if (routine.trigger !== "schedule") return [tr("Regelmäßig"), tr("Alle ") + routine.interval_minutes + tr(" Minuten")];
   if (routine.cron === daytime) return [tr("Zeitplan"), tr("Stündlich · 8 bis 21 Uhr")];
   const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");

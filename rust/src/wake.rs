@@ -29,10 +29,12 @@ const LIMIT: i64 = 20;
 /// Auch beendete Zeilen der letzten zwei Tage zählen, damit eine Setzen-und-Beenden-Schleife nicht
 /// unbegrenzt Zeilen erzeugt: fünfmal die Obergrenze der bestehenden.
 const ROWS: i64 = 100;
-/// So viele Läufe in Folge ohne Meldung und ohne Änderung halten ein Wecken an. Stilles
+/// So viele Läufe in Folge ohne Meldung und ohne Änderung halten ein Wecken nach der Uhr an. Stilles
 /// Beobachten soll möglich sein (der Budgetanteil begrenzt es ohnehin); drei Läufe waren dafür zu streng,
 /// zwölf sind ein halber Tag bei stündlichem Wecken und ein klares Muster. Fortschritt ist ein
-/// abgeschlossener Schreibaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer.
+/// abgeschlossener Schreibaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer. Ein Wecken, das auf
+/// ein Ereignis wartet (`ARRIVALS`, `external`), zählt nicht: Es läuft nur, wenn etwas kam, und still zu
+/// bleiben ist dann meist richtig (zwölf Mails, die keine Rechnung sind).
 const IDLE: usize = 12;
 /// Zwei Starts von Wecken desselben Gesprächs liegen mindestens so weit auseinander (wie bei jeder
 /// Routine); ein Wecken, das früher fällig wäre, startet danach.
@@ -262,11 +264,13 @@ pub(crate) async fn gate(
     {
         return Ok(Some(Hold::Share(oldest + SignedDuration::from_secs(86400))));
     }
-    let progress: Vec<bool> = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND c.name=ANY($2)) FROM tasks t WHERE t.routine_id=$1 AND t.state IN ('completed','failed','interrupted') AND NOT t.manual_run AND t.created>coalesce($3::text::timestamptz,'-infinity') ORDER BY t.created DESC,t.id DESC LIMIT $4")
-        .bind(id).bind(writing()).bind(row["resumed"].as_str()).bind(IDLE as i64)
-        .fetch_all(tx.connection()).await?;
-    if progress.len() == IDLE && progress.iter().all(|p| !p) {
-        return Ok(Some(Hold::Idle));
+    if matches!(row["trigger"].as_str(), Some("interval" | "schedule")) {
+        let progress: Vec<bool> = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND c.name=ANY($2)) FROM tasks t WHERE t.routine_id=$1 AND t.state IN ('completed','failed','interrupted') AND NOT t.manual_run AND t.created>coalesce($3::text::timestamptz,'-infinity') ORDER BY t.created DESC,t.id DESC LIMIT $4")
+            .bind(id).bind(writing()).bind(row["resumed"].as_str()).bind(IDLE as i64)
+            .fetch_all(tx.connection()).await?;
+        if progress.len() == IDLE && progress.iter().all(|p| !p) {
+            return Ok(Some(Hold::Idle));
+        }
     }
     Ok(match tail(tx, id, conversation).await? {
         Tail::Gone => Some(Hold::Over),
@@ -435,6 +439,7 @@ fn when(row: &Value, zone: &str) -> String {
         ),
         "document.changed" => "wenn eine Notiz geändert wird".into(),
         "file.created" => "wenn eine neue Datei ankommt".into(),
+        "mail.received" => "wenn eine neue Mail ankommt".into(),
         _ => "wenn ein externes Ereignis eintrifft".into(),
     }
 }
@@ -463,6 +468,7 @@ async fn prompt(tx: &mut RequestTransaction, row: &Value, input: &str) -> Result
         "interval" | "schedule" => format!("weil es fällig ist ({})", when(row, &zone)),
         "document.changed" => "weil eine Notiz geändert wurde".to_owned(),
         "file.created" => "weil eine neue Datei da ist".to_owned(),
+        "mail.received" => "weil neue Mail da ist".to_owned(),
         _ => "weil ein externes Ereignis eingetroffen ist".to_owned(),
     };
     let foreign = if row["after_foreign"] == true {
@@ -620,15 +626,14 @@ fn start(input: &Input, zone: &str, now: Timestamp) -> Result<Option<Start>, Api
                 next: Some(now),
             }));
         }
-        let trigger = match on.as_str() {
-            "document.changed" => "document.changed",
-            "file.created" => "file.created",
-            "external" => "external",
-            _ => {
-                return Err(refuse(
-                    "on kennt document.changed, file.created, external, computer.back und command.done.",
-                ));
-            }
+        let Some(trigger) = crate::routine_jobs::ARRIVALS
+            .into_iter()
+            .chain(["external"])
+            .find(|known| known == on)
+        else {
+            return Err(refuse(
+                "on kennt document.changed, file.created, mail.received, external, computer.back und command.done.",
+            ));
         };
         let row = check(trigger, 1440, &default())?;
         return Ok(Some(Start {

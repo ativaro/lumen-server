@@ -57,10 +57,8 @@ impl Routine {
             || body.name.chars().count() > 100
             || body.prompt.chars().count() > 20000
             || body.kind != "assistant"
-            || !matches!(
-                body.trigger.as_str(),
-                "interval" | "schedule" | "document.changed" | "file.created" | "external"
-            )
+            || !(matches!(body.trigger.as_str(), "interval" | "schedule" | "external")
+                || crate::routine_jobs::ARRIVALS.contains(&body.trigger.as_str()))
             || !(15..=525600).contains(&body.interval_minutes)
             || body.cron.chars().count() > 100
             || body.timezone.chars().count() > 80
@@ -877,7 +875,12 @@ pub(crate) async fn control_tool(
         // A prepared routine may also wait for a change or for an event from outside; the preview is about a schedule.
         let start = match value.get("trigger").map(|v| v.as_str()) {
             None => "schedule",
-            Some(Some(v @ ("schedule" | "external" | "document.changed" | "file.created"))) => v,
+            Some(Some(v))
+                if matches!(v, "schedule" | "external")
+                    || crate::routine_jobs::ARRIVALS.contains(&v) =>
+            {
+                v
+            }
             Some(_) => return Err(invalid()),
         }
         .to_owned();

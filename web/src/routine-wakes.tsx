@@ -10,6 +10,7 @@ export const isWake = (routine: Routine) => routine.origin === "lumen";
 const events: Record<string, string> = {
   "document.changed": "bei einer geänderten Notiz",
   "file.created": "bei einer neuen Datei",
+  "mail.received": "bei neuer Mail",
   external: "bei einem externen Ereignis",
 };
 
@@ -45,7 +46,7 @@ export function Wakes({ rows, action, reload, openConversation }: {
   return (
     <section className="routine-wakes" aria-labelledby="routine-wakes-title">
       <h2 id="routine-wakes-title"><AlarmClock size={18} aria-hidden="true" />{tr("Von Lumen gesetzt")}</h2>
-      <p className="muted">{tr("Diese Wecken hat sich Lumen selbst gesetzt, ohne dass du jedem zustimmen musstest. Jedes zählt im KI-Budget, wartet das Ende deiner Ruhezeit ab und hält an, wenn nichts dabei herauskommt. Du siehst jeden Auftrag im Wortlaut und kannst jedes beenden.")}</p>
+      <p className="muted">{tr("Diese Wecken hat sich Lumen selbst gesetzt, ohne dass du jedem zustimmen musstest. Jedes zählt im KI-Budget und wartet das Ende deiner Ruhezeit ab. Ein Wecken nach der Uhr hält an, wenn nichts dabei herauskommt. Du siehst jeden Auftrag im Wortlaut und kannst jedes beenden.")}</p>
       {limit !== null && limit < 2 && <p role="status">{tr("Dein KI-Budget erlaubt nur einen Lauf am Tag. Davon bekommen die Wecken nichts: Sie starten erst, wenn du das Budget unten erhöhst.")}</p>}
       {rows.length === 0
         ? <p role="status" className="muted">{tr("Lumen hat sich gerade nichts gesetzt.")}</p>
