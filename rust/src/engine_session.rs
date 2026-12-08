@@ -4,9 +4,9 @@ use crate::{
     engine_process::Engine,
     engine_response::{Observer, TIMEOUT},
 };
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use tokio::time::Instant;
 
 pub(crate) struct Setup {
@@ -35,20 +35,18 @@ pub(crate) fn id(value: &Value) -> Result<String, ApiError> {
         .ok_or_else(invalid)
 }
 
-async fn request(
-    engine: &Engine,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
+/// The JSON of one engine call, within the exchange's deadline.
+async fn within(
     deadline: Option<Instant>,
+    call: impl Future<Output = Result<lumen_engine::Answer, lumen_engine::Error>>,
 ) -> Result<Value, ApiError> {
-    let request = engine.request(method, path, body);
+    let answered = async { Ok::<_, ApiError>(call.await?.json()?) };
     match deadline {
-        Some(deadline) => tokio::time::timeout_at(deadline, request)
+        Some(deadline) => tokio::time::timeout_at(deadline, answered)
             .await
             .map_err(|_| TIMEOUT)?,
         // The engine client bounds each request itself.
-        None => request.await,
+        None => answered.await,
     }
 }
 
@@ -77,8 +75,8 @@ pub(crate) async fn create(
     let mut permissions = vec![json!({"permission":"*","pattern":"*","action":"deny"})];
     if setup.native {
         let (statuses, skills) = tokio::try_join!(
-            request(engine, Method::GET, "/mcp", None, deadline),
-            request(engine, Method::GET, "/skill", None, deadline)
+            within(deadline, engine.mcp()),
+            within(deadline, engine.skills())
         )?;
         observer.phase("mcp_ready").await?;
         let connected = |name: &str| statuses[name]["status"] == "connected";
@@ -135,19 +133,9 @@ pub(crate) async fn create(
             ));
         }
     }
-    if payload.get("format").is_some() {
-        if payload["format"]["type"] != "json_schema" {
-            return Err(invalid());
-        }
-        permissions.push(json!({"permission":"StructuredOutput","pattern":"*","action":"allow"}));
-    }
     observer.check().await?;
     if let Some(session) = &setup.resume {
-        let path = format!(
-            "/session/{}",
-            percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC)
-        );
-        let found = request(engine, Method::GET, &path, None, deadline)
+        let found = within(deadline, engine.session(session))
             .await
             .map_err(|_| GONE)?;
         return match id(&found["id"]) {
@@ -155,12 +143,9 @@ pub(crate) async fn create(
             _ => Err(GONE),
         };
     }
-    let response = request(
-        engine,
-        Method::POST,
-        "/session",
-        Some(json!({"title":setup.title,"permission":permissions})),
+    let response = within(
         deadline,
+        engine.create_session(json!({"title":setup.title,"permission":permissions})),
     )
     .await?;
     id(&response["id"])
@@ -192,33 +177,20 @@ pub(crate) async fn finish(
     submitted: bool,
     observer: &impl Observer<Error = ApiError>,
 ) {
-    let path = format!(
-        "/session/{}",
-        percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC)
-    );
     // Every submitted session reports its counters once: the token usage per account.
     if submitted {
-        let value = tokio::time::timeout(
-            Duration::from_secs(1),
-            engine.request(Method::GET, &format!("/api{path}"), None),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok);
+        let value = tokio::time::timeout(Duration::from_secs(1), engine.session_usage(session))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|answer| answer.json().ok());
         let value = value.as_ref().and_then(|v| usage(v, session));
         let _ = observer.usage(session, value).await;
     }
-    let _ = tokio::time::timeout(
-        Duration::from_millis(250),
-        engine.request(Method::POST, &format!("{path}/abort"), None),
-    )
-    .await;
+    let _ = tokio::time::timeout(Duration::from_millis(250), engine.abort_session(session)).await;
     if setup.ephemeral || setup.learning {
-        let _ = tokio::time::timeout(
-            Duration::from_millis(250),
-            engine.request(Method::DELETE, &path, None),
-        )
-        .await;
+        let _ =
+            tokio::time::timeout(Duration::from_millis(250), engine.delete_session(session)).await;
     }
 }
 

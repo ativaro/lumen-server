@@ -22,7 +22,7 @@ eigenes temporäres Engine-Profil mit dem gewöhnlichen
 `skill`-Werkzeug und einem MCP-Server. Die freigegebenen Skills `lumen-memory`,
 `lumen-audio` und `lumen-service-access` werden passend zum Auftrag entdeckt.
 Die Engine führt die Modell-/Werkzeug-
-Schritte selbst aus. Kein StructuredOutput-Entscheidungsprotokoll in diesem Pfad.
+Schritte selbst aus.
 
 `rust/src/tool_dispatch.rs` veröffentlicht denselben aktuell berechtigten
 Server-App-Katalog wie sein `catalogue`, einschließlich

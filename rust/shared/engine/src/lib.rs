@@ -4,9 +4,9 @@
 //!
 //! Profiles, sandboxing, session policy and tenancy stay with each side; this crate only speaks to
 //! an engine that is already running.
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 pub use reqwest::{Method, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::process::Child;
 
@@ -32,6 +32,36 @@ pub const TIMEOUT: Error = Error(
     StatusCode::GATEWAY_TIMEOUT,
     "Zeitlimit für die Modellantwort erreicht.",
 );
+
+/// One answer of the engine as it came, for callers that show the engine's own refusal or judge the
+/// answer themselves.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// What was asked, without the engine's address and the `directory` parameter.
+    pub path: String,
+    pub status: StatusCode,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+impl Answer {
+    /// The JSON of a successful answer, `null` for an empty one; anything else is a failure.
+    pub fn json(&self) -> Result<Value, Error> {
+        if !self.status.is_success() {
+            Err(FAILED)
+        } else if self.body.is_empty() {
+            Ok(Value::Null)
+        } else {
+            serde_json::from_slice(&self.body).map_err(|_| FAILED)
+        }
+    }
+}
+
+/// An id as one path segment; `_` and `-` stay as the engine writes them.
+fn segment(id: &str) -> impl std::fmt::Display + '_ {
+    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'-');
+    utf8_percent_encode(id, SEGMENT)
+}
 
 /// The connection to one running engine: loopback only, Basic authentication, no proxy, no
 /// redirects and no automatic retries, so no request is ever sent twice.
@@ -113,36 +143,32 @@ impl Client {
         address
     }
 
-    pub(crate) fn messages(&self, session: &str) -> String {
-        match self.page {
-            Some(page) => format!("{session}/message?limit={page}"),
-            None => format!("{session}/message"),
-        }
-    }
-
-    async fn send(
+    /// Every call below goes through here; no method and path of a caller's own reach it from
+    /// outside the crate (`setup_call` is the one exception).
+    pub(crate) async fn request(
         &self,
         method: Method,
         path: &str,
         body: Option<Value>,
-    ) -> Result<reqwest::Response, Error> {
+    ) -> Result<Answer, Error> {
         let mut request = self
             .client
-            .request(method.clone(), self.address(path))
-            .basic_auth("opencode", Some(&self.password));
-        // The synchronous prompt lasts as long as its run: the reply loop ends it, not the client.
-        if !(method == Method::POST && path.ends_with("/message")) {
-            request = request.timeout(Duration::from_secs(20));
-        }
+            .request(method, self.address(path))
+            .basic_auth("opencode", Some(&self.password))
+            .timeout(Duration::from_secs(20));
         if let Some(body) = body {
             request = request
                 .header("Content-Type", "application/json")
                 .body(serde_json::to_vec(&body).map_err(|_| FAILED)?);
         }
-        request.send().await.map_err(|_| FAILED)
-    }
-
-    async fn body(&self, mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
+        let mut response = request.send().await.map_err(|_| FAILED)?;
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? {
             if data.len() + chunk.len() > self.limit {
@@ -150,66 +176,150 @@ impl Client {
             }
             data.extend_from_slice(&chunk);
         }
-        Ok(data)
+        Ok(Answer {
+            path: path.into(),
+            status,
+            content_type,
+            body: data,
+        })
     }
 
-    /// The JSON answer of a successful request; any other status is a failure.
-    pub async fn request(
+    /// A route the caller names itself. The one exception until the desktop's setup and settings
+    /// views have calls of their own: they send theirs through `lumen-service`'s allow list.
+    pub async fn setup_call(
         &self,
         method: Method,
         path: &str,
         body: Option<Value>,
-    ) -> Result<Value, Error> {
-        let response = self.send(method, path, body).await?;
-        if !response.status().is_success() {
-            return Err(FAILED);
+    ) -> Result<Answer, Error> {
+        self.request(method, path, body).await
+    }
+
+    async fn get(&self, path: &str) -> Result<Answer, Error> {
+        self.request(Method::GET, path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Answer, Error> {
+        self.request(Method::POST, path, Some(body)).await
+    }
+
+    /// The newest `limit` conversations.
+    pub async fn sessions(&self, limit: u32) -> Result<Answer, Error> {
+        self.get(&format!("/session?limit={limit}")).await
+    }
+
+    pub async fn create_session(&self, row: Value) -> Result<Answer, Error> {
+        self.post("/session", row).await
+    }
+
+    pub async fn session(&self, id: &str) -> Result<Answer, Error> {
+        self.get(&format!("/session/{}", segment(id))).await
+    }
+
+    /// The session as the engine's newer interface tells it, with its token counters.
+    pub async fn session_usage(&self, id: &str) -> Result<Answer, Error> {
+        self.get(&format!("/api/session/{}", segment(id))).await
+    }
+
+    pub async fn abort_session(&self, id: &str) -> Result<Answer, Error> {
+        self.post(&format!("/session/{}/abort", segment(id)), json!({}))
+            .await
+    }
+
+    pub async fn delete_session(&self, id: &str) -> Result<Answer, Error> {
+        let path = format!("/session/{}", segment(id));
+        self.request(Method::DELETE, &path, None).await
+    }
+
+    /// What every session that is not idle is doing.
+    pub async fn session_status(&self) -> Result<Answer, Error> {
+        self.get("/session/status").await
+    }
+
+    /// One prompt, sent by `response`: the engine accepts it and works on its own.
+    pub(crate) async fn prompt(&self, session: &str, payload: Value) -> Result<Answer, Error> {
+        self.post(
+            &format!("/session/{}/prompt_async", segment(session)),
+            payload,
+        )
+        .await
+    }
+
+    /// The messages of a session, only the newest `limit` of them if given.
+    pub async fn messages(&self, session: &str, limit: Option<u32>) -> Result<Answer, Error> {
+        let mut path = format!("/session/{}/message", segment(session));
+        if let Some(limit) = limit {
+            path += &format!("?limit={limit}");
         }
-        let data = self.body(response).await?;
-        if data.is_empty() {
-            Ok(Value::Null)
-        } else {
-            serde_json::from_slice(&data).map_err(|_| FAILED)
-        }
+        self.get(&path).await
     }
 
-    /// The status and JSON body of any answer, for callers that show the engine's own refusal. A
-    /// successful answer must be JSON; a refusal that is not JSON comes back as `null`.
-    pub async fn call(
+    /// Writes one part of a stored message anew.
+    pub async fn replace_part(
         &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<(StatusCode, Value), Error> {
-        let response = self.send(method, path, body).await?;
-        let status = response.status();
-        let data = self.body(response).await?;
-        let value = if data.is_empty() {
-            Value::Null
-        } else if status.is_success() {
-            serde_json::from_slice(&data).map_err(|_| FAILED)?
-        } else {
-            serde_json::from_slice(&data).unwrap_or(Value::Null)
-        };
-        Ok((status, value))
+        session: &str,
+        message: &str,
+        part: &str,
+        body: Value,
+    ) -> Result<Answer, Error> {
+        let path = format!(
+            "/session/{}/message/{}/part/{}",
+            segment(session),
+            segment(message),
+            segment(part)
+        );
+        self.request(Method::PATCH, &path, Some(body)).await
     }
 
-    /// The status, content type and body of any answer, for callers that judge it themselves: the
-    /// desktop's setup diagnosis counts sizes and tells API data from a web page.
-    pub async fn raw(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<(StatusCode, String, Vec<u8>), Error> {
-        let response = self.send(method, path, body).await?;
-        let status = response.status();
-        let kind = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        Ok((status, kind, self.body(response).await?))
+    /// The open permission requests.
+    pub async fn permissions(&self) -> Result<Answer, Error> {
+        self.get("/permission").await
+    }
+
+    /// Allows the one request, or rejects it.
+    pub async fn reply_permission(&self, id: &str, allow: bool) -> Result<Answer, Error> {
+        let reply = if allow { "once" } else { "reject" };
+        let path = format!("/permission/{}/reply", segment(id));
+        self.post(&path, json!({"reply": reply})).await
+    }
+
+    /// The open questions to the user.
+    pub async fn questions(&self) -> Result<Answer, Error> {
+        self.get("/question").await
+    }
+
+    pub async fn answer_question(&self, id: &str, answers: Value) -> Result<Answer, Error> {
+        let path = format!("/question/{}/reply", segment(id));
+        self.post(&path, json!({"answers": answers})).await
+    }
+
+    pub async fn reject_question(&self, id: &str) -> Result<Answer, Error> {
+        let path = format!("/question/{}/reject", segment(id));
+        self.post(&path, json!({})).await
+    }
+
+    /// The state of the MCP connections.
+    pub async fn mcp(&self) -> Result<Answer, Error> {
+        self.get("/mcp").await
+    }
+
+    pub async fn skills(&self) -> Result<Answer, Error> {
+        self.get("/skill").await
+    }
+
+    /// Every provider the engine knows, and which are connected.
+    pub async fn providers(&self) -> Result<Answer, Error> {
+        self.get("/provider").await
+    }
+
+    /// The effective configuration.
+    pub async fn config(&self) -> Result<Answer, Error> {
+        self.get("/config").await
+    }
+
+    /// The providers in use, with their models.
+    pub async fn config_providers(&self) -> Result<Answer, Error> {
+        self.get("/config/providers").await
     }
 
     /// Whether the engine answers its health check within `limit`.

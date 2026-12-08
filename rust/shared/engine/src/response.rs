@@ -1,5 +1,5 @@
 //! OpenCode response reconciliation. Events improve latency; message state decides completion.
-use crate::{Client, Error, FAILED, Method, StatusCode, TIMEOUT};
+use crate::{Client, Error, FAILED, StatusCode, TIMEOUT};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -32,7 +32,17 @@ pub trait Observer {
     async fn waiting(&self) -> Result<bool, Self::Error> {
         Ok(false)
     }
+    /// The error that ends a prompt the engine gave up on: it stayed idle for `IDLE_WITHOUT_REPLY`
+    /// without finishing a reply and without waiting for the user, as with a model it does not
+    /// know. `said` is the first line of its last `session.error`; it may quote the provider.
+    fn abandoned(&self, _said: Option<&str>) -> Self::Error {
+        FAILED.into()
+    }
 }
+
+/// How long an idle engine may go without finishing the reply. A `session.error` does not shorten
+/// it: the engine gets over some errors (a full context) and answers after all.
+const IDLE_WITHOUT_REPLY: Duration = Duration::from_secs(15);
 
 fn over(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|deadline| Instant::now() >= deadline)
@@ -66,6 +76,8 @@ struct Text {
     order: Vec<String>,
     latest: Option<String>,
     seen: HashSet<String>,
+    /// The first line of the engine's last `session.error` for this session.
+    said: Option<String>,
 }
 /// Whether an assistant message answers the named prompt; without one every message does.
 fn answers(parent: Option<&str>, info: &Value) -> bool {
@@ -127,6 +139,12 @@ impl Text {
         match event["type"].as_str() {
             Some("message.updated") => self.info(&data["info"], session),
             Some("message.part.updated") => self.part(&data["part"], session)?,
+            Some("session.error") if data["sessionID"] == session => {
+                self.said = data["error"]["data"]["message"]
+                    .as_str()
+                    .and_then(|m| m.lines().next())
+                    .map(str::to_owned);
+            }
             Some("message.part.delta")
                 if data["sessionID"] == session && data["field"] == "text" =>
             {
@@ -175,7 +193,6 @@ fn provider_message(info: &Value) -> Value {
         Some("UnknownError") => "UnknownError",
         Some("MessageAbortedError") => "MessageAbortedError",
         Some("ContextOverflowError") => "ContextOverflowError",
-        Some("StructuredOutputError") => "StructuredOutputError",
         _ => "ProviderError",
     };
     let mut data = json!({});
@@ -188,31 +205,25 @@ fn provider_message(info: &Value) -> Value {
     json!({"info":{"role":"assistant","error":{"name":name,"data":data}},"parts":[]})
 }
 
-/// One prompt to the session at `path` (`/session/<encoded id>`) and its final assistant message.
+/// One prompt to `session` and its final assistant message.
 /// The prompt is sent exactly once; a lost event stream is reopened, never the prompt repeated.
 ///
 /// A payload that names its `messageID` follows that prompt in a session that continues: only
 /// replies to it count, and a finished reply completes even without text. Without one, the session
 /// is the run's own and its last assistant message with text is the answer.
 ///
-/// With a `deadline` the reply ends there; without one (`None`) only the observer ends it, which
-/// sees every message poll, also while a structured prompt is still open. There a failed poll only
-/// means no progress for that beat; with `prompt_async` the polls are the only channel, so a failed
-/// one ends the reply.
+/// With a `deadline` the reply ends there; without one (`None`) the observer ends it, which sees
+/// every message poll, or the engine by giving up (`Observer::abandoned`). The polls decide
+/// completion, so a failed one ends the reply.
 pub async fn response<O: Observer>(
     engine: &Client,
-    path: &str,
+    session: &str,
     payload: Value,
     deadline: impl Into<Option<Instant>>,
     streaming: bool,
     observer: &O,
 ) -> Result<Value, O::Error> {
     let deadline = deadline.into();
-    let session =
-        percent_encoding::percent_decode_str(path.strip_prefix("/session/").ok_or(FAILED)?)
-            .decode_utf8()
-            .map_err(|_| FAILED)?;
-    let structured = payload.get("format").is_some();
     let parent = payload["messageID"].as_str().map(str::to_owned);
     let mut stream = if streaming {
         guarded(observer, deadline, engine.events()).await?
@@ -227,75 +238,11 @@ pub async fn response<O: Observer>(
     let mut previous = String::new();
     let mut last_text = Instant::now() - Duration::from_millis(75);
     let mut next_poll = Instant::now();
+    let mut idle_since = None;
     let mut reconnect = Instant::now() + Duration::from_secs(1);
-    if structured {
-        let prompt = format!("{path}/message");
-        let prompt = engine.request(Method::POST, &prompt, Some(payload));
-        tokio::pin!(prompt);
-        let value = loop {
-            let step = async {
-                tokio::select! {
-                    value=&mut prompt=>value.map(Some),
-                    _=tokio::time::sleep(Duration::from_secs(1))=>Ok(None),
-                }
-            };
-            if let Some(value) = guarded(observer, deadline, step).await? {
-                break value;
-            }
-            // The query only shows progress: while the prompt is open, a failed one is no new
-            // progress for this beat. The prompt's own answer, the observer and the deadline decide.
-            let seen = guarded(observer, deadline, async {
-                Ok(engine
-                    .request(Method::GET, &engine.messages(path), None)
-                    .await
-                    .ok())
-            })
-            .await?;
-            if let Some(seen) = seen {
-                observer.messages(&seen).await?;
-            }
-        };
-        if provider_error(&value["info"]).is_some() {
-            return Ok(provider_message(&value["info"]));
-        }
-        if !value["info"]["structured"].is_object()
-            || value["info"]["role"] != "assistant"
-            || !value["info"]["time"]["completed"]
-                .as_f64()
-                .is_some_and(|v| v > 0.)
-        {
-            return Err(Error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Das Modell hat kein gültiges strukturiertes Ergebnis geliefert.",
-            )
-            .into());
-        }
-        if streaming {
-            loop {
-                let status = guarded(
-                    observer,
-                    deadline,
-                    engine.request(Method::GET, "/session/status", None),
-                )
-                .await?;
-                if status[session.as_ref()]["type"].as_str().unwrap_or("idle") == "idle" {
-                    break;
-                }
-                guarded(observer, deadline, async {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    Ok(())
-                })
-                .await?;
-            }
-        }
-        observer.messages(&json!([value.clone()])).await?;
-        return Ok(value);
-    }
-    guarded(
-        observer,
-        deadline,
-        engine.request(Method::POST, &format!("{path}/prompt_async"), Some(payload)),
-    )
+    guarded(observer, deadline, async {
+        engine.prompt(session, payload).await?.json()
+    })
     .await?;
     loop {
         observer.check().await?;
@@ -311,11 +258,9 @@ pub async fn response<O: Observer>(
             last_text = Instant::now();
         }
         if Instant::now() >= next_poll {
-            let value = guarded(
-                observer,
-                deadline,
-                engine.request(Method::GET, &engine.messages(path), None),
-            )
+            let value = guarded(observer, deadline, async {
+                engine.messages(session, engine.page).await?.json()
+            })
             .await?;
             let messages = value.as_array().ok_or(FAILED)?;
             observer.messages(&value).await?;
@@ -323,14 +268,16 @@ pub async fn response<O: Observer>(
                 m["info"]["role"] == "assistant" && answers(parent.as_deref(), &m["info"])
             });
             for message in replies.clone() {
-                state.info(&message["info"], &session);
+                state.info(&message["info"], session);
                 if let Some(parts) = message["parts"].as_array() {
                     for part in parts {
-                        state.part(part, &session)?;
+                        state.part(part, session)?;
                     }
                 }
             }
             let waiting = observer.waiting().await?;
+            // The reply that completes the prompt, once the engine is done with it.
+            let mut complete = None;
             if let Some(message) = replies.next_back() {
                 if provider_error(&message["info"]).is_some() {
                     return Ok(provider_message(&message["info"]));
@@ -352,27 +299,39 @@ pub async fn response<O: Observer>(
                     .as_f64()
                     .is_some_and(|v| v > 0.)
                     && (!text.trim().is_empty() || parent.is_some())
-                    && !waiting
-                {
-                    let finish_known = !streaming
+                    && (!streaming
                         || !matches!(
                             message["info"]["finish"].as_str(),
                             None | Some("tool-calls" | "unknown")
-                        );
-                    let idle = if streaming && finish_known {
-                        let status = guarded(
-                            observer,
-                            deadline,
-                            engine.request(Method::GET, "/session/status", None),
-                        )
-                        .await?;
-                        status[session.as_ref()]["type"].as_str().unwrap_or("idle") == "idle"
-                    } else {
-                        !streaming
-                    };
-                    if finish_known && idle {
-                        return Ok(message.clone());
+                        ))
+                {
+                    complete = Some(message);
+                }
+            }
+            if waiting {
+                idle_since = None;
+            } else if let (Some(message), false) = (complete, streaming) {
+                return Ok(message.clone());
+            } else {
+                let status = guarded(observer, deadline, async {
+                    Ok(engine.session_status().await.and_then(|a| a.json()))
+                })
+                .await?;
+                match status {
+                    Ok(status) if status[session]["type"].as_str().unwrap_or("idle") == "idle" => {
+                        if let Some(message) = complete {
+                            return Ok(message.clone());
+                        }
+                        if idle_since.get_or_insert_with(Instant::now).elapsed()
+                            >= IDLE_WITHOUT_REPLY
+                        {
+                            return Err(observer.abandoned(state.said.as_deref()));
+                        }
                     }
+                    // A complete reply needs the status, so a failed query ends it. Before that a
+                    // failure says nothing: an engine that is gone fails the next message poll.
+                    Err(error) if complete.is_some() => return Err(error.into()),
+                    _ => idle_since = None,
                 }
             }
             next_poll = Instant::now() + Duration::from_secs(1);
@@ -387,7 +346,7 @@ pub async fn response<O: Observer>(
                 match chunk {
                     Ok(Some(bytes))=>{
                         for frame in parser.push(&bytes,false).map_err(|_|FAILED)? {
-                            if let Some(value)=crate::frames::event(frame,&[],|s|Ok::<_,Error>(s.to_owned())).map_err(|_|FAILED)?.1 {state.event(&value,&session)?;}
+                            if let Some(value)=crate::frames::event(frame,&[],|s|Ok::<_,Error>(s.to_owned())).map_err(|_|FAILED)?.1 {state.event(&value,session)?;}
                         }
 
                     }

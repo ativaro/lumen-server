@@ -409,7 +409,7 @@ pub(crate) struct Engine {
     client: lumen_engine::Client,
 }
 
-/// The reply loop and the event stream use the shared client directly.
+/// Every call to a running engine is the shared client's.
 impl std::ops::Deref for Engine {
     type Target = lumen_engine::Client;
     fn deref(&self) -> &lumen_engine::Client {
@@ -591,16 +591,6 @@ impl Engine {
             slot: None,
             client: lumen_engine::Client::attached(url, "test-only").expect("loopback engine"),
         }
-    }
-
-    /// A request of the shared client, refused as `ApiError` like every server call.
-    pub(crate) async fn request(
-        &self,
-        method: axum::http::Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, ApiError> {
-        Ok(self.client.request(method, path, body).await?)
     }
 
     pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {

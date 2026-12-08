@@ -90,8 +90,8 @@ async fn engine(user: uuid::Uuid, cfg: &Value) -> Result<(Value, Value), ApiErro
     let mut engine = Engine::spawn(user, cfg)?;
     let result = async {
         engine.ready().await?;
-        let config = engine.request(Method::GET, "/config", None).await?;
-        let skills = engine.request(Method::GET, "/skill", None).await?;
+        let config = engine.config().await?.json()?;
+        let skills = engine.skills().await?.json()?;
         Ok((config, skills))
     }
     .await;

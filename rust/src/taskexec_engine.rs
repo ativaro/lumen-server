@@ -9,7 +9,7 @@ use crate::{
     engine_session::Setup,
     file_upload::{python_ascii, python_json},
 };
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -335,13 +335,7 @@ async fn engine(
     let entry = pool().entry(key.clone()).or_default().clone();
     let mut slot = entry.0.lock().await;
     if let Some(cached) = slot.take() {
-        let healthy = tokio::time::timeout(
-            Duration::from_secs(1),
-            cached.engine.request(Method::GET, "/global/health", None),
-        )
-        .await
-        .is_ok_and(|answer| answer.is_ok());
-        if healthy {
+        if cached.engine.health(Duration::from_secs(1)).await {
             if let Ok(mut used) = cached.used.lock() {
                 *used = Instant::now();
             }
@@ -744,10 +738,10 @@ fn quote(message: &str) -> Option<String> {
 }
 
 /// What a run shows, and the worker logs, when the engine ended its request without any reply
-/// (`engine_response::abandoned`). The engine's words pass the same mask as the provider's (`quote`), which hides long
+/// (`Observer::abandoned`). The engine's words pass the same mask as the provider's (`quote`), which hides long
 /// names: the model is named apart.
-fn gave_up(model: &str, said: Option<String>) -> String {
-    let said = said.and_then(|said| quote(&said));
+fn gave_up(model: &str, said: Option<&str>) -> String {
+    let said = said.and_then(quote);
     crate::worker::log("engine.abandoned", said.as_deref().unwrap_or(""));
     let said = said.map_or_else(String::new, |said| format!(" Die Engine meldet: „{said}“"));
     format!(
@@ -794,11 +788,7 @@ impl<G: Guard> Session<'_, G> {
             }
             wait.polled = Some(Instant::now());
         }
-        let Ok(status) = slot
-            .engine
-            .request(Method::GET, "/session/status", None)
-            .await
-        else {
+        let Ok(status) = slot.engine.session_status().await.and_then(|a| a.json()) else {
             return Ok(());
         };
         let status = &status[id.as_str()];
@@ -1010,6 +1000,9 @@ impl<G: Guard> Observer for Session<'_, G> {
             .await;
         Ok(())
     }
+    fn abandoned(&self, said: Option<&str>) -> ApiError {
+        self.stop(Failure::Shown(gave_up(self.model, said)))
+    }
 }
 
 /// The visible assistant text of the final message.
@@ -1023,9 +1016,6 @@ fn answer(message: &Value) -> Result<String, Failure> {
     let error = &info["error"];
     if !matches!(error, Value::Null | Value::Bool(false)) {
         let name = error["name"].as_str().unwrap_or("ProviderError");
-        if name == "StructuredOutputError" {
-            return Err(Failure::Shown("Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. Diese Prüfung ist nicht abgeschlossen.".into()));
-        }
         let mut label = if matches!(
             name,
             "ProviderAuthError"
@@ -1291,11 +1281,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     if let Ok(mut progress) = session.progress.lock() {
         progress.moved();
     }
-    let message =
-        crate::engine_response::exchange(&slot.engine, &setup, body, None, session, |said| {
-            session.stop(Failure::Shown(gave_up(model, said)))
-        })
-        .await;
+    let message = crate::engine_response::exchange(&slot.engine, &setup, body, None, session).await;
     let message = match message {
         Ok(message) => message,
         Err(error) => {
@@ -1447,7 +1433,6 @@ pub(crate) async fn describe(
             actor,
             model,
         },
-        |_| INCOMPLETE,
     )
     .await
     .map_err(|error| {
@@ -1699,13 +1684,6 @@ mod tests {
                 "Das Modell hat keine Antwort geliefert.".into()
             ))
         );
-        assert!(matches!(
-            answer(&message(
-                json!({"role":"assistant","error":{"name":"StructuredOutputError"}}),
-                "a"
-            )),
-            Err(Failure::Shown(_))
-        ));
         assert_eq!(
             answer(&message(json!({"role":"assistant","error":{"name":"SECRET","data":{"statusCode":503,"body":"SECRET"}}}), "a")),
             Err(Failure::Shown("Modellanbieter: ProviderError HTTP 503. Anbindung oder Kontingent in Einstellungen prüfen.".into()))

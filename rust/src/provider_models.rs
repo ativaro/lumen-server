@@ -217,7 +217,7 @@ impl Probe {
         let mut engine = Engine::spawn(self.user, &self.cfg)?;
         let result = match self.wait(engine.ready()).await {
             Ok(()) => {
-                self.wait(engine.request(Method::GET, "/config/providers", None))
+                self.wait(async { Ok::<_, ApiError>(engine.config_providers().await?.json()?) })
                     .await
             }
             Err(error) => Err(error),
@@ -253,16 +253,16 @@ impl Probe {
         let mut engine = Engine::spawn(self.user, &cfg)?;
         let result = async {
             self.wait(engine.ready()).await?;
-            let created = self.wait(engine.request(Method::POST,"/session",Some(json!({"title":"Lumen connection check","permission":[{"permission":"*","pattern":"*","action":"deny"}]})))).await?;
+            let row = json!({"title":"Lumen connection check","permission":[{"permission":"*","pattern":"*","action":"deny"}]});
+            let created: Value = self.wait(async {Ok::<_, ApiError>(engine.create_session(row).await?.json()?)}).await?;
             let id = created["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=512).ok_or(FAILED)?;
-            let path = format!("/session/{}",percent_encoding::utf8_percent_encode(id,percent_encoding::NON_ALPHANUMERIC));
             let result = async {
                 let provider = provider::text(&cfg,"provider");
                 let model = provider::text(&cfg,"model").strip_prefix(&format!("{provider}/")).ok_or(FAILED)?;
-                let result=crate::engine_response::response(&engine,&path,json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]}),tokio::time::Instant::now()+Duration::from_secs(45),false,self).await;
+                let result=crate::engine_response::response(&engine,id,json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]}),tokio::time::Instant::now()+Duration::from_secs(45),false,self).await;
                 result.and_then(|message|if message["info"]["error"].is_object(){Err(ApiError(StatusCode::BAD_GATEWAY,"Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."))}else{Ok(())}).map_err(|e|if e.0==StatusCode::GATEWAY_TIMEOUT {PROBE_TIMEOUT}else{e})
             }.await;
-            let _ = tokio::time::timeout(Duration::from_secs(5),engine.request(Method::DELETE,&path,None)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5),engine.delete_session(id)).await;
             result
         }.await;
         engine.close().await;
@@ -614,13 +614,10 @@ pub(crate) async fn image(
                     &probe,
                 ))
                 .await?;
-            let path = format!(
-                "/session/{}",
-                percent_encoding::utf8_percent_encode(&session, percent_encoding::NON_ALPHANUMERIC)
-            );
-            let result =
-                crate::engine_response::response(&engine, &path, payload, deadline, false, &probe)
-                    .await;
+            let result = crate::engine_response::response(
+                &engine, &session, payload, deadline, false, &probe,
+            )
+            .await;
             crate::engine_session::finish(&engine, &session, &setup, true, &probe).await;
             result
         }

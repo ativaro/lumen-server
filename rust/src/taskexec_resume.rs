@@ -21,7 +21,6 @@ use crate::{
     access::Database, api::ApiError, engine_process::Engine, file_upload::python_json,
     mcp_receipts, taskexec_context::head, taskexec_engine::Failure, tool_contract, tool_remote,
 };
-use axum::http::Method;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
@@ -40,11 +39,6 @@ pub(crate) const OPEN_CALL: &str = "Der Lauf konnte nicht fortgesetzt werden: Ei
 
 /// What the receipt of a reading call says that a restart interrupted.
 const INTERRUPTED_RECEIPT: &str = "Unterbrochen: Der Server wurde neu gestartet, während der Aufruf lief. Er hat nichts geändert und kann wiederholt werden.";
-
-/// The path of a session's messages.
-fn messages(session: &str) -> String {
-    format!("/session/{}/message", encoded(session))
-}
 
 /// The next message of a session that continues: an id in the engine's own form (`msg_`, twelve hex
 /// digits of time and counter, fourteen letters and digits) that sorts after every message of the
@@ -664,8 +658,9 @@ pub(crate) async fn prepare(
     body: &mut Value,
 ) -> Result<(), Failure> {
     let found = engine
-        .request(Method::GET, &messages(session), None)
+        .messages(session, None)
         .await
+        .and_then(|answer| answer.json())
         .map_err(|_| Failure::Shown(NO_SESSION.into()))?;
     let rows = found.as_array().ok_or(Failure::Other)?;
     let (parts, missing) = settle(db, actor, task, generation, rows).await?;
@@ -687,23 +682,15 @@ async fn follow(
     body: &mut Value,
 ) -> Result<(), Failure> {
     for part in parts {
-        let path = format!(
-            "/session/{}/message/{}/part/{}",
-            encoded(session),
-            encoded(part["messageID"].as_str().unwrap_or("")),
-            encoded(part["id"].as_str().unwrap_or(""))
-        );
+        let id = |key: &str| part[key].as_str().unwrap_or("").to_owned();
         engine
-            .request(Method::PATCH, &path, Some(part))
+            .replace_part(session, &id("messageID"), &id("id"), part)
             .await
+            .and_then(|answer| answer.json())
             .map_err(|_| Failure::Shown(OPEN_CALL.into()))?;
     }
     body["messageID"] = json!(message_id(rows));
     Ok(())
-}
-
-fn encoded(text: &str) -> String {
-    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// What the person answered while the run waited, as data: the requests of the earlier generation
@@ -869,7 +856,7 @@ mod tests {
                 .body(Body::from(value.to_string()))
                 .unwrap()
         };
-        // The client encodes every character that is not a letter or a digit.
+        // Ids arrive as encoded path segments.
         let path = percent_encoding::percent_decode_str(uri.path())
             .decode_utf8()
             .unwrap()
