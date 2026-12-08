@@ -5,7 +5,7 @@ import { VaultPage } from "./vault";
 import { VaultRequestContent } from "./vault-request-prompt";
 import type { VaultUseRequest } from "./vault-assistant";
 import type { SharedVault } from "./vault-sharing";
-import { tr, useLanguage } from "./i18n";
+import { tr, useLanguage, textsReady } from "./i18n";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/600.css";
 import "./style.css";
@@ -92,4 +92,4 @@ function MobileVault() {
       : <p role="status">{tr("Lumen Vault wird geladen …")}</p>}
   </main>;
 }
-createRoot(document.getElementById("root")!).render(<MobileVault/>);
+void textsReady.then(() => createRoot(document.getElementById("root")!).render(<MobileVault/>));

@@ -91,6 +91,7 @@ async page => {
   }
   await page.setViewportSize({width:1440,height:1000});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
+  await drive.getByRole('navigation',{name:'Folder',exact:true}).waitFor();
   assert(await drive.getByRole('navigation',{name:'Folder',exact:true}).count() === 1, 'localized folder navigation');
   assert(await drive.getByRole('button',{name:'Subfolders: Family',exact:true}).count() === 1, 'localized disclosure');
   assert(!errors.length, 'no browser errors: '+errors.join('; '));
