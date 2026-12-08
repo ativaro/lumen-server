@@ -29,6 +29,11 @@ Event ids are taken before commit, so a notification names the lowest new id and
 a stream that already sent a higher one reads back to it, sending nothing twice;
 the SSE ID never moves backwards. Publication locks prevent skipping an earlier
 uncommitted event; stale batches under backpressure are rechecked.
+What a read without a result has examined is not examined again: other people's
+events are gone through once, not at every announcement. A late commit, a change
+of access or a lost notification reads from further back. An older event that
+becomes visible only later without such a change of access is not sent after the
+fact. The newest visible id is looked up when a stream starts and for a reset.
 
 Build 17 coalesces reloads, refreshes the visible view on foreground return and
 retains periodic fallback for older/disconnected servers and event coverage gaps.

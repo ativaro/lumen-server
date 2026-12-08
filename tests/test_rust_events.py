@@ -201,6 +201,44 @@ def test_native_stream_is_told_at_once_and_loses_nothing(rust_server):
         assert time.monotonic() - began < 5
 
 
+def test_native_stream_keeps_an_event_below_others_it_has_already_examined(rust_server):
+    """Somebody else's events are examined once. An own event that commits late, with a lower id than theirs, still
+    arrives, and so does the next one."""
+    import json
+    import time
+
+    owner, user = account()
+    _, other = account()
+
+    def insert(db, who):
+        return db.execute(
+            "INSERT INTO events(data_owner,kind,payload) VALUES(%s,'test.late',%s) RETURNING id",
+            (DataOwner(who["id"]), Jsonb({"id": str(uuid4())})),
+        ).fetchone()["id"]
+
+    def arrives(lines):
+        frame = read_frame(lines)
+        while "keepalive" in frame:
+            frame = read_frame(lines)
+        return json.loads(frame.split("data: ", 1)[1])["id"]
+
+    with rust_server.stream("GET", "/api/events/stream", headers=auth(owner), params={"tail": "true"}) as response:
+        lines = response.iter_lines()
+        assert "keepalive" in read_frame(lines)
+        with connection(user["id"]) as slow:
+            early = insert(slow, user)
+            with connection(other["id"]) as db:
+                foreign = insert(db, other)
+            time.sleep(0.5)  # the stream has looked at it by now
+        assert early < foreign
+        assert arrives(lines) == early
+        with connection(other["id"]) as db:
+            insert(db, other)
+        with connection(user["id"]) as db:
+            own = insert(db, user)
+        assert arrives(lines) == own
+
+
 @pytest.mark.parametrize("last", ["-1", "1.0", "bogus", str(2**63)])
 def test_native_stream_rejects_bad_headers(rust_server, last):
     owner, _ = account()

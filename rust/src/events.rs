@@ -20,15 +20,12 @@ use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
-use tokio::sync::broadcast::{
-    self,
-    error::{RecvError, TryRecvError},
-};
+use tokio::sync::Notify;
 
 /// The longest an open stream waits without looking.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(15);
@@ -40,33 +37,87 @@ const PACE: Duration = Duration::from_millis(50);
 const PAGE: usize = 200;
 const REMEMBERED: usize = 512;
 
-/// The process's one listener. It passes on the lowest event id of each commit, `i64::MAX` for a change of access
-/// and `i64::MIN` when something may have gone unheard.
+/// What one stream has been told since it last looked: the lowest and highest announced id, and whether what it has
+/// examined must be looked at again. It folds, so a stream that is busy reading misses nothing however much comes.
+struct Heard {
+    low: i64,
+    high: i64,
+    again: bool,
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self {
+            low: i64::MAX,
+            high: 0,
+            again: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Ear {
+    heard: Mutex<Heard>,
+    ring: Notify,
+}
+
+#[derive(Default)]
+struct Room {
+    /// The highest id announced to this process.
+    newest: i64,
+    ears: Vec<Weak<Ear>>,
+}
+
+impl Room {
+    /// `low` is the lowest event id of a commit, `i64::MAX` for a change of access and `i64::MIN` when something
+    /// may have gone unheard.
+    fn tell(&mut self, low: i64) {
+        if low < i64::MAX {
+            self.newest = self.newest.max(low);
+        }
+        self.ears.retain(|ear| {
+            let Some(ear) = ear.upgrade() else {
+                return false;
+            };
+            let mut heard = ear.heard.lock().expect("event ear");
+            match low {
+                i64::MAX => heard.again = true,
+                i64::MIN => (heard.low, heard.again) = (low, true),
+                _ => (heard.low, heard.high) = (heard.low.min(low), heard.high.max(low)),
+            }
+            ear.ring.notify_one();
+            true
+        });
+    }
+}
+
+/// The process's one listener; it tells every open stream.
 pub(crate) struct Live {
-    tell: broadcast::Sender<i64>,
+    room: Arc<Mutex<Room>>,
     listening: Arc<AtomicBool>,
 }
 
 impl Live {
     pub(crate) fn start(db: Database) -> Self {
-        let (tell, _) = broadcast::channel(256);
+        let room = Arc::new(Mutex::new(Room::default()));
         let listening = Arc::new(AtomicBool::new(false));
         let live = Self {
-            tell: tell.clone(),
+            room: room.clone(),
             listening: listening.clone(),
         };
         tokio::spawn(async move {
+            let tell = |low| room.lock().expect("event room").tell(low);
             loop {
                 if let Ok((pool, mut listener)) = db.push_listener().await {
                     listener.eager_reconnect(false);
                     if listener.listen("lumen_events").await.is_ok() {
                         listening.store(true, Ordering::Relaxed);
-                        let _ = tell.send(i64::MIN);
+                        tell(i64::MIN);
                         while let Ok(Some(hint)) = listener.try_recv().await {
-                            let _ = tell.send(hint.payload().parse().unwrap_or(i64::MAX));
+                            tell(hint.payload().parse().unwrap_or(i64::MAX));
                         }
                         listening.store(false, Ordering::Relaxed);
-                        let _ = tell.send(i64::MIN);
+                        tell(i64::MIN);
                     }
                     drop(listener);
                     pool.close().await;
@@ -83,10 +134,17 @@ impl Live {
 /// carry a lower id than one already sent: its notification names that id, and the stream reads from there again,
 /// leaving out what it has sent. It never reads back past where it started or past what it remembers.
 pub(crate) struct Follow {
-    heard: broadcast::Receiver<i64>,
+    ear: Arc<Ear>,
     listening: Arc<AtomicBool>,
     looked: Instant,
     low: i64,
+    /// The highest id announced so far, and how far the last empty read had looked: up to there nothing is this
+    /// stream's, so it is not examined again. Without this every look goes through all of others' events since this
+    /// stream's last own one, each under the row rules.
+    // a notification names the lowest id of its commit; one large insert is read again until the next
+    // commit. Name the highest too if that ever shows.
+    high: i64,
+    seen: i64,
     floor: i64,
     sent: VecDeque<i64>,
 }
@@ -94,11 +152,20 @@ pub(crate) struct Follow {
 impl Follow {
     /// Listens from now on; call it before the first read, so that nothing falls between the two.
     pub(crate) fn new(live: &Live) -> Self {
+        let ear = Arc::new(Ear::default());
+        // What was announced before this stream listened is committed before its first read.
+        let high = {
+            let mut room = live.room.lock().expect("event room");
+            room.ears.push(Arc::downgrade(&ear));
+            room.newest
+        };
         Self {
-            heard: live.tell.subscribe(),
+            ear,
             listening: live.listening.clone(),
             looked: Instant::now(),
             low: i64::MAX,
+            high,
+            seen: 0,
             floor: 0,
             sent: VecDeque::new(),
         }
@@ -110,8 +177,14 @@ impl Follow {
         self.sent.clear();
     }
 
-    fn hear(&mut self, low: i64) {
-        self.low = self.low.min(low);
+    fn take(&mut self) {
+        let heard = std::mem::take(&mut *self.ear.heard.lock().expect("event ear"));
+        // Access changed or something went unheard: what could not be seen before may be there now.
+        if heard.again {
+            self.seen = 0;
+        }
+        self.low = self.low.min(heard.low);
+        self.high = self.high.max(heard.high);
     }
 
     /// Returns when something is announced, at the latest after `patience`; while nothing can be heard, after the
@@ -124,24 +197,21 @@ impl Follow {
         } else {
             patience.min(Duration::from_secs(1))
         };
-        match tokio::time::timeout(patience, self.heard.recv()).await {
-            Ok(Ok(low)) => self.hear(low),
-            Ok(Err(RecvError::Lagged(_))) => self.hear(i64::MIN),
-            Ok(Err(RecvError::Closed)) | Err(_) => {}
-        }
+        // What came while the stream was not waiting has left its ring behind.
+        let _ = tokio::time::timeout(patience, self.ear.ring.notified()).await;
     }
 
     /// Where the next read starts, for a stream that has sent up to `cursor`, and what it leaves out.
     pub(crate) fn look(&mut self, cursor: i64) -> (i64, Vec<i64>) {
-        loop {
-            match self.heard.try_recv() {
-                Ok(low) => self.hear(low),
-                Err(TryRecvError::Lagged(_)) => self.hear(i64::MIN),
-                Err(_) => break,
-            }
-        }
+        self.take();
         self.looked = Instant::now();
-        let from = self.low.saturating_sub(1).max(self.floor).min(cursor);
+        // While nothing can be heard, a late commit would go unnoticed below `seen`: then from the stream's place.
+        let examined = if self.listening.load(Ordering::Relaxed) {
+            self.seen.max(cursor)
+        } else {
+            cursor
+        };
+        let from = self.low.saturating_sub(1).max(self.floor).min(examined);
         let known = self.sent.iter().copied().filter(|id| *id > from).collect();
         (from, known)
     }
@@ -149,6 +219,8 @@ impl Follow {
     /// The last look found nothing new: all that was announced until then is dealt with.
     pub(crate) fn settled(&mut self) {
         self.low = i64::MAX;
+        // `high` was heard before that read began, so the read went past it.
+        self.seen = self.seen.max(self.high);
     }
 
     pub(crate) fn sent(&mut self, id: i64) {
@@ -366,4 +438,37 @@ pub(crate) async fn stream(
         Sse::new(stream),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_examined_is_not_read_again_and_a_late_commit_still_is() {
+        let live = Live {
+            room: Default::default(),
+            listening: Arc::new(AtomicBool::new(true)),
+        };
+        let tell = |id| live.room.lock().unwrap().tell(id);
+        tell(20); // before the stream listens
+        let mut follow = Follow::new(&live);
+        follow.begin(10);
+        let mut look = |heard: &[i64]| {
+            heard.iter().for_each(|id| tell(*id));
+            let from = follow.look(10).0;
+            follow.settled(); // nothing of this stream's was there
+            from
+        };
+        assert_eq!(look(&[]), 10); // the first read: from the stream's place
+        assert_eq!(look(&[50]), 20); // it had passed what was announced before
+        assert_eq!(look(&[]), 50); // somebody else's events are not examined again
+        assert_eq!(look(&[30]), 29); // a commit that comes late
+        let burst: Vec<i64> = (60..20_000).chain([40]).chain(20_000..20_010).collect();
+        assert_eq!(look(&burst), 39); // however much came meanwhile, the lowest is kept
+        assert_eq!(look(&[i64::MAX]), 10); // access changed
+        assert_eq!(look(&[i64::MIN]), 10); // something went unheard
+        live.listening.store(false, Ordering::Relaxed);
+        assert_eq!(look(&[]), 10); // deaf: from the stream's place, as before
+    }
 }

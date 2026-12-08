@@ -375,12 +375,17 @@ async fn batch(
         .map(|v| v.to_string())
         .collect::<Vec<_>>();
     let keys = crate::events::barrier(&mut tx).await?;
-    let latest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
-        .fetch_one(tx.connection())
-        .await?;
+    // The newest id this person can see is found by going back from the end past everybody else's events: only
+    // where it is needed, to check the place a stream starts at and for a reset.
+    const NEWEST: &str = "SELECT coalesce(max(id),0) FROM events";
     let reason = if revision.is_none() && after == 0 {
         Some("initial")
-    } else if after > latest {
+    } else if revision.is_none()
+        && after
+            > sqlx::query_scalar::<_, i64>(NEWEST)
+                .fetch_one(tx.connection())
+                .await?
+    {
         Some("future")
     } else if previous.is_some_and(|v| *v != keys) {
         Some("scope")
@@ -388,7 +393,7 @@ async fn batch(
         None
     };
     let rows: Vec<SqlJson<Value>> = if reason.is_none() {
-        sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',left(kind,64),'payload',jsonb_build_object('id',left(payload->>'id',37)),'project_id',project_id) FROM events WHERE id>$1 AND id<=$2 AND NOT id=ANY($3) ORDER BY id LIMIT 201").bind(from).bind(latest).bind(known).fetch_all(tx.connection()).await?
+        sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',left(kind,64),'payload',jsonb_build_object('id',left(payload->>'id',37)),'project_id',project_id) FROM events WHERE id>$1 AND NOT id=ANY($2) ORDER BY id LIMIT 201").bind(from).bind(known).fetch_all(tx.connection()).await?
     } else {
         vec![]
     };
@@ -404,6 +409,9 @@ async fn batch(
     };
     let mut frames = VecDeque::new();
     if let Some(reason) = reason {
+        let latest: i64 = sqlx::query_scalar(NEWEST)
+            .fetch_one(tx.connection())
+            .await?;
         frames.push_back((
             "reset".into(),
             json!({"id":latest,"reason":reason,"areas":areas}),

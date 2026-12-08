@@ -240,6 +240,34 @@ def test_mobile_stream_keeps_a_late_commit_and_its_place(rust_server):
         assert decode(raw) == cursor(early) and f"id: {late}" in raw
 
 
+def test_mobile_stream_keeps_an_event_below_others_it_has_already_examined(rust_server):
+    import time
+    from psycopg.types.json import Jsonb
+
+    _, user, mobile, _ = paired_mobile()
+    _, other = account()
+    start = event(user, "irrelevant", {})
+
+    def insert(db, who):
+        return db.execute("INSERT INTO events(data_owner,kind,payload) VALUES(%s,'ignored',%s) RETURNING id",
+                          (DataOwner(who["id"]), Jsonb({}))).fetchone()["id"]
+
+    with rust_server.stream("GET", "/api/mobile/events/stream", headers=auth(mobile), params={"after": start}) as response:
+        lines = response.iter_lines()
+        assert decode(read_frame(lines))["event"] == "ready"
+        with connection(user["id"]) as slow:
+            early = insert(slow, user)
+            with connection(other["id"]) as db:
+                insert(db, other)
+            time.sleep(0.5)  # the stream has looked at it by now
+        assert decode(read_frame(lines)) == cursor(early)
+        with connection(other["id"]) as db:
+            insert(db, other)
+        with connection(user["id"]) as db:
+            own = insert(db, user)
+        assert decode(read_frame(lines)) == cursor(own)
+
+
 @pytest.mark.parametrize("cursor", ["-1", "bad", str(2**63), "9" * 300])
 def test_mobile_events_invalid_headers_and_browser_denied(rust_server, cursor):
     owner, _, mobile, _ = paired_mobile()
