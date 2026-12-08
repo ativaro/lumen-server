@@ -1,5 +1,6 @@
 """Lumen's own computer (`rust/src/own_computer.rs`): a shell with one folder per conversation, behind the real
 kernel boundary of `isolate`, served by the real `lumen-backend code-runtime` and used by the tools of a run."""
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import signal
@@ -316,6 +317,30 @@ def test_without_the_computer_the_tool_says_so(monkeypatch, isolated_database, d
     with pytest.raises(HTTPException) as down:
         use(chat(user), "true")
     assert down.value.status_code == 503 and "nicht erreichbar" in down.value.detail
+
+
+def test_a_hanging_computer_costs_the_clock_one_wait_however_many_wakes_look(computer, isolated_database, rust_server):
+    client, user = account()
+    no_quiet(client)
+    wakes = []
+    for _ in range(3):
+        task = chat(user)
+        long = use(task, "sleep 300", wait=0)
+        wakes.append(tool_dispatch.invoke(task, "lumen_wake", {"action": "set", "titel": "Fertig", "auftrag": "Sag es.",
+                                                               "on": "command.done", "command_id": long["id"]})["id"])
+        done(task)
+    computer.stop()
+    with socket.socket() as silent:  # takes every question and answers none
+        silent.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        silent.bind(("127.0.0.1", computer.port))
+        silent.listen(16)
+        with connection() as db:
+            db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id::text=ANY(%s)",
+                       ([str(wake) for wake in wakes],))
+        began = time.monotonic()
+        assert native_worker.routine_tick(datetime.now(timezone.utc)) == 0
+        took = time.monotonic() - began
+    assert 4 < took < 9, took  # five seconds once, not for each wake
 
 
 def test_a_wake_for_a_command_here_starts_once_when_it_ended_also_a_failed_one(computer, isolated_database, rust_server):

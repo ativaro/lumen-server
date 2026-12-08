@@ -131,10 +131,14 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
         return Ok(0);
     };
     let mut count = 0;
-    for seed in &schedule.rows {
+    // What the wakes wait for is looked up before any wake is taken and all at once: Lumen's computer is asked over
+    // the network, and a hanging one costs this tick its few seconds once, not once for every waiting wake.
+    let happened =
+        futures_util::future::join_all(schedule.rows.iter().map(crate::wake::happened)).await;
+    for (seed, happened) in schedule.rows.iter().zip(happened) {
         // One routine's failure (a withdrawn project role, a broken stored row) must not stop the clock
         // for every other account; it stays due and is reported once per tick.
-        match due(db, seed, now).await {
+        match due(db, seed, now, happened).await {
             Ok(queued) => count += queued,
             Err(error) => eprintln!(
                 "{}",
@@ -184,13 +188,15 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
     Ok(count)
 }
 
-async fn due(db: &Database, seed: &Value, now: Timestamp) -> Result<usize, ApiError> {
+async fn due(
+    db: &Database,
+    seed: &Value,
+    now: Timestamp,
+    happened: bool,
+) -> Result<usize, ApiError> {
     let mut count = 0;
     let actor = policy::id(seed, "user_id")?;
     let id = policy::id(seed, "id")?;
-    // What a wake waits for is looked up before any lock: Lumen's computer is asked over the network.
-    // one wake after the other; a hanging computer holds the clock up to 5 s per waiting wake.
-    let happened = crate::wake::happened(seed).await;
     let mut tx = match db.mcp_actor(actor).await {
         Ok(tx) => tx,
         Err(crate::access::Error::Login) => return Ok(0),

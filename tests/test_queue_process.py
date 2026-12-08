@@ -5,6 +5,7 @@ from test_rust_api import rust_server as rust_server
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 from uuid import uuid4
@@ -251,3 +252,32 @@ def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp
         try:process.wait(timeout=15)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
         log.close()
+
+
+def test_jobs_are_handed_out_while_the_routine_tick_hangs(isolated_database, tmp_path, monkeypatch, request):
+    """The routine tick may wait long (a hanging computer, a slow source); the clock goes on beside it."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    a, _ = account()
+    monkeypatch.setattr(native_worker, "respond", lambda task, context, check, progress: "Synthetic report.")
+    engine = request.getfixturevalue("scripted_engine")
+
+    def handed_out(task):
+        with connection() as db:
+            row = db.execute("SELECT queued FROM outbox WHERE task_id=%s", (task,)).fetchone()
+        return row is not None and row["queued"]
+
+    with socket.socket() as silent:  # stands in for the API: takes the routine tick and never answers
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(16)
+        silent.settimeout(20)
+        url = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        worker = native_worker.spawn({**engine, "LUMEN_VAULT_CONNECTOR_URL": url},
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            with silent.accept()[0]:
+                response = a.post("/api/tasks", json=dict(prompt="Report", kind="assistant", idempotency_key=str(uuid4())))
+                assert response.status_code == 200, response.text
+                wait_for(lambda: handed_out(response.json()["id"]))
+        finally:
+            worker.kill()
+            worker.wait()

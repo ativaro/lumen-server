@@ -572,9 +572,18 @@ async fn routines() {
     }
 }
 
-async fn tick(shared: &Arc<Shared>, count: u64, runtime: &mut Option<tokio::task::JoinHandle<()>>) {
+async fn tick(
+    shared: &Arc<Shared>,
+    count: u64,
+    runtime: &mut Option<tokio::task::JoinHandle<()>>,
+    routine: &mut Option<tokio::task::JoinHandle<()>>,
+) {
     pending(shared).await;
-    routines().await;
+    // Beside the clock, one at a time: the routine tick may wait (for Lumen's computer, for a source), and jobs
+    // keep being handed out meanwhile.
+    if routine.as_ref().is_none_or(|t| t.is_finished()) {
+        *routine = Some(tokio::spawn(routines()));
+    }
     report("devices", super::devices::tick(&shared.db).await);
     if count.is_multiple_of(5) {
         report("requests", crate::service_calls::lapse(&shared.db).await);
@@ -610,6 +619,7 @@ async fn leader(url: &str) -> Option<PgConnection> {
 pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
     let mut count = 0u64;
     let mut runtime = None;
+    let mut routine = None;
     let mut lock: Option<PgConnection> = None;
     while !*stopped.borrow() {
         if let Some(connection) = lock.as_mut()
@@ -625,15 +635,15 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
         }
         if lock.is_some() {
             count += 1;
-            tick(&shared, count, &mut runtime).await;
+            tick(&shared, count, &mut runtime, &mut routine).await;
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             _ = stopped.wait_for(|stop| *stop) => break,
         }
     }
-    if let Some(runtime) = runtime {
-        let _ = runtime.await;
+    for running in [runtime, routine].into_iter().flatten() {
+        let _ = running.await;
     }
     if let Some(connection) = lock {
         let _ = connection.close().await;
