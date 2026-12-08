@@ -865,6 +865,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/bookmarks/trash",
+            axum::routing::delete(crate::bookmarks::purge),
+        )
+        .route(
             "/api/bookmarks/check",
             axum::routing::post(crate::bookmarks::check),
         )

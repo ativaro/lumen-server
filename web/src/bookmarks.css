@@ -2,13 +2,18 @@
 .bm-page { width: 100%; min-width: 0; max-width: 1232px; margin-inline: auto; }
 .panorama .bm-page .page-title { margin-bottom: 8px; }
 .bm-count { margin: 0 0 16px; color: var(--muted); font-size: 12px; }
-.bm-page .bm-search { width: min(520px, 100%); min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); }
+.bm-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.bm-page .bm-search { flex: 1 1 240px; max-width: 520px; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); }
+.bm-ask { display: flex; flex: 1 1 320px; flex-direction: row; gap: 8px; max-width: 640px; min-width: 0; }
+.bm-page .bm-ask input { flex: 1; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); }
+.bm-offer { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 16px 0 0; }
+.bm-offer button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .bm-status { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .bm-status:empty { margin: 0; }
 .panorama .bm-page section > h2 { margin: 28px 0 12px; font-size: 15px; font-weight: 600; }
 .bm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 12px; margin: 16px 0 0; padding: 0; list-style: none; }
 .bm-page h2 + .bm-grid { margin-top: 0; }
-.bm-tile { position: relative; display: flex; min-width: 0; background: var(--window); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); border-radius: var(--radius); }
+.bm-tile { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--window); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); border-radius: var(--radius); }
 .bm-tile:hover { border-color: var(--accent); }
 .bm-tile > a { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 16px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; border-radius: var(--radius); }
 .bm-tile .bm-mark { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 4px; color: var(--icon-ink); font-size: 15px; font-weight: 600; }
@@ -19,6 +24,16 @@
 .bm-state i { font-style: normal; }
 .bm-state.answers i { color: var(--accent); }
 .bm-state.silent { color: var(--danger); }
+.bm-when { white-space: nowrap; }
+.bm-values { width: 100%; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+.bm-values > small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.bm-value { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; }
+.bm-value > span { color: var(--muted); font-size: 12px; }
+.bm-value b { font-weight: 600; }
+.bm-value small { width: 100%; color: var(--muted); font-size: 12px; }
+.bm-value i { font-style: normal; }
+.bm-value.over b, .bm-value.over small { color: var(--danger); }
+.bm-page .bm-why { display: flex; align-self: flex-start; align-items: center; justify-content: center; gap: 8px; min-height: 40px; margin: 0 16px 16px; }
 .bm-note { width: 100%; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
 .bm-note small { display: block; }
 .bm-page .bm-more { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: calc(var(--radius) * .7); }
@@ -28,12 +43,17 @@
 .bm-trash ul { margin: 8px 0 0; padding: 0; list-style: none; }
 .bm-trash li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; overflow-wrap: anywhere; }
 .bm-trash small { color: var(--muted); }
+.bm-trash li { flex-wrap: wrap; }
+.bm-trash-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bm-trash button { min-height: 40px; }
+.bm-trash > button { margin-top: 8px; }
+.bm-page .bm-forever { color: var(--danger); }
 
 .bm-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; color: var(--text); background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
 .bm-dialog::backdrop { background: #0008; }
 .panorama .bm-dialog h2 { margin: 0 0 16px; font-size: 20px; font-weight: 500; overflow-wrap: anywhere; }
 .bm-dialog label { display: grid; gap: 4px; margin-bottom: 12px; color: var(--muted); font-size: 12px; }
-.bm-dialog input { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); color: var(--text); font-size: 14px; }
+.bm-dialog input, .bm-dialog select { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); color: var(--text); font-size: 14px; }
 .bm-dialog dl { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 8px 16px; margin: 0; }
 .bm-dialog dt { color: var(--muted); font-size: 12px; }
 .bm-dialog dd { margin: 0; overflow-wrap: anywhere; }
@@ -45,4 +65,6 @@
   .bm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .bm-tile > a { padding: 12px; }
   .bm-page .bm-more { top: 4px; right: 4px; }
+  .bm-page .bm-why { align-self: stretch; margin: 0 8px 8px; }
+  .bm-page .bm-search, .bm-ask { flex-basis: 100%; max-width: none; }
 }

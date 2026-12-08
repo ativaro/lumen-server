@@ -123,8 +123,18 @@ Siehe [Medienvertrag](media-contract.md).
 ## Bookmarks
 
 Die eigene Startseite: Kacheln mit Adresse (HTTP oder HTTPS, ohne Benutzername und Kennwort), Name, Gruppe und
-höchstens einem Satz mit seinem Zeitpunkt. Suche auf der Seite (Taste `/`), Papierkorb mit Zurückholen. Kacheln
-gehören nur der Person; es gibt kein Teilen.
+höchstens einem Satz mit seinem Zeitpunkt. Suche auf der Seite (Taste `/`, Eingabetaste öffnet den ersten
+Treffer), Papierkorb mit Zurückholen und endgültigem Löschen (`DELETE /api/bookmarks/trash`, mit `?id=` für eine
+Kachel; nur die Person auf der Seite, Lumens Werkzeug nicht). Kacheln gehören nur der Person; es gibt kein Teilen.
+
+Bitte an Lumen: Die Zeile neben der Suche, „Lumen: Warum?“ an einer Kachel, die nicht antwortet, „Richte meine
+Startseite ein“ auf der leeren Seite und „Lumen dazu fragen“ in den Details starten ein gewöhnliches Gespräch
+(`POST /api/tasks` wie die Eingabe dort). Keine eigene Lauf-Art, keine eigene Werkzeugliste.
+
+Messwerte: Eine Kachel kann ein System aus Infrastruktur nennen (Formular oder `system` des Werkzeugs). Die Seite
+liest dann dessen vorhandene Messwerte über `GET /api/infrastructure` mit den Rechten der Person und zeigt auf der
+Kachel höchstens drei, was über seiner Schwelle liegt zuerst. Bookmarks misst nichts selbst. Wird das System
+entfernt, bleibt die Kachel.
 
 Eine Adresse wird nur gefragt, solange die Seite offen ist (beim Öffnen, nach dem Speichern, bei der Rückkehr
 in den Browsertab) oder wenn Lumen die Kacheln liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
