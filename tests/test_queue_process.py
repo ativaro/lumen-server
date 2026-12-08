@@ -334,10 +334,11 @@ def test_three_tasks_answer_at_once_a_fourth_waits_and_a_cancel_stays_its_own(is
         ended(worker)
 
 
-def test_learning_from_an_answer_does_not_hold_the_next_question(isolated_database, tmp_path, monkeypatch, request):
+def test_learning_holds_no_question_and_a_persons_passes_run_one_after_another_in_order(isolated_database, tmp_path, monkeypatch, request):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "1")
     a, _ = account()
+    b, _ = account()
     preferences = a.get("/api/memory/preferences").json()
     a.put("/api/memory/preferences", json={**preferences, "enabled": True, "learn": True}).raise_for_status()
     learning, learnt = [], Event()
@@ -352,14 +353,22 @@ def test_learning_from_an_answer_does_not_hold_the_next_question(isolated_databa
     monkeypatch.setattr(native_worker, "respond", respond)
     request.getfixturevalue("rust_server")
     worker = native_worker.spawn(request.getfixturevalue("scripted_engine"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def passed(task):
+        return a.get("/api/tasks/" + task).json()["memory_learning"] not in ("", "running")
+
     try:
         first = ask(a, "I drink my tea without sugar.")
         wait_for(lambda: learning == [first])
-        second = ask(a, "What is next?")
+        second = ask(a, "I take the early train.")
         wait_for(lambda: state(a, second) == "completed")  # Answered while the first pass still learns.
-        assert not learnt.is_set()
+        # Her second pass waits in the queue and holds nothing: another person is still answered.
+        other = ask(b, "What is next?")
+        wait_for(lambda: state(b, other) == "completed")
+        assert learning == [first] and not learnt.is_set()
         learnt.set()
-        wait_for(lambda: a.get("/api/tasks/" + first).json()["memory_learning"] not in ("", "running"))
+        wait_for(lambda: passed(first) and passed(second))
+        assert learning == [first, second]
     finally:
         learnt.set()
         ended(worker)

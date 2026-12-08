@@ -21,6 +21,11 @@ Speicher prüft höchstens drei Vorschläge, exakte Belege aus der Nutzernachric
 zulässige Ziele. Anleitungen schreibt und ändert er nicht. Es gibt keine sprachabhängigen
 Schlüsselwortlisten.
 
+Er läuft nach der Antwort als eigener Auftrag der Warteschlange (`lumen.memory.learn`), derselbe
+wie beim gekoppelten Desktop: Die Läufe einer Person folgen nacheinander in der Reihenfolge, in
+der die Antworten fertig wurden, und ein wartender belegt nichts. Seine fünf Minuten zählen ab
+seinem Beginn.
+
 Vier getrennte Einstellungen: verwenden, lernen, Anleitungen wiederverwenden,
 automatisch übernehmen. Alte Desktop-Einstellungen behalten ihr Verhalten; neue
 Server-Lernfunktionen beginnen ausgeschaltet und mit Vorschau statt Autoübernahme.

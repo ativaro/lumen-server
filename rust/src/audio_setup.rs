@@ -182,7 +182,8 @@ pub(crate) async fn speech_setup(
     ];
     let folder = items[0].path.parent().ok_or(UNSAFE)?;
     std::fs::create_dir_all(folder).map_err(|_| UNSAFE)?;
-    let slot = single(&db, 86249003).await?;
+    // Not 86249003: that is the routine clock's (`access::routine_jobs`), and this one is held during the download.
+    let slot = single(&db, 86249007).await?;
     private_folder(folder)?;
     for item in &items {
         if !installed(item).await {

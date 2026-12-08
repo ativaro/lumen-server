@@ -239,10 +239,13 @@ reservierter RAM und keine Zusage, dass lokale Sprachmodelle in eine kleine VM p
 **Aufträge zugleich:** Compose führt drei Aufträge zugleich aus
 (`LUMEN_JOB_CONCURRENCY`, 1–4; ohne Vorgabe, etwa im Helm-Chart, einen). Aufträge
 desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
-einzeln; die Audioausgabe eines Projekts wartet, bis die Sprachausgabe frei ist. Das
-Lernen nach einer Antwort belegt keinen dieser Plätze, Lernläufe derselben Person folgen
-nacheinander. Laufen noch Lernläufe, kann eine neue Frage trotzdem warten: unter vier
-Plätzen gibt es dafür nur einen zusätzlichen Abholer, bei vier keinen. Neue Aufträge nimmt
+einzeln. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
+an als Sprachausgabe: Sie wartet in der Warteschlange und belegt dabei keinen Platz.
+Das Lernen nach einer Antwort ist ein eigener Auftrag: Er kommt nach den vor ihm
+eingereihten an die Reihe, sobald ein Platz frei ist, gibt den Platz vor dem Lernen zurück,
+und die Lernläufe einer Person folgen nacheinander. Er bindet aber einen Abholer: Unter vier
+Plätzen gibt es dafür einen zusätzlichen, sodass eine Frage erst bei Lernläufen mehrerer
+Personen zugleich warten muss; bei vier gibt es keinen zusätzlichen. Neue Aufträge nimmt
 der Worker auf die Datenbankmeldung hin sofort auf; bleibt sie aus, greift der Takt von
 zwei Sekunden. Gemessen mit drei Aufträgen zugleich und einem Modell-Ersatz: Spitze
 2,1 GiB im Worker, rund 0,5 GiB je laufender Engine (höchstens vier). Mit 2 GiB beendet

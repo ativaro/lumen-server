@@ -137,18 +137,28 @@ def test_dispatch_waits_for_a_locked_queue_row_and_then_commits(queued_task):
 
 def test_a_second_task_for_the_speech_model_waits_under_its_lock(isolated_database, drive_tools):
     """One recognition and one synthesis at a time: with several jobs at once the next one stays queued instead of
-    failing beside the first, and every other task passes it."""
+    failing beside the first, and every other task passes it. A project output that is spoken at its end is a synthesis."""
     with connection() as db:
         native_worker.apply_schema(db)
-    client, _ = account()
+    client, user = account()
+    with connection(user["id"]) as db:
+        project = db.execute("INSERT INTO project_collections(id,owner_id,title,notes) VALUES(%s,%s,'Spoken','') RETURNING id,revision",
+                             (uuid4(), user["id"])).fetchone()
     tasks = []
-    for kind in ("transcription", "transcription", "speech", "assistant"):
+    asked = (("transcription", None), ("transcription", None), ("assistant", "podcast"), ("speech", None), ("assistant", "audio"),
+             ("assistant", "video"), ("assistant", "debate_audio"), ("assistant", "report"), ("assistant", None))
+    for kind, output in asked:
         response = client.post("/api/tasks", json={"prompt": "Synthetic queue contract", "idempotency_key": str(uuid4())})
         assert response.status_code == 200, response.text
         tasks.append(response.json()["id"])
         with connection() as db:
             db.execute("UPDATE tasks SET kind=%s WHERE id=%s", (kind, tasks[-1]))
-    assert native_worker.dispatch() == 4
+        if output:
+            with connection(user["id"]) as db:
+                db.execute("INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources) "
+                           "VALUES(%s,%s,%s,jsonb_build_object('format',%s::text),'[]')",
+                           (tasks[-1], project["id"], project["revision"], output))
+    assert native_worker.dispatch() == len(asked)
     claimed = []
     with connection() as db:
         worker = db.execute("INSERT INTO procrastinate_workers DEFAULT VALUES RETURNING id").fetchone()["id"]
@@ -157,4 +167,5 @@ def test_a_second_task_for_the_speech_model_waits_under_its_lock(isolated_databa
             if not job["task"]:
                 break
             claimed.append(job["task"])
-    assert claimed == [tasks[0], tasks[2], tasks[3]]
+    # The first recognition, the first synthesis (the podcast) and the two runs that speak nothing.
+    assert claimed == [tasks[0], tasks[2], tasks[7], tasks[8]]

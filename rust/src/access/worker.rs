@@ -1,7 +1,7 @@
 //! worker: trusted clock/dispatcher transactions. They run as the database owner like the
 //! retired Python dispatcher and never execute user content.
 use super::{Database, Device, Error, RequestTransaction, Session};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 impl Database {
@@ -24,21 +24,6 @@ impl Database {
             .fetch_one(&mut *tx)
             .await?;
         Ok(free.then_some(tx))
-    }
-
-    /// One learning pass of a person at a time, over every worker process, for as long as the returned connection
-    /// lives. A connection of its own: a pass takes no place in the pool while its model works.
-    pub(crate) async fn learning_turn(&self, actor: Uuid) -> Result<PgConnection, Error> {
-        let mut connection = self.pool.acquire().await?.detach();
-        // Asked once a second instead of waited for: the pool's connections give up on a lock after 2 s.
-        while !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock(hashtextextended($1,0))")
-            .bind(format!("memory-pass:{actor}"))
-            .fetch_one(&mut connection)
-            .await?
-        {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        Ok(connection)
     }
 
     /// taskexec: settle a task for its actor when the actor's own rights may be gone. The

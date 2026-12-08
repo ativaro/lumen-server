@@ -109,7 +109,7 @@ async fn body(shared: &Shared, claim: &Claim, place: impl Send) -> Result_ {
             let Ok(generation) = i32::try_from(generation) else {
                 return Result_::Failed;
             };
-            match crate::taskexec::execute(&shared.db, task, generation, place).await {
+            match crate::taskexec::execute(&shared.db, task, generation).await {
                 Ok(()) => Result_::Done,
                 Err(_) => Result_::Failed,
             }
@@ -379,8 +379,8 @@ pub(crate) async fn start(
     let specs: &'static [Spec] = Box::leak(specs().into_boxed_slice());
     for spec in specs {
         let places = Arc::new(Semaphore::new(spec.concurrency));
-        // The queue of conversations has one consumer more than places: while a job learns from its answer, that one
-        // answers the next. Never more jobs than there are engines.
+        // The queue of conversations has one consumer more than places: while one runs a learning pass, which holds no
+        // place, another answers the next question. Never more jobs than there are engines.
         // at the highest concurrency (= ENGINES) learning keeps its place, as before.
         let spare = usize::from(spec.queue == "default" && spec.concurrency < ENGINES);
         for _ in 0..spec.concurrency + spare {

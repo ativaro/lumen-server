@@ -1147,9 +1147,8 @@ impl Body {
         Ok(())
     }
 
-    /// Follow-ups of a published answer; their failures never change the task. `place` is the job's place in the queue:
-    /// it is given back before the learning pass, so that learning holds no next question.
-    async fn after(&self, place: impl Send) {
+    /// Follow-ups of a published answer; their failures never change the task.
+    async fn after(&self) {
         let task = self.row();
         if task["photo_background"] == true || task["inbox_notice"] == true {
             return;
@@ -1164,16 +1163,17 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
-            // A routine's turn and a turn whose text Lumen wrote (a woken turn, a subtask: marked on the task, the wake row
-            // may be gone) teach nothing.
-            if !row["routine_id"].is_null() || row["lumens_text"] == true {
+            // Only conversations teach. A routine's turn and a turn whose text Lumen wrote (a woken turn, a subtask: marked
+            // on the task, the wake row may be gone) teach nothing.
+            if row["kind"] != "assistant" || !row["routine_id"].is_null() || row["lumens_text"] == true {
                 return Ok(());
             }
-            // A project conversation teaches the personal memory nothing.
+            // A project conversation teaches the personal memory nothing, and nobody whose learning is off is queued for.
             let mut scope = self.db.task_context(self.id).await?;
             let project = crate::project_chat::lookup(&mut scope, self.id).await?.is_some();
+            let settings = crate::memory_preferences::load(&mut scope).await?;
             scope.commit().await?;
-            if project {
+            if project || settings["enabled"] != true || settings["learn"] != true {
                 return Ok(());
             }
             let learns = match crate::taskexec_device::phone(&self.db, &row, &Mutex::default()).await {
@@ -1184,9 +1184,8 @@ impl Body {
             if !learns {
                 return Ok(());
             }
-            drop(place);
-            if let Err(error) = crate::taskexec_learning::learn(&self.db, &row).await {
-                crate::worker::log("memory.learning.failed", &error.0.as_u16().to_string());
+            if crate::taskexec_learning::queue(&self.db, &row).await.is_err() {
+                crate::worker::log("memory.learning.failed", "");
             }
             Ok::<_, ApiError>(())
         }
@@ -1439,13 +1438,8 @@ async fn paused(db: &Database, id: Uuid, generation: i32) -> Result<(), ApiError
     Ok(())
 }
 
-/// Queue body `lumen.execute`. `place` is the job's place in the queue (`Body::after` gives it back).
-pub(crate) async fn execute(
-    db: &Database,
-    id: Uuid,
-    generation: i32,
-    place: impl Send,
-) -> Result<(), ApiError> {
+/// Queue body `lumen.execute`.
+pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<(), ApiError> {
     let Some(row) = stored(db, id).await? else {
         return Ok(());
     };
@@ -1569,7 +1563,7 @@ pub(crate) async fn execute(
     .await;
     let settled = match ran {
         Ok(true) => {
-            body.after(place).await;
+            body.after().await;
             Ok(())
         }
         Ok(false) => Ok(()),

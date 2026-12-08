@@ -288,9 +288,9 @@ impl<G: Guard> Guard for Consent<'_, G> {
     }
 }
 
-/// The server's one speech recognition or synthesis, for a run. A run waits for it: the job queue keeps speech tasks
-/// apart, but a dictation or a project's audio holds the same lock. Consent is checked while it waits, so stopping the
-/// task ends the wait.
+/// The server's one speech recognition or synthesis, for a run. A run waits for it: the job queue keeps speech tasks and
+/// spoken project outputs apart, but a dictation holds the recognition lock beside it. Consent is checked while it waits,
+/// so stopping the task ends the wait.
 async fn turn(
     db: &Database,
     key: i64,

@@ -231,13 +231,6 @@ pub(crate) async fn learn(db: &Database, task: &Value) -> Result<(), ApiError> {
         .map(|id| id.parse())
         .transpose()
         .map_err(|_| invalid())?;
-    let actor = task["actor_id"]
-        .as_str()
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(invalid)?;
-    // The next pass of this person reads what this one saved: it neither fails on a memory that changed under it nor
-    // saves the same thing again in other words. Held until the pass is settled.
-    let _turn = db.learning_turn(actor).await?;
     let prepared = operate(db, id, generation, device, "prepare", json!({})).await?;
     if prepared.is_null() {
         return Ok(());
@@ -285,8 +278,45 @@ pub(crate) async fn learn(db: &Database, task: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Queue body `lumen.memory.learn`: a learning-only task of a paired conversation. `place` is the job's place in the
-/// queue: nobody waits for a learning pass, so it is given back before it starts.
+/// Queue the pass that learns from a completed answer. The queue's lock `memory:<person>` (also the one of a paired
+/// conversation, `worker::clock`) runs a person's passes one at a time in the order they were queued, so a pass reads
+/// what the one before it saved; a waiting pass holds neither a place nor a worker.
+pub(crate) async fn queue(db: &Database, task: &Value) -> Result<(), ApiError> {
+    let invalid = crate::api::invalid;
+    let id = task["id"].as_str().ok_or_else(invalid)?;
+    let actor = task["actor_id"].as_str().ok_or_else(invalid)?;
+    let generation = task["generation"].as_i64().ok_or_else(invalid)?;
+    let mut tx = db.worker_transaction().await?;
+    crate::worker::clock::defer(
+        &mut tx,
+        "default",
+        "lumen.memory.learn",
+        Some(format!("memory:{actor}")),
+        &format!("learn:{id}:{generation}"),
+        json!({"task_id": id, "generation": generation}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The completed answer a pass was queued for, unless it was dismissed or lost its consent while the pass waited. What
+/// else may have changed since (settings, a phone's session and grants) the pass itself proves before it starts.
+async fn answer(db: &Database, id: Uuid, generation: i32) -> Result<Option<Value>, ApiError> {
+    let mut tx = db.task_context(id).await?;
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND state='completed' AND kind='assistant' AND memory_learning='' AND NOT dismissed FOR SHARE")
+        .bind(id).bind(generation).fetch_optional(tx.connection()).await?;
+    let Some(SqlJson(row)) = row else {
+        return Ok(None);
+    };
+    crate::task_control::original(db, &mut tx, id, &row, db.origin(), false).await?;
+    tx.commit().await?;
+    Ok(Some(row))
+}
+
+/// Queue body `lumen.memory.learn`: the pass after a completed answer, or a learning-only task of a paired
+/// conversation. `place` is the job's place in the queue: nobody waits for a learning pass, so it is given back before
+/// the pass starts.
 pub(crate) async fn job(
     db: &Database,
     task: Uuid,
@@ -298,6 +328,16 @@ pub(crate) async fn job(
         .bind(task).bind(generation).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
     let Some(SqlJson(row)) = row else {
+        // An answer. A delivery that repeats finds its pass begun and does nothing.
+        let answered = answer(db, task, generation).await;
+        drop(place);
+        let learned = match answered {
+            Ok(Some(row)) => learn(db, &row).await,
+            other => other.map(drop),
+        };
+        if let Err(error) = learned {
+            crate::worker::log("memory.learning.failed", &error.0.as_u16().to_string());
+        }
         return Ok(());
     };
     drop(place);

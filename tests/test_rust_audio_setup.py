@@ -119,6 +119,19 @@ def test_speech_model_is_installed_only_with_its_exact_size_and_digest(upstream)
     assert missing.status_code == 503 and "fehlt im Server-Image" in missing.json()["detail"]
 
 
+def test_speech_setup_leaves_the_routine_clock_its_lock(upstream):
+    """It holds its lock during the whole download: on the clock's key no routine and no wake would start."""
+    owner, _ = admin()
+    with connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(86249003)")  # `access::routine_jobs`, during its round
+        installed = owner.post("/api/speech/setup", json={})
+        assert installed.status_code == 200, installed.text
+    with connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(86249007)")
+        busy = owner.post("/api/speech/setup", json={})
+        assert busy.status_code == 409 and busy.json()["detail"] == "Ein Sprachmodell wird bereits installiert."
+
+
 def test_voice_models_are_installed_one_by_one_and_only_one_setup_runs(upstream):
     owner, _ = admin()
     folder = upstream["data"] / "voice-models"

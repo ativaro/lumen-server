@@ -161,7 +161,8 @@ async fn prepare(db: &Database, input: &Input) -> Result<Value, ApiError> {
         }
         Err(error) => return Err(error),
     };
-    let id:Option<Uuid>=sqlx::query_scalar("UPDATE tasks SET memory_learning='running' WHERE id=$1 AND generation=$2 AND state='completed' AND memory_learning='' RETURNING id")
+    // `updated` is the start of the pass: the clock gives one up five minutes after it (`worker::clock::recover`).
+    let id:Option<Uuid>=sqlx::query_scalar("UPDATE tasks SET memory_learning='running',updated=now() WHERE id=$1 AND generation=$2 AND state='completed' AND memory_learning='' RETURNING id")
         .bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?;
     if id.is_none() {
         return Ok(Value::Null);

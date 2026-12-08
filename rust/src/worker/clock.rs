@@ -142,7 +142,7 @@ async fn receipt(
 }
 
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
-    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
         return Ok(());
     };
@@ -154,11 +154,19 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
         "default"
     };
     // Lumen's own speech models run one at a time on a server and a second run of them fails (`taskexec_audio`): the
-    // queue's lock holds the next task back instead, so that it waits visibly and takes no place.
+    // queue's lock holds the next task back instead, so that it waits visibly and takes no place. A project output that
+    // is spoken at its end (`project_output_media::render`) is such a task too.
+    // the lock holds from the start, so other speech also waits while the model still writes such an output;
+    // giving the place back while the rendering waits for its turn is the way if that is felt.
+    let spoken = matches!(
+        row.try_get::<Option<String>, _>("format")?.as_deref(),
+        Some("audio" | "podcast" | "debate_audio" | "video")
+    );
     let (name, lock) = match kind.as_str() {
         "memory_learning" => ("lumen.memory.learn", Some(format!("memory:{actor}"))),
         "transcription" => ("lumen.execute", Some("speech-recognition".to_owned())),
         "speech" => ("lumen.execute", Some("speech-synthesis".to_owned())),
+        _ if spoken => ("lumen.execute", Some("speech-synthesis".to_owned())),
         _ => ("lumen.execute", None),
     };
     let mut queued = receipt(tx, task, generation, queue, name).await?;
@@ -743,7 +751,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .next()
                 .and_then(|v| v.parse().ok())
                 .ok_or("Invalid task step")?;
-            crate::taskexec::execute(db, task, generation, ())
+            crate::taskexec::execute(db, task, generation)
                 .await
                 .map_err(failed)?;
             json!({"ran": "native"})
