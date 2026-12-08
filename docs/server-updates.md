@@ -58,6 +58,9 @@ Sicherungen werden nicht automatisch gelöscht.
 Nach einem fehlgeschlagenen Update oder einem bewussten Rückwechsel bleibt die
 betroffene Version für automatische Installation angehalten. Erst eine neue
 Version oder ein ausdrücklicher manueller Versuch hebt diese Grenze auf.
+Ist nach einem Rückwechsel die verlassene Version noch heruntergeladen, zeigt die
+Seite für sie nur „Jetzt installieren“. Antwortet der Server während eines Wechsels
+nicht, ist kein Schritt markiert, weil ihn dann niemand meldet.
 Ein manueller Image-Wechsel am Host hebt den zuvor angezeigten Release-Nachweis
 auf und schaltet automatische Installation aus. Die Images werden nicht still
 als frühere signierte Version behandelt; der Betreiber wählt das Verhalten neu.

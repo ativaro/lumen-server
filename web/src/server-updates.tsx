@@ -64,6 +64,7 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
   const step = running[status?.phase ?? ""] ?? (switching ? "backing_up" : undefined);
   const available = status?.candidate && status.candidate.sequence !== status.current?.sequence;
   const downloaded = available && status.downloaded === status.candidate?.sequence;
+  const back = status?.rollback && !(downloaded && status.previous?.sequence === status.candidate?.sequence) ? status.previous : undefined;
   const selected = policy ?? {mode:status?.mode ?? "notify",hour:status?.hour ?? 3};
   return <div className="server-updates">
     <section className="panel form-panel">
@@ -81,12 +82,12 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
         {available && status.candidate?.notes && <p className="update-notes">{status.candidate.notes}</p>}
         <p role="status" aria-live="polite">{offline ? tr("Der Server wird gerade umgestellt und antwortet kurz nicht. Diese Ansicht verbindet sich von selbst wieder.") : tr(status.message)}</p>
         {status.held_sequence != null && status.held_sequence === status.candidate?.sequence && <p>{tr("Diese Version wird nach einem fehlgeschlagenen Update oder Rückwechsel nicht automatisch erneut installiert. Du kannst sie bewusst erneut versuchen oder auf die nächste Version warten.")}</p>}
-        {(switching || status.busy) && step && <ol className="update-progress" aria-label={tr("Update-Fortschritt")}>{phases.map(([key,label])=><li key={key} aria-current={step===key ? "step" : undefined}>{tr(label)}</li>)}</ol>}
+        {(switching || status.busy) && step && <ol className="update-progress" aria-label={tr("Update-Fortschritt")}>{phases.map(([key,label])=><li key={key} aria-current={!offline && step===key ? "step" : undefined}>{tr(label)}</li>)}</ol>}
         <div className="inline-actions">
           <button className="secondary" disabled={busy} onClick={()=>void send({action:"check"})}><RefreshCw size={16}/>{tr("Auf Updates prüfen")}</button>
           {available && !downloaded && <button className="secondary" disabled={busy} onClick={()=>void send({action:"download"})}><ArrowDownToLine size={16}/>{tr("Herunterladen")}</button>}
           {downloaded && <button className="primary" disabled={busy} onClick={()=>status.candidate && setConfirm({action:"install",sequence:status.candidate.sequence,version:status.candidate.version})}><Check size={16}/>{tr("Jetzt installieren")}</button>}
-          {status.rollback && status.previous && <button className="secondary" disabled={busy} onClick={()=>status.previous && setConfirm({action:"rollback",sequence:status.previous.sequence,version:status.previous.version})}><RotateCcw size={16}/>{tr("Zurück zu")} {status.previous.version}</button>}
+          {back && <button className="secondary" disabled={busy} onClick={()=>setConfirm({action:"rollback",sequence:back.sequence,version:back.version})}><RotateCcw size={16}/>{tr("Zurück zu")} {back.version}</button>}
         </div>
         {confirm && <div className="update-confirm" role="group" aria-label={tr("Installation bestätigen")}>
           <h3>{confirm.action === "install" ? `${tr("Installieren")}: ${confirm.version}?` : `${tr("Zurück zu")}: ${confirm.version}?`}</h3>

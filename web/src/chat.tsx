@@ -4,7 +4,7 @@ import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
 import { MakeDialog, Modal } from "./chat-make";
-import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, type Card } from "./chat-links";
+import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
 import { liveRefresh } from "./live-refresh";
@@ -146,8 +146,11 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const current = useRef("");
   const shown = useRef<Room | null>(null);
   const drafts = useRef(new Map<string, string>());
-  // The references picked for a chat wait there, like its words.
+  // The references and the file picked for a chat wait there, like its words.
   const picked = useRef(new Map<string, Card[]>());
+  const files = useRef(new Map<string, Waiting | null>());
+  // "In Chat teilen" without a chat: this thing goes into the one begun next.
+  const first = useRef<Card>(undefined);
   const attempt = useRef<{ chat: string; text: string; reply: string; links: string; key: string; file?: File; upload?: string }>({ chat: "", text: "", reply: "", links: "", key: "" });
   const stream = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -193,7 +196,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       // Removed from the chat: nothing of it stays on the screen.
       if ((e as { status?: number }).status === 404) {
         setOpen(""); setRoom(null); setSide(""); setDialog(""); setStatus(tr("Du gehörst nicht mehr zu diesem Chat."));
-        drafts.current.delete(id); picked.current.delete(id);
+        forget(id);
       } else readFailed(e);
     }
   }, [named, readFailed]);
@@ -241,10 +244,14 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // What a closed dialog said does not stay under the chat.
   useEffect(() => { if (!dialog) setError(""); }, [dialog]);
 
+  /** What is written, picked and waiting in the open chat stays there until it is sent. */
+  function keep() {
+    if (open) { drafts.current.set(open, text); picked.current.set(open, pending); files.current.set(open, waiting); }
+  }
+  function forget(id: string) { drafts.current.delete(id); picked.current.delete(id); files.current.delete(id); }
   function choose(id: string) {
-    stopRecording("drop"); setWaiting(null);
-    if (open) { drafts.current.set(open, text); picked.current.set(open, pending); }
-    setText(drafts.current.get(id) ?? ""); setPending(picked.current.get(id) ?? []);
+    stopRecording("drop"); keep();
+    setText(drafts.current.get(id) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
     current.current = id; shown.current = null; place.current = "end";
     setOpen(id); setRoom(null); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
     void loadRoom();
@@ -278,7 +285,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (jump.id !== current.current) choose(jump.id);
     setWanted(jump.task ?? "");
     if (offered.chat === jump.id && offered.card) {
-      addThing(offered.card);
+      if (jump.id) addThing(offered.card);
+      else { first.current = offered.card; void show("chat"); }
       offered.chat = offered.card = undefined;
     }
   }, [jump]);
@@ -305,6 +313,12 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       return (await run(new File([file], `${file.name.slice(0, at)} ${moment()}${file.name.slice(at)}`, { type: file.type }))).id;
     } finally { setProgress(""); }
   }
+  /** The server refuses a message without saying which reference: ask for each, as "In Chat & Meet" does. */
+  async function unavailable(things: Card[]) {
+    const names = await Promise.all(things.map(card => api("/chats/linked?" + new URLSearchParams({ kind: card.kind!, id: card.id! }))
+      .then(() => "", e => (e as { status?: number }).status === 404 ? cardLabel(card) : "")));
+    return names.filter(Boolean);
+  }
   /** Sends words, a file, references or several of these into a chat. The same again after a failure keeps its
    * key and its upload, so a message that did arrive is not stored twice. */
   async function post(id: string, value: string, attached: Waiting | null, things: Card[] = []) {
@@ -319,6 +333,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if (attached) sending.upload ??= await upload(attached.file);
       await api(`/chats/${id}/messages`, { text: value, reply_to: quoted || null, key: sending.key, file: sending.upload ?? null, voice: attached?.voice ?? null, links });
       attempt.current = { chat: "", text: "", reply: "", links: "", key: "" };
+      if (attached) files.current.delete(id);
       if (!attached?.voice) { drafts.current.delete(id); picked.current.delete(id); }
       if (current.current === id) {
         // A recording goes on its own and leaves the words being written where they are.
@@ -328,7 +343,12 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       }
       queue.current?.request();
       return true;
-    } catch (e) { failed(e); return false; }
+    } catch (e) {
+      const gone = (e as { status?: number }).status === 404 ? await unavailable(things) : [];
+      if (gone.length) setError(say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(locale()).format(gone)));
+      else failed(e);
+      return false;
+    }
     finally { setBusy(false); field.current?.focus(); }
   }
   function send(event?: FormEvent) {
@@ -352,7 +372,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if (mine.then === "drop" || current.current !== chat || seconds < 0.5) return;
       const taken = { file: new File([blob], `${tr("Sprachnachricht")} ${moment()}.wav`, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
       // Ended by the limit or the browser, not by the person: it waits for them to send it.
-      if (mine.then !== "send" || !await post(chat, "", taken)) setWaiting(taken);
+      if (mine.then === "send" && await post(chat, "", taken)) return;
+      if (current.current === chat) setWaiting(taken); else files.current.set(chat, taken);
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError(tr("Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben."));
     } finally {
@@ -372,6 +393,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if (project) await api(`/chats/${made.id}/project`, { id: project }, "PUT");
       await loadList();
       choose(made.id);
+      if (first.current) addThing(first.current);
+      first.current = undefined;
     } catch (e) { failed(e); }
     finally { setBusy(false); }
   }
@@ -468,7 +491,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       {!head && <p className="ch-empty">{open ? tr("Wird geladen …") : tr("Wähle links einen Chat.")}</p>}
       {head && <>
         <header className="ch-head">
-          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("drop"); setWaiting(null); drafts.current.set(open, text); picked.current.set(open, pending); setPending([]); setOpen(""); setRoom(null); setSide(""); setError(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
+          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("drop"); keep(); setWaiting(null); setPending([]); setOpen(""); setRoom(null); setSide(""); setError(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
           <button className="ch-who" aria-label={say(group ? "Gruppeninfo öffnen: {0}" : "Info öffnen: {0}", titleOf(head))} onClick={() => setSide("info")}>
             {face(head)}
             <span className="ch-title">
@@ -511,10 +534,12 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                   {given.length > 0 && <div className="ch-reacts">
                     {given.map(row => { const who = row.sign + ": " + row.who.map(quoteName).join(", "); return <button key={row.sign} aria-pressed={mine(row.sign)} aria-label={who} title={who} onClick={() => react(row.sign)}>{row.sign} {row.who.length}</button>; })}
                   </div>}
-                  {linked(message.id).map(link => <Fragment key={"rights" + link.id}>
-                    {link.blind && <Unseen link={link} who={link.blind.map(nameOf)} several={linked(message.id).length > 1} busy={busy} open={() => void grant(key, link)} />}
-                    {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
-                  </Fragment>)}
+                  <UnseenList links={linked(message.id)} nameOf={nameOf}>
+                    {linked(message.id).map(link => <Fragment key={"rights" + link.id}>
+                      {link.blind && <Unseen link={link} who={link.blind.map(nameOf)} several={linked(message.id).length > 1} busy={busy} open={() => void grant(key, link)} />}
+                      {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
+                    </Fragment>)}
+                  </UnseenList>
                   {linked(message.id, "made").length > 0 && <div className="lk-made">
                     {linked(message.id, "made").map((link, at) => <MadeChip key={at} card={link} />)}
                   </div>}
@@ -631,7 +656,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     {making && view && <MakeDialog path={`/chats/${view.id}/messages/${making.id}/made`} text={making.text} links={linked(making.id)}
       project={view.project} close={() => setMaking(null)}
       done={said => { setMaking(null); setMadeSaid(said); queue.current?.request(); }} />}
-    {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => setDialog("")}>
+    {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => { first.current = undefined; setDialog(""); }}>
       <p className="muted">{tr("Mit einer Person auf diesem Server.")}</p>
       {!people.length && <p className="muted">{tr("Auf diesem Server gibt es noch kein weiteres Konto.")}</p>}
       <ul className="ch-people">{people.map(person => <li key={person.id}><button disabled={busy} onClick={() => void start({ person: person.id })}>
@@ -666,8 +691,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       action={<button className="secondary ch-leave" disabled={busy} onClick={async () => {
         const name = view.name;
         if (!await change(`/members/${me}`, undefined, "DELETE")) return;
-        current.current = ""; drafts.current.delete(view.id); picked.current.delete(view.id);
-        setOpen(""); setRoom(null); setSide(""); setDialog(""); setText(""); setPending([]); setStatus(say("Du hast „{0}“ verlassen.", name));
+        current.current = ""; forget(view.id);
+        setOpen(""); setRoom(null); setSide(""); setDialog(""); setText(""); setPending([]); setWaiting(null); setStatus(say("Du hast „{0}“ verlassen.", name));
         void loadList().catch(failed);
       }}>{tr("Verlassen")}</button>}>
       <p>{tr("Du siehst die Gruppe und ihren Verlauf danach nicht mehr.")}</p>

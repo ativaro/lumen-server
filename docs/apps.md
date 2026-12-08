@@ -168,7 +168,7 @@ nur an die eigene Nachricht. Inbox-Aufgaben gehören nur ihrer Person; andere se
 
 Der Rückweg heißt überall „In Chat & Meet“ (Drive: Datei und Ordner, Notes, Projekte und Projektaufgabe, Inbox:
 Aufgabe und Termin): die Nachrichten und Gruppen, die auf die Sache zeigen, auch eine Datei, die vom Gerät gesendet
-wurde, und „In Chat teilen“. Er zeigt nur, was die Person in ihren eigenen Chats lesen darf, und nur zu einer Sache,
+wurde, und „In Chat teilen“ (gibt es noch keinen Chat, führt dort „Neuer Chat“ hin und nimmt die Sache mit). Er zeigt nur, was die Person in ihren eigenen Chats lesen darf, und nur zu einer Sache,
 die sie sehen darf (`GET /api/chats/linked?kind=&id=`). Bei Notiz, Ordner und Projekt steht er über dem Inhalt und ist
 dort eine aufklappbare Zeile mit der Anzahl der Orte. In Lumen Desktop und auf dem Telefon fehlt er, weil es dort
 keinen Chat gibt.
@@ -177,6 +177,7 @@ Nur wer einen Verweis geschickt hat, liest darunter, wer im Chat die Sache nicht
 eigenen Rechten geprüft, wie bei den Mitteilungen; Personen, die erst später dazukamen, zählen nicht). Bei einer
 eigenen Datei oder einem eigenen Ordner gibt „Zum Lesen freigeben“ genau diesen Personen eine gewöhnliche
 Lese-Freigabe in Drive; dort lässt sie sich zurücknehmen. Alles andere gibt man in seiner App frei, wo sie das kann.
+Ab drei solchen Verweisen in einer Nachricht stehen diese Zeilen hinter einer, die sich aufklappen lässt.
 Wer eine Gruppe verwaltet, verknüpft sie in der Gruppeninfo mit einem Projekt, das er sieht
 (`PUT /api/chats/{chat}/project`). Das gibt niemandem ein Recht am Projekt; wer es nicht sehen darf, sieht die
 gesperrte Karte.
@@ -189,7 +190,8 @@ nicht sehen darf, liest nur „Daraus wurde etwas angelegt“. Chat hat keine ei
 Termin bekommt noch keinen Besprechungslink.
 
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
-vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Wer die
+vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Bis zum
+Senden wartet das Gewählte in seinem Chat, solange Chat & Meet offen ist. Wer die
 Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im
 Papierkorb liegt; im Drive der anderen erscheint sie nicht, und eine entfernte Person verliert den Zugriff.
 

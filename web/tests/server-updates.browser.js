@@ -1,5 +1,5 @@
-// The updates page around a switch: the way back names its target, the running step is marked and a server that
-// does not answer meanwhile is not shown as an error.
+// The updates page around a switch: the way back names its target, a step is marked only while the server names it, a
+// server that does not answer meanwhile is not shown as an error, and one version has one button.
 async page => {
  const origin=new URL(page.url()).origin;
  await page.goto('about:blank');await page.unrouteAll({behavior:'wait'});
@@ -27,12 +27,24 @@ async page => {
  await box.getByText('Der Server wird gerade umgestellt').waitFor({timeout:10000});
  check(!(await box.innerText()).includes('Failed to fetch'),'Raw fetch error shown during the switch');
  check(await box.getByRole('alert').count()===0,'Expected silence raised an alert');
- check(await box.locator('[aria-current="step"]').count()===1,'Running step no longer marked');
+ check(await box.locator('[aria-current="step"]').count()===0,'A step stayed marked although nobody reports one');
+ check(await box.locator('.update-progress li').count()===4,'The steps disappeared');
+ await page.evaluate(()=>{window.server={...window.server,phase:'installing'};window.away=false;});
+ await box.locator('[aria-current="step"]',{hasText:'Installieren'}).waitFor({timeout:10000});
  await page.evaluate(()=>{window.server={...window.server,busy:false,phase:'complete',message:'Lumen wurde aktualisiert und ist bereit.',
   current:window.server.candidate,previous:window.server.current};window.away=false;});
  await box.getByRole('button',{name:'Zurück zu eins',exact:true}).waitFor({timeout:10000});
  check(await box.locator('.update-progress').count()===0,'Progress stayed after the switch');
  await page.evaluate(()=>{window.away=true;});
- await box.getByRole('alert').waitFor({timeout:10000}); // without a switch, a lost server is still an error
+ // Without a switch a lost server is still an error, said in the person's language.
+ await box.getByRole('alert').filter({hasText:'Keine Verbindung zum Server.'}).waitFor({timeout:10000});
+ // After a way back the version left is both the offer and the way "back": one button.
+ await page.evaluate(()=>{const {current,previous}=window.server;window.server={...window.server,current:previous,previous:current,
+  candidate:current,downloaded:current.sequence,held_sequence:current.sequence};window.away=false;});
+ await box.getByRole('button',{name:'Jetzt installieren',exact:true}).waitFor({timeout:10000});
+ check(await box.getByRole('button',{name:/^Zurück zu/}).count()===0,'Two buttons lead to the same version');
+ // Without the download there is no install button, so the way back stays.
+ await page.evaluate(()=>{window.server={...window.server,downloaded:null};});
+ await box.getByRole('button',{name:'Zurück zu zwei',exact:true}).waitFor({timeout:10000});
  return 'ok';
 }

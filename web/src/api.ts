@@ -49,6 +49,10 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
         ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
       },
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+    }).catch(cause => {
+      signal.throwIfAborted();
+      // Still a TypeError, which callers read as "no answer": the request may have arrived.
+      throw new TypeError(tr("Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung."), { cause });
     });
     const data = await response.json().catch(() => ({
       detail: tr("Der Server hat keine gültige Antwort gesendet."),

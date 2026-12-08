@@ -1,6 +1,6 @@
 // References between Chat & Meet and the other apps: one card, one way to open the thing, one search "Aus Lumen",
 // and next to a thing in its own app the way back to the messages that point at it.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Lock, Plus } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
@@ -164,7 +164,10 @@ export function InChat({ kind, id, title, closed }: { kind: Kind; id: string; ti
     {picking && <dialog ref={dialog} className="lk-dialog" aria-label={tr("In welchen Chat?")} onClose={() => setPicking(false)}>
       <h2>{tr("In welchen Chat?")}</h2>
       {data.chats.map(row => <button type="button" className="secondary" key={row.id} onClick={() => share(row.id)}>{nameOf(row.id)}</button>)}
-      {!data.chats.length && <p>{tr("Noch kein Chat. Beginne einen in Chat & Meet.")}</p>}
+      {!data.chats.length && <>
+        <p>{tr("Noch kein Chat. Beginne einen in Chat & Meet.")}</p>
+        <button type="button" className="primary" onClick={() => share("")}>{tr("Neuer Chat")}</button>
+      </>}
       <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
     </dialog>}
   </section>;
@@ -176,6 +179,17 @@ const elsewhere: Partial<Record<Kind, string>> = {
   project: "Freigeben geht in Projekte, für das ganze Projekt.", project_task: "Freigeben geht in Projekte, für das ganze Projekt.",
   event: "Freigeben geht in Kalender, für den ganzen Kalender.",
 };
+
+/** The lines under one message; from three blocked references on they wait behind one that says for whom. */
+export function UnseenList({ links, nameOf, children }: { links: { blind?: string[] }[]; nameOf: (id: string) => string; children: ReactNode }) {
+  const blocked = links.filter(link => link.blind);
+  if (blocked.length < 3) return <>{children}</>;
+  const who = new Intl.ListFormat(locale()).format([...new Set(blocked.flatMap(link => link.blind!))].map(nameOf));
+  return <details className="lk-many">
+    <summary>{tr("Für {0} nicht alles sichtbar: {1} Verweise").replace("{0}", () => who).replace("{1}", () => String(blocked.length))}</summary>
+    {children}
+  </details>;
+}
 
 /** Under one's own message: who in the chat cannot see what was sent, and what can be done about it. */
 export function Unseen({ link, who, several, busy, open }: { link: Card & { share?: boolean }; who: string[]; several: boolean; busy: boolean; open: () => void }) {

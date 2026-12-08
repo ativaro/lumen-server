@@ -195,7 +195,7 @@ async page => {
     await menu.getByText('Quellenprüfung '+status,{exact:true}).waitFor(); assert(await summary.isDisabled(),'HTTP '+status+' fails closed'); await page.keyboard.press('Escape');
   }
   capabilityBehavior.set('pdf',{offline:true}); await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
-  await menu.locator('#drive-source-capability').filter({hasText:/Failed to fetch/}).waitFor(); assert(await summary.isDisabled(),'offline fails closed'); await page.keyboard.press('Escape');
+  await menu.locator('#drive-source-capability').filter({hasText:/Keine Verbindung zum Server\./}).waitFor(); assert(await summary.isDisabled(),'offline fails closed'); await page.keyboard.press('Escape');
   capabilityBehavior.set('pdf',{ref:{id:'not-the-current-file'}}); await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
   await menu.getByText('Die Quellenprüfung passt nicht mehr zur gewählten Datei.',{exact:true}).waitFor(); assert(await summary.isDisabled(),'wrong ref fails closed'); await page.keyboard.press('Escape');
   capabilityBehavior.delete('pdf');
