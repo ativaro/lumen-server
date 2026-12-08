@@ -395,25 +395,29 @@ pub(crate) async fn mark(
             Device::Paired(_) | Device::Desktop { .. }
         ) && key == Some("on"));
     let member = member.and_then(|member| member.parse::<Uuid>().ok());
+    // Her key was shown, but the 30 days since her last confirmation of that desktop are over.
+    let lapsed = key == Some("lapsed") && classify(start, true, None, tx.session.id).is_some();
     // The person typed it in her desktop application, which could have shown her key and did not: a route that
     // offers the key and was shown the device token only by a desktop that has no key yet (`lumen.seat` is `off`),
     // or an app session of the desktop issued without it. Not a program on that desktop (MCP, a repeat, a project
     // question over the bridge, the command line `task` of a desktop that has a key): nothing was left out there. The one reason a refusal can name and send her to the way out.
     // (Only a start by a person can be watched at all: `classify` says so for a seated session.)
     let keyless = !seated
+        && !lapsed
         && (key == Some("off") || matches!(tx.session.device, Device::Desktop { .. }))
         && classify(start, true, None, tx.session.id).is_some();
     // Nobody watches and no member asks: no initiator (the defaults of the columns).
     let (watched, initiator) = classify(start, seated, member, tx.session.id)
         .map_or((false, None), |(w, who)| (w, Some(who)));
     sqlx::query(
-        "UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4,asked=$5 WHERE id=$1",
+        "UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4,asked=$5,device_confirmation_expired=$6 WHERE id=$1",
     )
     .bind(id)
     .bind(watched)
     .bind(initiator)
     .bind(keyless)
     .bind(matches!(start, Start::Person | Start::Unwatched))
+    .bind(lapsed)
     .execute(tx.connection())
     .await?;
     Ok(())

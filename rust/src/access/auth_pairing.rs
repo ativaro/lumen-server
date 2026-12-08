@@ -352,7 +352,7 @@ async fn issue_device(
             .bind(identity)
             .execute(&mut *db)
             .await?;
-        sqlx::query("UPDATE devices SET name=$1,token_hash=$2,backup_hash=$3,capabilities=$4,seat_hash=$6,program_hash=NULL,revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1 WHERE id=$5")
+        sqlx::query("UPDATE devices SET name=$1,token_hash=$2,backup_hash=$3,capabilities=$4,seat_hash=$6,program_hash=NULL,revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1,confirmed_until=DEFAULT WHERE id=$5")
             .bind(name).bind(hash(&token)).bind(hash(&backup)).bind(rights).bind(identity).bind(&seat_hash).execute(&mut *db).await?;
     } else {
         sqlx::query("INSERT INTO devices(id,user_id,name,token_hash,backup_hash,capabilities,backup_target,seat_hash) VALUES ($1,$2,$3,$4,$5,$6,(SELECT target_id FROM storage_classes WHERE name='backup'),$7)")
@@ -449,10 +449,11 @@ pub(crate) async fn program_access(
 ) -> Result<Response, ApiError> {
     let mut tx = db.begin_bearer(&headers, None, true).await?;
     if !tx.person_key().await? {
-        return Err(ApiError(
+        let missing = ApiError(
             StatusCode::FORBIDDEN,
             "Der persönliche Schlüssel dieses Desktops ist erforderlich.",
-        ));
+        );
+        return Err(crate::task_approvals::key_refusal(&mut tx, missing).await?);
     }
     let super::Device::Paired(device) = tx.session.device else {
         return Err(invalid());

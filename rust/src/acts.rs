@@ -199,6 +199,10 @@ async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, Ap
 /// reason, and the way out, so that the model can tell her.
 pub(crate) const KEY_MISSING: &str = "Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist noch nicht neu verbunden, darum ändert Lumen hier nichts selbst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs. Sag der Person, dass sie die Desktop-Anwendung einmal neu verbinden muss (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).";
 
+/// The same for a conversation at a desktop whose confirmation is over (`tasks.device_confirmation_expired`):
+/// the person's key was shown, but 30 days have passed since she last confirmed that desktop.
+pub(crate) const CONFIRMATION_EXPIRED: &str = "Das Gerät dieses Gesprächs gilt gerade nicht als die Person: Die 30 Tage seit ihrer letzten Bestätigung sind abgelaufen, darum ändert Lumen hier nichts selbst. Antworte wie sonst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs. Will die Person etwas geändert haben, sag ihr, dass sie das Gerät mit einem Klick im Browser unter Geräte bestätigt („Für 30 Tage bestätigen“); trennen muss sie nichts.";
+
 /// What a changing tool answers a call that comes through a device's access outside any task
 /// (`access::Database::reader_tool`): nobody watches it, for the device token is held by every
 /// program on that computer, so it is no more the person's than a routine's run is.
@@ -270,12 +274,16 @@ pub(crate) async fn offered(
             let Some(task) = task else {
                 return no(OUTSIDE_TASK);
             };
-            let keyless: bool =
-                sqlx::query_scalar("SELECT device_key_missing FROM tasks WHERE id=$1")
-                    .bind(task)
-                    .fetch_optional(tx.connection())
-                    .await?
-                    .unwrap_or(false);
+            let (keyless, lapsed): (bool, bool) = sqlx::query_as(
+                "SELECT device_key_missing,device_confirmation_expired FROM tasks WHERE id=$1",
+            )
+            .bind(task)
+            .fetch_optional(tx.connection())
+            .await?
+            .unwrap_or_default();
+            if lapsed {
+                return no(CONFIRMATION_EXPIRED);
+            }
             if keyless {
                 return no(KEY_MISSING);
             }

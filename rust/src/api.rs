@@ -2890,6 +2890,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::put(crate::devices_registry::permissions),
         )
         .route(
+            "/api/devices/{identity}/confirm",
+            axum::routing::post(crate::devices_registry::confirm),
+        )
+        .route(
             "/api/devices/{identity}/data-access",
             get(crate::devices_registry::data_access)
                 .put(crate::devices_registry::update_data_access)

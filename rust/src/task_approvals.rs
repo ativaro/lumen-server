@@ -18,6 +18,12 @@ pub(crate) const KEY_NEEDED: ApiError = ApiError(
     "Eine Bestätigung gilt nur mit dem Schlüssel der Person. Bitte die Desktop-Anwendung einmal neu verbinden (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).",
 );
 
+/// The same with her key once her confirmation of that desktop is over (`devices.confirmed_until`).
+pub(crate) const CONFIRMATION_NEEDED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Dieses Gerät gilt gerade nicht als du: Die 30 Tage seit deiner letzten Bestätigung sind abgelaufen. Bestätige es im Browser unter Geräte („Für 30 Tage bestätigen“) oder erlaube den Vorgang dort.",
+);
+
 /// The person's yes comes from the person. Over a paired device (the bridge) or an app session of her desktop it
 /// counts only with her own key (`RequestTransaction::person_key`); her browser and her phone are her. Every route that
 /// confirms, releases or sends for her through a session of the desktop asks here first.
@@ -27,9 +33,21 @@ pub(crate) async fn needs_key(tx: &mut RequestTransaction) -> Result<(), ApiErro
         Device::Paired(_) | Device::Desktop { .. }
     ) && !tx.person_key().await?
     {
-        return Err(KEY_NEEDED);
+        return Err(key_refusal(tx, KEY_NEEDED).await?);
     }
     Ok(())
+}
+
+/// Why a transaction that is not the person's own is refused: her confirmation is over, or else `missing`.
+pub(crate) async fn key_refusal(
+    tx: &mut RequestTransaction,
+    missing: ApiError,
+) -> Result<ApiError, ApiError> {
+    Ok(if tx.seat().await? == "lapsed" {
+        CONFIRMATION_NEEDED
+    } else {
+        missing
+    })
 }
 
 /// Every task decision uses the same human session check before the stored action is touched.

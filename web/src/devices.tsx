@@ -68,6 +68,9 @@ type Device = {
   memory_synced_count?: number;
   /** The desktop holds the person's own key of its conversation (`devices.seat_hash`): the device counts as her there. */
   conversation_key?: boolean;
+  /** With that key: until when it counts as her, from her last confirmation, and whether that is over (the Server's clock). */
+  confirmed_until?: string | null;
+  confirmation_expired?: boolean;
 };
 type Command = {
   device: string;
@@ -476,7 +479,7 @@ export function Devices({
                     {d.kind === "mobile" ? <Smartphone size={27} /> : <Monitor size={27} />}
                     <span>
                       <strong>{d.name}</strong>
-                      <small>{status(d)}{d.kind === "mobile" && " · " + stamp(d.created)}</small>
+                      <small>{status(d)}{d.kind === "mobile" && " · " + stamp(d.created)}{d.confirmation_expired && !d.revoked && " · " + tr("Bestätigung abgelaufen")}</small>
                     </span>
                     <i className={online(d) ? "live" : ""} />
                   </button>
@@ -515,6 +518,23 @@ export function Devices({
                 </p>
               </div>
             </div>
+            {device.conversation_key && !device.revoked && (
+              <section className={"dw-offline dw-confirmation" + (device.confirmation_expired ? " is-expired" : "")} aria-label={tr("Gespräch am Desktop")}>
+                <div>
+                  <h3>{tr(device.confirmation_expired ? "Bestätigung abgelaufen" : "Gespräch am Desktop")}</h3>
+                  <p>{tr(device.confirmation_expired
+                    ? "Seit {0} gilt das Gerät nicht mehr als du. Lumen antwortet dort weiter und schlägt Änderungen nur noch vor."
+                    : "Das Gerät gilt im Gespräch als du. Bestätigt bis {0}.").replace("{0}", stamp(device.confirmed_until))}</p>
+                </div>
+                {isMobilePresentation()
+                  ? <p>{tr("Bestätigen kannst du im Browser unter Geräte.")}</p>
+                  : <button className={device.confirmation_expired ? "primary" : "secondary"}
+                      onClick={() => action(async () => {
+                        await api("/devices/" + device.id + "/confirm", {});
+                        await load();
+                      })}>{tr("Für 30 Tage bestätigen")}</button>}
+              </section>
+            )}
             {device.revoked && <>
               <DeviceLifecycle key={"orphan:" + device.id} device={device.id} revoked onChanged={load} />
               <button className="secondary" onClick={() => setTab("Serverdaten")}>{tr("Daten für anderes Gerät freigeben")}</button>
@@ -701,15 +721,13 @@ export function Devices({
                           ? device.inventory.lumen.slice(0, 12)
                           : tr("Nicht gemeldet"),
                       ],
-                      ...(device.kind === "desktop"
+                      ...(device.kind === "desktop" && !device.conversation_key
                         ? [
                             [
                               "Gespräch am Desktop",
-                              device.conversation_key
-                                ? tr("Verbunden · das Gerät gilt im Gespräch als du")
-                                : tr(
-                                    "Nicht verbunden · Änderungen nur als Vorschlag, bis die Verbindung wiederhergestellt ist",
-                                  ),
+                              tr(
+                                "Nicht verbunden · Änderungen nur als Vorschlag, bis die Verbindung wiederhergestellt ist",
+                              ),
                             ],
                           ]
                         : []),
