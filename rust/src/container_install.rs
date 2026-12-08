@@ -542,14 +542,15 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     read(state)
 }
 
-/// The variable a line of `.env` sets, read as Compose reads it: `export NAME=…`, `NAME : …` and a bare `NAME`.
+/// The variable a line of `.env` sets, read as Compose reads it (`export NAME=…`, `NAME : …`); a bare name sets none.
 fn env_name(line: &str) -> &str {
     let line = line.trim_start();
     let line = line
         .strip_prefix("export")
         .filter(|rest| rest.starts_with(char::is_whitespace))
         .map_or(line, str::trim_start);
-    line.split(['=', ':']).next().unwrap_or_default().trim_end()
+    line.split_once(['=', ':'])
+        .map_or("", |(name, _)| name.trim_end())
 }
 
 /// The operator may add own lines to `.env`. Every derived line stays there unchanged and is set only once, and
@@ -832,7 +833,7 @@ mod tests {
             fs::write(dir.join(".env"), text).unwrap();
             check(dir, Some(&dir.to_string_lossy())).map(|_| ())
         };
-        let own = "# operator\n\nLUMEN_JOB_CONCURRENCY=3\nLUMEN_STORAGE_ROOTS='{\"nas\":{\"title\":\"NAS\"}}'\n";
+        let own = "# operator\n\nLUMEN_JOB_CONCURRENCY=3\nLUMEN_STORAGE_ROOTS='{\"nas\":{\"title\":\"NAS\"}}'\nLUMEN_PORT\n";
         assert!(checked(format!("{derived}{own}")).is_ok());
         assert!(checked(format!("{own}{derived}")).is_ok());
         // The check must not rewrite what the operator added.
@@ -846,7 +847,7 @@ mod tests {
             "LUMEN_PORT=\"8443\"",
             "  export LUMEN_SECRET_KEY=x",
             "LUMEN_BIND : 0.0.0.0",
-            "COMPOSE_PROJECT_NAME",
+            "COMPOSE_PROJECT_NAME=other",
             "LUMEN_API_IMAGE=example.test/other:1",
             "export LUMEN_DB_IMAGE=example.test/other:1",
         ] {
