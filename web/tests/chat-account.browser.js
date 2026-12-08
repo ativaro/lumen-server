@@ -31,6 +31,7 @@ async page => {
       if(text==='Unterwegs')await new Promise(resolve=>release=resolve);
       posts.push([user.name,text]);return send({seq:posts.length});
     }
+    if(path==='/api/meetings')return send({on:false,meetings:[]});
     if(path==='/api/health')return send({worker:true});
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'glass'},enabled:false,revision:0});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
