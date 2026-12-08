@@ -9,6 +9,13 @@
 .update-progress { display: flex; flex-wrap: wrap; gap: 12px 28px; padding-left: 20px; color: var(--muted); }
 .update-progress [aria-current="step"] { color: var(--accent); font-weight: 600; }
 .update-confirm { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
+.update-news { display: grid; gap: 16px; max-width: 75ch; margin: 0; padding: 0; list-style: none; line-height: 1.6; overflow-wrap: anywhere; }
+.update-news time { color: var(--muted); font-size: 12px; }
+.update-news p { margin: 4px 0 0; }
+.server-updates summary { min-height: 44px; align-content: center; padding-inline: 4px; color: var(--muted); cursor: pointer; }
+/* The panel clips its overflow: the focus ring stays inside the summary. */
+.server-updates summary:focus-visible { outline-offset: -2px; }
+.server-updates details > .update-news { margin-top: 8px; }
 .server-updates .inline-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .server-updates button { display: inline-flex; align-items: center; gap: 8px; }
 .server-updates select { width: min(100%, 430px); }

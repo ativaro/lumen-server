@@ -10,6 +10,11 @@ Neue Versionen erscheinen einmal pro Release im vorhandenen Mitteilungseingang
 der aktiven Serveradministratoren. Persönliche Zustellregeln und die Ruhezeit gelten
 weiterhin. Nach einem fehlgeschlagenen Wechsel wird dieselbe Mitteilung aktualisiert.
 
+Bei jeder Installationsart, auch Helm oder ohne eingerichteten Update-Dienst, zeigt
+dieselbe Seite unter „What’s new“ die englische Änderungsliste, die die installierte
+Version mitbringt (`server/lumen_about.json`, neueste zuerst). Die Änderungen einer
+noch nicht installierten Version stehen weiterhin in deren Release-Notiz.
+
 Der Rust-Dienst `updater/` ist vom Anwendungsprozess und dessen Neustarts unabhängig.
 Nur dieser Dienst erhält Docker-Zugriff. Der native Lumen-Dienst (`lumen-backend api`)
 übersetzt die authentifizierten Verwaltungsaufrufe auf einen lokalen Unix-Socket. Er
