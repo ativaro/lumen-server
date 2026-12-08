@@ -25,6 +25,8 @@ use tokio::{
 pub(crate) const ENGINES: usize = 4;
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(ENGINES)));
 pub(crate) const FAILED: ApiError = ApiError(lumen_engine::FAILED.0, lumen_engine::FAILED.1);
+/// In the profile of a run's own engine: Lumen's system text (`Engine::instruct`).
+const INSTRUCTIONS: &str = "config/lumen-system.md";
 
 fn private_dir(path: &Path) -> Result<(), ApiError> {
     use std::os::unix::fs::DirBuilderExt;
@@ -373,6 +375,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
             // Lumen's own listener answers or ends a call within 180 (`tool_host`).
             mcp.insert("lumen".into(),json!({"type":"remote","url":native.url,"enabled":true,"timeout":200_000,"headers":{"Authorization":format!("Bearer {}",native.token)},"oauth":false}));
             out["mcp"] = Value::Object(mcp);
+            out["instructions"] = json!([root.join(INSTRUCTIONS).to_str().ok_or(FAILED)?]);
         }
         if runtime.vision {
             if runtime.native.is_some() || provider.is_empty() || model.is_empty() {
@@ -406,6 +409,8 @@ pub(crate) struct Engine {
     /// The folder of a run is held while its engine works in it.
     lock: Option<std::fs::File>,
     slot: Option<OwnedSemaphorePermit>,
+    /// The open file `INSTRUCTIONS` of a run's own engine; a pooled engine has none.
+    instructions: Option<File>,
     client: lumen_engine::Client,
 }
 
@@ -522,6 +527,12 @@ impl Engine {
             uuid::Uuid::new_v4().simple()
         );
         let encoded = serde_json::to_string(&config(cfg, &path, runtime)?).map_err(|_| FAILED)?;
+        // Made before the engine can write into its folder, and written through this handle only.
+        let instructions = runtime
+            .and_then(|runtime| runtime.native.as_ref())
+            .map(|_| File::create_new(path.join(INSTRUCTIONS)))
+            .transpose()
+            .map_err(|_| FAILED)?;
         // The engine starts behind the kernel boundary of `isolate`; tests name another launcher.
         let launcher = match std::env::var_os("LUMEN_ENGINE_SANDBOX") {
             Some(program) => PathBuf::from(program),
@@ -576,8 +587,29 @@ impl Engine {
             root: temporary,
             lock,
             slot: Some(slot),
+            instructions,
             client,
         })
+    }
+
+    /// Puts the system text of a prompt where the run's own engine reads it before every model step.
+    /// As a field of the message it is lost when the engine compacts the session: the message it then
+    /// writes itself to go on carries none. A pooled engine serves other sessions too and keeps the
+    /// field.
+    pub(crate) fn instruct(&self, payload: &mut Value) -> Result<(), ApiError> {
+        use std::os::unix::fs::FileExt;
+        let Some(file) = &self.instructions else {
+            return Ok(());
+        };
+        let Some(Value::String(system)) = payload
+            .as_object_mut()
+            .and_then(|body| body.remove("system"))
+        else {
+            return Ok(());
+        };
+        file.set_len(0)
+            .and_then(|()| file.write_all_at(system.as_bytes(), 0))
+            .map_err(|_| FAILED)
     }
 
     /// A local test engine another process serves; it is not stopped here.
@@ -589,8 +621,16 @@ impl Engine {
             root: None,
             lock: None,
             slot: None,
+            instructions: None,
             client: lumen_engine::Client::attached(url, "test-only").expect("loopback engine"),
         }
+    }
+
+    /// A test engine that reads its system text from `file`, as a run's own engine does.
+    #[cfg(test)]
+    pub(crate) fn instructed(mut self, file: File) -> Self {
+        self.instructions = Some(file);
+        self
     }
 
     pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {
@@ -962,8 +1002,14 @@ mod tests {
                 std::fs::read_link(packaged.join("node_modules")).unwrap(),
                 root.join("sdk/node_modules")
             );
+            let instructions = profile.join(INSTRUCTIONS);
+            if !matches!(kind, "native" | "learning") {
+                assert!(cfg.get("instructions").is_none() && !instructions.exists());
+            }
             match kind {
                 "native" | "learning" => {
+                    assert_eq!(cfg["instructions"], json!([instructions.to_str().unwrap()]));
+                    assert!(instructions.is_file());
                     let names: Value =
                         serde_json::from_str(include_str!("../../server/native_skills.json"))
                             .unwrap();

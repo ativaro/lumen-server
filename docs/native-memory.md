@@ -23,6 +23,8 @@ eigenes temporäres Engine-Profil mit dem gewöhnlichen
 `lumen-audio` und `lumen-service-access` werden passend zum Auftrag entdeckt.
 Die Engine führt die Modell-/Werkzeug-
 Schritte selbst aus.
+Lumens Systemtext steht in diesem Profil als `config/lumen-system.md`, das die Engine vor jedem
+Modellschritt liest (`instructions`). So gilt er auch weiter, nachdem die Engine die Sitzung verdichtet hat.
 
 `rust/src/tool_dispatch.rs` veröffentlicht denselben aktuell berechtigten
 Server-App-Katalog wie sein `catalogue`, einschließlich

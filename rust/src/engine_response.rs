@@ -28,6 +28,7 @@ pub(crate) async fn exchange(
             created = Some(session.clone());
             observer.session(&session).await?;
             observer.phase("session_ready").await?;
+            engine.instruct(&mut payload)?;
             submitted = true;
             observer.phase("model_submitted").await?;
             response(engine, &session, payload, deadline, setup.native, observer).await
@@ -558,6 +559,200 @@ mod tests {
         // The summary is the engine's own note, never the person's answer.
         assert_eq!(*worker.texts.lock().unwrap(), ["Verified final"]);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_runs_own_engine_reads_the_system_text_from_its_file() {
+        let (engine, state, server) = peer(Peer {
+            mcp: json!({"lumen":{"status":"connected"},"m_123456789012":{"status":"failed"}}),
+            ..Peer::default()
+        })
+        .await;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let engine = engine.instructed(file.reopen().unwrap());
+        let unavailable = Setup {
+            remote: vec!["m_123456789012".into()],
+            ..setup(true)
+        };
+        // Also the note on a connection that is not there, then a shorter text with nothing left over.
+        for (setup, expected) in [
+            (
+                unavailable,
+                "Be Lumen.\nUnavailable remote MCP connections:",
+            ),
+            (setup(true), "Be Lumen."),
+        ] {
+            let payload = json!({"system":"Be Lumen.","parts":[]});
+            run(&engine, &setup, payload, 25., &Worker::default())
+                .await
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            assert!(state.payload.lock().unwrap().get("system").is_none());
+            let written = std::fs::read_to_string(file.path()).unwrap();
+            assert!(written.starts_with(expected), "{written}");
+            assert_eq!(
+                written.contains("Unavailable"),
+                expected.contains("Unavailable")
+            );
+        }
+        server.abort();
+    }
+
+    /// The model of the test below and Lumen's tool listener, on the one local port the engine's cage
+    /// opens. Answers in order; the second step is a tool call that reports a context far beyond full,
+    /// and a request without tools is the engine compacting.
+    async fn model(
+        State(asked): State<Arc<Mutex<Vec<Value>>>>,
+        axum::Json(request): axum::Json<Value>,
+    ) -> Response {
+        let tooled = request["tools"].is_array();
+        let step = {
+            let mut asked = asked.lock().unwrap();
+            asked.push(request);
+            asked.iter().filter(|r| r["tools"].is_array()).count()
+        };
+        let text = |text: &str| (json!({"role":"assistant","content":text}), "stop", 100);
+        let (delta, finish, used) = match (tooled, step) {
+            (false, _) => text("Summary of the work."),
+            (true, 1) => text("First answer."),
+            (true, 2) => (
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function",
+                    "function":{"name":"lumen_work","arguments":"{}"}}]}),
+                "tool_calls",
+                10_000_000,
+            ),
+            _ => text("Done after compacting."),
+        };
+        let chunk = |delta: Value, finish: Value, usage: Value| {
+            format!(
+                "data: {}\n\n",
+                json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"deepseek-flash",
+                    "choices":[{"index":0,"delta":delta,"finish_reason":finish}],"usage":usage})
+            )
+        };
+        let body = chunk(delta, Value::Null, Value::Null)
+            + &chunk(
+                json!({}),
+                json!(finish),
+                json!({"prompt_tokens":used,"completion_tokens":5,"total_tokens":used + 5}),
+            )
+            + "data: [DONE]\n\n";
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    async fn tool(axum::Json(call): axum::Json<Value>) -> Response {
+        let Some(id) = call.get("id") else {
+            return Response::builder()
+                .status(StatusCode::ACCEPTED)
+                .body(Body::empty())
+                .unwrap();
+        };
+        let result = match call["method"].as_str() {
+            Some("initialize") => {
+                json!({"protocolVersion":call["params"]["protocolVersion"],"capabilities":{"tools":{}},
+                    "serverInfo":{"name":"lumen","version":"1"}})
+            }
+            Some("tools/list") => {
+                json!({"tools":[{"name":"work","description":"Do the next step.",
+                    "inputSchema":{"type":"object","properties":{}}}]})
+            }
+            Some("tools/call") => json!({"content":[{"type":"text","text":"Done."}]}),
+            _ => {
+                return reply(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"none"}}),
+                );
+            }
+        };
+        reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+
+    /// Against the real engine: it compacts on its own in a session that continues after a wait.
+    /// Run with `LUMEN_DATA` (an empty folder), `LUMEN_OPENCODE_BIN` (the pinned binary),
+    /// `LUMEN_ENGINE_SANDBOX` (the built `lumen-backend`) and `LUMEN_ENGINE_SKILLS`
+    /// (`server/skills`): `cargo test a_real_engine -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs the pinned OpenCode binary and its packages"]
+    async fn a_real_engine_keeps_the_system_text_and_finishes_after_compacting() {
+        use crate::engine_process::{Native, Runtime};
+        use axum::routing::post;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let router = Router::new()
+            .route("/v1/chat/completions", post(model))
+            .route("/mcp", post(tool))
+            .with_state(asked.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        // A model of the engine's own list: only with a known context size does it compact on its own.
+        let cfg = json!({"provider":"deepseek","model":"deepseek/deepseek-flash","api_key":"synthetic",
+            "base_url":format!("http://{address}/v1")});
+        let runtime = Runtime {
+            native: Some(Native {
+                url: format!("http://{address}/mcp"),
+                token: "synthetic".into(),
+                port: address.port(),
+                remote_mcp: serde_json::Map::new(),
+                remote_ports: vec![],
+                learning: false,
+                task: Some(uuid::Uuid::new_v4()),
+            }),
+            vision: false,
+        };
+        let user = uuid::Uuid::new_v4();
+        let mut session: Option<String> = None;
+        // The first exchange, then the run goes on after its wait, with a new engine in its folder.
+        for expected in ["First answer.", "Done after compacting."] {
+            let mut engine = Engine::spawn_runtime(user, &cfg, &runtime)
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            engine
+                .ready()
+                .await
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            let mut payload = json!({"agent":"lumen-native",
+                "model":{"providerID":"deepseek","modelID":"deepseek-flash"},
+                "system":"Marker LUMEN-SYSTEM-TEXT.","parts":[{"type":"text","text":"Go on."}]});
+            if let Some(session) = &session {
+                let rows = engine
+                    .messages(session, None)
+                    .await
+                    .unwrap()
+                    .json()
+                    .unwrap();
+                payload["messageID"] =
+                    json!(crate::taskexec_resume::message_id(rows.as_array().unwrap()));
+            }
+            let worker = Worker::default();
+            let setup = Setup {
+                resume: session.clone(),
+                ..setup(true)
+            };
+            let answer = run(&engine, &setup, payload, 60., &worker)
+                .await
+                .unwrap_or_else(|e| panic!("{expected} {} {}", e.0, e.1));
+            let text: String = answer["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            assert_eq!(text, expected, "{answer}");
+            session = Some(worker.sessions.lock().unwrap()[0].clone());
+            engine.close().await;
+        }
+        let asked = asked.lock().unwrap();
+        let steps: Vec<&Value> = asked.iter().filter(|r| r["tools"].is_array()).collect();
+        assert!(asked.len() > steps.len(), "the engine compacted");
+        for (step, request) in steps.iter().enumerate() {
+            let sent = request["messages"].to_string();
+            assert!(
+                sent.contains("LUMEN-SYSTEM-TEXT"),
+                "step {step} went without the system text"
+            );
+        }
     }
 
     #[tokio::test]
