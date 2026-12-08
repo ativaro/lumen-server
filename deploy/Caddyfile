@@ -8,7 +8,7 @@
  header {
   X-Content-Type-Options nosniff
   Referrer-Policy no-referrer
-  Permissions-Policy "camera=(), microphone=(self), geolocation=()"
+  Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
  }
  # Code previews have their own origin; the native owner serves them with their own headers.
  @preview host {$LUMEN_PREVIEW_HOST:preview-not-configured.invalid}
@@ -23,7 +23,7 @@
  }
  header @standard {
   X-Frame-Options DENY
-  Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self' {$LUMEN_LIVEKIT_URL}; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
  }
  @mail_frame {
   path /inbox-message.html
@@ -42,6 +42,10 @@
   reverse_proxy {$LUMEN_API_UPSTREAM:lumen-proxy-api:8090} {
    header_up X-Forwarded-Proto {$LUMEN_PROXY_SCHEME}
   }
+ }
+ # Meetings: LiveKit's signalling under the same name. Sound and picture go to LiveKit's own ports, not through here.
+ handle /rtc* {
+  reverse_proxy {$LUMEN_LIVEKIT_UPSTREAM:livekit.invalid:7880}
  }
  handle /assets/* {
   root * /srv

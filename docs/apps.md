@@ -154,8 +154,8 @@ Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilauft
 Menschen auf demselben Server schreiben sich, im Browser: Einzelchats (je Paar genau einer) und Gruppen mit Name
 und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Reaktionen (👍 ❤️ 😄 🙏),
 Ungelesen-Zähler. Haken: „gesendet“ (der Server hat die Nachricht), „angekommen“ (ein offenes Lumen jeder Person, die
-sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Noch ohne Besprechungen und
-Lumen-Werkzeuge.
+sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Besprechungen gibt es, wo
+ein LiveKit-Server eingerichtet ist (unten). Noch ohne Lumen-Werkzeuge.
 
 Eine eigene Nachricht steht beim Senden sofort im Chat, mit Uhr („unterwegs“), danach mit Haken. Nimmt der Server sie
 nicht an, stehen darunter „Erneut senden“ und „Verwerfen“; erneutes Senden speichert nichts doppelt (`client_key`). Die
@@ -262,6 +262,31 @@ Offene Seiten erfahren Änderungen über den Ereignisstrom des Kontos (`chat.cha
 lesen dann neu; zusätzlich alle 15 Sekunden. Nur Browser-Sitzungen: gekoppelte Geräte haben dafür noch kein
 Recht. Es gibt keine Ende-zu-Ende-Verschlüsselung und keine Moderation: Ändern und zurücknehmen kann nur, wer die
 Nachricht geschrieben hat.
+
+### Besprechungen
+
+Nur wo ein selbst betriebener LiveKit-Server eingerichtet ist (`LUMEN_LIVEKIT_URL`, `_API`, `_KEY`, `_SECRET`, siehe
+`rust/src/livekit.rs`); sonst zeigt Lumen nichts davon. Ton, Bild und geteilter Bildschirm laufen über LiveKit
+unverändert, ohne dessen Cloud und ohne dessen Agenten; Lumen schreibt die Zugangszeichen, ruft den Raumdienst und
+prüft LiveKits Meldungen. Kein Lauf, kein Modell, kein Werkzeug.
+
+Eine Besprechung gehört zu einem Chat (Migration 293, `chat_meetings.rs`): „Besprechung starten“ öffnet den Vorraum,
+sie entsteht erst beim Beitreten, eine je Chat zugleich; „Ansetzen“ legt eine für eine Zeit an, absagen heißt beenden.
+Die anderen bekommen eine Mitteilung, außer sie haben den Chat stumm geschaltet. Beitreten darf jedes Mitglied.
+Wer eingeladen hat oder die Gruppe verwaltet, beendet für alle, erneuert den Gastlink, schaltet stumm und entfernt.
+Während der Besprechung ist der Chat der Gruppe ihre Seitenansicht. Sie endet durch „Für alle beenden“; eine sofort
+gestartete auch durch LiveKits Meldung, dass der Raum leer ist. Sonst fällt sie einen Tag nach Beginn oder angesetzter
+Zeit weg.
+
+Der Gastlink (`/gast#…`) führt ohne Konto in genau diese
+Besprechung: Titel, wer einlädt, Zeit, dann Name und Vorraum. Sonst sieht ein Gast nichts aus Lumen, auch den Chat
+nicht. Erneuern macht alle früheren Links wertlos. Der Link wird nicht gespeichert, sondern aus Kennung, Nummer und dem
+LiveKit-Geheimnis gebildet; ein neues Geheimnis ändert alle Links.
+
+Grenzen: Es gibt keinen Warteraum. „Entfernen“ allein sperrt nicht aus: Wer noch Mitglied ist oder den Link hat, kommt
+wieder; aussperren heißt aus dem Chat nehmen oder den Link erneuern. Danach reicht das alte Zugangszeichen noch bis zu
+zehn Minuten, weil ein selbst betriebenes LiveKit es nicht widerruft. Wer aus dem Chat genommen wurde, kennt den
+Gastlink, bis er erneuert ist. Verschieben heißt absagen und neu ansetzen.
 
 ## Haushalt
 

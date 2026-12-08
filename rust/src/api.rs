@@ -948,6 +948,50 @@ pub fn router(database: Database) -> Router {
             "/api/chats/{chat}/messages/{message}/file",
             get(crate::file_content::chat_attachment).head(not_allowed),
         )
+        // chat_meetings: meetings of a chat, guests by link and LiveKit's reports.
+        .route(
+            "/api/meetings",
+            get(crate::chat_meetings::list).head(not_allowed),
+        )
+        .route(
+            "/api/chats/{chat}/meetings",
+            axum::routing::post(crate::chat_meetings::start),
+        )
+        .route(
+            "/api/meetings/{meeting}/join",
+            axum::routing::post(crate::chat_meetings::join),
+        )
+        .route(
+            "/api/meetings/{meeting}/end",
+            axum::routing::post(crate::chat_meetings::end),
+        )
+        .route(
+            "/api/meetings/{meeting}/link",
+            axum::routing::post(crate::chat_meetings::renew),
+        )
+        .route(
+            "/api/meetings/{meeting}/remove",
+            axum::routing::post(crate::chat_meetings::remove),
+        )
+        .route(
+            "/api/meetings/{meeting}/mute",
+            axum::routing::post(crate::chat_meetings::mute),
+        )
+        .route(
+            "/api/meetings/guest",
+            axum::routing::post(crate::chat_meetings::invitation)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/meetings/guest/join",
+            axum::routing::post(crate::chat_meetings::enter)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/meetings/webhook",
+            axum::routing::post(crate::chat_meetings::report)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .route(
             "/api/automation-budget",
             get(crate::routines::read_budget)

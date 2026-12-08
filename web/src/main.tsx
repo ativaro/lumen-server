@@ -73,6 +73,7 @@ const Routines = React.lazy(() => import("./pages").then(module => ({default: mo
 const Infrastructure = React.lazy(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 const Bookmarks = React.lazy(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
 const Chat = React.lazy(() => import("./chat").then(module => ({default: module.Chat})));
+const Guest = React.lazy(() => import("./meeting-guest").then(module => ({default: module.Guest})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -1394,6 +1395,7 @@ function Composer({
 }
 void textsReady.then(() => createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    {/* A guest link of a meeting asks for no account: nothing of the app starts for it. */}
+    {location.pathname === "/gast" ? <React.Suspense fallback={<Loading />}><Guest /></React.Suspense> : <App />}
   </React.StrictMode>,
 ));

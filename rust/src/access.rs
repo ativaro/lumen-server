@@ -26,6 +26,7 @@ mod document_index;
 mod inbox_oauth;
 mod inbox_sync;
 mod mcp_paired;
+pub(crate) mod meetings; // chat_meetings: guests and ended meetings
 pub(crate) use mcp_paired::{McpIdentity, PROGRAM_PREFIX};
 mod photo_import;
 mod photo_locked;

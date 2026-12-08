@@ -1,0 +1,32 @@
+// What a guest link opens (/gast#key): no account and no sign-in, this one meeting and nothing else of Lumen.
+import { lazy, Suspense, useEffect, useState } from "react";
+import { api } from "./api";
+import { locale, tr } from "./i18n";
+import { Loading } from "./loading";
+import "./meeting.css";
+
+const MeetingRoom = lazy(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
+
+export function Guest() {
+  const key = location.hash.slice(1);
+  const [found, setFound] = useState<{ title: string; by: string; starts: string | null }>();
+  const [refused, setRefused] = useState<Error & { status?: number }>();
+  useEffect(() => { void api<NonNullable<typeof found>>("/meetings/guest", { key }).then(setFound, setRefused); }, [key]);
+  if (found) {
+    const title = found.title || tr("Besprechung");
+    const starts = found.starts && new Date(found.starts).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+    return <main className="mt-page"><Suspense fallback={<Loading />}>
+      <MeetingRoom title={title} invite={{ heading: tr("{0} lädt dich ein").replace("{0}", () => found.by), detail: [title, starts].filter(Boolean).join(" · ") }}
+        enter={name => api("/meetings/guest/join", { key, name })} />
+    </Suspense></main>;
+  }
+  const dead = refused?.status === 404;
+  return <main className="mt-page"><div className="mt">
+    <p className="mt-brand"><img src="/app-icons/web/lumen-mark.svg" alt="" width="30" height="30" />Lumen</p>
+    {!refused ? <Loading /> : <div className="mt-after">
+      <h1>{dead ? tr("Dieser Link gilt nicht mehr") : refused.message}</h1>
+      {dead ? <p className="mt-hint">{tr("Die Besprechung ist beendet oder der Link wurde erneuert. Frag die Person, die dich eingeladen hat, nach einem neuen.")}</p>
+        : <div className="mt-actions"><button type="button" className="mt-primary" onClick={() => location.reload()}>{tr("Erneut versuchen")}</button></div>}
+    </div>}
+  </div></main>;
+}

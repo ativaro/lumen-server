@@ -1,0 +1,27 @@
+/* Meetings in the chat page (the meeting itself: meeting.css). */
+.ch-meeting { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent) 16%, var(--window)); }
+.ch-meeting.set { background: var(--window); }
+.ch-meeting > svg { flex-shrink: 0; }
+.ch-meeting > span { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+.ch-meeting small { display: block; }
+.ch-meeting-error { margin: 8px 16px 0; overflow-wrap: anywhere; }
+.ch-live { color: var(--accent); font-weight: 600; }
+.ch-meet-loading { position: fixed; z-index: 31; inset: 0; display: grid; place-content: center; background: var(--surface); }
+
+/* While in a meeting it takes the whole window; the chat itself is its side view. */
+.panorama .ch-page[data-meeting] { position: fixed; z-index: 30; inset: 0; background: var(--surface); }
+.panorama .ch-page[data-meeting] :is(.ch-list, .ch-back, .ch-meet-head, .ch-meeting),
+.panorama .ch-page[data-meeting=on] :is(.ch-stage, .ch-side) { display: none; }
+.panorama .ch-page[data-meeting] > .mt { order: -1; }
+.panorama .ch-page[data-meeting=talk] .ch-stage { display: flex; flex: 0 0 360px; border-left: 1px solid var(--line); }
+.panorama .ch-page[data-meeting=talk] .ch-side { width: 360px; }
+.panorama .ch-page[data-meeting=talk][data-side=true] .ch-stage { display: none; }
+
+@media (max-width: 760px) {
+  .ch-meeting > span { flex-basis: calc(100% - 28px); }
+  .panorama .ch-page[data-meeting] { flex-direction: column; }
+  .panorama .ch-page[data-meeting=talk] > .mt { order: 2; flex: none; }
+  .panorama .ch-page[data-meeting=talk] > .mt > :not(.mt-controls) { display: none; }
+  .panorama .ch-page[data-meeting=talk] .ch-stage { flex: 1; border: 0; }
+  .panorama .ch-page[data-meeting=talk] .ch-side { flex: 1; width: 100%; }
+}
