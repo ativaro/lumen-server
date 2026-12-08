@@ -5,6 +5,7 @@ import { api, csrf } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
 import { MakeDialog, Modal } from "./chat-make";
+import { useMeetings } from "./chat-meetings";
 import { createOutbox, type Outgoing } from "./chat-outbox";
 import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
@@ -518,6 +519,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const row = chats?.find(chat => chat.id === open);
   const head = view ?? row;
   const group = head?.kind === "group";
+  const meet = useMeetings(open, head ? titleOf(head) : "", me, nameOf, () => setSide(""));
   const members = view?.members ?? [];
   const messages = view?.messages ?? [];
   const absent = people.filter(person => !members.some(member => member.id === person.id));
@@ -601,7 +603,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     element?.scrollIntoView({ block: "center" }); element?.focus();
   }
 
-  return <div className="ch-page" data-open={!!open} data-side={!!side}>
+  return <div className="ch-page" data-open={!!open} data-side={!!side} data-meeting={meet.mode}>
     <nav className="ch-list" aria-label={tr("Chats")}>
       <div className="ch-listhead">
         <h1 tabIndex={-1}>{tr("Chats")}</h1>
@@ -623,7 +625,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
               <span><b>{titleOf(chat)}</b>{last && <small>{stamp(last.created)}</small>}</span>
               <span>
                 <small className="ch-preview">
-                  {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
+                  {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : meet.running(chat.id) ? <span className="ch-live">{tr("Besprechung läuft")}</span> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
                     {last.sender === me ? !last.withdrawn && <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
                     {" "}{snippet(last, last.link)}</>}
                 </small>
@@ -653,8 +655,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
               <small>{group ? head.members.map(member => member.id === me ? tr("du") : nameOf(member.id)).join(", ") : tr("Info")}</small>
             </span>
           </button>
+          {meet.head}
           <button className="secondary ch-panel" aria-expanded={!!side} aria-controls="ch-side" aria-label={side ? tr("Nebenansicht zu") : tr("Aus Lumen")} onClick={() => setSide(side ? "" : "add")}><PanelRight size={18} aria-hidden="true" /><span>{side ? tr("Nebenansicht zu") : tr("Aus Lumen")}</span></button>
         </header>
+        {meet.bars}
         <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0}>
           {view?.older && <button className="secondary ch-older" onClick={() => void older()}>{tr("Ältere Nachrichten laden")}</button>}
           {view && !messages.length && !unsent.length && <p className="ch-empty">{tr("Noch keine Nachricht")}</p>}
@@ -927,5 +931,6 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       <p>{tr("Du siehst die Gruppe und ihren Verlauf danach nicht mehr.")}</p>
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>}
+    {meet.room}
   </div>;
 }

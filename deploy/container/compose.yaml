@@ -29,6 +29,11 @@ x-app: &app
     LUMEN_COMPOSE_SCRATCH: /compose-scratch
     LUMEN_VAULT_CONNECTOR_URL: http://127.0.0.1:8090
     LUMEN_PROVIDER_ORIGINS: ${LUMEN_PROVIDER_ORIGINS:-https://ollama.com}
+    # Meetings: empty until a LiveKit server is set up (rust/src/livekit.rs); then all four.
+    LUMEN_LIVEKIT_URL: ${LUMEN_LIVEKIT_URL:-}
+    LUMEN_LIVEKIT_API: ${LUMEN_LIVEKIT_API:-}
+    LUMEN_LIVEKIT_KEY: ${LUMEN_LIVEKIT_KEY:-}
+    LUMEN_LIVEKIT_SECRET: ${LUMEN_LIVEKIT_SECRET:-}
   volumes:
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app', target: /data, bind: {create_host_path: false}}
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys', target: /service-keys, bind: {create_host_path: false}}
@@ -141,6 +146,8 @@ services:
     environment:
       LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
       LUMEN_TLS: ${LUMEN_TLS:-internal}
+      LUMEN_LIVEKIT_URL: ${LUMEN_LIVEKIT_URL:-}
+      LUMEN_LIVEKIT_UPSTREAM: ${LUMEN_LIVEKIT_UPSTREAM:-livekit.invalid:7880}
     ports: ['${LUMEN_BIND:-127.0.0.1}:${LUMEN_PORT:-18443}:${LUMEN_PORT:-18443}']
     volumes:
       - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/caddy-data', target: /data, bind: {create_host_path: false}}

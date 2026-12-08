@@ -38,6 +38,32 @@
   },
   "components": [
     {
+      "bom-ref": "@bufbuild/protobuf@1.10.1",
+      "type": "library",
+      "name": "@bufbuild/protobuf",
+      "version": "1.10.1",
+      "scope": "required",
+      "purl": "pkg:npm/%40bufbuild/protobuf@1.10.1",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@bufbuild/protobuf/-/protobuf-1.10.1.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "c09f117906c7c6c01f5e1adff62c65d1a61b668ad1b8e5a904dce6f292fc7ed992c50c7fc27243e4483ceb5370254fdccf2d955c521e6c27999d9ac8f6b92d21"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "(Apache-2.0 AND BSD-3-Clause)"
+        }
+      ]
+    },
+    {
       "bom-ref": "@floating-ui/core@1.8.0",
       "type": "library",
       "name": "@floating-ui/core",
@@ -145,6 +171,62 @@
         {
           "license": {
             "id": "OFL-1.1"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "@livekit/mutex@1.1.1",
+      "type": "library",
+      "name": "@livekit/mutex",
+      "version": "1.1.1",
+      "scope": "required",
+      "purl": "pkg:npm/%40livekit/mutex@1.1.1",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@livekit/mutex/-/mutex-1.1.1.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "12cb2102e724966a6e5007e40013f124d8738fdbf6b06ec9bb31432f830bd68250495d78b2aae94d89ec68eb9d300c3dc8e696e77354dd041395442846ce1ccf"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "@livekit/protocol@1.54.2",
+      "type": "library",
+      "name": "@livekit/protocol",
+      "version": "1.54.2",
+      "scope": "required",
+      "purl": "pkg:npm/%40livekit/protocol@1.54.2",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@livekit/protocol/-/protocol-1.54.2.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "c27cc5486a5786090a5a9cc5348bcf92074f877ecbf32fb6a72640137a216435fd674ee978f75a2a262785ba44d23b8d5b2ab1f763bac2760b1fe5bd3e7a283c"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
           }
         }
       ]
@@ -1410,6 +1492,34 @@
       ]
     },
     {
+      "bom-ref": "@types/dom-mediacapture-record@1.0.22",
+      "type": "library",
+      "name": "@types/dom-mediacapture-record",
+      "version": "1.0.22",
+      "scope": "required",
+      "purl": "pkg:npm/%40types/dom-mediacapture-record@1.0.22",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@types/dom-mediacapture-record/-/dom-mediacapture-record-1.0.22.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "9943192cadcdbf044b700013f6a99c2bef69eeda54d851dd0ec9ed477608e3e198f3c5eb806e17884eeed50d8b00ddbf1593b3fed74c0c2dc64024784fc9c5bb"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
       "bom-ref": "@types/estree@1.0.10",
       "type": "library",
       "name": "@types/estree",
@@ -1539,6 +1649,34 @@
         {
           "alg": "SHA-512",
           "content": "1ac0822190c4fe9de2f7abed12ac7eedd054197adcef37922b7c303c721a453852fbd3a15885d1ab3b3877a93549553c83dd43acd456c56506869e4a5d06f654"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "@types/sdp-transform@2.15.0",
+      "type": "library",
+      "name": "@types/sdp-transform",
+      "version": "2.15.0",
+      "scope": "required",
+      "purl": "pkg:npm/%40types/sdp-transform@2.15.0",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@types/sdp-transform/-/sdp-transform-2.15.0.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "8a420517411a62dff65deb4861855e323e92079da855715ab095170f35878333494b97a9d8f6ecbbb7fc7f765af9d1227bc1d0b6ddd9afd987601a564f45e0c5"
         }
       ],
       "licenses": [
@@ -2026,6 +2164,34 @@
       ]
     },
     {
+      "bom-ref": "events@3.3.0",
+      "type": "library",
+      "name": "events",
+      "version": "3.3.0",
+      "scope": "required",
+      "purl": "pkg:npm/events@3.3.0",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/events/-/events-3.3.0.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "990c3ed9f9106c02f343b574318d08a9d9d734e793b4fe2bd2537dcfb0006b009782a79aedb0e28b6d0062b201ac577f1f1d0cd8e733e92d75d4268591471bd1"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
       "bom-ref": "extend@3.0.2",
       "type": "library",
       "name": "extend",
@@ -2390,6 +2556,34 @@
       ]
     },
     {
+      "bom-ref": "jose@6.3.1",
+      "type": "library",
+      "name": "jose",
+      "version": "6.3.1",
+      "scope": "required",
+      "purl": "pkg:npm/jose@6.3.1",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/jose/-/jose-6.3.1.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "9a4f77897fb11b16062eb1380a551943b7a37c122be813bc659274fec14794c000d6524946455337578e39ff8e587bd7e9dd321008b1c723ce13b3faa1984e12"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
       "bom-ref": "kdbxweb@2.1.1",
       "type": "library",
       "name": "kdbxweb",
@@ -2435,6 +2629,62 @@
         {
           "alg": "SHA-512",
           "content": "2274dec6fb5b6a2fb673e74454671ce8ee8fd83315222c03f5afe2e3316ba1acce2182ce4ba152566009ee415eba69c2331ebf810a8d0246d4be032e6d5e3e30"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "livekit-client@2.26.2",
+      "type": "library",
+      "name": "livekit-client",
+      "version": "2.26.2",
+      "scope": "required",
+      "purl": "pkg:npm/livekit-client@2.26.2",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/livekit-client/-/livekit-client-2.26.2.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "49f63c67f721ce89e99e0d5fc91c6bcc13b025778e31fd9e0dd95a4ef29af019bc137e5cf213c4cc30914f662252a42bd655973c5896de7593961ad6581d938d"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "loglevel@1.9.2",
+      "type": "library",
+      "name": "loglevel",
+      "version": "1.9.2",
+      "scope": "required",
+      "purl": "pkg:npm/loglevel@1.9.2",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/loglevel/-/loglevel-1.9.2.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "1e03260aa2094802aaa3af25d2b4b601a9c459f931699e703621056f98209b4f250ecf579762b10655f73d371a0f672104cd605c061fe3dd7f33646ff09c1aca"
         }
       ],
       "licenses": [
@@ -2497,6 +2747,34 @@
         {
           "license": {
             "id": "ISC"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "machina@7.0.1",
+      "type": "library",
+      "name": "machina",
+      "version": "7.0.1",
+      "scope": "required",
+      "purl": "pkg:npm/machina@7.0.1",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/machina/-/machina-7.0.1.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "d17920b3c35e06f3b6856e9b8c94fc7b02d6acc7e1d6168c3ecb5a821a404968d790b8d186d0e26891b529bee6b2568e1f1658c691fb3c88e99a2ad15586cc30"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
           }
         }
       ]
@@ -4574,6 +4852,34 @@
       ]
     },
     {
+      "bom-ref": "rxjs@7.8.2",
+      "type": "library",
+      "name": "rxjs",
+      "version": "7.8.2",
+      "scope": "optional",
+      "purl": "pkg:npm/rxjs@7.8.2",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/rxjs/-/rxjs-7.8.2.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "76129ff74dd4fcf41963a6e834db4019d59b1bce5601b8d3ff5c58a19202ec5018d3259aa4e05056c56b0e5e7c5bcebffded55a4c341b5157831a5df74cc9214"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
       "bom-ref": "scheduler@0.28.0",
       "type": "library",
       "name": "scheduler",
@@ -4591,6 +4897,62 @@
         {
           "alg": "SHA-512",
           "content": "8eea2b7c2988908c3cb53fa9e415d29ba3c98d017fc9c11898acb3511088b7f45a64884bf8fba56d0f58bb6cf51dd3890dda834e5c40d7ec4a0661d726c73303"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "sdp-transform@2.15.0",
+      "type": "library",
+      "name": "sdp-transform",
+      "version": "2.15.0",
+      "scope": "required",
+      "purl": "pkg:npm/sdp-transform@2.15.0",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/sdp-transform/-/sdp-transform-2.15.0.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "2ab387f3673f5be1984342c7aadaf771a469337213825ab796319421bf0b4e48bb07269c259f73fa98921a2c190ec4728506d804e04982bda4e97e016578b72b"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "sdp@3.2.3",
+      "type": "library",
+      "name": "sdp",
+      "version": "3.2.3",
+      "scope": "required",
+      "purl": "pkg:npm/sdp@3.2.3",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/sdp/-/sdp-3.2.3.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "518b98dc915a55aed973eaf1c62f226e5c03ee6765a06c42ccc1102093dc08b8872a38ea32a2ecaee32423e7a68276004647c7938a3bb1e1044c005ce1bc2892"
         }
       ],
       "licenses": [
@@ -4731,6 +5093,90 @@
         {
           "alg": "SHA-512",
           "content": "b663292b4d018d9894c95cafac12bb9277ab3609a0bdc57f28b572ba66bf482f9340dd7aec6acc45c880353cf4f7e937cd6f0bf2deb48d63b51a97e465d8d36b"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "tslib@2.8.1",
+      "type": "library",
+      "name": "tslib",
+      "version": "2.8.1",
+      "scope": "required",
+      "purl": "pkg:npm/tslib@2.8.1",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "a0916ef781d06fe29576e49440bef09e99aa9df98bb0e03f9c087a6fa107d30084a0ad3f98f79753a737c0a0d5f373243ae1cf447b525ca294f7d2016b34bfdb"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "0BSD"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "tslib@2.9.1",
+      "type": "library",
+      "name": "tslib",
+      "version": "2.9.1",
+      "scope": "optional",
+      "purl": "pkg:npm/tslib@2.9.1",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "6b8531f552ae20c1ec392ec435b12aea12b66466084f6ed1b65d04e1e0fd2aac3184a89078c644ffdc5bdc8758c166923b220140b1318508170d3628882c6758"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "0BSD"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "typed-emitter@2.1.0",
+      "type": "library",
+      "name": "typed-emitter",
+      "version": "2.1.0",
+      "scope": "required",
+      "purl": "pkg:npm/typed-emitter@2.1.0",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/typed-emitter/-/typed-emitter-2.1.0.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "83f2b36d829b1f90b6bcf91a5c6bbc0c9947ac62872ec336e5983d5ae0bda4c19fbaf4fe5f6e6d6505a8e5f2b5063066f3e52b544f4b0c2bda63409093e7d70c"
         }
       ],
       "licenses": [
@@ -5017,6 +5463,34 @@
         {
           "license": {
             "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "bom-ref": "webrtc-adapter@9.0.6",
+      "type": "library",
+      "name": "webrtc-adapter",
+      "version": "9.0.6",
+      "scope": "required",
+      "purl": "pkg:npm/webrtc-adapter@9.0.6",
+      "properties": [],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/webrtc-adapter/-/webrtc-adapter-9.0.6.tgz"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "0876e5d9941bc71d7ae08816460cc99e8e215ad338b456d16a6d507c8dd8c61b37c3f0efaa5b95c5559e5ecde82f9fdf6c691234b2a8d13cb932051671e361a2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
           }
         }
       ]
@@ -12493,6 +12967,95 @@
   ],
   "dependencies": [
     {
+      "ref": "@bufbuild/protobuf@1.10.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "@livekit/mutex@1.1.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "@livekit/protocol@1.54.2",
+      "dependsOn": [
+        "@bufbuild/protobuf@1.10.1"
+      ]
+    },
+    {
+      "ref": "@types/dom-mediacapture-record@1.0.22",
+      "dependsOn": []
+    },
+    {
+      "ref": "@types/sdp-transform@2.15.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "events@3.3.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "jose@6.3.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "livekit-client@2.26.2",
+      "dependsOn": [
+        "@livekit/mutex@1.1.1",
+        "@livekit/protocol@1.54.2",
+        "@types/sdp-transform@2.15.0",
+        "events@3.3.0",
+        "jose@6.3.1",
+        "loglevel@1.9.2",
+        "machina@7.0.1",
+        "sdp-transform@2.15.0",
+        "tslib@2.8.1",
+        "typed-emitter@2.1.0",
+        "webrtc-adapter@9.0.6",
+        "@types/dom-mediacapture-record@1.0.22"
+      ]
+    },
+    {
+      "ref": "loglevel@1.9.2",
+      "dependsOn": []
+    },
+    {
+      "ref": "machina@7.0.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "rxjs@7.8.2",
+      "dependsOn": [
+        "tslib@2.9.1"
+      ]
+    },
+    {
+      "ref": "sdp-transform@2.15.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "sdp@3.2.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "tslib@2.8.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "tslib@2.9.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "typed-emitter@2.1.0",
+      "dependsOn": [
+        "rxjs@7.8.2"
+      ]
+    },
+    {
+      "ref": "webrtc-adapter@9.0.6",
+      "dependsOn": [
+        "sdp@3.2.3"
+      ]
+    },
+    {
       "ref": "lumen-server-web@0.1.0",
       "dependsOn": [
         "@fontsource/dm-sans@5.3.0",
@@ -12507,12 +13070,13 @@
         "@tiptap/starter-kit@3.35.0",
         "hash-wasm@4.13.0",
         "kdbxweb@2.1.1",
+        "livekit-client@2.26.2",
         "lucide-react@1.79.0",
         "pdfjs-dist@6.5.438",
         "qrcode-generator@2.0.4",
-        "react@19.3.1",
         "react-dom@19.3.1",
         "react-markdown@10.1.0",
+        "react@19.3.1",
         "remark-gfm@4.0.1",
         "remark-parse@11.0.0",
         "unified@11.0.5"

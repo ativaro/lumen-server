@@ -393,7 +393,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
          .replace(' {$LUMEN_WEB_TLS}\n','').replace('{$LUMEN_PROXY_SCHEME}','http')
          .replace('{$LUMEN_API_UPSTREAM:lumen-proxy-api:8090}','lumen-proxy-api:8090'))
     # R24: no gateway rule reaches the retired Python API any more; previews and the API both go native.
-    assert 'lumen-proxy-api:8000' not in cfg and cfg.count('reverse_proxy')==cfg.count('reverse_proxy lumen-proxy-api:8090')==2
+    assert 'lumen-proxy-api:8000' not in cfg and cfg.count('reverse_proxy lumen-proxy-api:8090')==2 and cfg.count('reverse_proxy')==3  # the third: LiveKit
     for server,old in zip(servers,('lumen-proxy-api:8090','lumen-proxy-api:8000')):
         cfg=cfg.replace(old,'127.0.0.1:'+str(server.server_port))
     name='lumen-r12-gateway-'+uuid4().hex[:10]

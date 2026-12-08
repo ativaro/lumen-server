@@ -1,0 +1,235 @@
+//! The LiveKit server this installation runs itself: sound, picture and screen of a meeting go through it. Lumen
+//! knows its two addresses and one key pair, writes the access tokens it accepts, calls its room service and checks
+//! the proof on what it reports back. These are LiveKit's own formats (JWT with HS256, Twirp with JSON); nothing of
+//! its cloud or its agents is used. Without all four settings there are no meetings:
+//! `LUMEN_LIVEKIT_URL` (what browsers connect to, `wss://…`), `LUMEN_LIVEKIT_API` (how this server reaches it,
+//! `http://…:7880`), `LUMEN_LIVEKIT_KEY` and `LUMEN_LIVEKIT_SECRET` (at least 32 characters, as LiveKit wants).
+
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use ring::hmac;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use uuid::Uuid;
+
+/// A token only opens the door: LiveKit checks it when someone connects and renews it itself while they are in.
+const OPENS: i64 = 600;
+const HEAD: &str = r#"{"alg":"HS256","typ":"JWT"}"#;
+
+pub(crate) struct LiveKit {
+    pub(crate) url: String,
+    api: String,
+    key: String,
+    secret: String,
+}
+
+/// Why a room call did not happen.
+#[derive(Debug)]
+pub(crate) enum Missed {
+    /// No such room, or nobody of that name in it.
+    NotThere,
+    /// LiveKit did not answer or refused.
+    Unreachable,
+}
+
+pub(crate) fn load() -> Option<LiveKit> {
+    let setting = |name: &str, starts: &[&str]| {
+        let value = std::env::var(name).ok()?;
+        starts
+            .iter()
+            .any(|start| value.len() > start.len() && value.starts_with(start))
+            .then_some(value)
+    };
+    Some(LiveKit {
+        url: setting("LUMEN_LIVEKIT_URL", &["wss://", "ws://"])?,
+        api: setting("LUMEN_LIVEKIT_API", &["https://", "http://"])?
+            .trim_end_matches('/')
+            .to_owned(),
+        key: setting("LUMEN_LIVEKIT_KEY", &[""])?,
+        secret: setting("LUMEN_LIVEKIT_SECRET", &[""]).filter(|secret| secret.len() >= 32)?,
+    })
+}
+
+/// The room of a meeting; a room is never used by a second one.
+pub(crate) fn room(meeting: Uuid) -> String {
+    format!("lumen-{}", meeting.simple())
+}
+
+pub(crate) fn meeting_of(room: &str) -> Option<Uuid> {
+    room.strip_prefix("lumen-")?.parse().ok()
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+impl LiveKit {
+    fn mac(&self) -> hmac::Key {
+        hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes())
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(HEAD),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let tag = hmac::sign(&self.mac(), signed.as_bytes());
+        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(tag))
+    }
+
+    fn token(&self, identity: &str, name: &str, video: Value) -> String {
+        let now = now();
+        self.sign(&json!({"iss": self.key, "sub": identity, "name": name, "nbf": now, "exp": now + OPENS, "video": video}))
+    }
+
+    /// What lets one person into one room: hear, see, speak, show and send small signals (raise a hand).
+    pub(crate) fn pass(&self, meeting: Uuid, identity: &str, name: &str) -> String {
+        self.token(
+            identity,
+            name,
+            json!({"room": room(meeting), "roomJoin": true, "canPublish": true, "canSubscribe": true, "canPublishData": true}),
+        )
+    }
+
+    /// A call of LiveKit's room service for the room of one meeting.
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        meeting: Uuid,
+        mut body: Value,
+    ) -> Result<(), Missed> {
+        let room = room(meeting);
+        // DeleteRoom asks for the right to create rooms, the others for the right to run this one.
+        let token = self.token(
+            "lumen",
+            "",
+            json!({"room": room, "roomAdmin": true, "roomCreate": true}),
+        );
+        body["room"] = json!(room);
+        let answer = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| Missed::Unreachable)?
+            .post(format!("{}/twirp/livekit.RoomService/{method}", self.api))
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|_| Missed::Unreachable)?;
+        match answer.status().as_u16() {
+            200 => Ok(()),
+            404 => Err(Missed::NotThere),
+            status => {
+                eprintln!("lumen-backend warning: LiveKit answered {method} with {status}");
+                Err(Missed::Unreachable)
+            }
+        }
+    }
+
+    /// Whether `body` is what LiveKit sent: its `Authorization` is a token of this key pair that names the body's hash.
+    pub(crate) fn proven(&self, authorization: &str, body: &[u8]) -> bool {
+        let Some((signed, tag)) = authorization.rsplit_once('.') else {
+            return false;
+        };
+        let Ok(tag) = URL_SAFE_NO_PAD.decode(tag) else {
+            return false;
+        };
+        if hmac::verify(&self.mac(), signed.as_bytes(), &tag).is_err() {
+            return false;
+        }
+        let claims: Option<Value> = signed
+            .split_once('.')
+            .and_then(|(_, claims)| URL_SAFE_NO_PAD.decode(claims).ok())
+            .and_then(|claims| serde_json::from_slice(&claims).ok());
+        claims.is_some_and(|claims| {
+            claims["iss"] == self.key.as_str()
+                && claims["exp"].as_i64().is_some_and(|end| end > now())
+                && claims["sha256"] == STANDARD.encode(Sha256::digest(body))
+        })
+    }
+
+    // The line break keeps this apart from what is signed in a token, which never holds one.
+    fn guest_text(meeting: Uuid, link: i32) -> String {
+        format!("lumen-guest\n{meeting}\n{link}")
+    }
+
+    /// The part of a guest link that opens the meeting: its id and a proof nobody can make without the secret. A new
+    /// link number makes every earlier one worthless.
+    pub(crate) fn guest_key(&self, meeting: Uuid, link: i32) -> String {
+        let tag = hmac::sign(&self.mac(), Self::guest_text(meeting, link).as_bytes());
+        format!("{}.{}", meeting.simple(), URL_SAFE_NO_PAD.encode(tag))
+    }
+
+    pub(crate) fn guest_key_fits(&self, key: &str, meeting: Uuid, link: i32) -> bool {
+        key.split_once('.')
+            .and_then(|(_, tag)| URL_SAFE_NO_PAD.decode(tag).ok())
+            .is_some_and(|tag| {
+                hmac::verify(
+                    &self.mac(),
+                    Self::guest_text(meeting, link).as_bytes(),
+                    &tag,
+                )
+                .is_ok()
+            })
+    }
+}
+
+/// Which meeting a guest link claims to open; only `guest_key_fits` says whether it does.
+pub(crate) fn claimed(key: &str) -> Option<Uuid> {
+    key.split_once('.')?.0.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn livekit() -> LiveKit {
+        LiveKit {
+            url: "ws://localhost".into(),
+            api: "http://localhost".into(),
+            key: "key".into(),
+            secret: "a-secret-of-at-least-thirty-two-characters".into(),
+        }
+    }
+
+    #[test]
+    fn a_guest_link_opens_its_meeting_and_no_other_link_number() {
+        let live = livekit();
+        let [one, two] = [1, 2].map(Uuid::from_u128);
+        let key = live.guest_key(one, 1);
+        assert_eq!(claimed(&key), Some(one));
+        assert!(live.guest_key_fits(&key, one, 1));
+        assert!(!live.guest_key_fits(&key, one, 2) && !live.guest_key_fits(&key, two, 1));
+        // The proof of one meeting under another meeting's id.
+        let moved = format!("{}.{}", two.simple(), key.split_once('.').unwrap().1);
+        assert!(!live.guest_key_fits(&moved, two, 1));
+        for no in ["", ".", "abc", "abc.def", &one.simple().to_string()] {
+            assert!(!live.guest_key_fits(no, one, 1), "{no}");
+        }
+    }
+
+    #[test]
+    fn only_a_report_of_this_key_pair_about_exactly_this_body_counts() {
+        let live = livekit();
+        let body = br#"{"event":"room_finished"}"#;
+        let claims = |iss: &str, exp: i64, body: &[u8]| json!({"iss": iss, "exp": exp, "sha256": STANDARD.encode(Sha256::digest(body))});
+        let good = live.sign(&claims("key", now() + 60, body));
+        assert!(live.proven(&good, body));
+        assert!(!live.proven(&good, b"{}"));
+        assert!(!live.proven(&live.sign(&claims("other", now() + 60, body)), body));
+        assert!(!live.proven(&live.sign(&claims("key", now() - 1, body)), body));
+        let other = LiveKit {
+            secret: "another-secret-of-at-least-thirty-two-chars".into(),
+            ..livekit()
+        };
+        assert!(!live.proven(&other.sign(&claims("key", now() + 60, body)), body));
+        assert!(!live.proven("", body) && !live.proven("a.b.c", body));
+    }
+}

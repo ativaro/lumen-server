@@ -24,6 +24,7 @@
     "@tiptap/starter-kit": "3.35.0",
     "hash-wasm": "4.13.0",
     "kdbxweb": "2.1.1",
+    "livekit-client": "2.26.2",
     "lucide-react": "1.79.0",
     "pdfjs-dist": "6.5.438",
     "qrcode-generator": "2.0.4",

@@ -649,6 +649,7 @@ pub(crate) async fn remove(
     act_as(&mut tx, me).await?;
     tx.chat_announce(chat, Some(person)).await?;
     tx.commit().await?;
+    crate::chat_meetings::left(&db, chat, person).await;
     Ok(Json(json!({"id": chat})))
 }
 
