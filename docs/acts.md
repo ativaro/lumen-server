@@ -128,7 +128,8 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Transaktion, die es schreibt (`auth_desktop::ticket`, `prove`): Ein Neukoppeln dazwischen kann kein Ticket mit der
   Marke eines ungültigen Schlüssels ergeben (sein `permissions_revision` ist ohnehin überholt). Die Geräteliste
   (`GET /api/devices`) nennt je Gerät `conversation_key` (ja oder nein, nie den Schlüssel), die Geräteseite zeigt es
-  als „Gespräch am Desktop“, und der Koppel-Dialog sagt in einem Satz, dass das Gerät damit im Gespräch als du gilt.
+  als „Gespräch am Desktop“, und der Koppel-Dialog sagt, dass Lumen 30 Tage lang wie im Browser behandelt, was du
+  dort im Gespräch tippst.
   Beim Koppeln läuft der Schlüssel einmal durch den Python-Prozess der Desktop-Oberfläche (`pairing_request`, dann
   `save_seat`), bevor er in `seat.json` liegt; im Betrieb liest und sendet ihn nur der Rust-Dienst.
 - **Reihenfolge beim Ausrollen:** (1) das Desktop-Update: Es arbeitet gegen den alten Server unverändert, denn ohne
