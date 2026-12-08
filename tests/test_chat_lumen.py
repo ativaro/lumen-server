@@ -156,6 +156,20 @@ def test_where_others_read_along_lumen_reaches_only_what_they_share(people):
     assert texts(anna, private) == ["Cleo bekommt ein Fahrrad"] and waiting(cleo, hers) == []
 
 
+def test_her_memory_is_given_along_only_where_nobody_reads_along(people, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    anna.client.post("/api/documents", json=dict(
+        kind="memory", title="Abfahrt", body="Vor der Abfahrt heimlich die Torte holen", confirmed=True)).raise_for_status()
+    given = []
+    monkeypatch.setattr(native_worker, "respond", lambda task, context, *_: given.append(str(context)) or "Gut.")
+    ok(asks(anna, chat, "@Lumen wann ist Abfahrt?"))
+    execute(turns(anna)[-1]["id"])
+    execute(ok(asks_alone(anna, chat, "Wann ist Abfahrt?"))["task"])
+    assert "Torte" not in given[0] and "Torte" in given[1], given
+
+
 def test_nothing_is_sent_without_her_yes(people):
     anna, ben, cleo = people
     chat = group(ben, anna)
