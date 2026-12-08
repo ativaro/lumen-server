@@ -7,9 +7,9 @@ see "Rust backend") and uses the separately executed programs ImageMagick, FFmpe
 (LibRaw 0.22.1, LGPL 2.1, built from the supplied source). See
 [versions, license texts, matching sources and replacement details](licenses/photo-formats/README.md).
 
-Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own licenses; the EULA does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
+Lumen-owned code is licensed under [AGPL-3.0-only](LICENSE). Dependencies retain their own licenses; Lumen's license does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
 
-Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in the Lumen EULA applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.
+Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in Lumen's license applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.
 
 Docker services: PostgreSQL 18.7 (PostgreSQL License), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 1.18.34 (MIT). Upstream components are downloaded during the local build, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
 
@@ -23,7 +23,7 @@ The PDF workshop is part of the document reader `lumen-document` (see "Rust back
 runtime ships. The image supplies static Liberation 2.1.5, DejaVu 2.37 and Noto Core 20201225
 fonts. Their exact Debian copyright/license notices and those of the listed system libraries
 are in `licenses/debian/notices/` (`licenses/debian/packages.json` names the versions).
-Generated PDFs embed the selected permitted TrueType fonts; the Lumen EULA does not restrict
+Generated PDFs embed the selected permitted TrueType fonts; Lumen's license does not restrict
 those font licenses or rights in your own document outputs.
 
 ## Rust server updater
@@ -261,8 +261,7 @@ https://github.com/docker/compose and https://github.com/restic/restic.
 `web/public/alpenlicht.png` is the existing Lumen Alpenlicht illustration
 for Lumen Desktop. It is copied unchanged
 from `desktop/wallpapers/LumenAlpenlicht/contents/images/1672x941.png` in the
-Lumen repository; the Lumen EULA and any earlier applicable MIT grants remain
-in force. See that repository's `desktop/CREDITS.md`.
+Lumen repository; Lumen's license and any earlier applicable MIT grants apply. See that repository's `desktop/CREDITS.md`.
 
 The optional desktop pairing dialog uses the existing Lumen Desktop PySide6/Qt
 runtime. Its upstream LGPL/GPL/commercial terms and replacement/debugging rights
@@ -506,7 +505,7 @@ desktop (`rust/shared/document-core`) with its own lock; its dependencies (all M
 Apache-2.0, BSD, Zlib, 0BSD, Unicode-3.0 or Unlicense alternatives) and their
 original notice texts are supplied in `licenses/document-core/manifest.json`. Rust
 standard-library notices are copied from the pinned Rust 1.100.0 build image.
-The Lumen EULA does not replace any of these third-party licenses.
+Lumen's license does not replace any of these third-party licenses.
 
 Notes cache revocation enables SQLx's minimal `sqlite-bundled` feature, using
 libsqlite3-sys 0.39.1 and SQLite 3.54.1. SQLite's source is in
