@@ -705,6 +705,9 @@ def test_anyone_in_the_chat_pins_a_message_for_everyone_who_can_read_it(people):
     assert pins(anna, chat) == [(code, "Türcode 4712")] and pin(anna, chat, barbecue).status_code == 404
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM chat_pins WHERE message_id=%s", (barbecue,)).fetchone()["n"] == 0
+        # Taken back by a server that does not know pins (a rollout, going back): its pin stays but does not show.
+        db.execute("INSERT INTO chat_pins(message_id) VALUES(%s)", (barbecue,))
+    assert pins(anna, chat) == [(code, "Türcode 4712")]
 
     ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
     assert pin(ben, chat, code, on=False).status_code == 404

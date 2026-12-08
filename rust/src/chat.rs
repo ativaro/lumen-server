@@ -378,7 +378,7 @@ pub(crate) async fn show(
         .fetch_all(tx.connection())
         .await?;
     // All of them, however old, the one pinned last first; row security leaves out what is from before one joined.
-    let pins: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'file',m.file-'id','voice',m.voice,'links',m.links) FROM chat_pins p JOIN chat_messages m ON m.id=p.message_id WHERE m.chat_id=$1 ORDER BY p.created DESC,m.seq DESC")
+    let pins: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'text',left(m.body,200),'file',m.file-'id','voice',m.voice,'links',m.links) FROM chat_pins p JOIN chat_messages m ON m.id=p.message_id WHERE m.chat_id=$1 AND m.withdrawn IS NULL ORDER BY p.created DESC,m.seq DESC")
         .bind(chat)
         .fetch_all(tx.connection())
         .await?;
