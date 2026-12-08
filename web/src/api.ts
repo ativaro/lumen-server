@@ -1,5 +1,8 @@
 import { tr } from "./i18n";
-import { invalidateReads, readRequest } from "./read-requests";
+import { forgetReads, invalidateReads, readRequest } from "./read-requests";
+// Questions that are asked by POST (do these addresses answer, which tags does this text hold, how would this draft or
+// source look), and what changes only chat or mail, which are never kept. A page sends some of these by itself.
+const quiet = /^\/(bookmarks\/check|note-drafts\/(tags|template)|context\/(preview|capability)|code-library\/content\/preview|chats\/[^/]+\/read|inbox\/accounts\/[^/]+\/(sync|check))$/;
 export let csrf = "";
 export function setCsrf(value: string) {
   if (value !== csrf) invalidateReads(true);
@@ -14,9 +17,11 @@ export async function api<T = any>(
   const verb = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
   if (verb === "GET" && body === undefined)
     return readRequest(path, shared => request<T>(path, body, verb, shared), signal);
-  invalidateReads();
+  // Any other write may have removed something: no kept list may bring it back.
+  const changed = () => { invalidateReads(); if (!quiet.test(path)) forgetReads(); };
+  changed();
   try { return await request<T>(path, body, verb, signal); }
-  finally { invalidateReads(); }
+  finally { changed(); }
 }
 async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();

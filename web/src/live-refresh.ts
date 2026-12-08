@@ -1,3 +1,4 @@
+import { forgetReads } from "./read-requests.ts";
 // One stream state per page. Consumers share invalidations and poll only while offline.
 let connected = false;
 const listeners = new Set<(kind?: string) => void>();
@@ -6,6 +7,9 @@ export function invalidateLive(kind: string) { for (const listener of listeners)
 export function liveChanged(value: boolean, kind?: string) {
   const opened = value && !connected;
   connected = value;
+  // A running answer says "task.changed" over and over, and a notification changes only itself: neither takes
+  // anything away. Anything else, or what happened while the stream was away, may have.
+  if (opened || kind && !/^(task\.(changed|created)|notification\.)/.test(kind)) forgetReads();
   if (opened || kind) for (const listener of listeners) listener(kind);
 }
 export function liveRefresh(refresh: () => void, interval: number, accepts: (kind: string) => boolean, checkAuthority = false) {

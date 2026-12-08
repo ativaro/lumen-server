@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
 import { api, stateLabel, Task } from "./api";
+import { gone, lastRead } from "./read-requests";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
@@ -57,20 +58,24 @@ export function ProviderNote({ task }: { task: Task }) {
   </div>;
 }
 
+export const historyPath = (id: string) => "/tasks/" + id + "/history";
 export function ConversationHistory({ task, dialog = false }: { task: Task; dialog?: boolean }) {
-  const [rows, setRows] = useState<Task[]>([]);
+  const earlier = (all?: Task[]) => (task.parent_id || task.rerun_of) && all ? all.filter((t) => t.id !== task.id) : [];
+  const [rows, setRows] = useState<Task[]>(() => earlier(lastRead(historyPath(task.id))));
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    setRows([]);
+    setRows(earlier(lastRead(historyPath(task.id))));
     setError("");
     if (task.parent_id || task.rerun_of)
-      api<Task[]>("/tasks/" + task.id + "/history")
+      api<Task[]>(historyPath(task.id))
         .then((r) => {
-          if (active) setRows(r.filter((t) => t.id !== task.id));
+          if (active) setRows(earlier(r));
         })
         .catch((e) => {
-          if (active) setError(e.message);
+          if (!active) return;
+          if (gone(e)) setRows([]);
+          setError(e.message);
         });
     return () => {
       active = false;
@@ -92,10 +97,12 @@ export function RecentConversations({ open, selectedId, selectedConversationId }
   selectedId?: string;
   selectedConversationId?: string;
 }) {
-  const [rows, setRows] = useState<Task[]>([]);
-  const [next, setNext] = useState<string | null>(null);
+  type Page = { items: Task[]; next: string | null };
+  const [known] = useState(() => lastRead<Page>("/conversations"));
+  const [rows, setRows] = useState<Task[]>(known?.items ?? []);
+  const [next, setNext] = useState<string | null>(known?.next ?? null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(!known);
   const [pages, setPages] = useState(1);
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -111,14 +118,14 @@ export function RecentConversations({ open, selectedId, selectedConversationId }
         const loaded: Task[] = [];
         let cursor: string | null = null;
         for (let page = 0; page < pages; page++) {
-          const r: { items: Task[]; next: string | null } = await api("/conversations" +
+          const r: Page = await api("/conversations" +
             (cursor ? "?before=" + encodeURIComponent(cursor) : ""), undefined, undefined, controller.signal);
           loaded.push(...r.items.filter((t: Task) => !loaded.some(o => o.conversation_id === t.conversation_id)));
           cursor = r.next;
           if (!cursor) break;
         }
         if (!controller.signal.aborted) { setRows(loaded); setNext(cursor); setError(""); }
-      } catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
+      } catch (e) { if (!controller.signal.aborted) { if (gone(e)) { setRows([]); setNext(null); } setError((e as Error).message); } }
       finally { loading = false; if (!controller.signal.aborted) setBusy(false); }
     }
     load();
@@ -137,7 +144,10 @@ export function RecentConversations({ open, selectedId, selectedConversationId }
         request.current = controller;
         setBusy(true); setError("");
         try {
+          // The earlier turns are read beside the latest one, so they do not jump in above it later.
+          const history = api(historyPath(row.id), undefined, undefined, controller.signal).catch(() => undefined);
           const task = await api<Task>("/conversations/" + row.conversation_id, undefined, undefined, controller.signal);
+          await history;
           if (!controller.signal.aborted) open(task);
         } catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
         finally { if (!controller.signal.aborted) setBusy(false); }

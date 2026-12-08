@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search } from "lucide-react";
 import { api, type Task } from "./api";
+import { gone, lastRead } from "./read-requests";
 import { tr, locale } from "./i18n";
 import { PageTitle } from "./ui";
 import "./projects.css";
@@ -66,14 +67,17 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   },[folder]);
   useEffect(() => { if (draft) editor.current?.showModal(); else editor.current?.close(); }, [Boolean(draft)]);
   useEffect(() => {
-    const controller = new AbortController(); listRequest.current = controller; setLoading(true); setNext(null);
-    const timer = setTimeout(() => { void api<Page<Project>>("/project-collections?query=" + encodeURIComponent(query), undefined, undefined, controller.signal).then(result => {
+    const controller = new AbortController(); listRequest.current = controller;
+    const path = "/project-collections?query=" + encodeURIComponent(query), known = lastRead<Page<Project>>(path);
+    if (known) setProjects(known.items);
+    setLoading(!known); setNext(known?.next_offset ?? null);
+    const timer = setTimeout(() => { void api<Page<Project>>(path, undefined, undefined, controller.signal).then(result => {
       if (!controller.signal.aborted) { setProjects(result.items); setNext(result.next_offset); }
-    }).catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); }); }, 150);
+    }).catch(e => { if (!controller.signal.aborted) { if (gone(e)) { setProjects([]); setNext(null); } setError(e.message); } }).finally(() => { if (!controller.signal.aborted) setLoading(false); }); }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query, refresh]);
   useEffect(() => {
-    setData(current=>current?.project.id===selected?current:null); if (!selected) return;
+    setData(current=>current?.project.id===selected?current:lastRead<Detail>("/project-collections/" + selected) ?? null); if (!selected) return;
     const controller = new AbortController(); detailRequest.current = controller;
     void api<Detail>("/project-collections/" + selected, undefined, undefined, controller.signal).then(result => {
       if (!controller.signal.aborted) setData(result);
