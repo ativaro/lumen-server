@@ -7556,5 +7556,12 @@
   "Das geht nur bei eigenen Nachrichten.": "This only works on your own messages.",
   "Nicht gespeichert. {0}": "Not saved. {0}",
   "Person erwähnen": "Mention a person",
-  "Du wurdest erwähnt": "You were mentioned"
+  "Du wurdest erwähnt": "You were mentioned",
+  "Lumen noch etwas sagen …": "Tell Lumen something more …",
+  "Lumen liest das beim nächsten Schritt": "Lumen reads this at its next step",
+  "Lumen liest das nach deiner Entscheidung": "Lumen reads this after your decision",
+  "nicht mehr gelesen": "no longer read",
+  "Anhänge gehen erst mit deiner nächsten Nachricht mit.": "Attachments only go with your next message.",
+  "Dieser Auftrag nimmt keine Nachricht mehr an.": "This task no longer takes a message.",
+  "Der Wiederholschlüssel gehört zu einer anderen Nachricht.": "The repeat key belongs to another message."
 }

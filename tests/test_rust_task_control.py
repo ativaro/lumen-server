@@ -30,6 +30,60 @@ def test_native_cancel_is_terminal_and_idempotent(rust_server):
         )
 
 
+def test_a_message_into_a_working_run_is_kept_once_and_only_from_its_person(rust_server):
+    from native_worker import running_task
+    from test_mobile_scopes import paired_mobile
+
+    owner, user = account()
+    outsider, stranger = account()
+    job = create(owner)
+    path = "/api/tasks/" + job["id"] + "/say"
+
+    def say(key, text, client=owner, to=path):
+        return rust_server.post(to, headers=auth(client), json={"key": key, "text": text})
+
+    def state(value):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state=%s WHERE id=%s", (value, job["id"]))
+
+    assert say("k1", "Nimm den anderen Ordner.", client=outsider).status_code == 404
+    assert rust_server.post(path, headers={"Cookie": auth(owner)["Cookie"]}, json={"key": "k1", "text": "x"}).status_code == 403
+    first = say("k1", "Nimm den anderen Ordner.")
+    assert first.status_code == 200, first.text
+    assert first.json() == owner.get("/api/tasks/" + job["id"]).json()
+    assert [(s["key"], s["text"], s.get("read")) for s in first.json()["said"]] == [("k1", "Nimm den anderen Ordner.", None)]
+    # The same key again is the same message; other words under it are refused.
+    assert say("k1", "Nimm den anderen Ordner.").json() == first.json()
+    assert say("k1", "Anderes").status_code == 409
+    for text in ("", "   ", "x" * 20001):
+        assert say("k2", text).status_code == 422
+    state("waiting_approval")
+    assert [s["key"] for s in say("k3", "Doch nichts löschen.").json()["said"]] == ["k1", "k3"]
+    state("completed")
+    assert say("k4", "Zu spät.").status_code == 409
+    # A repeat of a message that was taken is still answered as taken.
+    assert say("k1", "Nimm den anderen Ordner.").status_code == 200
+    # The next turn knows its history, messages included.
+    child = create(owner, parent_id=job["id"])
+    history = owner.get("/api/tasks/" + child["id"] + "/history").json()
+    assert [s["key"] for s in history[0]["said"]] == ["k1", "k3"] and history[1]["said"] == []
+
+    # Not into a part of a run: it answers its main run.
+    main = running_task(user)
+    part = running_task(user, delegated_by=main["id"], delegated_generation=1)
+    assert say("k", "Hallo", to=f"/api/tasks/{part['id']}/say").status_code == 409
+    # Not into someone else's run, although this person can read it.
+    theirs = running_task(user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET actor_id=%s WHERE id=%s", (stranger["id"], theirs["id"]))
+    assert owner.get(f"/api/tasks/{theirs['id']}").status_code == 200
+    assert say("k", "Hallo", to=f"/api/tasks/{theirs['id']}/say").status_code == 403
+    # From the browser only.
+    _, _, phone, _ = paired_mobile()
+    own = create(phone)
+    assert say("k", "Vom Telefon", client=phone, to=f"/api/tasks/{own['id']}/say").status_code == 403
+
+
 @pytest.mark.parametrize(
     "state,result",
     [

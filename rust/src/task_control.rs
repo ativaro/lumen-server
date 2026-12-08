@@ -7,9 +7,10 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
@@ -412,13 +413,12 @@ pub(crate) async fn change(
     change_in(&db, tx, id, action).await
 }
 
-pub(crate) async fn change_in(
+/// The task as it is, held for a change by this request: its writer lock, its row and its data owner.
+async fn held(
     db: &Database,
-    mut tx: RequestTransaction,
+    tx: &mut RequestTransaction,
     id: Uuid,
-    action: &str,
-) -> Result<Json<Value>, ApiError> {
-    reader(&mut tx, db.origin(), action).await?;
+) -> Result<(Value, Owner), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("desktop-task:{id}"))
         .execute(tx.connection())
@@ -429,9 +429,9 @@ pub(crate) async fn change_in(
             .fetch_optional(tx.connection())
             .await?;
     let Some(SqlJson(task)) = value else {
-        return Err(unwritable(&mut tx, id).await?);
+        return Err(unwritable(tx, id).await?);
     };
-    crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    crate::task_api::result(tx, id, db.origin(), task_read::Columns::Full).await?;
     let owner = Owner(
         uuid(&task["data_owner"]["user_id"])?,
         task["data_owner"]["project_id"]
@@ -445,6 +445,17 @@ pub(crate) async fn change_in(
         .execute(tx.connection())
         .await
         .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+    Ok((task, owner))
+}
+
+pub(crate) async fn change_in(
+    db: &Database,
+    mut tx: RequestTransaction,
+    id: Uuid,
+    action: &str,
+) -> Result<Json<Value>, ApiError> {
+    reader(&mut tx, db.origin(), action).await?;
+    let (task, owner) = held(db, &mut tx, id).await?;
     original(db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
     let terminal = matches!(
         task["state"].as_str(),
@@ -494,6 +505,89 @@ pub(crate) async fn change_in(
     if ran {
         crate::own_computer::cancelled(uuid(&task["actor_id"])?, id).await;
     }
+    Ok(Json(output))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Say {
+    text: String,
+    key: String,
+}
+const SAID_CLOSED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Dieser Auftrag nimmt keine Nachricht mehr an.",
+);
+
+/// Dazwischenreden: what the person writes while a run of theirs works. It is kept at the run (`tasks.said`), and the
+/// run reads it before its next model step (`taskexec_said`). Only from the person's own browser, so no program can put
+/// words into a run that someone watches; the same key a second time is the same message.
+pub(crate) async fn say(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 256 * 1024, Some(Scope::Profile), "tasks").await?;
+    let Say { text, key } = serde_json::from_value(value).map_err(|_| invalid())?;
+    if text.trim().is_empty()
+        || text.chars().count() > 20000
+        || !(1..=128).contains(&key.chars().count())
+    {
+        return Err(invalid());
+    }
+    let id: Uuid = id.parse().map_err(|_| invalid())?;
+    let mut tx = db.begin(&headers, &Method::POST, Scope::Profile).await?;
+    if !matches!(tx.session.device, Device::Browser) {
+        return Err(denied());
+    }
+    reader(&mut tx, db.origin(), "say").await?;
+    let (task, owner) = held(&db, &mut tx, id).await?;
+    original(&db, &mut tx, id, &task, db.origin(), true).await?;
+    // The run reads this with the rights of the person who started it: nobody else may add to it.
+    if uuid(&task["actor_id"])? != tx.session.id {
+        return Err(denied());
+    }
+    let earlier = task["said"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|said| said["key"] == key.as_str());
+    if let Some(earlier) = earlier {
+        if earlier["text"] != text.as_str() {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Wiederholschlüssel gehört zu einer anderen Nachricht.",
+            ));
+        }
+    } else {
+        // A run another one waits for answers that run, not the person; a Code turn has its own way.
+        let others: bool = sqlx::query_scalar(
+            "SELECT lumen_awaited(t) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id) FROM tasks t WHERE t.id=$1",
+        )
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+        let open = matches!(
+            task["state"].as_str(),
+            Some("queued" | "running" | "waiting_approval")
+        );
+        if !open || others || task["kind"] != "assistant" || task["target"] != "server" {
+            return Err(SAID_CLOSED);
+        }
+        sqlx::query("UPDATE tasks SET said=said||jsonb_build_array(jsonb_build_object('key',$2::text,'text',$3::text,'at',now())) WHERE id=$1")
+            .bind(id)
+            .bind(&key)
+            .bind(&text)
+            .execute(tx.connection())
+            .await?;
+        crate::drive_edit::event(&mut tx, &owner, "task.changed", json!({"id":id})).await?;
+    }
+    let output =
+        crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    reader(&mut tx, db.origin(), "say").await?;
+    original(&db, &mut tx, id, &task, db.origin(), true).await?;
+    tx.commit().await?;
     Ok(Json(output))
 }
 

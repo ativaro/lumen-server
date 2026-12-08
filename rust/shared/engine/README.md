@@ -19,7 +19,7 @@ side.
   newest messages of a session.
 - The calls: every engine address its callers use is a function of `Client` (`sessions`,
   `create_session`, `session`, `session_usage`, `abort_session`, `delete_session`,
-  `session_status`, `messages`, `replace_part`, `permissions`, `reply_permission`, `questions`,
+  `session_status`, `prompt`, `messages`, `replace_part`, `permissions`, `reply_permission`, `questions`,
   `answer_question`, `reject_question`, `mcp`, `skills`, `providers`, `config`,
   `config_providers`), besides `health()` and `events()` for the health check and the event stream.
   Each returns the `Answer` as it came (status, content type, body); `Answer::json()` is the JSON of

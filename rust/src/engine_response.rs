@@ -53,7 +53,8 @@ pub(crate) async fn exchange(
 mod tests {
     use super::*;
     use crate::engine_session::Setup;
-    use crate::taskexec_engine::{Limits, Progress, STALLED, STEPS, TOKENS};
+    use crate::taskexec_engine::{Failure, Limits, Progress, STALLED, STEPS, TOKENS};
+    use crate::taskexec_said::{Delivery, Kept, Said};
     use axum::{
         Router,
         body::{Body, Bytes},
@@ -80,6 +81,8 @@ mod tests {
         recovers: bool,
         /// The engine compacted the continuing session and answered under a message of its own.
         compacts: bool,
+        /// A session that takes further messages while it works (`Listens`).
+        listens: Option<Listens>,
         /// A run of this many tool steps: every message poll shows one more, then the answer.
         steps: usize,
         polls: AtomicUsize,
@@ -103,6 +106,7 @@ mod tests {
                 gives_up: None,
                 recovers: false,
                 compacts: false,
+                listens: None,
                 steps: 0,
                 polls: AtomicUsize::new(0),
                 prompts: AtomicUsize::new(0),
@@ -116,6 +120,62 @@ mod tests {
                 skills: None,
                 usage: json!({"data":{"id":"turn_1","title":"Private title","tokens":{"input":6,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}),
             }
+        }
+    }
+
+    /// As the engine keeps a session: every message poll answers the newest user message that has no
+    /// reply yet. A message it already holds is not stored a second time.
+    #[derive(Default)]
+    struct Listens {
+        rows: Mutex<Vec<Value>>,
+        /// The id of every prompt as it arrived.
+        sent: Mutex<Vec<String>>,
+        /// The engine had just left its loop: a further message waits until it is sent again.
+        deaf: bool,
+    }
+    impl Listens {
+        fn asked(&self, payload: &Value) {
+            let id = payload["messageID"]
+                .as_str()
+                .unwrap_or("msg_000000000001aaaaaaaaaaaaaa")
+                .to_owned();
+            self.sent.lock().unwrap().push(id.clone());
+            let mut rows = self.rows.lock().unwrap();
+            if rows.iter().all(|row| row["info"]["id"] != id.as_str()) {
+                let at = rows.len() + 1;
+                rows.push(json!({"info":{"id":id,"role":"user","agent":payload["agent"],"model":payload["model"],
+                    "time":{"created":at}},"parts":payload["parts"]}));
+            }
+        }
+        fn polled(&self) -> Value {
+            let mut rows = self.rows.lock().unwrap();
+            let users: Vec<&Value> = rows
+                .iter()
+                .filter(|r| r["info"]["role"] == "user")
+                .collect();
+            if let Some(newest) = users.last() {
+                let id = newest["info"]["id"].as_str().unwrap().to_owned();
+                let answered = rows
+                    .iter()
+                    .any(|row| row["info"]["parentID"] == id.as_str());
+                let times = self
+                    .sent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|s| **s == id)
+                    .count();
+                if !answered && !(self.deaf && users.len() > 1 && times < 2) {
+                    let text =
+                        format!("Answer to {}", newest["parts"][0]["text"].as_str().unwrap());
+                    let at = rows.len() + 1;
+                    let reply = format!("msg_00000000000{at}bbbbbbbbbbbbbb");
+                    rows.push(json!({"info":{"id":reply,"sessionID":"turn_1","role":"assistant","parentID":id,
+                        "time":{"created":at,"completed":at},"finish":"stop"},
+                        "parts":[{"id":format!("{reply}-p"),"messageID":reply,"sessionID":"turn_1","type":"text","text":text}]}));
+                }
+            }
+            json!(*rows)
         }
     }
 
@@ -154,6 +214,9 @@ mod tests {
             ("POST", "/session/turn_1/prompt_async") => {
                 state.prompts.fetch_add(1, Ordering::SeqCst);
                 state.started.store(true, Ordering::SeqCst);
+                if let Some(listens) = &state.listens {
+                    listens.asked(&payload);
+                }
                 *state.payload.lock().unwrap() = payload;
                 reply(json!({}))
             }
@@ -178,7 +241,7 @@ mod tests {
                         send.closed().await;
                         return;
                     }
-                    if state.compacts {
+                    if state.compacts || state.listens.is_some() {
                         send.closed().await;
                         return;
                     }
@@ -233,6 +296,9 @@ mod tests {
                     row("msg_done", "assistant", 6, "msg_on", "Verified final"),
                 ]))
             }
+            ("GET", "/session/turn_1/message") if state.listens.is_some() => {
+                reply(state.listens.as_ref().unwrap().polled())
+            }
             ("GET", "/session/turn_1/message") if state.steps > 0 => {
                 let done = state.polls.fetch_add(1, Ordering::SeqCst);
                 let mut rows: Vec<Value> = (0..done.min(state.steps)).map(|i| json!(
@@ -257,7 +323,10 @@ mod tests {
                 },
             ),
             ("GET", "/session/status")
-                if state.gives_up.is_some() || state.recovers || state.compacts =>
+                if state.gives_up.is_some()
+                    || state.recovers
+                    || state.compacts
+                    || state.listens.is_some() =>
             {
                 reply(json!({}))
             }
@@ -559,6 +628,111 @@ mod tests {
         // The summary is the engine's own note, never the person's answer.
         assert_eq!(*worker.texts.lock().unwrap(), ["Verified final"]);
         server.abort();
+    }
+
+    /// The entries of the test below, kept in memory.
+    struct Entries(Mutex<Vec<Said>>);
+    impl Kept for Entries {
+        async fn load(&self) -> Result<Vec<Said>, Failure> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        async fn store(&self, said: &[Said]) -> Result<(), Failure> {
+            *self.0.lock().unwrap() = said.to_vec();
+            Ok(())
+        }
+    }
+    /// A run someone writes into, with the delivery as a task's run uses it (`taskexec_said`).
+    struct Listening<'a> {
+        engine: &'a Engine,
+        delivery: tokio::sync::Mutex<Delivery>,
+        entries: Entries,
+    }
+    impl Observer for Listening<'_> {
+        type Error = ApiError;
+        async fn check(&self) -> Result<(), ApiError> {
+            Ok(())
+        }
+        async fn text(&self, _text: &str) -> Result<(), ApiError> {
+            Ok(())
+        }
+        async fn messages(&self, messages: &Value) -> Result<(), ApiError> {
+            let rows = messages.as_array().unwrap();
+            let mut delivery = self.delivery.lock().await;
+            let looked = delivery
+                .look(&self.entries, self.engine, "turn_1", rows)
+                .await;
+            looked.map_err(|_| ended("delivery"))
+        }
+        async fn waiting(&self) -> Result<bool, ApiError> {
+            Ok(self.delivery.lock().await.hold(self.engine, "turn_1").await)
+        }
+    }
+
+    #[tokio::test]
+    async fn what_the_person_writes_while_a_run_works_is_answered_in_the_same_run() {
+        let continued = Some("msg_000000000005aaaaaaaaaaaaaa");
+        // A new session; one that continues after a wait; and a message that arrives just as the
+        // engine left its loop.
+        for (turn, deaf) in [(None, false), (continued, false), (None, true)] {
+            let listens = Listens {
+                deaf,
+                ..Listens::default()
+            };
+            if turn.is_some() {
+                *listens.rows.lock().unwrap() = vec![
+                    json!({"info":{"id":"msg_000000000001aaaaaaaaaaaaaa","role":"user","time":{"created":0}},"parts":[]}),
+                    json!({"info":{"id":"msg_000000000002aaaaaaaaaaaaaa","role":"assistant","parentID":"msg_000000000001aaaaaaaaaaaaaa",
+                        "time":{"created":0,"completed":0},"finish":"stop"},"parts":[]}),
+                ];
+            }
+            let (engine, state, server) = peer(Peer {
+                listens: Some(listens),
+                ..Peer::default()
+            })
+            .await;
+            let mut payload = json!({"agent":"lumen-native","model":{"providerID":"p","modelID":"m"},
+                "parts":[{"type":"text","text":"Sort."}]});
+            let mut delivery = Delivery::default();
+            if let Some(turn) = turn {
+                payload["messageID"] = json!(turn);
+                delivery.turn = Some(turn.into());
+            }
+            let entry = Said {
+                key: "k".into(),
+                text: "The other folder.".into(),
+                at: "2026-12-08T10:00:00+00:00".into(),
+                message: None,
+                read: false,
+            };
+            let listening = Listening {
+                engine: &engine,
+                delivery: tokio::sync::Mutex::new(delivery),
+                entries: Entries(Mutex::new(vec![entry])),
+            };
+            let end = Instant::now() + Duration::from_secs(25);
+            let reply = exchange(&engine, &setup(true), payload, end, &listening)
+                .await
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            assert_eq!(
+                reply["parts"][0]["text"], "Answer to The other folder.",
+                "{turn:?} {deaf}"
+            );
+            let said = listening.entries.0.lock().unwrap()[0].clone();
+            assert!(said.read, "{said:?}");
+            let message = said.message.unwrap();
+            let listens = state.listens.as_ref().unwrap();
+            let sent = listens.sent.lock().unwrap();
+            let times = sent.iter().filter(|id| **id == message).count();
+            assert_eq!(times, if deaf { 2 } else { 1 }, "{sent:?}");
+            let rows = listens.rows.lock().unwrap();
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r["info"]["id"] == message.as_str())
+                    .count(),
+                1
+            );
+            server.abort();
+        }
     }
 
     #[tokio::test]

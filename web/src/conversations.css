@@ -51,6 +51,12 @@
 .conversation-message-row--user { align-items: flex-end; }
 .conversation-main .conversation-message { width:100%; max-width:100%; margin:0; padding:0; background:transparent; color:var(--text); font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
 .conversation-main .conversation-message.conversation-message--user { width:fit-content; max-width:82%; padding:14px 16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--window); white-space:pre-wrap; }
+/* What the person wrote while Lumen worked stands close under the message before it. */
+.conversation-message-row--user + .conversation-message-row--user { margin-top: -12px; }
+.conversation-said-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 12px; color: var(--muted); }
+.conversation-said-state button { min-height: 32px; padding: 4px 12px; font-size: 12px; }
+.panorama .composer .send.composer-stop { background: var(--surface); color: var(--text); border-color: var(--line); }
+.composer-note { margin: 8px 0 0; font-size: 12px; }
 .conversation-message .answer { margin: 0; font-size: inherit; line-height: inherit; }
 /* The transcript supplies responsive table width. */
 .conversation-message .answer-cards { container-type: normal; }
@@ -115,6 +121,8 @@
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   }
   .conversation-main:has(.awaiting-decision) .composer-send-label { display: none; }
+  /* Stop and send side by side leave the text its width. */
+  .conversation-composer form.composer:has(.composer-stop) .composer-send-label { display: none; }
 
   .conversations-active .content { padding: 12px; }
   .conversations-active .page-title { flex-direction: row; gap: 8px; margin-bottom: 12px; }

@@ -57,8 +57,9 @@ pub(crate) const HANDED_NOTICE: &str =
 /// (`engine_trace.words`, `stated`): her answer to a notice, what she typed into the field of a
 /// button. Of a routine that an event started only the text of the routine is hers: what the event
 /// brought stands below it, from `engine_trace.event_from` on (`routine_jobs::publish`), and the
-/// sender wrote that.
-const WORDS: &str = "SELECT CASE WHEN jsonb_exists(t.engine_trace,'words') THEN t.engine_trace->>'words' WHEN starts_with(t.prompt,$2) OR starts_with(t.prompt,$3) OR EXISTS(SELECT 1 FROM project_runs r WHERE r.task_id=t.id) THEN '' WHEN jsonb_exists(t.engine_trace,'event_from') THEN left(coalesce(t.prompt,''),(t.engine_trace->>'event_from')::int) ELSE coalesce(t.prompt,'') END FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t) AND (t.asked OR t.routine_id IS NOT NULL OR jsonb_exists(t.engine_trace,'words'))";
+/// sender wrote that. What she wrote while a run worked (`tasks.said`) is hers in every run, unless
+/// it is a handed mail or notice.
+const WORDS: &str = "SELECT CASE WHEN jsonb_exists(t.engine_trace,'words') THEN t.engine_trace->>'words' WHEN starts_with(t.prompt,$2) OR starts_with(t.prompt,$3) OR EXISTS(SELECT 1 FROM project_runs r WHERE r.task_id=t.id) THEN '' WHEN jsonb_exists(t.engine_trace,'event_from') THEN left(coalesce(t.prompt,''),(t.engine_trace->>'event_from')::int) ELSE coalesce(t.prompt,'') END FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t) AND (t.asked OR t.routine_id IS NOT NULL OR jsonb_exists(t.engine_trace,'words')) UNION ALL SELECT s->>'text' FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.said) s WHERE t.id IN (SELECT lumen_family($1)) AND NOT starts_with(s->>'text',$2) AND NOT starts_with(s->>'text',$3)";
 
 /// The tools of the contract that state `key`.
 fn stating(key: &str) -> Vec<&'static str> {
@@ -431,7 +432,7 @@ fn names(request: &str, address: &str) -> bool {
 /// such content or has been removed since (`tool_contract::names`), or an answer of a remote service (also its error). A subtask knows what its run read, and its
 /// run what the subtask read.
 pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT lumen_family($1))) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR starts_with(t.prompt,$3) OR starts_with(t.prompt,$4) OR jsonb_exists(t.engine_trace,'foreign') OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($5) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT lumen_family($1))) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR starts_with(t.prompt,$3) OR starts_with(t.prompt,$4) OR EXISTS(SELECT 1 FROM jsonb_array_elements(t.said) s WHERE starts_with(s->>'text',$3) OR starts_with(s->>'text',$4)) OR jsonb_exists(t.engine_trace,'foreign') OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($5) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
         .bind(task)
         .bind(&*FOREIGN)
         .bind(HANDED_MAIL)
@@ -510,6 +511,7 @@ pub(crate) async fn foreign_here(
           OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT id FROM family) AND (
             t.attachments<>'[]'::jsonb
             OR starts_with(t.prompt,$4) OR starts_with(t.prompt,$5) OR strpos(t.prompt,$6)>0
+            OR EXISTS(SELECT 1 FROM jsonb_array_elements(t.said) s WHERE starts_with(s->>'text',$4) OR starts_with(s->>'text',$5))
             OR jsonb_exists(t.engine_trace,'foreign')
             OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id)
             OR EXISTS(SELECT 1 FROM (SELECT v AS id FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.context_sources) v) given

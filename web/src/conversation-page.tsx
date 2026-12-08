@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
-import { api, stateLabel, waitsForPart, type Task } from "./api";
+import { api, stateLabel, takesWords, waitsForPart, type Said, type Task } from "./api";
+import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { tr } from "./i18n";
 import { PageTitle, Empty } from "./ui";
 import { ConversationMessages, ConversationHistory } from "./conversations";
@@ -32,7 +33,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   canCreate?: boolean;
   refresh: () => Promise<void>;
   savedTool: (id:string)=>void;
-  children: ReactNode | ((controls: { active: boolean; stopping: boolean; stop: () => Promise<void> }) => ReactNode);
+  children: ReactNode | ((controls: { active: boolean; stopping: boolean; stop: () => Promise<void>; say?: (text: string) => Promise<boolean> }) => ReactNode);
 }) {
   const [stopping, setStopping] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -99,6 +100,37 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     catch (e) { if (selectedId.current === id) setError((e as Error).message); }
     finally { if (selectedId.current === id) setStopping(false); }
   }
+  // Dazwischenreden: from the browser only, as the server takes it.
+  const browser = !isDesktopPresentation() && !isMobilePresentation();
+  const sayKey = useRef({ text: "", key: "" });
+  /** `true` once the message stands at the run shown here. */
+  const say = browser && writable && selected && takesWords(selected) ? async (text: string) => {
+    const id = selected.id;
+    // The same text again after a failed attempt is the same message.
+    if (sayKey.current.text !== text) sayKey.current = { text, key: crypto.randomUUID() };
+    setError("");
+    try {
+      const next = await api<Task>("/tasks/" + id + "/say", { text, key: sayKey.current.key });
+      sayKey.current = { text: "", key: "" };
+      if (selectedId.current !== id) return false;
+      select(next);
+      return true;
+    } catch (e) {
+      if (selectedId.current === id) { setError((e as Error).message); await refresh(); }
+      return false;
+    }
+  } : undefined;
+  /** A message the run did not read any more becomes the ordinary next one. */
+  const resend = browser && writable && selected && !active ? async (said: Said) => {
+    const id = selected.id;
+    setError("");
+    try {
+      const next = await api<Task>("/tasks", { prompt: said.text, parent_id: id, idempotency_key: said.key });
+      if (selectedId.current !== id) return;
+      if (fileAnswer) fileAnswer(next, said.text); else select(next);
+      await refresh();
+    } catch (e) { if (selectedId.current === id) setError((e as Error).message); }
+  } : undefined;
   const changes = selected && !projectOnly && <TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>;
   return <>
     {!resultView&&<PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
@@ -123,7 +155,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
             <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>
             {changes}
           </>}
-          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result}>
+          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result} resend={resend}>
           <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
             {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
             {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
@@ -156,7 +188,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         {!resultView && newerBelow && <button className="conversation-latest" onClick={goToLatest} aria-label={tr("Zur neuesten Nachricht")}><ArrowDown size={16}/>{tr("Zur neuesten Nachricht")}</button>}
         </div>
         {fileUpdatesVisible && writable && !active && selected?.project_context && <ProjectFileUpdates key={selected.id} task={selected} select={fileAnswer??select} draft={draft} embedded={projectOnly}/>}
-        {writable && <div className="conversation-composer">{typeof children === "function" ? children({ active, stopping, stop }) : children}</div>}
+        {writable && <div className="conversation-composer">{typeof children === "function" ? children({ active, stopping, stop, say }) : children}</div>}
         {!writable && <p className="muted">{tr("Du hast hier Leserechte.")}</p>}
       </section>
       <aside id="conversation-steps" className="conversation-context" aria-label={tr("Arbeitsschritte")} hidden={!steps}>

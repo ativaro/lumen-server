@@ -16,7 +16,7 @@ wird hieraus nicht abgeleitet.
 | Installation | Privater geprüfter Download, feste Container-Images, geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Docker/Compose vorhanden; kein automatischer Linux-/DNS-Installer. [Installation](docs/private-install.md) |
 | Konten | Persönliche Konten, Einladungen, Passphrase, optional TOTP und Recovery-Codes | Kein allgemeiner Passkey-Login oder SSO. [Sicherheit](SECURITY.md) |
 | Oberfläche | Deutsch/Englisch, Themes und schmale Ansichten | Panorama ist der verbindliche Designstandard; keine pauschale Zusage vollständiger Umstellung jeder Altansicht. [Standard](docs/lumen-panorama/standard.md) |
-| Lumen / Gespräche | Fortsetzbare Gespräche, Dateien als Kontext, native Fachwerkzeuge, Wetter mit Ortsauflösung | Modell und konkrete Freigaben erforderlich. [Werkzeuge](docs/assistant-tools.md) |
+| Lumen / Gespräche | Fortsetzbare Gespräche, Dateien als Kontext, native Fachwerkzeuge, Wetter mit Ortsauflösung; im Browser weiterschreiben, während Lumen arbeitet (gelesen vor dem nächsten Schritt) | Modell und konkrete Freigaben erforderlich. [Werkzeuge](docs/assistant-tools.md) |
 | Projekte | Materialien, Gespräche und Aufgaben mit eigenen Freigaben und Entwürfen | Kein globaler Arbeitsraum. Originalressourcen behalten ihre Rechte. [Projekte](docs/projects.md) |
 | Notes | Richtext, Sammlungen, Tags, revisionsgeschützte Änderungen und KI-Freigaben | Aktueller Desktop öffnet die Server-App; älterer Notizabgleich hat einen eigenen Vertrag. [Notes](docs/wissen.md), [älterer Abgleich](docs/note-sync.md) |
 | Gedächtnis | Bestätigte Erinnerungen, Lernoptionen, Text- und lokale Bedeutungssuche | Suchmodell erteilt keine zusätzlichen Datenrechte. [Gedächtnis](docs/memory/README.md) |
