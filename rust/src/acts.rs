@@ -201,7 +201,7 @@ pub(crate) const KEY_MISSING: &str = "Dieses Gespräch läuft ohne den Schlüsse
 
 /// The same for a conversation at a desktop whose confirmation is over (`tasks.device_confirmation_expired`):
 /// the person's key was shown, but 30 days have passed since she last confirmed that desktop.
-pub(crate) const CONFIRMATION_EXPIRED: &str = "Das Gerät dieses Gesprächs gilt gerade nicht als die Person: Die 30 Tage seit ihrer letzten Bestätigung sind abgelaufen, darum ändert Lumen hier nichts selbst. Antworte wie sonst. Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs. Will die Person etwas geändert haben, sag ihr, dass sie das Gerät mit einem Klick im Browser unter Geräte bestätigt („Für 30 Tage bestätigen“); trennen muss sie nichts.";
+pub(crate) const CONFIRMATION_EXPIRED: &str = "Die Bestätigung des Geräts, von dem dieses Gespräch kommt, ist abgelaufen: Seit der letzten sind mehr als 30 Tage vergangen. Antworte wie sonst. Änderungen behandelst du, als sähe niemand zu: Eine Änderung ist ein Schritt mit lumen_act und folgt der Stufe ihres Bereichs. Sie wird vorgeschlagen, außer wo die Person „ohne Rückfrage“ erlaubt hat. Will die Person etwas geändert haben, sag ihr, dass sie das Gerät mit einem Klick im Browser unter Geräte bestätigt („Für 30 Tage bestätigen“); trennen muss sie nichts.";
 
 /// What a changing tool answers a call that comes through a device's access outside any task
 /// (`access::Database::reader_tool`): nobody watches it, for the device token is held by every

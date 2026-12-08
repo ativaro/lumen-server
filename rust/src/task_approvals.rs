@@ -21,7 +21,7 @@ pub(crate) const KEY_NEEDED: ApiError = ApiError(
 /// The same with her key once her confirmation of that desktop is over (`devices.confirmed_until`).
 pub(crate) const CONFIRMATION_NEEDED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Dieses Gerät gilt gerade nicht als du: Die 30 Tage seit deiner letzten Bestätigung sind abgelaufen. Bestätige es im Browser unter Geräte („Für 30 Tage bestätigen“) oder erlaube den Vorgang dort.",
+    "Die Bestätigung dieses Geräts ist abgelaufen, darum kannst du von hier aus gerade nichts erlauben. Bestätige das Gerät im Browser unter Geräte („Für 30 Tage bestätigen“) oder erlaube den Vorgang dort.",
 );
 
 /// The person's yes comes from the person. Over a paired device (the bridge) or an app session of her desktop it

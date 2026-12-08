@@ -20,7 +20,7 @@ from test_project_collections import create
 from test_tool_rights import refused
 
 MIGRATIONS = Path(__file__).parents[1] / "server/migrations"
-OVER = "30 Tage seit deiner letzten Bestätigung sind abgelaufen"
+OVER = "Die Bestätigung dieses Geräts ist abgelaufen"
 
 
 def lapse(device):
@@ -126,7 +126,7 @@ def test_a_refused_changing_tool_names_the_lapsed_confirmation_and_the_click(iso
     lapsed = native_worker.running_task(user, watched=False, device_confirmation_expired=True)
     status, text = refused(lapsed, "lumen_notes_create", dict(title="Direkt", body="x"))
     assert status == 403, text
-    for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "lumen_act", "trennen muss sie nichts"):
+    for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "lumen_act", "ohne Rückfrage", "trennen muss sie nichts"):
         assert part in text, (part, text)
     assert "Verbindung wiederherstellen" not in text
 

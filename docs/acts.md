@@ -120,7 +120,8 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   unter Geräte („Für 30 Tage bestätigen“, `POST /api/devices/{id}/confirm`), ohne Trennen. Weder der Desktop selbst
   noch das Handy kann das. Verbindungen, die beim Update bestehen, beginnen ihre 30 Tage mit der Migration. Nach
   Ablauf bleibt alles verbunden und Lumen antwortet weiter; seine Aufträge gelten als „schaut nicht zu“
-  (`tasks.device_confirmation_expired`, der Lauf nennt der Person den Grund), und ein „Ja“ über den Desktop wird
+  (`tasks.device_confirmation_expired`, der Lauf nennt der Person den Grund; ein Schritt folgt wie in jedem
+  Lauf ohne Zuschauer der Stufe seines Bereichs, „ohne Rückfrage“ eingeschlossen), und ein „Ja“ über den Desktop wird
   abgelehnt. Geprüft wird bei jeder Anfrage, auch in einer schon ausgestellten App-Sitzung. Die Geräteliste nennt
   `confirmed_until` und `confirmation_expired`.
 - **Ticket und Sichtbarkeit (Review 01.12.2026, Fund 5):** Das Ticket beweist den Aufrufer ein zweites Mal in der
