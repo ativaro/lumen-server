@@ -1,6 +1,6 @@
 // How fast Chat feels: from pressing Enter until the own bubble is painted, until it carries its tick, and until the
-// message is painted for a second account that has the chat open. Writes real messages between the two accounts:
-// run it with throwaway or test accounts only.
+// message is painted for a second account that has the chat open; then the same for changed words of the last message.
+// Writes real messages between the two accounts: run it with throwaway or test accounts only.
 //
 //   node scripts/check_chat_speed.cjs <url> [rounds=100] < accounts.json
 //
@@ -32,7 +32,7 @@ const fs = require('node:fs');
     addEventListener('keydown', event => { if (event.key === 'Enter') window.speed.from = now(); }, true);
     new MutationObserver(() => {
       for (const message of [...document.querySelectorAll('.ch-stream .ch-message')].slice(-5)) {
-        const token = message.textContent.match(/tempo-[a-z0-9]+-\d+#/)?.[0];
+        const token = message.textContent.match(/tempo-[a-z0-9]+-e?\d+#/)?.[0];
         if (!token) continue;
         painted(window.speed.shown, token);
         if (message.querySelector('.ch-ticks.sent, .ch-ticks.delivered, .ch-ticks.read')) painted(window.speed.ticked, token);
@@ -70,7 +70,7 @@ const fs = require('node:fs');
   const field = writing.locator('.ch-composer textarea');
   await field.waitFor();
   const run = Math.random().toString(36).slice(2, 8);
-  const times = {ownBubble: [], ownTick: [], otherSide: []};
+  const times = {ownBubble: [], ownTick: [], otherSide: [], changeOwn: [], changeOtherSide: []};
   let timeouts = 0;
   const when = (page, map, token) => page.waitForFunction(([map, token]) => window.speed[map][token], [map, token], {timeout: 20000, polling: 20})
     .then(handle => handle.jsonValue());
@@ -94,6 +94,24 @@ const fs = require('node:fs');
       console.error(`round ${round}: ${error.message.split('\n')[0]}`);
     }
     // A random pause, so that no round keeps step with a timer of the page or the server.
+    await writing.waitForTimeout(low + Math.random() * (high - low));
+  }
+  counting = false;
+  // The last own message, changed again and again: "up" in the empty input opens it.
+  for (let round = 0; round < rounds; round++) {
+    const token = `tempo-${run}-e${round}#`;
+    await field.press('ArrowUp');
+    await writing.locator('.ch-replybar').waitFor();
+    await field.fill(token);
+    await field.press('Enter');
+    try {
+      const [shown, arrived] = await Promise.all([when(writing, 'shown', token), when(reading, 'shown', token)]);
+      const from = await writing.evaluate(() => window.speed.from);
+      times.changeOwn.push(shown - from); times.changeOtherSide.push(arrived - from);
+    } catch (error) {
+      timeouts++;
+      console.error(`change ${round}: ${error.message.split('\n')[0]}`);
+    }
     await writing.waitForTimeout(low + Math.random() * (high - low));
   }
   const summary = values => {

@@ -10,7 +10,7 @@ import psycopg
 import pytest
 
 from database import connection
-from test_chat import CHATS, attach, drive, group, last, listed, ok, people, send, show  # noqa: F401 (fixture)
+from test_chat import CHATS, attach, drive, edit, group, last, listed, ok, people, send, show, withdraw  # noqa: F401 (fixture)
 from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
 
 EVENT = dict(start="2026-12-15T18:00:00+01:00", end="2026-12-15T19:00:00+01:00", description="", location="")
@@ -332,3 +332,64 @@ def test_what_is_made_from_a_message_is_recorded_once_and_leads_back(inbox_targe
     assert made(anna, "note", memo, system).status_code == 404
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
     assert made(cleo, "note", note(cleo, "Später"), message).status_code == 404, "not from before one joined"
+
+
+def test_taking_a_message_back_takes_its_references_and_keeps_what_was_made_from_it(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    offer = drive(anna, "Angebot.txt", b"Dach")
+    private = note(anna, "Materialliste")
+    ok(post(anna, chat, ref("file", offer), ref("note", private), text="Schau mal"))
+    message = last(ben, chat)["id"]
+    own = note(ben, "Rückfrage zum Dach")
+    ok(ben.client.post(f"{CHATS}/{chat}/messages/{message}/made", json=ref("note", own)))
+    # A reference of a message that stays is nobody's to remove, not even past the API.
+    with connection(anna.id) as db:
+        assert db.execute("DELETE FROM chat_links WHERE message_id=%s", (message,)).rowcount == 0
+
+    ok(withdraw(anna, chat, message))
+    assert [(row["how"], row.get("title")) for row in links(ben, chat, message)] == [("made", "Rückfrage zum Dach")]
+    assert listed(ben)[chat]["last"].get("link") is None and listed(ben)[chat]["last"]["links"] == 0
+    for thing, kind in ((offer, "file"), (private, "note")):
+        assert ok(anna.client.get(f"{CHATS}/linked", params=ref(kind, thing)))["places"] == []
+    # What was made stays, and still leads back to the place, without the words.
+    [place] = ok(ben.client.get(f"{CHATS}/linked", params=ref("note", own)))["places"]
+    assert (place["how"], place["message"], place["text"]) == ("made", message, "")
+    assert anna.client.post(f"{CHATS}/{chat}/messages/{message}/access", json=ref("file", offer)).status_code == 404
+    assert ok(anna.client.get(f"/api/documents/{private['id']}"))["title"] == "Materialliste"
+
+
+def test_taking_back_leaves_what_tells_that_something_was_made_from_these_words(people):
+    """Who made something from another's message stays on record: the message with its sender and the 'made' row."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    plan, offer = drive(anna, "Dachplan.txt", b"Plan"), note(anna, "Angebot")
+    ok(post(anna, chat, ref("file", plan), ref("note", offer), text="Bitte bis Freitag"))
+    message = last(ben, chat)["id"]
+    made = f"{CHATS}/{chat}/messages/{message}/made"
+    taken = note(ben, "Bis Freitag")
+    ok(ben.client.post(made, json=ref("note", taken)))
+    # One that hung on the message already and went into something else was not made from it.
+    share(anna, plan, ben)
+    ok(ben.client.post(made, json=ref("file", plan)))
+
+    def stored():
+        with connection() as db:
+            rows = db.execute("SELECT how,resource_id::text AS id,added_by::text AS by FROM chat_links "
+                              "WHERE message_id=%s", (message,)).fetchall()
+            [row] = db.execute("SELECT sender_id::text AS sender FROM chat_messages WHERE id=%s", (message,)).fetchall()
+        return row["sender"], {(row["how"], row["id"], row["by"]) for row in rows}
+
+    kept = {("made", taken["id"], ben.id), ("made", plan["id"], ben.id), ("shared", plan["id"], anna.id)}
+    assert stored() == (anna.id, kept | {("shared", offer["id"], anna.id)})
+    ok(edit(anna, chat, message, "Doch erst Montag"))
+    assert stored() == (anna.id, kept | {("shared", offer["id"], anna.id)})
+    ok(withdraw(anna, chat, message))
+    assert stored() == (anna.id, kept)
+    # What stayed for that record is no reference of the message any more.
+    assert [row["how"] for row in links(anna, chat, message)] == ["made", "made"]
+    assert {(row["how"], row["id"]) for row in links(ben, chat, message)} == {("made", taken["id"]), ("made", plan["id"])}
+    for who in (anna, ben):
+        places = ok(who.client.get(f"{CHATS}/linked", params=ref("file", plan)))["places"]
+        assert "shared" not in [row["how"] for row in places]
+    assert anna.client.post(f"{CHATS}/{chat}/messages/{message}/access", json=ref("file", plan)).status_code == 404

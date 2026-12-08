@@ -758,7 +758,7 @@ function App() {
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='routine'){go('routines');}
             else if(origin.kind==='act'){go('home');}
-            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat'});}
+            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat',task:origin.item_id});}
             else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_ref==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}

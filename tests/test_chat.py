@@ -1,4 +1,4 @@
-"""Lumen Chat & Meet, the writing half (`rust/src/chat.rs`, migrations 282 and 283): two or three accounts write
+"""Lumen Chat & Meet, the writing half (`rust/src/chat.rs`, migrations 282, 283 and 288): two or three accounts write
 each other.
 
 Membership is the only right. Every case reads as a person would over the API; row security is checked once more
@@ -126,7 +126,8 @@ def test_two_accounts_write_each_other_and_a_third_sees_nothing(people):
     quoted = seen["messages"][0]["id"]
     ok(send(ben, chat, "Ja!", reply_to=quoted))
     reply = show(anna, chat)["messages"][-1]
-    assert reply["quote"] == dict(sender=anna.id, text="Hallo Ben,\nbist du da?", file=None, voice=None) and reply["reply"] == quoted
+    assert reply["quote"] == dict(sender=anna.id, text="Hallo Ben,\nbist du da?", file=None, voice=None, withdrawn=False)
+    assert reply["reply"] == quoted
     assert texts(anna, chat) == ["Hallo Ben,\nbist du da?", "Ja!"]
     assert [m["text"] for m in show(anna, chat, after=first)["messages"]] == ["Ja!"]
     assert [m["text"] for m in show(anna, chat, before=reply["seq"])["messages"]] == ["Hallo Ben,\nbist du da?"]
@@ -416,6 +417,204 @@ def test_a_new_message_is_a_mitteilung_without_its_words_unless_muted(people):
     direct = ok(anna.client.post(CHATS, json=dict(person=cleo.id)))["id"]
     ok(send(anna, direct, "Nur du"))
     assert (mitteilungen(cleo)[-1]["title"], mitteilungen(cleo)[-1]["body"]) == ("Neue Nachricht von Anna", "")
+
+
+def edit(who, chat, message, text):
+    return who.client.patch(f"{CHATS}/{chat}/messages/{message}", json=dict(text=text))
+
+
+def withdraw(who, chat, message):
+    return who.client.delete(f"{CHATS}/{chat}/messages/{message}")
+
+
+def resend(who, chat, text, key, changed=False):
+    return who.client.post(f"{CHATS}/{chat}/messages", json=dict(text=text, reply_to=None, key=key, changed=changed))
+
+
+def news(who, chat, after):
+    """What a page that has every message up to `after` reads."""
+    return show(who, chat, after=after, **{"from": 1})
+
+
+def told(who):
+    """The Mitteilung about something new (the one about being named is another)."""
+    return next(row for row in mitteilungen(who) if row["title"].startswith("Neue Nachricht"))
+
+
+def test_the_sender_changes_an_own_message_and_everyone_who_has_it_reads_it_again(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    ok(send(anna, chat, "Wir treffn uns um 7"))
+    message = last(anna, chat)["id"]
+    ok(send(ben, chat, "Gut", reply_to=message))
+    reply = last(anna, chat)["seq"]
+    assert news(ben, chat, reply)["changed"] == [] and not last(ben, chat)["edited"]
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=reply)))
+
+    start = cursor(ben)
+    ok(edit(anna, chat, message, "Wir treffen uns um 7"))
+    assert changed(ben, start) == [chat], "the others' pages learn of it at once"
+    # The changed one and the one that quotes it, with the new words.
+    page = news(ben, chat, reply)
+    first, quoting = page["changed"]
+    assert page["messages"] == [] and (first["id"], first["text"], first["edited"]) == (message, "Wir treffen uns um 7", True)
+    assert quoting["seq"] == reply and quoting["quote"]["text"] == "Wir treffen uns um 7" and not quoting["edited"]
+    assert texts(ben, chat) == ["Wir treffen uns um 7", "Gut"] and "treffn" not in json.dumps(show(ben, chat))
+    # Nobody is told again and nothing counts as new.
+    assert listed(ben)[chat]["unread"] == 0 and mitteilungen(ben)[0]["resolved"]
+    after = cursor(ben)
+    ok(edit(anna, chat, message, " Wir treffen uns um 7 "))
+    assert changed(ben, after) == [], "the same words change nothing"
+
+    note_row = next(m["id"] for m in show(anna, chat)["messages"] if m["note"])
+    assert edit(ben, chat, message, "Meins").status_code == 403
+    assert edit(anna, chat, note_row, "Meins").status_code == 404 and edit(anna, chat, str(uuid.uuid4()), "x").status_code == 404
+    assert edit(anna, chat, message, "  ").status_code == 422 and edit(anna, chat, message, "x" * 8001).status_code == 422
+    assert edit(cleo, chat, message, "Meins").status_code == 404
+    with connection(ben.id) as db:
+        assert db.execute("UPDATE chat_messages SET body='x' WHERE id=%s", (message,)).rowcount == 0
+    # A file keeps its message without words; a voice message has none to change.
+    take = drive(anna, "Aufnahme.wav", b"RIFF0000WAVEfmt ", "audio/wav")
+    ok(attach(anna, chat, take["id"], voice=3))
+    assert edit(anna, chat, last(anna, chat)["id"], "Text dazu").status_code == 422
+    ok(attach(anna, chat, drive(anna, "a.txt", b"x")["id"], text="Mit Wörtern"))
+    ok(edit(anna, chat, last(anna, chat)["id"], ""))
+    assert last(ben, chat)["text"] == "" and last(ben, chat)["file"]["name"] == "a.txt"
+
+    # Changed before it was sent again although the first try had arrived: no second message, the new words.
+    key = str(uuid.uuid4())
+    seq = ok(resend(anna, chat, "Erster Versuch", key))["seq"]
+    assert ok(resend(anna, chat, "Zweiter Versuch", key, changed=True))["seq"] == seq
+    assert (last(ben, chat)["text"], last(ben, chat)["edited"]) == ("Zweiter Versuch", True)
+    assert ok(resend(anna, chat, "Erster Versuch", key))["seq"] == seq, "a mere repeat changes nothing"
+    assert texts(ben, chat).count("Zweiter Versuch") == 1 and "Erster Versuch" not in texts(ben, chat)
+
+    # Who has left changes nothing any more; added again, what came before is not theirs to change either.
+    ours = next(m["id"] for m in show(ben, chat)["messages"] if m["text"] == "Gut")
+    ok(ben.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert edit(ben, chat, ours, "Anders").status_code == 404 and withdraw(ben, chat, ours).status_code == 404
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[ben.id])))
+    assert edit(ben, chat, ours, "Anders").status_code == 404 and withdraw(ben, chat, ours).status_code == 404
+    assert "Gut" in texts(anna, chat)
+
+
+def test_taking_back_keeps_the_place_and_nothing_of_what_was_said(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    choose(ben.client, message="immediate")
+    plan = drive(anna, "geheimplan.txt", b"Datei bleibt")
+    key = str(uuid.uuid4())
+    ok(anna.client.post(f"{CHATS}/{chat}/messages",
+                        json=dict(text="Geheimer Wortlaut @Ben", reply_to=None, key=key, file=plan["id"])))
+    row = last(ben, chat)
+    message, url = row["id"], f"{CHATS}/{chat}/messages/{row['id']}/file"
+    ok(react(ben, chat, message))
+    ok(react(anna, chat, message, "❤️"))
+    # Only one's own, and others' signs stay theirs until the message is taken back.
+    assert withdraw(ben, chat, message).status_code == 403 and withdraw(cleo, chat, message).status_code == 404
+    with connection(ben.id) as db:
+        assert db.execute("UPDATE chat_messages SET withdrawn=now(),body='' WHERE id=%s", (message,)).rowcount == 0
+    with connection(anna.id) as db:
+        assert db.execute("DELETE FROM chat_reactions WHERE message_id=%s AND user_id=%s", (message, ben.id)).rowcount == 0
+    ok(send(ben, chat, "Antwort darauf", reply_to=message))
+    ok(anna.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    before = last(anna, chat)["seq"]
+
+    start = cursor(ben)
+    ok(withdraw(anna, chat, message))
+    assert changed(ben, start) == [chat]
+    gone, quoting = news(ben, chat, before)["changed"]
+    assert (gone["id"], gone["withdrawn"], gone["edited"], gone["text"], gone["file"], gone["reply"], gone["mentions"]) \
+        == (message, True, False, "", None, None, [])
+    assert quoting["quote"] == dict(sender=anna.id, text="", file=None, voice=None, withdrawn=True)
+    assert news(ben, chat, before)["reactions"] == []
+    everything = json.dumps([show(ben, chat), ok(ben.client.get(CHATS)), ok(ben.client.get("/api/notifications"))])
+    assert "Geheim" not in everything and "geheimplan" not in everything
+    with connection() as db:
+        kept = db.execute("SELECT body,file,voice,links,reply_to,mentions FROM chat_messages WHERE id=%s", (message,)).fetchone()
+        assert kept == dict(body="", file=None, voice=None, links=0, reply_to=None, mentions=[])
+        assert db.execute("SELECT count(*) AS n FROM chat_reactions WHERE message_id=%s", (message,)).fetchone()["n"] == 0
+    # The chat gives the file to nobody any more; in the sender's Drive it stays.
+    assert ben.client.get(url).status_code == 404 and anna.client.get(url).status_code == 404
+    assert anna.client.get(f"/api/files/{plan['id']}/content").content == b"Datei bleibt"
+
+    # Again changes nothing, nothing brings it back, nothing more goes onto it. Answering it still works.
+    after = cursor(ben)
+    ok(withdraw(anna, chat, message))
+    assert changed(ben, after) == []
+    assert edit(anna, chat, message, "Doch nicht").status_code == 409
+    assert react(ben, chat, message).status_code == 404
+    assert ok(resend(anna, chat, "Geheimer Wortlaut", key, changed=True))["seq"] == gone["seq"]
+    assert changed(ben, after) == [] and "Geheim" not in json.dumps(show(ben, chat))
+    ok(send(ben, chat, "Was stand da?", reply_to=message))
+    assert last(anna, chat)["quote"]["withdrawn"]
+
+    # The last message of the list says so. What nobody has read stops counting, and with nothing else waiting its
+    # Mitteilung is settled and no longer goes to the phone.
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    ok(send(anna, chat, "Falscher Chat"))
+    wrong = last(ben, chat)["id"]
+    ok(send(anna, chat, "Noch falscher"))
+    worse = last(ben, chat)["id"]
+    assert listed(ben)[chat]["unread"] == 2
+    ok(withdraw(anna, chat, wrong))
+    assert listed(ben)[chat]["unread"] == 1 and not told(ben)["resolved"], "one still waits"
+    ok(withdraw(anna, chat, worse))
+    assert listed(ben)[chat]["unread"] == 0 and listed(ben)[chat]["last"]["withdrawn"] and listed(ben)[chat]["last"]["text"] == ""
+    assert told(ben)["resolved"] and not told(ben)["push_pending"]
+
+
+def test_who_is_named_in_a_group_is_told_even_when_they_muted_it(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    choose(cleo.client, message="immediate")
+    ok(mute(ben, chat))
+    ok(mute(cleo, chat))
+    seq = ok(send(anna, chat, "@cleo, kommst du? Post an a@ben.de, ich bin @Anna"))["seq"]
+    row = last(cleo, chat)
+    assert row["mentions"] == [cleo.id] and show(cleo, chat)["names"][cleo.id] == "Cleo"
+    [notice] = mitteilungen(cleo)
+    assert (notice["title"], notice["body"]) == ("Anna hat dich in „Gartenhaus“ erwähnt", "")
+    assert notice["origin"] == dict(kind="chat", id=chat, item_ref=str(seq), item_id=row["id"]) and notice["push_pending"]
+    assert mitteilungen(ben) == [] and mitteilungen(anna) == [], "muted and not named, and oneself: nothing"
+    assert listed(cleo)[chat]["mentioned"] and not listed(ben)[chat]["mentioned"]
+    ok(cleo.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    assert mitteilungen(cleo)[0]["resolved"] and not listed(cleo)[chat]["mentioned"]
+
+    # Naming someone by changing a message tells them, and nobody a second time; taking the name out settles it.
+    ok(send(anna, chat, "Wer bringt Brot?"))
+    bread = last(anna, chat)["id"]
+    ok(edit(anna, chat, bread, "Wer bringt Brot, @Ben?"))
+    [notice] = mitteilungen(ben)
+    assert notice["title"] == "Anna hat dich in „Gartenhaus“ erwähnt" and not notice["resolved"]
+    assert last(ben, chat)["mentions"] == [ben.id] and mitteilungen(cleo)[0]["resolved"]
+    ok(edit(anna, chat, bread, "Wer bringt Brot?"))
+    assert mitteilungen(ben)[0]["resolved"] and last(ben, chat)["mentions"] == []
+
+    # A later message does not wipe out the mention, and taking the naming message back settles it.
+    ok(mute(ben, chat, False))
+    ok(send(anna, chat, "@Ben @Cleo bitte"))
+    naming = last(anna, chat)["id"]
+    ok(send(cleo, chat, "Bin dabei"))
+    waiting = [(row["title"], row["resolved"]) for row in mitteilungen(ben)]
+    assert ("Anna hat dich in „Gartenhaus“ erwähnt", False) in waiting and ("Neue Nachricht in „Gartenhaus“", False) in waiting
+    ok(withdraw(anna, chat, naming))
+    waiting = {row["title"]: row["resolved"] for row in mitteilungen(ben)}
+    assert waiting == {"Anna hat dich in „Gartenhaus“ erwähnt": True, "Neue Nachricht in „Gartenhaus“": False}
+    assert not listed(ben)[chat]["mentioned"]
+
+    # Only who can read the message: no newcomer for what was written before, nobody who has left, none in a pair.
+    old = bread
+    dana = person("Dana")
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[dana.id])))
+    ok(edit(anna, chat, old, "Wer bringt Brot, @Dana?"))
+    assert mitteilungen(dana) == [] and next(m for m in show(ben, chat)["messages"] if m["id"] == old)["mentions"] == []
+    ok(cleo.client.delete(f"{CHATS}/{chat}/members/{cleo.id}"))
+    ok(send(anna, chat, "Ohne @Cleo"))
+    assert last(ben, chat)["mentions"] == []
+    direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    ok(send(anna, direct, "@Ben hallo"))
+    assert last(ben, direct)["mentions"] == [] and mitteilungen(ben)[-1]["title"] == "Neue Nachricht von Anna"
 
 
 def test_every_text_of_the_page_has_an_english_one():
