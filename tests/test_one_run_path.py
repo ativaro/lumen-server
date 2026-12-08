@@ -115,7 +115,18 @@ def test_kinds_of_infrastructure_run():
     """Arten eines Infrastruktur-Laufs, jede mit festem Auftragstext und Verzweigung im Server."""
     arms = block(production("infrastructure.rs"), "let valid = match body.kind.as_str() {", "\n    };\n")
     kinds = {kind for line in arms.splitlines() if "=>" in line for kind in re.findall(r'"(\w+)"', line.split("=>")[0])}
-    assert kinds == {"check", "inventory", "patch", "fix", "advisory", "wish", "learn", "ask", "draft", "guide", "key"}, HINT
+    assert kinds == {"check", "advisory", "wish", "learn", "ask", "draft", "guide", "key"}, HINT
+
+
+def test_a_button_with_a_text_is_no_kind_of_run():
+    """Der Knopf schickt den Namen eines Textes und Kennungen. Die Datei hält je Name nur den Text; der Server füllt ihn aus,
+    fragt nirgends, welcher es ist, und gibt keinem Text eigene Rechte, Werkzeuge oder Fristen."""
+    orders = json.loads((ROOT / "server/infrastructure_orders.json").read_text())
+    assert orders and all(set(entry) == {"text"} for entry in orders.values()), HINT
+    for entry in orders.values():
+        assert "{systems}" in entry["text"] and set(re.findall(r"{(\w*)}", entry["text"])) <= {"systems", "finding"}, HINT
+    everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
+    assert not [name for name in orders if name in everything], HINT
 
 
 def test_infrastructure_knows_no_rounds():

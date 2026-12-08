@@ -137,6 +137,19 @@ async (page, screenshot) => {
   const last = () => calls[calls.length - 1];
 
   await page.setViewportSize({width: 1440, height: 900});
+  // The three buttons that are only a text send its name and the identifiers it is about; „Beheben“ follows below.
+  const ordered = () => { const {idempotency_key, ...body} = calls.filter(call => call.path === "/infrastructure/tasks").at(-1).input; return JSON.stringify(body); };
+  await page.goto(origin + "/?app=infrastructure");
+  await page.getByRole("button", {name: "Alle Systeme patchen · nacheinander"}).click();
+  await page.waitForTimeout(200);
+  assert(ordered() === JSON.stringify({order: "alle-patchen", systems: systems.filter(row => row.level === "confirm").map(row => row.id)}), "Patching names the systems on „mit Ja ändern“: " + ordered());
+  // A reload leaves the task of the Lumen column behind.
+  await page.goto(origin + "/?app=infrastructure");
+  await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
+  await view.getByRole("button", {name: "pve-01", exact: true}).click();
+  await view.getByRole("button", {name: "Neu einlesen"}).click();
+  await page.waitForTimeout(200);
+  assert(ordered() === JSON.stringify({order: "bestand-einlesen", systems: [pve.id]}), "Reading in names the system: " + ordered());
   await page.goto(origin + "/?app=infrastructure");
   await page.locator(".infra-strip").waitFor();
   await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
@@ -209,7 +222,7 @@ async (page, screenshot) => {
   await sheet.waitFor({state: "detached"});
   await panel.getByRole("button", {name: "Beheben …"}).click();
   await page.waitForTimeout(200);
-  assert(calls.some(call => call.path === "/infrastructure/tasks" && call.input.kind === "fix" && call.input.finding === id("3", 2) && call.input.system_id === pve.id), "Fixing asks Lumen for a plan for that finding");
+  assert(ordered() === JSON.stringify({order: "befund-beheben", systems: [pve.id], finding: id("3", 2)}), "Fixing asks Lumen for a plan for that finding: " + ordered());
 
   // A part beneath the system: its own page, the same three states, its security unknown until it is entered itself.
   await view.locator(".infra-stock").getByRole("button", {name: "datenbank", exact: true}).click();

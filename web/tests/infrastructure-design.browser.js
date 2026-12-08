@@ -273,7 +273,7 @@ async (page, screenshot) => {
     // A task: the fixture plays the engine, the page only shows what the server reports.
     if (path === "/infrastructure/tasks" && method === "POST") {
       const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.kind === "check",
-        learns: input.kind === "learn" ? input.system_id : null, reads: input.kind === "inventory" ? input.system_id : null};
+        learns: input.kind === "learn" ? input.system_id : null, reads: input.order === "bestand-einlesen" ? input.systems[0] : null};
       tasks.set(task.id, task);
       if (task.check) state.last_check = {task_id: task.id, state: "running", started: now, checked: earlier};
       return send(task);
@@ -900,7 +900,7 @@ async (page, screenshot) => {
   await ready("Passt so – einlesen");
   await sheet.getByRole("button", {name: "Passt so – einlesen"}).click();
   await step("Lumen liest ein");
-  await until(() => calls.some(call => call.input?.kind === "inventory" && call.input.system_id === calls.findLast(item => item.input?.kind === "learn").input.system_id), "Reading in is a task of the app about the source");
+  await until(() => calls.some(call => call.input?.order === "bestand-einlesen" && call.input.systems.join() === calls.findLast(item => item.input?.kind === "learn").input.system_id), "Reading in is a task of the app about the source");
   await ready("Fertig");
   const stock = await sheet.innerText();
   assert(stock.includes("4 Knoten") && stock.includes("knoten-01, knoten-02") && stock.includes("2 Speicher") && stock.includes("<b>daten</b>-02") && await page.evaluate(() => !window.__infraInjected) && await box() === addBox,

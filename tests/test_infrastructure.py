@@ -48,6 +48,11 @@ def start(client, kind="check", **fields):
     return client.post("/api/infrastructure/tasks", json=dict(kind=kind, idempotency_key=str(uuid4()), **fields))
 
 
+def order(client, name, systems, at="", **fields):
+    """A button of the app that is only a text: its name and the identifiers it is about."""
+    return client.post("/api/infrastructure/tasks" + at, json=dict(order=name, systems=systems, idempotency_key=str(uuid4()), **fields))
+
+
 def call(native, name, arguments, identity):
     # One entry of lumen_infrastructure_record is sent as a list of one; a list is sent as it is.
     if name == "lumen_infrastructure_record" and "items" not in arguments:
@@ -915,10 +920,16 @@ def test_a_source_is_marked_and_read_in_by_a_task_of_its_own(target):
     # Getting to know a source also drafts the guide that lists what lies beneath it; reading it in is a task about this system.
     learn = start(owner, "learn", system_id=system["id"])
     assert learn.status_code == 200 and "Aufgabe „Bestand lesen“" in learn.json()["prompt"], learn.text
-    read = start(owner, "inventory", system_id=system["id"])
-    assert read.status_code == 200 and "unter dem System „cluster-hauptsitz“" in read.json()["prompt"], read.text
-    assert start(owner, "inventory").status_code == 422 and start(owner, "inventory", system_id=str(uuid4())).status_code == 404
-    assert start(owner, "inventory", system_id=system["id"], prompt="anders").status_code == 422
+    read = order(owner, "bestand-einlesen", [system["id"]])
+    assert read.status_code == 200 and read.json()["prompt"].startswith("Lies ein, was unter „cluster-hauptsitz“ liegt."), read.text
+    assert order(owner, "bestand-einlesen", []).status_code == 422 and order(owner, "bestand-einlesen", [str(uuid4())]).status_code == 404
+    assert order(owner, "bestand-einlesen", [system["id"]] * 2).status_code == 404
+    assert order(owner, "gibt-es-nicht", [system["id"]]).status_code == 422
+    # A button with a text takes its name and identifiers only: no words, no kind, no other field of one.
+    for extra in (dict(prompt="anders"), dict(kind="ask"), dict(system_id=system["id"]), dict(group="x"), dict(template="morning"), dict(parent_id=read.json()["id"])):
+        assert order(owner, "bestand-einlesen", [system["id"]], **extra).status_code == 422, extra
+    for former in ("inventory", "patch", "fix"):
+        assert start(owner, former, system_id=system["id"]).status_code == 422, former
     # A task is an approved guide by its name, run on the chosen systems; a draft is asked for the same way.
     run = start(owner, "guide", prompt="Kennenlernen", systems=[system["id"]])
     assert run.status_code == 200 and "Aufgabe „Kennenlernen“ aus, nur auf „cluster-hauptsitz“, auf keinem anderen System." in run.json()["prompt"], run.text
@@ -2442,23 +2453,23 @@ def test_patching_and_a_guide_on_several_systems_are_one_run_also_by_schedule(ta
         native_worker.routine_tick()
 
     # Patching: the systems on „mit Ja ändern“ in one run, each with a plan of its own and its own yes.
-    assert start(owner, "patch").status_code == 409   # none may be changed yet
+    assert order(owner, "alle-patchen", []).status_code == 422
     for name in ("eins", "zwei"):
         assert owner.post(f"/api/infrastructure/systems/{ids[name]}/level", json={"level": "confirm"}).status_code == 200
-    patch = start(owner, "patch")
+    patch = order(owner, "alle-patchen", [ids["zwei"], ids["eins"]])   # as the page sends them: those on „mit Ja ändern“
     assert patch.status_code == 200, patch.text
     said = patch.json()["prompt"]
-    assert said.startswith("Patche die Systeme „eins“ und „zwei“, kein anderes System. Arbeite sie nacheinander") and "Zusammenschau" not in said
+    assert said.startswith("Patche „eins“ und „zwei“, an keinem anderen System. Sind es mehrere Systeme, arbeite sie nacheinander") and "Zusammenschau" not in said
     assert "für dieses System einen eigenen Plan in einem einzigen Vorschlag, ohne gemeinsame series," in said and "jeder Plan braucht sein eigenes Ja" in said
     assert named(patch.json()["id"]) == [ids["eins"], ids["zwei"]]
     native_worker.routine_tick()
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM infrastructure_tasks").fetchone()["n"] == 1
     ended(patch.json()["id"], "eins: ein Update steht an, Plan vorgeschlagen. zwei: nichts steht an.")
-    # One system alone keeps the request as it was.
+    # One system alone: the same text, naming it.
     owner.post(f"/api/infrastructure/systems/{ids['zwei']}/level", json={"level": "read"}).raise_for_status()
-    alone = start(owner, "patch")
-    assert alone.status_code == 200 and "Patche nur das System „eins“, an keinem anderen System." in alone.json()["prompt"]
+    alone = order(owner, "alle-patchen", [ids["eins"]])
+    assert alone.status_code == 200 and alone.json()["prompt"].startswith("Patche „eins“, an keinem anderen System.")
     assert named(alone.json()["id"]) == [ids["eins"]]
     ended(alone.json()["id"])
     # A guide on the chosen systems, in the order of the page: one run with its approved lines at each.
@@ -2845,10 +2856,12 @@ def test_three_states_a_standard_and_a_check_of_one_system(monkeypatch, peer, ru
         assert str(db.execute("SELECT system_id FROM infrastructure_tasks WHERE task_id=%s", (one.json()["id"],)).fetchone()["system_id"]) == a["id"]
     assert sorted((row["system_id"], row["title"]) for row in owner.get("/api/infrastructure").json()["findings"]) == sorted([
         (b["id"], "Befund 1"), (b["id"], "Alle Hosts laufen."), (b["id"], "vm-03 hat zu wenig Speicher.")])
-    # Fixing names a finding of a system with tasks; nothing else asks for it.
-    assert start(owner, kind="fix", system_id=b["id"]).status_code == 422
-    assert start(owner, kind="patch", system_id=b["id"]).status_code == 422
-    assert start(owner, kind="fix", system_id=b["id"], finding=after["findings"][1]["id"]).status_code == 404
+    # The reading tool and the page name the part a finding is about.
+    assert (small["part"], running["part"]) == ("vm-03", None)
+    # Fixing names a finding, and only a text that names one takes it; a system reached over MCP has no tasks to fix with.
+    assert order(owner, "befund-beheben", [b["id"]]).status_code == 422
+    assert order(owner, "alle-patchen", [b["id"]], finding=small["id"]).status_code == 422
+    assert order(owner, "befund-beheben", [b["id"]], finding=small["id"]).status_code == 404
 
 
 def ssh_system(owner, target):
@@ -3621,3 +3634,80 @@ def test_a_free_line_at_a_lesezugang_is_closed_once_a_run_nobody_watches_read_pr
     assert task["state"] == "completed", task["error"]
     assert seen["before"]["output"].strip() == target.user
     assert "Privates" in seen["free"] and "freigegebenen Aufgabe" in seen["free"] and seen["guide"]["guide"] == "Wartung"
+
+
+def test_the_buttons_with_a_text_start_a_task_that_may_what_it_might_before(monkeypatch, target, rust_server, tmp_path):
+    """„Neu einlesen“, „Alle Systeme patchen“ and „Beheben“ are a text each. The task they start is one nobody watches:
+    it runs what an approved task reads, changes nothing itself and proposes only where a system is on „mit Ja ändern“."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    stranger, _ = account()
+    owner.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    for client, name in ((owner, "alpha"), (owner, "beta"), (stranger, "fremd")):
+        assert enter_ssh(client, target, name=name)[1].status_code == 200
+    page = owner.get("/api/infrastructure").json()
+    alpha, beta = (next(row for row in page["systems"] if row["name"] == name) for name in ("alpha", "beta"))
+    theirs = stranger.get("/api/infrastructure").json()["systems"][0]
+    marker = tmp_path / "changed"
+    owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=alpha["collection"], ai_allowed=True,
+                                           body=sectioned(f"Zweck: Wartung.\n\n- liest: `uname -s`\n- ändert: `touch {marker}`\n", "alpha", "beta"))).raise_for_status()
+    page = owner.get("/api/infrastructure").json()
+    note = guide(page, "Wartung", [row["id"] for row in page["systems"]].index(alpha["id"]))
+    owner.post("/api/infrastructure/guides", json=dict(system_id=alpha["id"], note_id=note["id"], hash=note["hash"])).raise_for_status()
+    owner.post(f"/api/infrastructure/systems/{alpha['id']}/level", json={"level": "confirm"}).raise_for_status()
+
+    def record(task, context, check, progress):
+        native = task["_native"]
+        value(call(native, "lumen_infrastructure_inventory", dict(system_id=alpha["id"], items=[dict(name="vm-01", kind="vm", area="compute")]), 1))
+        value(call(native, "lumen_infrastructure_record", dict(kind="finding", area="compute", aspect="security", severity="important",
+                                                               title="Veraltete Fassung", text="Fassung 1.0 hat eine Lücke.", system_id=alpha["id"], part="vm-01"), 2))
+        check()
+        return "Festgehalten."
+
+    def finished(answer, respond):
+        assert answer.status_code == 200, answer.text
+        monkeypatch.setattr(native_worker, "respond", respond)
+        _, task = run(answer.json()["id"])
+        assert task["state"] == "completed", task["error"]
+        return task
+
+    finished(start(owner, "ask", prompt="Prüfe und halte fest."), record)
+    finding, = owner.get("/api/infrastructure").json()["findings"]
+
+    def acting(task, context, check, progress):
+        native = task["_native"]
+        line = lambda system, command, number: call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=command), number)  # noqa: E731
+        propose = lambda system, number: call(native, "lumen_infrastructure_propose", dict(system_id=system["id"], reason="Probe.", command=f"touch {marker}"), number)  # noqa: E731
+        assert value(line(alpha, "uname -s", 10))["exit_code"] == 0
+        for system, command, number in ((alpha, f"touch {marker}", 11), (beta, "uname -s", 12), (theirs, "uname -s", 13)):
+            refusal(line(system, command, number))
+        read, = value(call(native, "lumen_infrastructure_read", {}, 14))["findings"]
+        assert (read["id"], read["title"], read["part"]) == (finding["id"], "Veraltete Fassung", "vm-01")
+        assert value(propose(alpha, 15))["status"] == "proposed"
+        assert "nur lesen" in refusal(propose(beta, 16))
+        refusal(propose(theirs, 17))
+        assert not marker.exists()
+        check()
+        return "Vorgeschlagen."
+
+    for name, fields in (("bestand-einlesen", {}), ("alle-patchen", {}), ("befund-beheben", dict(finding=finding["id"]))):
+        task = finished(order(owner, name, [alpha["id"]], **fields), acting)
+        assert (task["watched"], task["asked"], task["initiator_id"]) == (False, False, None)
+        assert "„alpha“" in task["prompt"] and "Veraltete Fassung" not in task["prompt"] and (finding["id"] in task["prompt"]) == bool(fields)
+        with connection() as db:
+            marked = db.execute("SELECT kind,system_id,systems FROM infrastructure_tasks WHERE task_id=%s", (task["id"],)).fetchone()
+        assert (marked["kind"], marked["system_id"], [str(row) for row in marked["systems"]]) == ("ask", None, [alpha["id"]])
+        for proposal in owner.get("/api/infrastructure").json()["proposals"]:
+            if proposal["state"] == "pending":
+                owner.post(f"/api/infrastructure/proposals/{proposal['id']}/decline").raise_for_status()
+
+    # Nothing of another account, no finding at another system, and a member who may only read presses none.
+    assert order(owner, "alle-patchen", [alpha["id"], theirs["id"]]).status_code == 404
+    assert order(stranger, "befund-beheben", [theirs["id"]], finding=finding["id"]).status_code == 404
+    assert order(owner, "befund-beheben", [beta["id"]], finding=finding["id"]).status_code == 404
+    reader, reading = account()
+    owner.post("/api/infrastructure/shares", json=dict(email=reading["email"], role="read")).raise_for_status()
+    assert order(reader, "bestand-einlesen", [alpha["id"]], f"?owner={user['id']}").status_code == 403
+    # A later check that completed superseded the finding: nothing to fix any more.
+    finished(start(owner, "check", system_id=alpha["id"]), lambda task, context, check, progress: (check(), "Nichts.")[1])
+    assert order(owner, "befund-beheben", [alpha["id"]], finding=finding["id"]).status_code == 404

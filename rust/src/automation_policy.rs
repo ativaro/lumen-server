@@ -88,12 +88,12 @@ pub(crate) async fn burst(
         .await?;
     Ok(true)
 }
-/// What the budget counts, for the root `r` of a task (`lumen_root`): a run Lumen began by itself, a routine, a schedule
-/// or measurement of the Infrastructure app, an automation step of the background. A subtask counts as one run of
+/// What the budget counts, for the root `r` of a task (`lumen_root`): a run Lumen began by itself, a routine, a schedule,
+/// measurement or event of the Infrastructure app, an automation step of the background. A subtask counts as one run of
 /// the root it was handed work by.
 macro_rules! automatic {
     () => {
-        "(r.routine_id IS NOT NULL AND r.kind='assistant' OR r.idempotency_key LIKE 'infrastructure-schedule:%' OR r.idempotency_key LIKE 'infrastructure-metric:%' OR r.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=r.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(r.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(r.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true'))"
+        "(r.routine_id IS NOT NULL AND r.kind='assistant' OR r.idempotency_key LIKE 'infrastructure-schedule:%' OR r.idempotency_key LIKE 'infrastructure-metric:%' OR r.idempotency_key LIKE 'infrastructure-event:%' OR r.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=r.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(r.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(r.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true'))"
     };
 }
 /// Whether the budget counts this task: a run Lumen began by itself, or a subtask of one.

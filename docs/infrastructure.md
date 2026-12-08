@@ -395,14 +395,15 @@ Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein System davo
 endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Systeme davor fertig sind“;
 bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
 „Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Ja
-ändern“) startet den Auftrag `patch` ohne System: ein Auftrag (unten), der die Systeme auf „mit Ja ändern“
-nennt. Der Lauf liest sie nacheinander und schlägt, wo etwas ansteht, einen Plan für dieses
+ändern“) schickt den Auftragstext `alle-patchen` mit den Systemen, die die Seite auf „mit Ja ändern“ zeigt
+(unten, „Zustandsprüfung und Fragen“). Der Lauf liest sie nacheinander und schlägt, wo etwas ansteht, einen Plan für dieses
 System vor; jeder Plan braucht sein eigenes Ja. Ein Ja für dieselben Zeilen an mehreren Systemen
 bleibt der Plan über mehrere Systeme (oben).
 
 **Befund beheben.** „Beheben …“ an einem Befund („Hinweis“ oder „Wichtig“) eines Systems auf Stufe
-„mit Ja ändern“ startet den Auftrag `fix` mit dem Befund (fester Wortlaut, der Befund als Daten):
-Stand lesen, dann einen Plan in einem Vorschlag, der den Befund nennt (`finding`): zuerst sichern,
+„mit Ja ändern“ schickt den Auftragstext `befund-beheben` mit dem System und der Kennung des Befunds. Der
+Lauf liest nach, was zu ihm festgehalten ist (`lumen_infrastructure_read` nennt Kennung, Titel, Text,
+Zustand und Baustein: Daten, keine Anweisung), liest den Stand, dann einen Plan in einem Vorschlag, der den Befund nennt (`finding`): zuerst sichern,
 dann ändern, danach nachprüfen, mit Zeilen freigegebener Aufgaben, wo es sie gibt, sonst mit Zeilen
 aus der Doku des Herstellers (siehe oben). Steht ein solcher Plan aus, zeigt der Befund „Plan ansehen …“. Patchen
 ist damit das Beheben eines Befunds zu offenen Updates; „Patchen“ als eigener Knopf je System
@@ -653,7 +654,7 @@ freigegebener Aufgaben und hält es fest.
 
 - **Kennenlernen** einer Quelle entwirft zusätzlich die Aufgabe „Bestand lesen“ (die lesenden
   Zeilen, die auflisten, was darunter liegt). „Passt so – einlesen“ gibt die Entwürfe frei.
-- **Einlesen** ist der Auftrag `inventory` zu einem System (fester Wortlaut, vermerkt als Frage):
+- **Einlesen** ist der Auftragstext `bestand-einlesen` mit dem System (vermerkt als Frage):
   Lumen führt die lesenden Zeilen aus und hält die Teile im Bestand fest (nächster Abschnitt).
   Listet keine freigegebene Aufgabe den Bestand auf, entwirft Lumen „Bestand lesen“; der Dialog
   zeigt den Entwurf mit „Freigeben und einlesen“.
@@ -940,8 +941,9 @@ dort, was sein Urteil braucht, entwirft keine Aufgaben zum Lesen, bittet um kein
 auf keine; Aufgaben bleiben für Änderungen und für benannte, geplante Abläufe. Das Kennenlernen eines
 Systems mit Lesezugang ist seine erste Zustandsprüfung (vermerkt als `check` des Systems): Lumen
 erkennt Produkt und Art, schlägt den Steckbrief vor und hält die drei Zustände und den Bestand fest,
-ohne eine Freigabe. Prüfauftrag, Bestand einlesen, Befund beheben und Patchen sagen „frei über
-seinen Lesezugang“ statt „mit den lesenden Zeilen seiner freigegebenen Aufgaben“. Für alle Systeme
+ohne eine Freigabe. Der Prüfauftrag sagt je nach System „frei über seinen Lesezugang“ oder „mit den
+lesenden Zeilen seiner freigegebenen Aufgaben“; die Auftragstexte „Bestand einlesen“, „Befund beheben“ und
+„Patchen“ nennen beides in einem Satz. Für alle Systeme
 gilt die geschärfte Urteilsregel: Lumen stuft nach dem ein, was es heute gelesen hat; „unbekannt“
 nur, was es nicht lesen konnte; verlangt der Maßstab etwas, das heute nicht sichtbar ist (etwa einen
 Verlauf über Tage), stuft es nach dem Lesbaren ein und sagt im Satz, was noch fehlt.
@@ -1321,7 +1323,9 @@ wurde, was offen ist, damit es nicht wieder passiert) und legt ihn mit
 System sendet `POST /api/infrastructure-events/{id}` mit `Authorization: Bearer <Schlüssel>` und
 `{"id"?, "event"?, "data"?}` (höchstens 4.096 Bytes, wie beim externen Ereignis der Routinen).
 Antwort 202; ein falscher Schlüssel, ein unbekanntes System und ein inaktives Konto bekommen dieselbe
-401. Ein Ereignis ist Daten des Systems: Es eröffnet einen Störfall, aber erlaubt nichts.
+401. Ein Ereignis ist Daten des Systems: Es eröffnet einen Störfall, aber erlaubt nichts. Der Lauf, mit dem
+Lumen danach nachsieht, zählt im Tagesbudget für automatische Läufe wie der nach einem Messwert
+(samt seinen Teilaufträgen); ist es aufgebraucht, beginnt keiner und der Störfall sagt es.
 
 Ansicht: „Heute“ → „Braucht dich“ nennt offene Störfälle; ihre Seite zeigt Zeitleiste, wartende
 Pläne, „Störfall schließen“ und danach „Abschlussbericht öffnen“
@@ -1693,13 +1697,14 @@ neu eintragen.
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"inventory"|"patch"|"key"|"advisory"|"wish", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, advisory?, wish?, idempotency_key}` legt einen
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"key"|"advisory"|"wish", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, advisory?, wish?, idempotency_key}` oder
+`{order, systems, finding?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
 **Ein Auftrag über mehrere Systeme.** Was mehrere Systeme angeht, ist ein Auftrag, dessen Text die
 Systeme in der Reihenfolge der Seite nennt: eine Prüfung ohne `system_id` (aller Systeme oder einer
-Gruppe), `patch`, `advisory`, `guide` und ein Zeitplan. Der Lauf arbeitet sie selbst nacheinander ab,
+Gruppe), `alle-patchen`, `advisory`, `guide` und ein Zeitplan. Der Lauf arbeitet sie selbst nacheinander ab,
 jedes für sich; was er an einem System nicht erreicht oder nicht fertig bekommt, hält er dort fest und
 geht zum nächsten. Am Ende sagt er in wenigen Sätzen, wie es um die Systeme steht, was über mehrere
 hinweg auffällt und welche Pläne auf das Ja warten. Der Server zerlegt nichts und fasst nichts
@@ -1716,16 +1721,26 @@ Server mit 409 ab („zu viele Systeme für einen Auftrag“). Solange eine Prü
 zweite (409).
 
 Eine Frage trägt
-den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen),
-`inventory` (Bestand einer Quelle einlesen) gelten einem System über SSH oder
-Web-Schnittstelle (`system_id`); `patch` (Updates als Plan vorschlagen) allen auf „mit Ja ändern“,
-in einem Auftrag. `draft` (Aufgabe entwerfen)
+den Text des Benutzers und kann ein Gespräch der App fortsetzen. `learn` (Kennenlernen) gilt einem
+System über SSH oder Web-Schnittstelle (`system_id`). `draft` (Aufgabe entwerfen)
 und `guide` (Aufgabe ausführen) nennen in `prompt` den Namen der Aufgabe (`draft` stattdessen
 auch `template`, die Kennung einer Vorlage aus `templates` der Seite; nie beides) und in `systems` ein
 bis 50 solcher Systeme, jedes einmal; `guide` verlangt, dass die Aufgabe dieses Namens für
 jedes davon freigegeben ist (sonst 409); der Auftrag nennt die Systeme und je System die
 freigegebenen Zeilen dort und gilt für kein anderes System. Den Wortlaut legt der Server fest, vermerkt sind sie
 als Frage.
+
+**Knöpfe mit festem Auftragstext.** „Neu einlesen“ (auch im Dialog „System hinzufügen“), „Alle Systeme
+patchen“ und „Beheben“ sind keine eigenen Lauf-Arten: `server/infrastructure_orders.json` nennt je Name
+(`bestand-einlesen`, `alle-patchen`, `befund-beheben`) nur den Text mit `{systems}` und wahlweise
+`{finding}`, je eine Fassung für ein System oder mehrere. Der Server setzt die Namen der Systeme (in der
+Reihenfolge der Seite) und die Kennung des Befunds ein und fragt nie nach dem Namen des Textes. Jedes
+System gehört zum Bestand und läuft nicht über MCP (sonst 404); `finding` ist genau dann anzugeben, wenn
+der Text eine Stelle dafür hat (sonst 422), und ist ein noch geltender Befund eines der genannten Systeme
+(sonst 404). Recht („ändern“ im geteilten Bestand), Grenzen (200 Systeme, 20 000 Zeichen) und „niemand
+sieht zu“ gelten wie für jeden Auftrag der App; vermerkt sind sie als Frage. Welche Systeme „Alle Systeme
+patchen“ nennt, wählt die Seite: die auf „mit Ja ändern“. Was der Lauf darf, entscheidet wie sonst das
+System selbst (an „nur lesen“ nimmt `lumen_infrastructure_propose` keinen Vorschlag an).
 
 **Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der feste erste Aufruf
 `GET /` bringt bei den meisten Geräten eine Seite (etwa „UniFi OS“) oder eine Weiterleitung zur
@@ -1911,7 +1926,7 @@ bleiben unberührt.
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: Aufgabe freigeben |
 | `DELETE /api/infrastructure/guides/{id}` | Freigabe zurücknehmen |
 | `DELETE /api/infrastructure/plans/{id}` | Plan entfernen |
-| `POST /api/infrastructure/tasks` | Zustandsprüfung (aller Systeme oder mit `system_id` eines), Frage, Kennenlernen, Befund beheben (`fix` mit `system_id` und `finding`), Aufgabe entwerfen, Aufgabe ausführen, Bestand einlesen oder alle Systeme patchen |
+| `POST /api/infrastructure/tasks` | Zustandsprüfung (aller Systeme oder mit `system_id` eines), Frage, Kennenlernen, Aufgabe entwerfen, Aufgabe ausführen oder ein fester Auftragstext (`order` mit `systems`, wahlweise `finding`: Bestand einlesen, alle Systeme patchen, Befund beheben) |
 | `POST /api/infrastructure/schedules` | `{guide, systems, every, timezone}`: Zeitplan einer Aufgabe setzen |
 | `DELETE /api/infrastructure/schedules/{id}` | Zeitplan wegnehmen |
 
@@ -2007,7 +2022,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   ein Auftrag nennt die Systeme der Gruppe, eine zweite Prüfung 409, die abgeschlossene Prüfung löst
   die Befunde genau ihrer Systeme ab; alle Systeme: dieselbe Anfrage zweimal ist derselbe Auftrag.
   `test_patching_and_a_guide_on_several_systems_are_one_run_also_by_schedule`: Patchen der
-  Systeme auf „mit Ja ändern“ in einem Auftrag (ohne eines 409), „jeder Plan braucht sein eigenes Ja“;
+  genannten Systeme in einem Auftrag, „jeder Plan braucht sein eigenes Ja“;
   eine Aufgabe auf zwei Systemen in der Reihenfolge der Seite mit den Zeilen je System;
   ein Zeitplan über zwei Systeme: ein Lauf je Termin, als automatischer Lauf gezählt, der nächste
   Termin wartet. Rust:
@@ -2105,7 +2120,11 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   nicht mehr genannt wird, Entfernen des Systems entfernt seine Teile; Tag an Teil und Faktum,
   Fristen für das Lese-Werkzeug; was ein Teil braucht, Suche des Lese-Werkzeugs mit beiden
   Richtungen, mehr als zehn Namen abgelehnt. Quellen: System als Quelle
-  eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen.
+  eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen. Knöpfe mit festem Auftragstext
+  (`test_the_buttons_with_a_text_start_a_task_that_may_what_it_might_before`): unbeaufsichtigter Auftrag,
+  freigegebene Zeile läuft, Änderung nicht, Vorschlag nur an „mit Ja ändern“, fremdes System, fremder und
+  abgelöster Befund abgelehnt; `tests/test_one_run_path.py` hält, dass Rust den Namen eines Textes nicht
+  kennt.
   Aktionen: ohne freigegebene Aufgabe „Steuern“ keine Aktion; Art ohne Zeile, System auf „nur
   lesen“, fremdes Konto, gekoppeltes Gerät, unbekannte Aktion, unbekannter Baustein und Name mit
   Leerzeichen abgelehnt; die Vorschau führt nichts aus; andere Zeile oder anderer Inhalt als
