@@ -387,9 +387,14 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     post(open, waiting?.voice ? "" : text, waiting, waiting?.voice ? [] : pending);
   }
   function edit(next: Editing) {
+    const element = stream.current, ended = !!element && element.scrollHeight - element.scrollTop - element.clientHeight < 80;
     setEditing(next); setMenu(""); setError("");
-    // Once the input shows the words, the cursor goes behind them.
-    requestAnimationFrame(() => { const input = field.current; input?.focus(); input?.setSelectionRange(input.value.length, input.value.length); });
+    requestAnimationFrame(() => {
+      // The bar above the input takes room: whoever was at the end stays there.
+      if (ended) element!.scrollTop = element!.scrollHeight;
+      // Once the input shows the words, the cursor goes behind them.
+      const input = field.current; input?.focus(); input?.setSelectionRange(input.value.length, input.value.length);
+    });
   }
   const changeable = (message: Message) => message.sender === me && !message.note && !message.withdrawn && !message.voice;
   const editSent = (message: Message) => edit({ message, text: message.text, bare: !!message.file || linked(message.id).length > 0 });
