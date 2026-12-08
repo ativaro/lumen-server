@@ -2,6 +2,7 @@
 maintenance marker for writes and the worker, and one notice per release for active administrators."""
 import json
 from pathlib import Path
+import re
 import socket
 import threading
 
@@ -160,3 +161,13 @@ def test_no_docker_access_and_the_api_reads_the_marker_only():
     runtime = (ROOT / "updater/src/runtime.rs").read_text()
     assert "python" not in runtime and "127.0.0.1:8000" not in runtime
     assert "update-probe" in runtime
+
+
+def test_the_gateway_is_never_stopped_without_a_deadline():
+    # Its own grace period is endless and every open browser holds an event stream: with
+    # `--timeout -1` the first real "install now" never returned.
+    code = (ROOT / "updater/src/runtime.rs").read_text()
+    calls = re.findall(r"\.compose\(&\[(.*?)\]\)", code, re.S)
+    assert not [call for call in calls if '"-1"' in call and '"web"' in call]
+    for call in re.finditer(r'"down",', code):
+        assert "self.stop_web().await?;" in code[: call.start()].rsplit("async fn", 1)[1]

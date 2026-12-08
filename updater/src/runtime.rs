@@ -340,6 +340,13 @@ impl Runtime {
         Ok(())
     }
 
+    /// The gateway holds an event stream of every open browser and has an endless grace period of
+    /// its own, so it gets a deadline. Work that must finish lives in the worker, which has none.
+    async fn stop_web(&self) -> Result<()> {
+        self.compose(&["stop", "--timeout", "10", "web"]).await?;
+        Ok(())
+    }
+
     async fn compose(&self, args: &[&str]) -> Result<String> {
         let env = self.root.join(".env");
         let images = self.root.join("images.env");
@@ -591,7 +598,7 @@ impl Runtime {
             "waiting",
             "Laufende Arbeiten werden vor der Sicherung geprüft.",
         )?;
-        self.compose(&["stop", "--timeout", "-1", "web"]).await?;
+        self.stop_web().await?;
         let active = self
             .compose(&[
                 "exec",
@@ -658,8 +665,8 @@ impl Runtime {
         let Some(recovery) = saved.recovery else {
             if matches!(saved.phase.as_str(), "opening" | "opening_failed") {
                 // Only reopen the accepted release; never rewind data written after commitment.
-                self.compose(&["stop", "--timeout", "-1", "worker", "web"])
-                    .await?;
+                self.stop_web().await?;
+                self.compose(&["stop", "--timeout", "-1", "worker"]).await?;
                 self.compose(&["rm", "--force", "worker", "web"]).await?;
                 self.reopen().await?;
                 self.phase("complete", "Lumen ist wieder erreichbar.")?;
@@ -670,6 +677,7 @@ impl Runtime {
         if recovery.changed {
             // An interrupted Compose replacement leaves stale container identities and bindings.
             // Remove the project's containers and networks, preserving all bind-mounted data.
+            self.stop_web().await?;
             self.compose(&["down", "--remove-orphans", "--timeout", "-1"])
                 .await?;
             let snapshot = recovery
