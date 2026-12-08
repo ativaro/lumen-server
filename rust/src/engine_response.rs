@@ -2,78 +2,20 @@
 //! the desktop (`lumen_engine::response`) and bounded cleanup.
 use crate::{api::ApiError, engine_process::Engine};
 use serde_json::Value;
-use std::time::Duration;
 use tokio::time::Instant;
 
 pub(crate) use lumen_engine::{Observer, response};
 
 pub(crate) const TIMEOUT: ApiError = ApiError(lumen_engine::TIMEOUT.0, lumen_engine::TIMEOUT.1);
 
-/// The engine can give up on a prompt without writing any reply (a model it does not know, a failing plugin):
-/// `prompt_async` has answered by then, only a `session.error` event and a session that is no longer busy say so, and
-/// the shared reply loop would wait for a reply until the standstill rule. Returns then, with the engine's own words if
-/// it said any.
-// here and not in the shared reply loop, whose source is the desktop repository; the desktop has the same gap.
-async fn abandoned(
-    engine: &Engine,
-    session: &str,
-    mut stream: Option<reqwest::Response>,
-) -> Option<String> {
-    let mut parser = lumen_engine::frames::Events::default();
-    let second = Duration::from_secs(1);
-    let mut beat = tokio::time::interval_at(Instant::now() + second, second);
-    let (mut said, mut idle) = (None::<String>, 0);
-    loop {
-        tokio::select! {
-            chunk = async {
-                match &mut stream {
-                    Some(stream) => stream.chunk().await.ok().flatten(),
-                    None => std::future::pending().await,
-                }
-            } => match chunk.and_then(|bytes| parser.push(&bytes, false).ok()) {
-                Some(frames) => for frame in frames {
-                    let value = lumen_engine::frames::event(frame, &[], |id| {
-                        Ok::<_, lumen_engine::Error>(id.to_owned())
-                    });
-                    let Ok((_, Some(value))) = value else { continue };
-                    let event = value.get("payload").unwrap_or(&value);
-                    let data = &event["properties"];
-                    if event["type"] == "session.error" && data["sessionID"] == session {
-                        let words = data["error"]["data"]["message"].as_str().unwrap_or("");
-                        said = Some(words.lines().next().unwrap_or("").to_owned());
-                    }
-                },
-                None => stream = None,
-            },
-            _ = beat.tick() => {
-                let status = engine.request(lumen_engine::Method::GET, "/session/status", None).await;
-                // An engine that no longer answers ends the reply loop itself.
-                let Ok(status) = status else { continue };
-                let busy = matches!(status[session]["type"].as_str(), Some("busy" | "retry"));
-                idle = if busy { 0 } else { idle + 1 };
-                // The reply loop reads once a second and takes a reply that is there well within this. Said or not, the
-                // same time: the engine gets over some errors (a full context) and answers after all.
-                if idle >= 15 {
-                    return said;
-                }
-                if stream.is_none() {
-                    stream = engine.events().await.ok().flatten();
-                    parser = Default::default();
-                }
-            }
-        }
-    }
-}
-
-/// One model exchange: session setup, consent recheck, response and bounded cleanup. `gave_up` makes the error of an
-/// engine that ended the request without a reply (`abandoned`).
+/// One model exchange: session setup, consent recheck, response and bounded cleanup. An engine that
+/// ends the request without a reply makes the observer's error (`Observer::abandoned`).
 pub(crate) async fn exchange(
     engine: &Engine,
     setup: &crate::engine_session::Setup,
     mut payload: Value,
     deadline: impl Into<Option<Instant>>,
     observer: &impl Observer<Error = ApiError>,
-    gave_up: impl FnOnce(Option<String>) -> ApiError,
 ) -> Result<Value, ApiError> {
     let deadline = deadline.into();
     let mut created = None;
@@ -86,20 +28,10 @@ pub(crate) async fn exchange(
             created = Some(session.clone());
             observer.session(&session).await?;
             observer.phase("session_ready").await?;
+            engine.instruct(&mut payload)?;
             submitted = true;
             observer.phase("model_submitted").await?;
-            let path = format!(
-                "/session/{}",
-                percent_encoding::utf8_percent_encode(&session, percent_encoding::NON_ALPHANUMERIC)
-            );
-            // Listening before the prompt goes out, so that what the engine says about it is not missed.
-            let events = tokio::time::timeout(Duration::from_secs(2), engine.events()).await;
-            let events = events.ok().and_then(Result::ok).flatten();
-            tokio::select! {
-                biased;
-                result = response(engine, &path, payload, deadline, setup.native, observer) => result,
-                said = abandoned(engine, &session, events) => Err(gave_up(said)),
-            }
+            response(engine, &session, payload, deadline, setup.native, observer).await
         };
         // Without a deadline only the observer ends the exchange (`taskexec_engine::LIMITS`).
         match deadline {
@@ -146,14 +78,13 @@ mod tests {
         gives_up: Option<bool>,
         /// The engine reports an error, gets over it and has its reply there a few seconds after it went idle.
         recovers: bool,
+        /// The engine compacted the continuing session and answered under a message of its own.
+        compacts: bool,
         /// A run of this many tool steps: every message poll shows one more, then the answer.
         steps: usize,
         polls: AtomicUsize,
-        incomplete: bool,
-        structured: AtomicBool,
         prompts: AtomicUsize,
         streams: AtomicUsize,
-        status_queries: AtomicUsize,
         aborts: AtomicUsize,
         deletes: AtomicUsize,
         session: &'static str,
@@ -171,13 +102,11 @@ mod tests {
                 blocked: false,
                 gives_up: None,
                 recovers: false,
+                compacts: false,
                 steps: 0,
                 polls: AtomicUsize::new(0),
-                incomplete: false,
-                structured: AtomicBool::new(false),
                 prompts: AtomicUsize::new(0),
                 streams: AtomicUsize::new(0),
-                status_queries: AtomicUsize::new(0),
                 aborts: AtomicUsize::new(0),
                 deletes: AtomicUsize::new(0),
                 session: "turn_1",
@@ -222,23 +151,6 @@ mod tests {
                 state.aborts.fetch_add(1, Ordering::SeqCst);
                 reply(json!(true))
             }
-            ("POST", "/session/turn_1/message") => {
-                state.prompts.fetch_add(1, Ordering::SeqCst);
-                state.started.store(true, Ordering::SeqCst);
-                state.structured.store(true, Ordering::SeqCst);
-                *state.payload.lock().unwrap() = payload;
-                if state.blocked {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                }
-                let time = if state.incomplete {
-                    json!({})
-                } else {
-                    json!({"completed": 1})
-                };
-                reply(
-                    json!({"info":{"role":"assistant","time":time,"structured":{"answer":"verified"}},"parts":[]}),
-                )
-            }
             ("POST", "/session/turn_1/prompt_async") => {
                 state.prompts.fetch_add(1, Ordering::SeqCst);
                 state.started.store(true, Ordering::SeqCst);
@@ -246,7 +158,7 @@ mod tests {
                 reply(json!({}))
             }
             ("DELETE", "/session/turn_1") => {
-                assert_eq!(uri.path(), "/session/turn%5F1");
+                assert_eq!(uri.path(), "/session/turn_1");
                 state.deletes.fetch_add(1, Ordering::SeqCst);
                 reply(json!(true))
             }
@@ -263,6 +175,10 @@ mod tests {
                                 .send(Ok(Bytes::from(format!("data: {frame}\n\n"))))
                                 .await;
                         }
+                        send.closed().await;
+                        return;
+                    }
+                    if state.compacts {
                         send.closed().await;
                         return;
                     }
@@ -296,6 +212,27 @@ mod tests {
                     ))
                     .unwrap()
             }
+            ("GET", "/session/turn_1/message") if state.compacts => {
+                let row = |id: &str, role: &str, at: u32, parent: &str, text: &str| {
+                    json!({"info":{"id":id,"sessionID":"turn_1","role":role,"parentID":parent,"summary":id == "msg_summary",
+                        "time":{"created":at,"completed":at},"finish":if text.is_empty() {"tool-calls"} else {"stop"}},
+                    "parts":[{"id":format!("{id}-p"),"messageID":id,"sessionID":"turn_1","type":"text","text":text}]})
+                };
+                reply(json!([
+                    row("msg_asked", "user", 1, "", "Go on"),
+                    row("msg_step", "assistant", 2, "msg_asked", ""),
+                    row("msg_full", "user", 3, "", ""),
+                    row(
+                        "msg_summary",
+                        "assistant",
+                        4,
+                        "msg_full",
+                        "Summary of the work"
+                    ),
+                    row("msg_on", "user", 5, "", "Continue"),
+                    row("msg_done", "assistant", 6, "msg_on", "Verified final"),
+                ]))
+            }
             ("GET", "/session/turn_1/message") if state.steps > 0 => {
                 let done = state.polls.fetch_add(1, Ordering::SeqCst);
                 let mut rows: Vec<Value> = (0..done.min(state.steps)).map(|i| json!(
@@ -319,14 +256,12 @@ mod tests {
                     json!([])
                 },
             ),
-            ("GET", "/session/status") if state.gives_up.is_some() || state.recovers => {
+            ("GET", "/session/status")
+                if state.gives_up.is_some() || state.recovers || state.compacts =>
+            {
                 reply(json!({}))
             }
             ("GET", "/session/status") => {
-                let queries = state.status_queries.fetch_add(1, Ordering::SeqCst) + 1;
-                if state.structured.load(Ordering::SeqCst) && queries >= 2 {
-                    state.finished.store(true, Ordering::SeqCst);
-                }
                 let kind = if state.finished.load(Ordering::SeqCst) {
                     "idle"
                 } else {
@@ -385,16 +320,8 @@ mod tests {
             progress: Some(Mutex::new(Progress::new(limits))),
             ..Worker::default()
         };
-        let payload = if native {
-            json!({})
-        } else {
-            json!({"format":{"type":"json_schema","schema":{"type":"object"}}})
-        };
         let started = Instant::now();
-        let result = exchange(&engine, &setup(native), payload, None, &worker, |_| {
-            ended("gave up")
-        })
-        .await;
+        let result = exchange(&engine, &setup(native), json!({}), None, &worker).await;
         server.abort();
         (result, state, started.elapsed())
     }
@@ -492,6 +419,8 @@ mod tests {
         revoke: Option<Arc<Peer>>,
         /// The rule of every run (`taskexec_engine::LIMITS`), fed as a task's run feeds it.
         progress: Option<Mutex<Progress>>,
+        /// What the engine said when it gave up on the prompt.
+        told: Mutex<Option<Option<String>>>,
     }
     impl Observer for Worker {
         type Error = ApiError;
@@ -532,6 +461,10 @@ mod tests {
             self.usage.lock().unwrap().push((session.into(), usage));
             Ok(())
         }
+        fn abandoned(&self, said: Option<&str>) -> ApiError {
+            *self.told.lock().unwrap() = Some(said.map(str::to_owned));
+            ended("gave up")
+        }
     }
 
     fn setup(native: bool) -> Setup {
@@ -558,7 +491,6 @@ mod tests {
             payload,
             Instant::now() + Duration::from_secs_f64(seconds),
             worker,
-            |_| ended("gave up"),
         )
         .await
     }
@@ -573,15 +505,16 @@ mod tests {
                 ..Peer::default()
             })
             .await;
-            let told = Mutex::new(None);
             let (worker, setup) = (Worker::default(), setup(true));
-            let run = exchange(&engine, &setup, json!({}), None, &worker, |said| {
-                *told.lock().unwrap() = Some(said);
-                ended("gave up")
-            });
+            let run = exchange(&engine, &setup, json!({}), None, &worker);
             let result = tokio::time::timeout(Duration::from_secs(25), run).await;
             assert_eq!(result.expect("the run ends").unwrap_err().1, "gave up");
-            let told = told.lock().unwrap().take().expect("the caller is told");
+            let told = worker
+                .told
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the caller is told");
             assert_eq!(
                 told.as_deref(),
                 says.then_some("Model not found: openai/none.")
@@ -609,6 +542,220 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_that_had_waited_gets_its_answer_after_the_engine_compacted() {
+        // A run that continues names its prompt. After compacting, the engine goes on under
+        // messages of its own, and the reply no longer hangs on that prompt.
+        let (engine, _, server) = peer(Peer {
+            compacts: true,
+            ..Peer::default()
+        })
+        .await;
+        let (worker, setup) = (Worker::default(), setup(true));
+        let payload = json!({"messageID":"msg_asked"});
+        let reply = run(&engine, &setup, payload, 25., &worker)
+            .await
+            .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+        assert_eq!(reply["parts"][0]["text"], "Verified final");
+        // The summary is the engine's own note, never the person's answer.
+        assert_eq!(*worker.texts.lock().unwrap(), ["Verified final"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_runs_own_engine_reads_the_system_text_from_its_file() {
+        let (engine, state, server) = peer(Peer {
+            mcp: json!({"lumen":{"status":"connected"},"m_123456789012":{"status":"failed"}}),
+            ..Peer::default()
+        })
+        .await;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let engine = engine.instructed(file.reopen().unwrap());
+        let unavailable = Setup {
+            remote: vec!["m_123456789012".into()],
+            ..setup(true)
+        };
+        // Also the note on a connection that is not there, then a shorter text with nothing left over.
+        for (setup, expected) in [
+            (
+                unavailable,
+                "Be Lumen.\nUnavailable remote MCP connections:",
+            ),
+            (setup(true), "Be Lumen."),
+        ] {
+            let payload = json!({"system":"Be Lumen.","parts":[]});
+            run(&engine, &setup, payload, 25., &Worker::default())
+                .await
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            assert!(state.payload.lock().unwrap().get("system").is_none());
+            let written = std::fs::read_to_string(file.path()).unwrap();
+            assert!(written.starts_with(expected), "{written}");
+            assert_eq!(
+                written.contains("Unavailable"),
+                expected.contains("Unavailable")
+            );
+        }
+        server.abort();
+    }
+
+    /// The model of the test below and Lumen's tool listener, on the one local port the engine's cage
+    /// opens. Answers in order; the second step is a tool call that reports a context far beyond full,
+    /// and a request without tools is the engine compacting.
+    async fn model(
+        State(asked): State<Arc<Mutex<Vec<Value>>>>,
+        axum::Json(request): axum::Json<Value>,
+    ) -> Response {
+        let tooled = request["tools"].is_array();
+        let step = {
+            let mut asked = asked.lock().unwrap();
+            asked.push(request);
+            asked.iter().filter(|r| r["tools"].is_array()).count()
+        };
+        let text = |text: &str| (json!({"role":"assistant","content":text}), "stop", 100);
+        let (delta, finish, used) = match (tooled, step) {
+            (false, _) => text("Summary of the work."),
+            (true, 1) => text("First answer."),
+            (true, 2) => (
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function",
+                    "function":{"name":"lumen_work","arguments":"{}"}}]}),
+                "tool_calls",
+                10_000_000,
+            ),
+            _ => text("Done after compacting."),
+        };
+        let chunk = |delta: Value, finish: Value, usage: Value| {
+            format!(
+                "data: {}\n\n",
+                json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"deepseek-flash",
+                    "choices":[{"index":0,"delta":delta,"finish_reason":finish}],"usage":usage})
+            )
+        };
+        let body = chunk(delta, Value::Null, Value::Null)
+            + &chunk(
+                json!({}),
+                json!(finish),
+                json!({"prompt_tokens":used,"completion_tokens":5,"total_tokens":used + 5}),
+            )
+            + "data: [DONE]\n\n";
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    async fn tool(axum::Json(call): axum::Json<Value>) -> Response {
+        let Some(id) = call.get("id") else {
+            return Response::builder()
+                .status(StatusCode::ACCEPTED)
+                .body(Body::empty())
+                .unwrap();
+        };
+        let result = match call["method"].as_str() {
+            Some("initialize") => {
+                json!({"protocolVersion":call["params"]["protocolVersion"],"capabilities":{"tools":{}},
+                    "serverInfo":{"name":"lumen","version":"1"}})
+            }
+            Some("tools/list") => {
+                json!({"tools":[{"name":"work","description":"Do the next step.",
+                    "inputSchema":{"type":"object","properties":{}}}]})
+            }
+            Some("tools/call") => json!({"content":[{"type":"text","text":"Done."}]}),
+            _ => {
+                return reply(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"none"}}),
+                );
+            }
+        };
+        reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+
+    /// Against the real engine: it compacts on its own in a session that continues after a wait.
+    /// Run with `LUMEN_DATA` (an empty folder), `LUMEN_OPENCODE_BIN` (the pinned binary),
+    /// `LUMEN_ENGINE_SANDBOX` (the built `lumen-backend`) and `LUMEN_ENGINE_SKILLS`
+    /// (`server/skills`): `cargo test a_real_engine -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs the pinned OpenCode binary and its packages"]
+    async fn a_real_engine_keeps_the_system_text_and_finishes_after_compacting() {
+        use crate::engine_process::{Native, Runtime};
+        use axum::routing::post;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let router = Router::new()
+            .route("/v1/chat/completions", post(model))
+            .route("/mcp", post(tool))
+            .with_state(asked.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        // A model of the engine's own list: only with a known context size does it compact on its own.
+        let cfg = json!({"provider":"deepseek","model":"deepseek/deepseek-flash","api_key":"synthetic",
+            "base_url":format!("http://{address}/v1")});
+        let runtime = Runtime {
+            native: Some(Native {
+                url: format!("http://{address}/mcp"),
+                token: "synthetic".into(),
+                port: address.port(),
+                remote_mcp: serde_json::Map::new(),
+                remote_ports: vec![],
+                learning: false,
+                task: Some(uuid::Uuid::new_v4()),
+            }),
+            vision: false,
+        };
+        let user = uuid::Uuid::new_v4();
+        let mut session: Option<String> = None;
+        // The first exchange, then the run goes on after its wait, with a new engine in its folder.
+        for expected in ["First answer.", "Done after compacting."] {
+            let mut engine = Engine::spawn_runtime(user, &cfg, &runtime)
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            engine
+                .ready()
+                .await
+                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            let mut payload = json!({"agent":"lumen-native",
+                "model":{"providerID":"deepseek","modelID":"deepseek-flash"},
+                "system":"Marker LUMEN-SYSTEM-TEXT.","parts":[{"type":"text","text":"Go on."}]});
+            if let Some(session) = &session {
+                let rows = engine
+                    .messages(session, None)
+                    .await
+                    .unwrap()
+                    .json()
+                    .unwrap();
+                payload["messageID"] =
+                    json!(crate::taskexec_resume::message_id(rows.as_array().unwrap()));
+            }
+            let worker = Worker::default();
+            let setup = Setup {
+                resume: session.clone(),
+                ..setup(true)
+            };
+            let answer = run(&engine, &setup, payload, 60., &worker)
+                .await
+                .unwrap_or_else(|e| panic!("{expected} {} {}", e.0, e.1));
+            let text: String = answer["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            assert_eq!(text, expected, "{answer}");
+            session = Some(worker.sessions.lock().unwrap()[0].clone());
+            engine.close().await;
+        }
+        let asked = asked.lock().unwrap();
+        let steps: Vec<&Value> = asked.iter().filter(|r| r["tools"].is_array()).collect();
+        assert!(asked.len() > steps.len(), "the engine compacted");
+        for (step, request) in steps.iter().enumerate() {
+            let sent = request["messages"].to_string();
+            assert!(
+                sent.contains("LUMEN-SYSTEM-TEXT"),
+                "step {step} went without the system text"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn native_response_streams_and_does_not_repeat_prompt() {
         let (engine, state, server) = peer(Peer::default()).await;
         let worker = Worker::default();
@@ -622,45 +769,6 @@ mod tests {
         assert_eq!(texts.last().map(String::as_str), Some("Verified final"));
         assert!(worker.traces.load(Ordering::SeqCst) > 0);
         assert_eq!(state.prompts.load(Ordering::SeqCst), 1);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn structured_response_keeps_typed_result() {
-        let (engine, state, server) = peer(Peer::default()).await;
-        let payload = json!({"format":{"type":"json_schema","schema":{"type":"object"}}});
-        let value = run(&engine, &setup(false), payload, 180.0, &Worker::default())
-            .await
-            .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
-        assert_eq!(value["info"]["structured"], json!({"answer":"verified"}));
-        assert_eq!(state.prompts.load(Ordering::SeqCst), 1);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn native_structured_result_waits_for_idle() {
-        let (engine, state, server) = peer(Peer::default()).await;
-        let payload = json!({"format":{"type":"json_schema","schema":{"type":"object"}}});
-        let value = run(&engine, &setup(true), payload, 180.0, &Worker::default())
-            .await
-            .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
-        assert_eq!(value["info"]["structured"], json!({"answer":"verified"}));
-        assert!(state.status_queries.load(Ordering::SeqCst) >= 2);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn structured_result_must_be_complete() {
-        let (engine, _state, server) = peer(Peer {
-            incomplete: true,
-            ..Peer::default()
-        })
-        .await;
-        let payload = json!({"format":{"type":"json_schema","schema":{"type":"object"}}});
-        let error = run(&engine, &setup(false), payload, 180.0, &Worker::default())
-            .await
-            .unwrap_err();
-        assert_eq!(error.0, StatusCode::UNPROCESSABLE_ENTITY);
         server.abort();
     }
 
@@ -766,11 +874,11 @@ mod tests {
                 resume: None,
                 ..setup(true)
             };
-            let payload = json!({"system":"Lumen","format":{"type":"json_schema"}});
+            let payload = json!({"system":"Lumen"});
             let value = run(&engine, &setup, payload, 180.0, &worker)
                 .await
                 .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
-            assert_eq!(value["info"]["structured"], json!({"answer":"verified"}));
+            assert_eq!(value["parts"][0]["text"], "Verified final");
             assert_eq!(
                 *worker.phases.lock().unwrap(),
                 [
@@ -790,12 +898,9 @@ mod tests {
                 permissions[0],
                 json!({"permission":"*","pattern":"*","action":"deny"})
             );
-            for allowed in ["StructuredOutput", "m_123456789012_*"] {
-                assert!(
-                    permissions
-                        .contains(&json!({"permission":allowed,"pattern":"*","action":"allow"}))
-                );
-            }
+            assert!(permissions.contains(
+                &json!({"permission":"m_123456789012_*","pattern":"*","action":"allow"})
+            ));
             let system = state.payload.lock().unwrap()["system"].clone();
             let system = system.as_str().unwrap();
             assert!(system.contains("m_123456789012") && !system.contains("private-remote-secret"));

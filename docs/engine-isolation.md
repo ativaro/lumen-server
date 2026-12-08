@@ -68,9 +68,7 @@ MCP-Port erreichbar; der Dienst prüft einen kurzlebigen, auftragsgebundenen Zug
 Dies ist keine Domain-Allowlist: HTTPS-Ziele bleiben erreichbar. Landlock verbirgt
 keine Dateimetadaten durch `stat`; daraus folgt keine Erlaubnis zum Lesen.
 OpenCodes Berechtigungen beginnen mit `* = deny`. Normale Aufträge können
-Lumen-Fachwerkzeuge über den serverseitigen Broker nutzen; `StructuredOutput`
-transportiert dabei validierte Entscheidungen und führt selbst keine externe
-Aktion aus. Im nativen Pfad sind der konkrete Lumen-Skill und der auftragsgebundene
+Lumen-Fachwerkzeuge über den serverseitigen Broker nutzen. Im nativen Pfad sind der konkrete Lumen-Skill und der auftragsgebundene
 MCP-Katalog freigegeben. Beliebige Shell-/Dateisystemwerkzeuge bleiben gesperrt;
 Auftrags-, Geräte- und Quellenrechte werden im Server geprüft. Höchstens vier Prozesse
 je API-/Worker-Prozess; beim nächsten Zugriff werden zehn Minuten ungenutzte

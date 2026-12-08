@@ -3,8 +3,8 @@
 New interactive server conversations automatically receive a bounded tool catalogue.
 The model chooses operations from typed schemas in any language; there is no keyword
 router. The current native OpenCode path exposes the authorized catalogue through
-a task-bound MCP broker; the structured-decision path remains the explicit fallback.
-Both execute the same server operations and return verified results to the model.
+a task-bound MCP broker, which executes the server operations and returns verified
+results to the model.
 See [native execution](native-memory.md) for selection and isolation. Tool descriptions are the
 server-specific operating instructions. Desktop Python/Qt modules are not copied.
 
