@@ -206,8 +206,11 @@ def test_an_event_of_a_system_opens_a_stoerfall_and_allows_nothing(monkeypatch, 
     wrong = remote.post(path, json=event, headers={"Authorization": "Bearer " + "x" * 43})
     for refused in (remote.post(path, json=event), remote.post(f"/api/infrastructure-events/{uuid4()}", json=event, headers=headers)):
         assert (refused.status_code, refused.json()) == (wrong.status_code, wrong.json()) == (401, wrong.json())
+    left = owner.get("/api/automation-budget").json()["remaining"]
     first = remote.post(path, json=event, headers=headers)
     assert (first.status_code, first.json()) == (202, {"accepted": True, "duplicate": False})
+    # The run an event starts takes a place of the day's budget for automatic runs.
+    assert owner.get("/api/automation-budget").json()["remaining"] == left - 1
     (incident,) = incidents(user)
     assert incident["title"] == "Ereignis von „mail-01“: Warteschlange über 500" and len(incident["tasks"]) == 1
     task = owner.get(f"/api/tasks/{incident['tasks'][0]}").json()
