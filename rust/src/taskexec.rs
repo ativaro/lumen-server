@@ -607,7 +607,9 @@ impl Body {
                     let mut tx = self.actor().await?;
                     let steps = crate::acts::instructions(&mut tx).await.map_err(hidden)?;
                     tx.commit().await?;
-                    let why = if task["device_key_missing"] == true {
+                    let why = if task["device_confirmation_expired"] == true {
+                        format!("\n\n{}", crate::acts::CONFIRMATION_EXPIRED)
+                    } else if task["device_key_missing"] == true {
                         format!("\n\n{}", crate::acts::KEY_MISSING)
                     } else {
                         String::new()

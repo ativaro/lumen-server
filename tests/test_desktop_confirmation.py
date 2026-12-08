@@ -1,0 +1,163 @@
+"""A connected desktop counts as the person for 30 days from her last confirmation (zielbild.md, decision 13).
+
+Afterwards nothing is signed out or locked: Lumen answers as before and only proposes, until she confirms with one
+click in her browser. Connections that exist when this arrives start their 30 days then (migration 296).
+"""
+import hashlib
+from datetime import timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+import database
+import native_worker
+from database import connection
+from test_auth import account
+from test_desktop_app_session import RENEW
+from test_desktop_seat import app_session, asked, bearer, listed, pair, send, task
+from test_project_collections import create
+from test_tool_rights import refused
+
+MIGRATIONS = Path(__file__).parents[1] / "server/migrations"
+OVER = "30 Tage seit deiner letzten Bestätigung sind abgelaufen"
+
+
+def lapse(device):
+    with connection() as db:
+        db.execute("UPDATE devices SET confirmed_until=now()-interval '1 second' WHERE id=%s", (device,))
+
+
+def row(device):
+    with connection() as db:
+        return db.execute("""SELECT token_hash,seat_hash,permissions_revision,revoked,confirmed_until,
+            confirmed_until-now() AS left_over FROM devices WHERE id=%s""", (device,)).fetchone()
+
+
+def thirty_days(left):
+    return timedelta(days=30, minutes=-5) < left <= timedelta(days=30)
+
+
+def sent(credential):
+    answered = send(bearer(credential))
+    assert answered.status_code == 200, answered.text
+    return task(answered.json()["id"])
+
+
+def test_after_thirty_days_the_desktop_still_answers_and_only_proposes(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    device = desktop["device_id"]
+    # Connecting is her confirmation.
+    assert thirty_days(row(device)["left_over"])
+    assert sent(desktop["seat_token"])["watched"] is True
+    project = create(owner, "Projekt")
+    window, session = app_session(bearer(desktop["seat_token"]), user, desktop)
+    assert asked(owner, window, project)["watched"] is True
+    lapse(device)
+    # The conversation is taken as before; nobody counts as watching it, and the task says why.
+    mine = sent(desktop["seat_token"])
+    assert mine["watched"] is False and mine["initiator_id"] is None and mine["asked"] is True
+    assert mine["device_confirmation_expired"] is True and mine["device_key_missing"] is False
+    # So does a window that was signed in while it still counted: no new sign-in, no sign-out.
+    theirs = asked(owner, window, project)
+    assert theirs["watched"] is False and theirs["device_confirmation_expired"] is True and theirs["device_key_missing"] is False
+    assert window.get("/api/me").status_code == 200
+    assert bearer(desktop["token"]).post(RENEW, json={"app": "projects", "session_hash": session}).status_code == 200
+    again, _ = app_session(bearer(desktop["seat_token"]), user, desktop, "code")
+    assert again.get("/api/me").status_code == 200
+    # Her yes over the desktop does not count either, and is told why and where it does.
+    for path in (f"/bridge/tasks/{mine['id']}/approvals/proposal/{uuid4()}", f"/bridge/tasks/{mine['id']}/approvals/call/{uuid4()}"):
+        denied = bearer(desktop["seat_token"]).post(path, json={"allow": True})
+        assert denied.status_code == 403 and OVER in denied.json()["detail"] and "unter Geräte" in denied.json()["detail"], denied.text
+    # A program with the device token and her browser are what they were.
+    program = sent(desktop["token"])
+    assert program["watched"] is False and program["device_confirmation_expired"] is False and program["device_key_missing"] is False
+    typed = owner.post("/api/tasks", json=dict(prompt="Hallo", idempotency_key=str(uuid4()))).json()
+    assert task(typed["id"])["watched"] is True and task(typed["id"])["device_confirmation_expired"] is False
+    shown = listed(owner, device)
+    assert shown["confirmation_expired"] is True and shown["confirmed_until"] and shown["revoked"] is False
+    # A desktop without a key has nothing to confirm.
+    without = listed(owner, pair(owner, seat=None)["device_id"])
+    assert without["confirmed_until"] is None and without["confirmation_expired"] is False
+
+
+def test_one_click_in_her_browser_counts_again_without_disconnecting(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    device = desktop["device_id"]
+    project = create(owner, "Projekt")
+    window, _ = app_session(bearer(desktop["seat_token"]), user, desktop)
+    lapse(device)
+    before = row(device)
+    assert sent(desktop["seat_token"])["watched"] is False
+    path = f"/api/devices/{device}/confirm"
+    # Neither the desktop itself (a window of it, its key, its token) nor another account confirms.
+    for client in (window, bearer(desktop["seat_token"]), bearer(desktop["token"])):
+        denied = client.post(path, json={})
+        assert denied.status_code in (401, 403), (denied.status_code, denied.text)
+    assert account()[0].post(path, json={}).status_code == 404
+    assert row(device)["confirmed_until"] == before["confirmed_until"]
+    confirmed = owner.post(path, json={})
+    assert confirmed.status_code == 200 and set(confirmed.json()) == {"id", "confirmed_until"}, confirmed.text
+    after = row(device)
+    assert thirty_days(after["left_over"])
+    # The date moved and nothing else: the same token, key, rights and sessions.
+    for name in ("token_hash", "seat_hash", "permissions_revision", "revoked"):
+        assert after[name] == before[name], name
+    mine = sent(desktop["seat_token"])
+    assert mine["watched"] is True and mine["device_confirmation_expired"] is False and mine["initiator_id"] == user["id"]
+    assert asked(owner, window, project)["watched"] is True
+    assert listed(owner, device)["confirmation_expired"] is False
+    # Confirmed early, the 30 days run from this click; a new connection is a confirmation too.
+    with connection() as db:
+        db.execute("UPDATE devices SET confirmed_until=now()+interval '2 days' WHERE id=%s", (device,))
+    assert owner.post(path, json={}).status_code == 200 and thirty_days(row(device)["left_over"])
+    lapse(device)
+    assert sent(pair(owner, target=device)["seat_token"])["watched"] is True and thirty_days(row(device)["left_over"])
+    # Nothing to confirm without a key or after disconnecting.
+    assert owner.post(f"/api/devices/{pair(owner, seat=None)['device_id']}/confirm", json={}).status_code == 404
+    assert owner.delete("/api/devices/" + device).status_code == 200
+    assert owner.post(path, json={}).status_code == 404
+
+
+def test_a_refused_changing_tool_names_the_lapsed_confirmation_and_the_click(isolated_database):
+    _, user = account()
+    lapsed = native_worker.running_task(user, watched=False, device_confirmation_expired=True)
+    status, text = refused(lapsed, "lumen_notes_create", dict(title="Direkt", body="x"))
+    assert status == 403, text
+    for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "lumen_act", "trennen muss sie nichts"):
+        assert part in text, (part, text)
+    assert "Verbindung wiederherstellen" not in text
+
+
+@pytest.fixture
+def before_296(monkeypatch, request):
+    def schema():
+        with connection() as db:
+            db.execute("CREATE TABLE schema_migrations(version text PRIMARY KEY)")
+            for path in sorted(MIGRATIONS.glob("*.sql")):
+                if path.name >= "296":
+                    break
+                db.execute(path.read_text())
+                db.execute("INSERT INTO schema_migrations VALUES(%s)", (path.name,))
+
+    with monkeypatch.context() as setup:
+        setup.setattr(database, "migrate", schema)
+        request.getfixturevalue("isolated_database")
+
+
+def test_existing_connections_start_their_thirty_days_with_the_update(before_296):
+    device = uuid4()
+    stored = "SELECT xmin::text AS written,pg_relation_filenode('devices') AS file,to_jsonb(d)-'confirmed_until' AS row FROM devices d"
+    with connection() as db:
+        db.execute("SET session_replication_role=replica")  # the row alone, without its account
+        db.execute("INSERT INTO devices(id,user_id,name,token_hash,seat_hash,created) VALUES(%s,%s,'Seit Langem',%s,%s,now()-interval '200 days')",
+                   (device, uuid4(), hashlib.sha256(b"t").hexdigest(), hashlib.sha256(b"s").hexdigest()))
+    with connection() as db:
+        before = db.execute(stored).fetchone()
+    with connection() as db:
+        db.execute((MIGRATIONS / "296_desktop_confirmed.sql").read_text())
+    with connection() as db:
+        assert db.execute(stored).fetchone() == before, "an existing row or its table was rewritten"
+        assert thirty_days(db.execute("SELECT confirmed_until-now() AS left_over FROM devices WHERE id=%s", (device,)).fetchone()["left_over"])

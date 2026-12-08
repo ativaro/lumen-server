@@ -151,11 +151,18 @@ pub struct RequestTransaction {
 
 impl RequestTransaction {
     /// Whether this transaction is the person's own at her desktop: it began with her own key of the device
-    /// (`Database::begin_seat`), or in an app session issued with it. The device token alone, which every program on
-    /// the computer may hold, never is. `task_create::mark` and the decisions of approvals read it.
+    /// (`Database::begin_seat`), or in an app session issued with it, within 30 days of her last confirmation of the
+    /// device (`devices.confirmed_until`). The device token alone, which every program on the computer may hold,
+    /// never is. `task_create::mark` and the decisions of approvals read it.
     pub(crate) async fn person_key(&mut self) -> Result<bool, Error> {
+        Ok(self.seat().await? == "on")
+    }
+
+    /// What the mark of this transaction says: `on` (her own), `lapsed` (her key, but the confirmation is over),
+    /// `off` (a desktop without a key) or empty.
+    pub(crate) async fn seat(&mut self) -> Result<String, Error> {
         Ok(
-            sqlx::query_scalar("SELECT coalesce(current_setting('lumen.seat',true),'')='on'")
+            sqlx::query_scalar("SELECT coalesce(current_setting('lumen.seat',true),'')")
                 .fetch_one(self.connection())
                 .await?,
         )
@@ -557,10 +564,10 @@ impl Database {
     /// paired route, or the person's own key of that desktop (`devices.seat_hash`, issued only when she pairs).
     /// Only the route that creates a task asks for it; every other route, MCP included, takes the token alone.
     /// The key gives the rights of the device and nothing more. It marks the transaction for
-    /// `task_create::mark` (`lumen.seat`, local to the transaction: `on` with the key, `off` with the device token
-    /// of a desktop that has no key yet), which is the one place that reads it, and for the decisions of approvals
-    /// (`person_key`). An app session issued with the key (`auth_desktop::ticket`) marks its transactions `on` the
-    /// same way.
+    /// `task_create::mark` (`lumen.seat`, local to the transaction: `on` with the key, `lapsed` with the key once her
+    /// confirmation of the desktop is over, `off` with the device token of a desktop that has no key yet), which is
+    /// the one place that reads it, and for the decisions of approvals (`person_key`). An app session issued with the
+    /// key (`auth_desktop::ticket`) marks its transactions the same way.
     pub(crate) async fn begin_seat(
         &self,
         headers: &HeaderMap,
@@ -612,9 +619,9 @@ impl Database {
             .ok_or(Error::RevokedDeviceToken)?;
         let id: Uuid = user.try_get("id")?;
         let device_query = if program {
-            sqlx::query("SELECT id,kind,capabilities,false AS seated,false AS keyed FROM devices WHERE user_id=$1 AND NOT revoked AND kind='desktop' AND program_hash=$2 FOR UPDATE").bind(id).bind(hash)
+            sqlx::query("SELECT id,kind,capabilities,false AS seated,false AS keyed,false AS confirmed FROM devices WHERE user_id=$1 AND NOT revoked AND kind='desktop' AND program_hash=$2 FOR UPDATE").bind(id).bind(hash)
         } else {
-            sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated,seat_hash IS NOT NULL AS keyed FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE").bind(id).bind(hash).bind(seat)
+            sqlx::query("SELECT id,kind,capabilities,($3 AND kind='desktop' AND seat_hash=$2 AND token_hash<>$2) AS seated,seat_hash IS NOT NULL AS keyed,confirmed_until>clock_timestamp() AS confirmed FROM devices WHERE user_id=$1 AND NOT revoked AND (token_hash=$2 OR ($3 AND kind='desktop' AND seat_hash=$2)) FOR UPDATE").bind(id).bind(hash).bind(seat)
         };
         let device = device_query
             .fetch_optional(&mut *tx)
@@ -659,15 +666,20 @@ impl Database {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
-        // `on`: the person's own key. `off`: a route that offers the key was shown the device token only by a
+        // `on`: the person's own key. `lapsed`: her key, but her last confirmation of the desktop is over, so it does
+        // not count as her. `off`: a route that offers the key was shown the device token only by a
         // desktop that has no key yet, which `task_create::mark` reads as "her desktop is not connected once more".
         // A desktop that has a key sends it from her conversation; the token alone on such a route is a program on
         // her computer (the command line `task`), and connecting once more would change nothing for it. That, and a
         // route that offers no key (`begin_device`, MCP), sets nothing: nobody sat there to show it.
         let keyed: bool = device.try_get("keyed")?;
         if seated || (seat && !keyed) {
+            let mark = match seated {
+                true => seat_mark(device.try_get("confirmed")?),
+                false => "off",
+            };
             sqlx::query("SELECT set_config('lumen.seat',$1,true)")
-                .bind(if seated { "on" } else { "off" })
+                .bind(mark)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -1028,14 +1040,15 @@ impl Database {
             capabilities: Vec::new(),
         };
         let device_id = row.try_get::<Option<Uuid>, _>("device_id")?;
-        // An app session of a desktop issued with the person's own key of it (`auth_desktop::ticket`).
-        let mut seated = false;
+        // An app session of a desktop issued with the person's own key of it (`auth_desktop::ticket`): its mark,
+        // judged by her last confirmation of that desktop at each use, not when the session was issued.
+        let mut seated = None;
         // Fail closed: a browser session whose clock check failed after the lock is not scoped.
         if device_id.is_none() && !browser_scoped {
             return Err(Error::Login);
         }
         if let Some(device_id) = device_id {
-            let device = sqlx::query("SELECT kind,capabilities,permissions_revision FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
+            let device = sqlx::query("SELECT kind,capabilities,permissions_revision,confirmed_until>clock_timestamp() AS confirmed FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked FOR SHARE")
                 .bind(device_id).bind(id).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
             session.admin = false;
             session.capabilities = device.try_get("capabilities")?;
@@ -1046,7 +1059,9 @@ impl Database {
                         .bind(hash).bind(id).bind(device_id).bind(&self.origin)
                         .bind(device.try_get::<i32, _>("permissions_revision")?)
                         .fetch_optional(&mut *tx).await?.ok_or(Error::Desktop)?;
-                    seated = seat;
+                    if seat {
+                        seated = Some(seat_mark(device.try_get("confirmed")?));
+                    }
                     let area = desktop_area(&app).ok_or(Error::Desktop)?;
                     if !session.capabilities.iter().any(|value| value == area) {
                         return Err(Error::Desktop);
@@ -1087,8 +1102,9 @@ impl Database {
                 return Err(Error::Login);
             }
         }
-        if seated {
-            sqlx::query("SELECT set_config('lumen.seat','on',true)")
+        if let Some(mark) = seated {
+            sqlx::query("SELECT set_config('lumen.seat',$1,true)")
+                .bind(mark)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -1102,6 +1118,11 @@ impl Database {
     pub async fn close(&self) {
         self.pool.close().await;
     }
+}
+
+/// The mark of a transaction that was shown the person's own key of a desktop.
+fn seat_mark(confirmed: bool) -> &'static str {
+    if confirmed { "on" } else { "lapsed" }
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
