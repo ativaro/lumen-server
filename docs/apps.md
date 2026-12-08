@@ -184,9 +184,11 @@ gesperrte Karte.
 
 „Daraus anlegen“ im Menü einer Nachricht legt mit den gewöhnlichen Wegen der Apps an: eine Aufgabe (im Projekt der
 Gruppe, wenn die Person dort schreiben darf, sonst als eigene Inbox-Aufgabe), einen Termin in einem eigenen oder
-bearbeitbaren Lumen-Kalender, eine Notiz, oder sie nimmt einen Anhang der Nachricht als Material ins Projekt. Danach
-merkt sich die Nachricht, was daraus entstanden ist (`POST /api/chats/{chat}/messages/{id}/made`); wer die Sache
-nicht sehen darf, liest nur „Daraus wurde etwas angelegt“. Chat hat keine eigenen Aufgaben oder Termine, und ein
+bearbeitbaren Lumen-Kalender, eine Notiz, oder sie nimmt einen Anhang der Nachricht als Material ins Projekt. Die
+Nachricht merkt sich, was daraus entstanden ist: Notiz und Projektaufgabe im selben Schritt wie das Anlegen
+(`from_message`), sonst danach mit `POST /api/chats/{chat}/messages/{id}/made`; wer die Sache nicht sehen darf, liest
+nur „Daraus wurde etwas angelegt“. Was aus der Nachricht eines anderen angelegt ist, gilt am eigenen Rechner nicht als
+eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Ja nichts. Chat hat keine eigenen Aufgaben oder Termine, und ein
 Termin bekommt noch keinen Besprechungslink.
 
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der

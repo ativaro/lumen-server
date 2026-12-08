@@ -653,7 +653,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       </div>}
     </aside>}
 
-    {making && view && <MakeDialog path={`/chats/${view.id}/messages/${making.id}/made`} text={making.text} links={linked(making.id)}
+    {making && view && <MakeDialog path={`/chats/${view.id}/messages/${making.id}/made`} message={making.id!} text={making.text} links={linked(making.id)}
       project={view.project} close={() => setMaking(null)}
       done={said => { setMaking(null); setMadeSaid(said); queue.current?.request(); }} />}
     {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => { first.current = undefined; setDialog(""); }}>

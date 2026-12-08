@@ -316,18 +316,31 @@ pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, slot) = crate::notes::document_input(&db, request).await?;
+    let (headers, mut value, slot) = crate::notes::document_input(&db, request).await?;
+    // "Daraus anlegen" in Chat & Meet: the message whose words the note takes, recorded with it.
+    let from = value
+        .as_object_mut()
+        .and_then(|fields| fields.remove("from_message"));
+    let from: Option<Uuid> =
+        serde_json::from_value(from.unwrap_or_default()).map_err(|_| invalid())?;
     let body = Write::parse(value, true)?;
     let kind = body.payload["kind"]
         .as_str()
         .ok_or_else(invalid)?
         .to_owned();
+    if from.is_some() && kind != "note" {
+        return Err(invalid());
+    }
     let area = crate::documents::area(&kind)?;
     let mut tx = db.begin(&headers, &Method::POST, Scope::Area(area)).await?;
     if matches!(&tx.session.device,Device::Desktop{app,..} if app!="notes" || kind!="note") {
         return Err(crate::access::Error::Scope.into());
     }
     let (row, _) = create_in(&mut tx, body).await?;
+    if let Some(message) = from {
+        let id = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
+        crate::chat_links::record(&mut tx, message, "note", id).await?;
+    }
     tx.commit().await?;
     response(&db, &headers, &Method::POST, area, row, slot).await
 }

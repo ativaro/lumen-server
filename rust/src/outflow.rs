@@ -476,10 +476,11 @@ pub(crate) fn hers(column: &str) -> String {
 
 /// Taken over from the Inbox: a receipt names this row (a mail handed on as note, to-do or conversation, a saved
 /// attachment), or its text or address still links back there (a link into a project, a saved answer about a mail
-/// and a mail rule leave no receipt of their own row).
+/// and a mail rule leave no receipt of their own row). Or made from somebody else's chat message
+/// (`lumen_chat_taken`, migration 285).
 fn from_mail(id: &str, text: &str) -> String {
     format!(
-        "(strpos({text},'?app=inbox&')>0 OR EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id'={id}::text))"
+        "(strpos({text},'?app=inbox&')>0 OR EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id'={id}::text) OR lumen_chat_taken({id}))"
     )
 }
 
@@ -534,7 +535,7 @@ pub(crate) async fn foreign_here(
 }
 
 /// Whether everything one finished read showed is surely the person's own: written under her name, kept where
-/// nobody else is a member, nothing taken over from a mail (`from_mail`), no file copied from elsewhere, and of
+/// nobody else is a member, nothing taken over from a mail or another's chat message (`from_mail`), no file copied from elsewhere, and of
 /// another run only one that read nothing foreign itself. Judged when it is read and written on the receipt.
 /// What it cannot tell is not hers.
 pub(crate) async fn own_read(

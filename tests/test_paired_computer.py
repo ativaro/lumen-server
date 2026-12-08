@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
@@ -21,6 +22,7 @@ import native_worker
 from native_worker import execute, recover_expired, routine_tick, running_task, step
 from test_account_assistant_context import legacy_content
 from test_auth import account
+from test_chat import CHATS, group, last, ok, send, show
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_mcp_paired import call as program, value
 from test_rust_task_approvals import device as seated
@@ -362,6 +364,93 @@ def test_her_own_stores_are_not_foreign_there_what_others_shared_or_a_mail_broug
         mailed = clock_run(user, routine)
         tool_dispatch.invoke(mailed, "lumen_drive_search", {"query": "Einkaufsliste"})
         refused(mailed, desk["id"], NEEDS_YES)
+
+
+def test_what_she_made_from_anothers_chat_message_is_not_hers_there(rust_server):
+    """"Daraus anlegen" in Chat & Meet: a note or project task made from somebody else's message holds their words."""
+    owner, user, desk = person()
+    other, other_user = account()
+    anna = SimpleNamespace(client=owner, id=str(user["id"]))
+    ben = SimpleNamespace(client=other, id=str(other_user["id"]))
+    routine = routine_of(owner)
+    chat = group(anna, ben)
+    ok(send(ben, chat, "echo von-ben"))
+    theirs = last(anna, chat)["id"]
+    ok(send(anna, chat, "echo von-mir"))
+    hers = last(anna, chat)["id"]
+    # Her project with nobody else in it.
+    house = ok(owner.post("/api/project-collections", json={"id": str(uuid4()), "title": "Haus"}))
+    tasks = f"/api/project-collections/{house['id']}/tasks"
+
+    def note_fields(**fields):
+        return {"kind": "note", "title": "Liste", "body": "echo liste", "ai_allowed": True,
+                "operation_id": str(uuid4()), **fields}
+
+    def note(**fields):
+        return ok(owner.post("/api/documents", json=note_fields(**fields)))["id"]
+
+    def project_task(**fields):
+        return ok(owner.post(tasks, json={"id": str(uuid4()), "title": "Liste", "notes": "echo liste", **fields}))["id"]
+
+    def made(message, kind, thing, who=owner):
+        """The second call of the dialog, as an open page of an earlier version still sends it."""
+        ok(who.post(f"{CHATS}/{chat}/messages/{message}/made", json={"kind": kind, "id": thing}))
+
+    def asks(name, arguments, **fields):
+        task = clock_run(user, routine, **fields)
+        tool_dispatch.invoke(task, name, arguments)
+        refused(task, desk["id"], NEEDS_YES)
+
+    def runs(name, arguments):
+        task = clock_run(user, routine)
+        tool_dispatch.invoke(task, name, arguments)
+        assert tool_dispatch.recorded(task, name)["own:read"] is True
+        assert run(task, desk["id"])["exit_code"] == 0
+
+    read = lambda identity: ("lumen_notes_read", {"id": identity})  # noqa: E731
+    read_task = lambda item: ("lumen_project_task_read", {"project_id": house["id"], "item_id": item})  # noqa: E731
+    with pc(rust_server, desk) as host:
+        copy = note()
+        runs(*read(copy))
+        made(theirs, "note", copy)
+        asks(*read(copy))
+        # The same note handed to a run as its source.
+        refused(clock_run(user, routine, context_sources=Jsonb([{"id": copy, "revision": 1}])), desk["id"], NEEDS_YES)
+        # What others recorded on the message does not use up her ten.
+        for _ in range(10):
+            made(theirs, "note", ok(other.post("/api/documents", json=note_fields()))["id"], other)
+        item = project_task()
+        made(theirs, "project_task", item)
+        asks(*read_task(item))
+        asks("lumen_project_tasks", {"project_id": house["id"]})
+        assert len(host.requests) == 1  # only the one before the record
+        # In one step: the thing never exists without its origin, and without the message it is not made.
+        one_step = note(from_message=theirs)
+        asks(*read(one_step))
+        step_task = project_task(from_message=theirs)
+        asks(*read_task(step_task))
+        recorded = [row.get("id") for row in show(anna, chat)["links"] if row["how"] == "made"]
+        assert one_step in recorded and step_task in recorded
+        with connection() as db:
+            count = "SELECT (SELECT count(*) FROM documents)+(SELECT count(*) FROM project_items) AS n"
+            before = db.execute(count).fetchone()["n"]
+        for path, fields in (("/api/documents", note_fields(from_message=str(uuid4()))),
+                             (tasks, {"id": str(uuid4()), "title": "Liste", "from_message": str(uuid4())})):
+            assert owner.post(path, json=fields).status_code == 404
+        with connection() as db:
+            assert db.execute(count).fetchone()["n"] == before
+        assert len(host.requests) == 1  # only the one before the record
+        # Made from her own message, it stays hers; so does what already hung on the message of the other.
+        runs(*read(note(from_message=hers)))
+        attached = note()
+        with connection() as db:
+            db.execute("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) "
+                       "VALUES(%s,%s,'shared','note',%s,%s)", (chat, theirs, attached, ben.id))
+        made(theirs, "note", attached)
+        runs(*read(attached))
+        # Having left the chat she no longer reads the record, and it still holds.
+        ok(owner.delete(f"{CHATS}/{chat}/members/{anna.id}"))
+        asks(*read(copy))
 
 
 def test_who_never_reaches_the_computer_without_a_watcher(rust_server):

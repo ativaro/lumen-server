@@ -168,6 +168,9 @@ struct Create {
     title: String,
     #[serde(default)]
     notes: Option<String>,
+    /// "Daraus anlegen" in Chat & Meet: the message whose words the task takes.
+    #[serde(default)]
+    from_message: Option<Uuid>,
 }
 
 pub(crate) async fn create(
@@ -202,6 +205,9 @@ pub(crate) async fn create(
             body.notes.as_deref(),
         )
         .await?;
+        if let Some(message) = body.from_message {
+            crate::chat_links::record(&mut tx, message, "project_task", body.id).await?;
+        }
         let row = values(&mut tx, project, Some(body.id), None)
             .await?
             .pop()

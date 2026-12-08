@@ -1,5 +1,5 @@
 // "Daraus anlegen": a task, appointment, note or project reference made from a message with the apps' own ways,
-// and then the reference that makes both lead to each other. The chat creates nothing of its own.
+// and the reference that makes both lead to each other. The chat creates nothing of its own.
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "./api";
 import { calendarInput } from "./calendar-layout";
@@ -24,8 +24,8 @@ const referable = ["file", "folder", "note", "project_task"];
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
 const tomorrow = () => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(18, 0, 0, 0); return calendarInput(at.toISOString()); };
 
-export function MakeDialog({ path, text, links, project, close, done }: {
-  path: string; text: string; links: Card[]; project?: Card | null; close: () => void; done: (said: string) => void;
+export function MakeDialog({ path, message, text, links, project, close, done }: {
+  path: string; message: string; text: string; links: Card[]; project?: Card | null; close: () => void; done: (said: string) => void;
 }) {
   const [choice, setChoice] = useState<Choice>("task");
   const [owner, setOwner] = useState<Project | null>(null);
@@ -50,14 +50,16 @@ export function MakeDialog({ path, text, links, project, close, done }: {
     setBusy(true); setError("");
     try {
       let thing: { kind: string; id: string }, app = "";
+      // A note and a project task take their message along, so the server records both at once; the rest follows below.
+      let recorded = false;
       if (choice === "reference") {
         const card = things[Number(data.get("thing") ?? 0)];
         const { project: now } = await api<{ project: Project }>("/project-collections/" + owner!.id);
         await api(`/project-collections/${owner!.id}/links`, { kind: card.kind, resource_id: card.id, revision: now.revision });
         thing = { kind: card.kind!, id: card.id! };
       } else if (choice === "note") {
-        const made = await api<{ id: string }>("/documents", { kind: "note", title, body: text, operation_id: operation.current });
-        thing = { kind: "note", id: made.id }; app = "Notes";
+        const made = await api<{ id: string }>("/documents", { kind: "note", title, body: text, operation_id: operation.current, from_message: message });
+        thing = { kind: "note", id: made.id }; app = "Notes"; recorded = true;
       } else if (choice === "event") {
         const start = String(data.get("start"));
         const end = calendarInput(new Date(+new Date(start) + Number(data.get("minutes")) * 60000).toISOString());
@@ -66,13 +68,13 @@ export function MakeDialog({ path, text, links, project, close, done }: {
         }));
         thing = { kind: "event", id: made.id }; app = "Kalender";
       } else if (owner) {
-        const made = await api<{ id: string }>(`/project-collections/${owner.id}/tasks`, { id: operation.current, title, notes: text });
-        thing = { kind: "project_task", id: made.id }; app = "Projekte";
+        const made = await api<{ id: string }>(`/project-collections/${owner.id}/tasks`, { id: operation.current, title, notes: text, from_message: message });
+        thing = { kind: "project_task", id: made.id }; app = "Projekte"; recorded = true;
       } else {
         const made = await api<{ id: string }>("/inbox/tasks", { operation_id: operation.current, title, body: text, due: null });
         thing = { kind: "inbox_task", id: made.id }; app = "Inbox";
       }
-      await api(path, thing);
+      if (!recorded) await api(path, thing);
       done(app ? say("In {0} angelegt. Dort steht der Weg zurück.", tr(app)) : tr("Ins Projekt aufgenommen."));
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }

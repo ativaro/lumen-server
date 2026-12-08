@@ -4,7 +4,7 @@
 //! see what they sent, and for a file or folder may let those read it. No run, no model, no tool.
 
 use crate::{
-    access::{Database, RequestTransaction},
+    access::{Database, Device, Error, RequestTransaction},
     api::{ApiError, invalid},
     chat::{NO_MESSAGE, begin, input, managed, names, only},
     drive_share,
@@ -403,6 +403,35 @@ pub(crate) async fn bind(
     Ok(Json(json!({"ok": true})))
 }
 
+/// "Daraus anlegen" for what takes the words of the message with it (a note, a project task): the app's own create
+/// records the message in the same transaction. The record says whose words the thing holds (`lumen_chat_taken`),
+/// so the thing never exists without it, and no limit applies.
+pub(crate) async fn record(
+    tx: &mut RequestTransaction,
+    message: Uuid,
+    kind: &str,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    // Like every write of Chat (`chat::begin`).
+    if tx.session.device != Device::Browser {
+        return Err(Error::Scope.into());
+    }
+    let chat: Uuid =
+        sqlx::query_scalar("SELECT chat_id FROM chat_messages WHERE id=$1 AND note IS NULL")
+            .bind(message)
+            .fetch_optional(tx.connection())
+            .await?
+            .ok_or(NO_MESSAGE)?;
+    sqlx::query("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) VALUES($1,$2,'made',$3,$4,lumen_uid()) ON CONFLICT DO NOTHING")
+        .bind(chat)
+        .bind(message)
+        .bind(kind)
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    tx.chat_announce(chat, None).await
+}
+
 /// "Daraus anlegen": a reader records what they made from a message with an app's own way, so that message and
 /// thing lead to each other. The chat creates nothing itself.
 pub(crate) async fn made(
@@ -423,8 +452,8 @@ pub(crate) async fn made(
         return Err(NO_MESSAGE);
     }
     let (kind, id) = chosen(&mut tx, vec![thing]).await?.remove(0);
-    // As many as a message can carry; recording the same again changes nothing.
-    sqlx::query("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) SELECT $1,$2,'made',$3,$4,lumen_uid() WHERE (SELECT count(*) FROM chat_links WHERE message_id=$2 AND how='made')<$5 ON CONFLICT DO NOTHING")
+    // Per person as many as a message can carry; recording the same again changes nothing.
+    sqlx::query("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) SELECT $1,$2,'made',$3,$4,lumen_uid() WHERE (SELECT count(*) FROM chat_links WHERE message_id=$2 AND how='made' AND added_by=lumen_uid())<$5 ON CONFLICT DO NOTHING")
         .bind(chat)
         .bind(message)
         .bind(kind)
