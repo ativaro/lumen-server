@@ -68,7 +68,10 @@ bereinigt keine fremden Images, Container, Caches oder Datenträger.
 ```
 
 Bei abweichendem Datenordner jedes Mal `--directory /srv/lumen` ergänzen.
-Start und Stop löschen keine Daten und bauen keine Images. `install --build`
+Start und Stop löschen keine Daten und bauen keine Images. Wurde ein Dienst von
+Hand angehalten oder neu gestartet und haben dadurch `worker` oder `code-runtime`
+das Netz von `api` verloren, startet `./lumen start` alle Dienste neu, auch die
+Datenbank. `install --build`
 baut dagegen den aktuellen Quellstand und startet damit die gewählte Installation.
 Die vorherigen Image-Verweise bleiben in `images.previous.env`; das ist kein
 Datenbank-Backup und kein automatischer Daten-Rollback. Vor Updates die privaten

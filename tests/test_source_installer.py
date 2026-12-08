@@ -64,6 +64,11 @@ elif args[:1]==['run']:
             sys.exit(subprocess.run([BINARY,'container-install',*command,'--directory',directory],env=env).returncode)
 elif 'compose' in args:
     if 'ps' in args and 'web' in args: print('fixture-web')
+    if 'readlink' in args:
+        # The network each service sees; a service that is not listed is not running.
+        networks=json.loads((fixture/'networks').read_text()) if (fixture/'networks').exists() else {}
+        if args[-3] not in networks: sys.exit(1)
+        print(networks[args[-3]])
     if 'up' in args and (fixture/'fail-start').exists():sys.exit(23)
 """
 
@@ -229,6 +234,24 @@ class SourceInstallerTests(unittest.TestCase):
         result = self.run_installer(entry="install-source.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.data / "images.env").exists())
+
+    def test_start_stops_everything_first_only_when_a_service_lost_the_network_of_api(self):
+        self.assertEqual(self.run_installer("install", "--build").returncode, 0)
+        shared = dict.fromkeys(("api", "code-runtime", "worker"), "net:[1]")
+        cases = [
+            (shared, ["up"]),  # healthy: no container is touched
+            ({**shared, "api": "net:[2]"}, ["stop", "up"]),  # docker restart api
+            ({**shared, "code-runtime": "net:[2]"}, ["stop", "up"]),  # compose restart api takes only worker along
+            ({**shared, "worker": "net:[2]"}, ["stop", "up"]),
+            ({"code-runtime": "net:[1]", "worker": "net:[1]"}, ["stop", "up"]),  # docker stop api
+        ]
+        for networks, steps in cases:
+            (self.root / "networks").write_text(json.dumps(networks))
+            (self.root / "calls.jsonl").unlink()
+            result = self.run_installer("start")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([verb for call in self.calls() if call[0] == "compose"
+                              for verb in ("stop", "up", "down", "rm") if verb in call], steps, networks)
 
     def test_failed_service_start_is_not_reported_as_ready(self):
         (self.root / "fail-start").touch()
