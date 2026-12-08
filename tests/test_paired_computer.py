@@ -634,13 +634,14 @@ def test_a_restart_keeps_the_run_waiting_and_the_model_hears_her_answer(rust_ser
                              (row["id"],)).fetchone()["ttl"]
             notice = db.execute("SELECT body FROM notifications WHERE task_id=%s", (identity,)).fetchone()["body"]
         assert row["decision_generation"] == generation and timedelta(days=7) - timedelta(minutes=2) < ttl
-        assert "Befehle auf „Rechner“" in notice and "am iPhone unter Einstellungen → Technische Aufträge" in notice
+        assert "Befehle auf „Rechner“" in notice and "oder Dateien dorthin oder von dort übertragen" in notice
+        assert "am iPhone unter Einstellungen → Technische Aufträge" in notice
         assert decide(rust_server, auth(owner), task, row["id"], True).status_code == 200
         heard = []
         monkeypatch.setattr(native_worker, "respond", lambda turn, *_: heard.append(turn["prompt"]) or "Fertig.")
         execute(identity, generation=settle(identity)["generation"])
-        assert "she allowed commands on her computer for this run" in heard[0], heard
-        assert "call lumen_computer_run again" in heard[0] and host.requests == []
+        assert "she allowed commands and file transfers on her computer for this run" in heard[0], heard
+        assert "lumen_computer_run or lumen_files_transfer" in heard[0] and host.requests == []
 
 
 # „Rechner wieder da“ and „Befehl fertig“ (`lumen_wake` on computer.back / command.done): one start, when it is so.

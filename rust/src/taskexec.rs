@@ -1106,10 +1106,10 @@ impl Body {
                     1 => String::new(),
                     count => format!(" und {} weitere", count - 1),
                 };
-                // The one yes of a run for commands on her computer (`tool_approval`).
+                // The one yes of a run for commands and file transfers on her computer (`tool_approval`).
                 let body = if kind == "tool_approval" {
                     format!(
-                        "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen. Offen bis {until}; ohne dein Ja startet dort nichts. Sieh dir den ersten Befehl im Auftrag an: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
+                        "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne dein Ja startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
                     )
                 } else {
                     format!(
