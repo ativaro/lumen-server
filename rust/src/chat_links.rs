@@ -171,7 +171,7 @@ pub(crate) async fn shown(
     from: i64,
     known: &HashMap<Uuid, String>,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(Uuid, String, String, Uuid, i64, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 ORDER BY m.seq,l.created,l.position")
+    let rows: Vec<(Uuid, String, String, Uuid, i64, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")
         .bind(chat)
         .bind(from)
         .fetch_all(tx.connection())
@@ -290,7 +290,7 @@ pub(crate) async fn linked(
     // The second half are files a message carries from the sender's device. Row security keeps both to the
     // caller's chats and to what was written since they joined.
     // that half reads every message the caller may see; keep a column to index once chats grow large.
-    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3)) p LEFT JOIN chat_messages m ON m.id=p.message_id ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
+    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3)) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
         .bind(&key.0)
         .bind(&ids)
         .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
@@ -329,7 +329,7 @@ pub(crate) async fn open_up(
     }
     // The page names what its card shows; the message may have been sent with an earlier version of that file.
     let ids = versions(&mut tx, &thing.kind, thing.id).await?;
-    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND l.how='shared' AND l.kind=$3 AND l.resource_id=ANY($4)")
+    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND m.withdrawn IS NULL AND l.how='shared' AND l.kind=$3 AND l.resource_id=ANY($4)")
         .bind(chat)
         .bind(message)
         .bind(&thing.kind)

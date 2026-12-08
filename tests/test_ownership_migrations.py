@@ -228,8 +228,9 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         # 217 before migrations 256 and 258 dropped five tables with seven policies (initiative_work 3, initiative_proposals,
         # day_watch_looks, infrastructure_rounds, infrastructure_advisory_rounds one each) and 267 routine_findings with its one.
         # 210 with own_bookmarks of migration 280, 219 with the nine membership rules of the chats (282), 222 with the
-        # three of their reactions (283), 225 with the three of their links (284).
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==225
+        # three of their reactions (283), 225 with the three of their links (284), 227 with the two for changing and
+        # taking back a message (288).
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==227
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

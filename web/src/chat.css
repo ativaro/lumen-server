@@ -108,8 +108,17 @@
 .ch-file span { display: flex; flex-direction: column; min-width: 0; }
 .ch-file b { font-weight: 600; overflow-wrap: anywhere; }
 .ch-gone { color: var(--muted); font-size: 12px; }
+.ch-bubble p.ch-withdrawn { color: var(--muted); font-style: italic; }
+.ch-mention { color: var(--read); font-weight: 600; }
+.ch-mention.me { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--read) 18%, transparent); }
+.ch-at { min-width: 20px; flex-shrink: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; }
 
-.ch-composer { padding: 8px 16px 12px; background: var(--window); border-top: 1px solid var(--line); }
+.ch-composer { position: relative; padding: 8px 16px 12px; background: var(--window); border-top: 1px solid var(--line); }
+/* Whom "@" could mean: above the input, over the chat, so nothing moves. */
+.ch-mentions { position: absolute; z-index: 1; bottom: 100%; left: 8px; width: min(320px, calc(100% - 16px)); max-height: min(232px, 38dvh); margin: 0 0 4px; padding: 4px; overflow: auto; list-style: none; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
+.ch-mentions li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 2px 8px; border-radius: calc(var(--radius) * .7); overflow-wrap: anywhere; cursor: pointer; }
+.ch-mentions li:hover, .ch-mentions li[aria-selected=true] { background: var(--soft); }
+.ch-mentions .ch-face { width: 28px; height: 28px; font-size: 12px; }
 .ch-composer .error { margin: 0 0 8px; }
 .ch-stage.drop { outline: 2px dashed var(--accent); outline-offset: -8px; }
 .ch-pending { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }

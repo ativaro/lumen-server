@@ -200,6 +200,26 @@ nur „Daraus wurde etwas angelegt“. Was aus der Nachricht eines anderen angel
 eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Ja nichts. Chat hat keine eigenen Aufgaben oder Termine, und ein
 Termin bekommt noch keinen Besprechungslink.
 
+Die eigene Nachricht lässt sich ohne Zeitgrenze ändern und zurücknehmen (Migration 288,
+`PATCH` und `DELETE /api/chats/{chat}/messages/{id}`). „Ändern“ im Menü der Nachricht (oder die Pfeiltaste nach oben im
+leeren Feld) holt den Text ins Eingabefeld; alle sehen danach „bearbeitet“, ältere Fassungen gibt es nicht. Solange
+geändert wird, lässt sich nichts anhängen. Misslingt das Speichern, steht der alte Text wieder da und der neue kommt ins
+Feld zurück, sobald dort nichts anderes steht. Eine
+Sprachnachricht hat keinen Text zum Ändern. Eine Nachricht, die nicht rausging oder dahinter wartet, ändert man direkt
+an der Blase; sie geht mit demselben `client_key`, es bleibt also auch dann bei einer, wenn der erste Versuch doch
+angekommen war.
+„Zurücknehmen“ fragt nach und lässt für alle nur „Nachricht zurückgenommen“ an der Stelle stehen: Text, Zitat,
+Reaktionen, Erwähnungen, Anhang und mitgeschickte Verweise sind vom Chat entfernt, auch aus der Chatliste und aus den
+Zitaten in Antworten. Eine mitgeschickte Datei bleibt im Drive der sendenden Person, ist über den Chat aber nicht mehr
+zu öffnen. Was aus der Nachricht angelegt wurde, bleibt samt Rückweg „In Chat & Meet“ und gilt weiter als aus ihr angelegt,
+und eine in Drive gegebene Lese-Freigabe bleibt bestehen. Was schon gelesen, kopiert oder heruntergeladen wurde, holt das nicht zurück. Wer eine
+Gruppe verlassen hat, kann dort nichts mehr ändern oder zurücknehmen, auch nach erneutem Beitritt nicht das Frühere.
+
+In Gruppen nennt „@Name“ eine Person: Beim Tippen von „@“ steht die Liste der Mitglieder über dem Feld (Pfeiltasten,
+Enter oder Tab, Escape; antippen). Ob jemand genannt ist, liest der Server aus dem Text; es zählt der ganze Name eines
+Mitglieds, das die Nachricht lesen kann. Die genannte Person bekommt eine eigene Mitteilung (wer, welche Gruppe, ohne
+Wortlaut), auch bei stumm geschalteter Gruppe, und sieht in der Chatliste ein „@“. Es gibt kein „@alle“.
+
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Bis zum
 Senden wartet das Gewählte in seinem Chat, solange Chat & Meet offen ist. Wer die
@@ -207,8 +227,10 @@ Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages
 Papierkorb liegt; im Drive der anderen erscheint sie nicht, und eine entfernte Person verliert den Zugriff.
 
 Je neue Nachricht entsteht für jedes andere Mitglied, das den Chat nicht stumm geschaltet hat, eine Mitteilung (eine
-je Chat, die neuere ersetzt sie): Name und Gruppe, nie der Wortlaut. Sie ist erledigt, sobald die Person den Chat
-liest, schreibt oder verlässt. Aufs iPhone geht sie über den vorhandenen Apple-Push nach der eigenen Wahl bei
+je Chat, die neuere ersetzt sie): Name und Gruppe, nie der Wortlaut. Wer in einer Gruppe genannt wird, bekommt
+stattdessen die Mitteilung über die Erwähnung, eine eigene je Chat, die zur Nachricht führt. Beide sind erledigt,
+sobald die Person den Chat liest, schreibt oder verlässt oder nach dem Ändern und Zurücknehmen nichts mehr auf sie
+wartet; auch eine Erwähnung, die erst durch Ändern in schon Gelesenes kam, erledigt das Ansehen. Aufs iPhone geht sie über den vorhandenen Apple-Push nach der eigenen Wahl bei
 „Chat und weitere Mitteilungen“ (Vorgabe: nur in Lumen) und mit der Ruhezeit.
 
 Jedes aktive Konto sieht Name und Kennung der anderen aktiven Konten, keine Mailadresse (`GET /api/chats/people`).
@@ -221,7 +243,8 @@ dürfen schreiben und gehen. Änderungen an der Gruppe stehen als Zeile im Verla
 
 Offene Seiten erfahren Änderungen über den Ereignisstrom des Kontos (`chat.changed`, nur die Chat-Kennung) und
 lesen dann neu; zusätzlich alle 15 Sekunden. Nur Browser-Sitzungen: gekoppelte Geräte haben dafür noch kein
-Recht. Es gibt keine Ende-zu-Ende-Verschlüsselung, kein Ändern oder Löschen von Nachrichten und keine Moderation.
+Recht. Es gibt keine Ende-zu-Ende-Verschlüsselung und keine Moderation: Ändern und zurücknehmen kann nur, wer die
+Nachricht geschrieben hat.
 
 ## Haushalt
 

@@ -10,7 +10,7 @@ import psycopg
 import pytest
 
 from database import connection
-from test_chat import CHATS, attach, drive, group, last, listed, ok, people, send, show  # noqa: F401 (fixture)
+from test_chat import CHATS, attach, drive, edit, group, last, listed, ok, people, send, show, withdraw  # noqa: F401 (fixture)
 from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
 
 EVENT = dict(start="2026-12-15T18:00:00+01:00", end="2026-12-15T19:00:00+01:00", description="", location="")
@@ -332,3 +332,79 @@ def test_what_is_made_from_a_message_is_recorded_once_and_leads_back(inbox_targe
     assert made(anna, "note", memo, system).status_code == 404
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
     assert made(cleo, "note", note(cleo, "Später"), message).status_code == 404, "not from before one joined"
+
+
+def test_taking_a_message_back_takes_its_references_and_keeps_what_was_made_from_it(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    offer = drive(anna, "Angebot.txt", b"Dach")
+    private = note(anna, "Materialliste")
+    ok(post(anna, chat, ref("file", offer), ref("note", private), text="Schau mal"))
+    message = last(ben, chat)["id"]
+    own = note(ben, "Rückfrage zum Dach")
+    ok(ben.client.post(f"{CHATS}/{chat}/messages/{message}/made", json=ref("note", own)))
+    # A reference of a message that stays is nobody's to remove, not even past the API.
+    with connection(anna.id) as db:
+        assert db.execute("DELETE FROM chat_links WHERE message_id=%s", (message,)).rowcount == 0
+
+    ok(withdraw(anna, chat, message))
+    assert [(row["how"], row.get("title")) for row in links(ben, chat, message)] == [("made", "Rückfrage zum Dach")]
+    assert listed(ben)[chat]["last"].get("link") is None and listed(ben)[chat]["last"]["links"] == 0
+    for thing, kind in ((offer, "file"), (private, "note")):
+        assert ok(anna.client.get(f"{CHATS}/linked", params=ref(kind, thing)))["places"] == []
+    # What was made stays, and still leads back to the place, without the words.
+    [place] = ok(ben.client.get(f"{CHATS}/linked", params=ref("note", own)))["places"]
+    assert (place["how"], place["message"], place["text"]) == ("made", message, "")
+    assert anna.client.post(f"{CHATS}/{chat}/messages/{message}/access", json=ref("file", offer)).status_code == 404
+    assert ok(anna.client.get(f"/api/documents/{private['id']}"))["title"] == "Materialliste"
+
+
+def test_taking_back_leaves_what_tells_that_something_was_made_from_these_words(people):
+    """Migration 285 asks the message, its sender and its references whether a thing holds another's words
+    (`lumen_chat_taken`): changing and taking back leave its answers as they were."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    plan, offer = drive(anna, "Dachplan.txt", b"Plan"), note(anna, "Angebot")
+    ok(post(anna, chat, ref("file", plan), ref("note", offer), text="Bitte bis Freitag"))
+    message = last(ben, chat)["id"]
+    made = f"{CHATS}/{chat}/messages/{message}/made"
+    taken, hung = note(ben, "Bis Freitag"), note(ben, "Schon da")
+    # One that hung on the message already and went into something else was not made from it.
+    with connection() as db:
+        db.execute("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) "
+                   "VALUES(%s,%s,'shared','note',%s,%s)", (chat, message, hung["id"], anna.id))
+    share(anna, plan, ben)
+    for kind, thing in (("note", taken), ("note", hung), ("file", plan)):
+        ok(ben.client.post(made, json=ref(kind, thing)))
+
+    def marked(*things):
+        with connection(ben.id) as db:
+            return [db.execute("SELECT lumen_chat_taken(%s) AS yes", (thing["id"],)).fetchone()["yes"] for thing in things]
+
+    def stored():
+        with connection() as db:
+            rows = db.execute("SELECT how,resource_id::text AS id FROM chat_links WHERE message_id=%s", (message,)).fetchall()
+            [row] = db.execute("SELECT sender_id::text AS sender FROM chat_messages WHERE id=%s", (message,)).fetchall()
+        return row["sender"], {(row["how"], row["id"]) for row in rows}
+
+    # What was made stays, and so does a reference somebody made something of.
+    kept = {("made", taken["id"]), ("made", hung["id"]), ("made", plan["id"]), ("shared", hung["id"]), ("shared", plan["id"])}
+    assert stored() == (anna.id, kept | {("shared", offer["id"])}) and marked(taken, hung) == [True, False]
+    ok(edit(anna, chat, message, "Doch erst Montag"))
+    assert stored() == (anna.id, kept | {("shared", offer["id"])}) and marked(taken, hung) == [True, False]
+    ok(withdraw(anna, chat, message))
+    assert stored() == (anna.id, kept) and marked(taken, hung) == [True, False]
+    # What stayed for that record is no reference of the message any more.
+    assert [row["how"] for row in links(anna, chat, message)] == ["made", "made", "made"]
+    assert {(row["how"], row["id"]) for row in links(ben, chat, message)} == {
+        ("made", taken["id"]), ("made", hung["id"]), ("made", plan["id"])}
+    for who in (anna, ben):
+        places = ok(who.client.get(f"{CHATS}/linked", params=ref("file", plan)))["places"]
+        assert "shared" not in [row["how"] for row in places]
+    assert anna.client.post(f"{CHATS}/{chat}/messages/{message}/access", json=ref("file", plan)).status_code == 404
+    # A page that had not heard yet still makes something of the words: it is marked all the same.
+    late = ok(ben.client.post("/api/documents", json=dict(kind="note", title="Spät", body="Bis Freitag",
+                                                          operation_id=str(uuid.uuid4()), from_message=message)))
+    assert marked(late) == [True]
+    ok(ben.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert marked(taken, hung, late) == [True, False, True]

@@ -7475,6 +7475,8 @@
   "Sprachnachricht {0} anhören": "Play voice message {0}",
   "Stumm schalten": "Mute",
   "Stumm: keine Mitteilungen aus diesem Chat.": "Muted: no notifications from this chat.",
+  "Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.": "Muted: you are only notified when someone mentions you with @.",
+  "Beim Ändern einer Nachricht lässt sich nichts anhängen.": "Nothing can be attached while you are editing a message.",
   "Stummschaltung aufheben": "Unmute",
   "angekommen": "delivered",
   "stumm": "muted",
@@ -7542,5 +7544,17 @@
   "unterwegs": "sending",
   "Erneut senden": "Send again",
   "Nicht gesendet": "Not sent",
-  "Nicht gesendet. {0}": "Not sent. {0}"
+  "Nicht gesendet. {0}": "Not sent. {0}",
+  "bearbeitet": "edited",
+  "Nachricht zurückgenommen": "Message taken back",
+  "Nachricht ändern": "Change message",
+  "Ändern abbrechen": "Cancel change",
+  "Nachricht zurücknehmen?": "Take back this message?",
+  "Für alle im Chat bleibt nur „Nachricht zurückgenommen“. Wer sie schon gesehen hat, kennt sie.": "Everyone in the chat is left with “Message taken back” only. Whoever has already seen it knows it.",
+  "Die Datei bleibt in deinem Drive.": "The file stays in your Drive.",
+  "Diese Nachricht ist zurückgenommen.": "This message has been taken back.",
+  "Das geht nur bei eigenen Nachrichten.": "This only works on your own messages.",
+  "Nicht gespeichert. {0}": "Not saved. {0}",
+  "Person erwähnen": "Mention a person",
+  "Du wurdest erwähnt": "You were mentioned"
 }
