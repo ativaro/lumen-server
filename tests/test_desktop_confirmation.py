@@ -12,10 +12,12 @@ import pytest
 
 import database
 import native_worker
+from accounts import no_quiet
 from database import connection
 from test_auth import account
 from test_desktop_app_session import RENEW
 from test_desktop_seat import app_session, asked, bearer, listed, pair, send, task
+from test_paired_computer import pc, run, woken_by
 from test_project_collections import create
 from test_tool_rights import refused
 
@@ -38,8 +40,8 @@ def thirty_days(left):
     return timedelta(days=30, minutes=-5) < left <= timedelta(days=30)
 
 
-def sent(credential):
-    answered = send(bearer(credential))
+def sent(credential, **extra):
+    answered = send(bearer(credential), **extra)
     assert answered.status_code == 200, answered.text
     return task(answered.json()["id"])
 
@@ -129,6 +131,37 @@ def test_a_refused_changing_tool_names_the_lapsed_confirmation_and_the_click(iso
     for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "lumen_act", "ohne Rückfrage", "trennen muss sie nichts"):
         assert part in text, (part, text)
     assert "Verbindung wiederherstellen" not in text
+
+
+def running(desktop, **extra):
+    """A question typed in the conversation at the desktop, as the worker takes it up."""
+    with connection() as db:
+        return db.execute("""UPDATE tasks SET state='running',tools_enabled=true,lease_until=now()+interval '10 minutes'
+            WHERE id=%s RETURNING *""", (sent(desktop["seat_token"], **extra)["id"],)).fetchone()
+
+
+@pytest.mark.xfail(strict=True, reason="open choice: a question asked while the confirmation was over keeps the wakes "
+                                       "of its conversation from her computer for good (own_computer::admit)")
+def test_after_she_confirmed_again_a_wake_of_that_conversation_reaches_her_computer(isolated_database, rust_server, monkeypatch):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = account()
+    no_quiet(owner)
+    desktop = pair(owner)
+    device = desktop["device_id"]
+    lapse(device)
+    then = running(desktop)
+    assert then["asked"] and not then["watched"] and then["device_confirmation_expired"]
+    assert str(then["tool_device_id"]) == device
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Antwort',lease_until=NULL WHERE id=%s", (then["id"],))
+    assert owner.post(f"/api/devices/{device}/confirm", json={}).status_code == 200
+    mine = running(desktop, parent_id=str(then["id"]))
+    assert mine["watched"] and mine["conversation_id"] == then["conversation_id"]
+    with pc(rust_server, desktop) as host:
+        # While she watches it works again at once; the wake she then has Lumen set there does not.
+        assert run(mine, device)["exit_code"] == 0
+        assert run(woken_by(mine), device)["exit_code"] == 0
+        assert len(host.requests) == 2
 
 
 @pytest.fixture
