@@ -786,7 +786,10 @@ async fn foreign_notice(
 fn answer(row: &Value, prefs: &Delivery, headline: &str) -> Result<Value, ApiError> {
     let (from, to, zone) = prefs.quiet();
     // A wake that waits for something has no time of its own: its next_run only paces the looking.
-    let awaiting = !row["awaits"].is_null();
+    let awaiting = !row["awaits"].is_null()
+        || row["trigger"]
+            .as_str()
+            .is_some_and(|t| crate::routine_jobs::ARRIVALS.contains(&t));
     let wanted = policy::time(row, "next_run")
         .ok()
         .flatten()

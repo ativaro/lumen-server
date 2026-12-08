@@ -301,7 +301,8 @@ def test_a_wake_on_new_mail_gets_what_came_and_silence_does_not_stop_it(imap_ser
     owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
     turn = conversation(owner, user)
     made = wake(turn, on="mail.received", auftrag="Wenn eine Rechnung per Mail kommt, leg eine Aufgabe an.")
-    assert "wenn eine neue Mail ankommt" in made["text"]
+    # No time of day in the answer: this wake waits for mail, not for the clock.
+    assert "meldet sich wieder, wenn eine neue Mail ankommt" in made["text"] and made["next_run"] is None, made
     finish(turn["id"])
     base = datetime.now(timezone.utc)
     assert clock(base + timedelta(minutes=16)) == 0
