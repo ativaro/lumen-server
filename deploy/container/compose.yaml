@@ -116,7 +116,7 @@ services:
     network_mode: service:api
     depends_on:
       code-runtime: {condition: service_healthy}
-    mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
+    mem_limit: ${LUMEN_WORKER_MEMORY:-4g}
     # The native clock and queue owner.
     command: [/usr/local/bin/lumen-backend, worker]
     healthcheck:
