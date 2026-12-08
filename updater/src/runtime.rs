@@ -203,8 +203,30 @@ impl Runtime {
                 s.phase = "manual_change".into();
                 s.message = "Ein manueller Image-Wechsel wurde erkannt. Automatische Installation ist bis zur erneuten Auswahl ausgeschaltet.".into();
             })?;
+        } else if state.recovery.is_none()
+            && state.current.is_none()
+            && let Some(release) = self.packaged().filter(|r| images == r.images)
+        {
+            // The package names the release it installed: the first update then has a way back.
+            self.change(|s| {
+                s.highest_sequence = s.highest_sequence.max(release.sequence);
+                s.current = Some(release);
+            })?;
         }
         Ok(())
+    }
+
+    /// The signed release the installation package left in the data folder. Its expiry concerns
+    /// offers only, not what is already installed.
+    fn packaged(&self) -> Option<Release> {
+        let data = fs::read(self.root.join("installed-release.json")).ok()?;
+        verify(
+            &serde_json::from_slice(&data).ok()?,
+            &BASE64_STANDARD.decode(&self.config.public_key).ok()?,
+            &self.config.registry,
+            0,
+        )
+        .ok()
     }
 
     pub fn status(&self) -> Value {
@@ -219,7 +241,7 @@ impl Runtime {
             .as_ref()
             .zip(s.previous.as_ref())
             .is_some_and(|(a, b)| a.schema == b.schema && a.images.get("db") == b.images.get("db"));
-        json!({"available":true,"manager":"docker","phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,"candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,"mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,"held_sequence":s.held_sequence,"busy":self.operation.try_lock().is_err()})
+        json!({"available":true,"manager":"docker","phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,"candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,"mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,"held_sequence":s.held_sequence,"held_by_choice":s.held_by_choice,"busy":self.operation.try_lock().is_err()})
     }
 
     pub fn recovery_failure(&self, error: &anyhow::Error) -> Result<()> {
@@ -652,6 +674,7 @@ impl Runtime {
             s.previous = s.current.clone();
             s.current = Some(release);
             s.held_sequence = held_sequence;
+            s.held_by_choice = held_sequence.is_some();
             s.recovery = None;
             s.phase = "opening".into();
             s.message = "Version geprüft. Zugang wird geöffnet.".into();
@@ -723,6 +746,7 @@ impl Runtime {
             s.phase = "opening".into();
             if recovery.changed {
                 s.held_sequence = Some(recovery.target_sequence);
+                s.held_by_choice = false;
             }
         })?;
         self.reopen().await?;
@@ -863,6 +887,79 @@ mod tests {
         assert_eq!(state.mode, Mode::Notify);
         assert_eq!(state.highest_sequence, 7);
         assert_eq!(read_images(&root.join("images.env")).unwrap(), images);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_package_names_the_installed_release_only_for_its_own_images() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root =
+            std::env::temp_dir().join(format!("lumen-update-identity-{}", std::process::id()));
+        fs::create_dir_all(root.join("updater")).unwrap();
+        fs::write(
+            root.join(".lumen-install.json"),
+            serde_json::to_vec(&json!({"format":1,"host_dir":root,"name":"synthetic"})).unwrap(),
+        )
+        .unwrap();
+        let random = SystemRandom::new();
+        let key =
+            Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&random).unwrap().as_ref())
+                .unwrap();
+        let config = Config {
+            channel: "https://example.test/release.json".into(),
+            registry: "example.test/lumen".into(),
+            username: "synthetic".into(),
+            token: "synthetic".into(),
+            public_key: BASE64_STANDARD.encode(key.public_key().as_ref()),
+        };
+        fs::write(
+            root.join("updater/config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let mut images: Images = ROLES
+            .into_iter()
+            .map(|name| {
+                (
+                    name.into(),
+                    format!("example.test/lumen/{name}@sha256:{}", "b".repeat(64)),
+                )
+            })
+            .collect();
+        // Long expired as an offer; it is what the package installed.
+        let release = Release {
+            format: 2,
+            sequence: 3,
+            version: "3".into(),
+            revision: "a".repeat(40),
+            expires: 1,
+            schema: 1,
+            notes: String::new(),
+            images: images.clone(),
+        };
+        let bytes = serde_json::to_vec(&release).unwrap();
+        let envelope = Envelope {
+            payload: BASE64_STANDARD.encode(&bytes),
+            signature: BASE64_STANDARD.encode(key.sign(&bytes).as_ref()),
+        };
+        fs::write(
+            root.join("installed-release.json"),
+            serde_json::to_vec(&envelope).unwrap(),
+        )
+        .unwrap();
+        let runtime = Runtime::open(root.clone(), root.join("compose.yaml")).unwrap();
+
+        images.insert("api".into(), "example.test/lumen/api:source".into());
+        write_images(&root.join("images.env"), &images).unwrap();
+        runtime.reconcile_images().unwrap();
+        assert!(runtime.state.lock().unwrap().current.is_none());
+
+        write_images(&root.join("images.env"), &release.images).unwrap();
+        runtime.reconcile_images().unwrap();
+        let state = runtime.state.lock().unwrap().clone();
+        assert_eq!(state.current, Some(release));
+        assert_eq!(state.highest_sequence, 3);
         fs::remove_dir_all(root).unwrap();
     }
 }

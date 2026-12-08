@@ -216,13 +216,16 @@ origin=$(helper info --field origin)
 pull=${new_images:+true}
 new_images=${temporary:-$new_images}
 if [ -n "$new_images" ]; then
- for file in images.env images.previous.env .images.env.new; do
+ for file in images.env images.previous.env .images.env.new installed-release.json; do
   [ ! -L "$directory/$file" ] || fail 'Ungültige Image-Konfiguration.'
  done
  if [ -f "$directory/images.env" ]; then cp -- "$directory/images.env" "$directory/images.previous.env"; fi
  cp -- "$new_images" "$directory/.images.env.new"
  mv -- "$directory/.images.env.new" "$directory/images.env"
  image_env="$directory/images.env"
+ # A release package names what it installs; the update service reads that next to the images.
+ rm -f -- "$directory/installed-release.json"
+ if [ -z "$temporary" ] && [ -f "$package/installed-release.json" ]; then cp -- "$package/installed-release.json" "$directory/installed-release.json"; fi
 fi
 compose config --quiet
 for container in $(engine ps -aq --filter "label=com.docker.compose.project=$name"); do

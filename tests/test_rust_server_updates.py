@@ -154,6 +154,23 @@ def test_one_notice_per_release_for_active_administrators_only(control, isolated
         updater.close()
 
 
+def test_a_chosen_way_back_is_not_reported_as_a_disturbance(control, isolated_database):
+    status = {"candidate": {"sequence": 10, "version": "1.3"}, "current": {"sequence": 9}, "held_sequence": None}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    try:
+        admin()
+        socket_env = {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")}
+        step("updates", socket_env)
+        status.update(held_sequence=10, held_by_choice=True)
+        step("updates", socket_env)
+        with connection() as db:
+            rows = db.execute("SELECT title,kind,resolved FROM notifications "
+                              "WHERE source_key='server-update:10'").fetchall()
+        assert [(r["title"], r["kind"], r["resolved"]) for r in rows] == [("Neue Lumen-Version: 1.3", "message", True)]
+    finally:
+        updater.close()
+
+
 def test_no_docker_access_and_the_api_reads_the_marker_only():
     compose = (ROOT / "deploy/container/compose.yaml").read_text()
     assert "/var/run/docker.sock" not in compose.split("  code-runtime:")[0]

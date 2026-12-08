@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = "postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402"
-REST = "git.example.com/lumen/rest-server:0.14.0-20261119@sha256:992bb9aeee4e05205b7a1bfbdb841520c7638c6848bbf4c47f387eec3b3e8020"
+REST = "rest-server:0.14.0-20261119@sha256:992bb9aeee4e05205b7a1bfbdb841520c7638c6848bbf4c47f387eec3b3e8020"
 
 
 def validate(images, revision):
@@ -27,7 +27,12 @@ def validate(images, revision):
         raise ValueError("All images must use immutable SHA-256 digests")
 
 
-def pack(destination, images, revision, updater_image):
+def rest_image(api_image):
+    """The restic REST server is published next to the Lumen images: one registry, one login."""
+    return api_image.rsplit("/", 1)[0] + "/" + REST
+
+
+def pack(destination, images, revision, updater_image, release=None):
     validate(images, revision)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[a-f0-9]{64}", updater_image):
         raise ValueError("The updater image must use an immutable SHA-256 digest")
@@ -49,6 +54,9 @@ def pack(destination, images, revision, updater_image):
         "LUMEN_" + name.upper() + "_IMAGE=" + image + "\n" for name, image in images.items()
     ).encode()
     files["updater.image"] = (updater_image + "\n").encode()
+    if release:
+        # The signed release this package installs; the update service then knows what is running.
+        files["installed-release.json"] = release.encode()
     manifest = dict(
         format=1,
         revision=revision,
@@ -69,7 +77,7 @@ def pack(destination, images, revision, updater_image):
     return dict(archive=str(archive), sha256=checksum, revision=revision, files=len(files))
 
 
-def channel(destination, images, revision, *, version, sequence, schema, expires, notes, signing_key):
+def sign(images, revision, *, version, sequence, schema, expires, notes, signing_key):
     """Sign an image cohort; uploading to the private package registry is separate."""
     validate(images, revision)
     if not (0 < sequence < 2**63 and 0 < schema < 2**32 and expires > datetime.now(timezone.utc).timestamp()):
@@ -88,7 +96,7 @@ def channel(destination, images, revision, *, version, sequence, schema, expires
         path = Path(folder) / "payload"
         path.write_bytes(payload)
         signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-inkey", str(key), "-rawin", "-in", str(path)], stderr=subprocess.DEVNULL)
-    Path(destination).write_text(json.dumps(dict(payload=base64.b64encode(payload).decode(), signature=base64.b64encode(signature).decode())) + "\n")
+    return json.dumps(dict(payload=base64.b64encode(payload).decode(), signature=base64.b64encode(signature).decode())) + "\n"
 
 
 def main():
@@ -108,13 +116,16 @@ def main():
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
         p.error("Commit the scoped source before packaging")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    images = dict(api=a.api_image, web=a.web_image, code_runtime=a.code_runtime_image, db=DB, rest=REST)
+    images = dict(api=a.api_image, web=a.web_image, code_runtime=a.code_runtime_image, db=DB, rest=rest_image(a.api_image))
     signed = [a.version, a.sequence, a.schema, a.expires, a.notes_file, a.signing_key]
     if any(value is not None for value in signed) and not all(value is not None for value in signed):
         p.error("Signing requires version, sequence, schema, expires, notes-file and signing-key")
-    result = pack(a.output, images, revision, a.updater_image)
+    release = None
     if a.signing_key:
-        channel(Path(a.output) / "release.json", images, revision, version=a.version, sequence=a.sequence, schema=a.schema, expires=a.expires, notes=a.notes_file.read_text(), signing_key=a.signing_key)
+        release = sign(images, revision, version=a.version, sequence=a.sequence, schema=a.schema, expires=a.expires, notes=a.notes_file.read_text(), signing_key=a.signing_key)
+    result = pack(a.output, images, revision, a.updater_image, release)
+    if release:
+        (Path(a.output) / "release.json").write_text(release)
     print(json.dumps(result))
 
 

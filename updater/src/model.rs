@@ -125,6 +125,8 @@ pub struct State {
     pub previous: Option<Release>,
     pub highest_sequence: u64,
     pub held_sequence: Option<u64>,
+    /// The held version was left by the administrator's own way back, not by a failure.
+    pub held_by_choice: bool,
     pub checked_at: Option<i64>,
     pub mode: Mode,
     pub hour: u8,

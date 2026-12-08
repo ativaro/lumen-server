@@ -160,6 +160,7 @@ class SourceInstallerTests(unittest.TestCase):
                 for name in ("API", "WEB", "CODE_RUNTIME", "DB", "REST")
             )
         )
+        (package / "installed-release.json").write_text("signed release of this package")
         base = ["sh", str(package / "lumen"), "install", "--directory", str(self.data), "--no-open"]
         rejected = subprocess.run(
             base + ["--build"], env=self.env, capture_output=True, text=True, timeout=20
@@ -173,6 +174,7 @@ class SourceInstallerTests(unittest.TestCase):
         # The update service reads and writes the running version in the data folder.
         images = self.data / "images.env"
         self.assertEqual(images.read_text(), (package / "images.env").read_text())
+        self.assertEqual((self.data / "installed-release.json").read_text(), "signed release of this package")
         updated = images.read_text().replace("a" * 64, "b" * 64)
         images.write_text(updated)
         (self.data / "updater").mkdir()
