@@ -3,7 +3,7 @@ name = "lumen-isolate"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license-file = "../../LICENSE"
+license = "AGPL-3.0-only"
 publish = false
 
 # The kernel boundary for helper programs. Landlock and seccomp have no safe wrapper that knows the

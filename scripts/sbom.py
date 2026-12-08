@@ -175,7 +175,7 @@ def main():
             "properties": [{"name": "lumen:scope", "value": "isolated Rust server updater"}]})
         backend.append(ref)
     bom["metadata"]["component"].update(
-        name="lumen-server-web", licenses=[{"expression": "LicenseRef-Lumen-EULA"}]
+        name="lumen-server-web", licenses=[{"expression": "AGPL-3.0-only"}]
     )
     packages.append(bom["metadata"]["component"])
     root_ref = "lumen-server-source"
@@ -184,7 +184,7 @@ def main():
         "bom-ref": root_ref,
         "name": "Lumen Server",
         "version": "0.1.0",
-        "licenses": [{"expression": "LicenseRef-Lumen-EULA"}],
+        "licenses": [{"expression": "AGPL-3.0-only"}],
     }
     bom["metadata"]["properties"] = [
         {

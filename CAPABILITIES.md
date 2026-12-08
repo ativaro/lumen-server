@@ -8,8 +8,8 @@ in [PUBLICATION.md](PUBLICATION.md).
 Lumen Server ist die gemeinsame Grundlage für persönliche Inhalte, Gespräche und
 Aufgaben. Er funktioniert im Browser auch ohne Desktop. Lumen Mobile und Desktop
 können mit ausdrücklich vergebenen Rechten hinzukommen. Server und Mobile bleiben
-im privaten Testbetrieb; ein öffentlicher Dienst oder eine Lizenzentscheidung
-wird hieraus nicht abgeleitet.
+im privaten Testbetrieb; ein öffentlicher Dienst wird hieraus nicht abgeleitet.
+Lumen Server steht unter [AGPL-3.0-only](LICENSE).
 
 | Bereich | Heute verfügbar | Grenze / maßgebliche Anleitung |
 | --- | --- | --- |

@@ -70,7 +70,7 @@ fn settings(admin: bool) -> Value {
 fn version() -> Value {
     let news = ABOUT["news"].as_array().cloned().unwrap_or_default();
     json!({"installed":news.first().map(|entry| json!({"stage":entry["stage"],"date":entry["date"]})),
-        "news":news.into_iter().take(6).collect::<Vec<_>>()})
+        "license":ABOUT["license"],"news":news.into_iter().take(6).collect::<Vec<_>>()})
 }
 
 async fn account(call: &mut ToolCall) -> Result<Value, ApiError> {
@@ -223,5 +223,6 @@ mod tests {
                 .ends_with("/?app=settings&section=memory")
         );
         assert_eq!(version()["installed"]["stage"], ABOUT["news"][0]["stage"]);
+        assert_eq!(version()["license"], "AGPL-3.0");
     }
 }

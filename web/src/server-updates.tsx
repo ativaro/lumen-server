@@ -95,6 +95,7 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
           <div className="inline-actions"><button className="primary" disabled={busy} onClick={()=>void send({action:confirm.action,sequence:confirm.sequence})}>{tr("Sichern und installieren")}</button><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>{tr("Abbrechen")}</button></div>
         </div>}
       </>}
+      <div className="settings-row"><span><strong>{tr("Lizenz")}</strong></span><span className="settings-tag">{about.license}</span></div>
     </section>
     {status?.available && <section className="panel form-panel">
       <h2>{tr("Wann soll Lumen aktualisieren?")}</h2>

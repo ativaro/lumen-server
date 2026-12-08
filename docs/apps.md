@@ -62,7 +62,7 @@ ein gespeicherter Textauszug bzw. Seitenverweis, keine Veränderung im PDF.
 Quellen: [PDF.js-Beispiel/API](https://mozilla.github.io/pdf.js/examples/),
 [gepinntes Release](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438),
 [Lizenz](https://github.com/mozilla/pdf.js/blob/master/LICENSE).
-Eigener Code bleibt unter Lumen-EULA, PDF.js und mitgelieferte Komponenten behalten
+Eigener Code steht unter AGPL-3.0-only, PDF.js und mitgelieferte Komponenten behalten
 ihre ursprünglichen Bedingungen in `licenses/web/pdfjs-dist/`.
 
 ## Lumen System

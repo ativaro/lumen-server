@@ -3,7 +3,7 @@ name = "lumen-outpost"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license-file = "../../LICENSE"
+license = "AGPL-3.0-only"
 publish = false
 description = "Lumen's Außenposten: the program in another network that reaches systems there for the server, and the job format and checks it shares with lumen-backend"
 

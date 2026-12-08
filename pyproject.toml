@@ -3,7 +3,7 @@ name = "lumen-server"
 version = "0.1.0"
 description = "Private, multi-user Lumen apps and always-on service"
 requires-python = ">=3.13"
-license = "LicenseRef-Lumen-EULA"
+license = "AGPL-3.0-only"
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
