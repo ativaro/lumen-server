@@ -95,7 +95,8 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     assert set(services)=={'db','api','code-runtime','worker','rest','web'}
     assert not native.get('ports')
     assert native['read_only'] and native['cap_drop']==['ALL']
-    assert native['command']==['/usr/local/bin/lumen-backend','api']
+    # The program runs in a loop of its container, so a crash keeps the network of worker and code-runtime.
+    assert native['command'][:2]==['/bin/sh','-c'] and '/usr/local/bin/lumen-backend api & ' in native['command'][2]
     assert native['environment']['LUMEN_RUST_LISTEN']=='0.0.0.0:8090'
     assert native['healthcheck']['test']==['CMD','/usr/local/bin/lumen-backend','probe','http://127.0.0.1:8090/readyz','--status','204']
     mounts=[]
