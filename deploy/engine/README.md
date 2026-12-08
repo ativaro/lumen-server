@@ -22,6 +22,13 @@ measured binary/source/security hashes. The pinned public models.dev snapshot
 is bundled as a618KB input to keep build metadata stable. No provider
 configuration, model invocation, service call, installation or deployment occurs.
 
+`lumen-backend` compiles the same snapshot in. The engine of a run reads only its
+provider's entry from it (`OPENCODE_MODELS_PATH`, `engine_process::models`), which
+saves it building every provider before the first answer; it does not refresh the
+list then, so prices and limits are those of the snapshot. A model or a provider the
+snapshot does not know, and every engine of the settings views, keep the engine's own
+list and its refresh. Renewing the snapshot renews both.
+
 The SDK patch changes the SDK pin and corresponding lock/patch registration. All
 stock OpenCode SDK patch additions/removals are retained; only their surrounding
 SDK1.32 context changes. SDK1.32's cross-origin redirect and issuer-binding
