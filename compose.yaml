@@ -73,7 +73,22 @@ services:
       private: {}
       outside: {}
       proxy: {ipv4_address: 172.30.94.3, aliases: [lumen-proxy-api]}
-    command: [/usr/local/bin/lumen-backend, api]
+    # code-runtime and worker use this container's network, which ends with the container: after a restart they
+    # are cut off from the new one, or Docker cannot start them. So the program, started before the database at
+    # boot or crashed later, is started again inside the same container.
+    # fixed delay of 2 s, and a restart of the container itself (docker restart) still cuts them off.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        trap 'kill $$p; wait $$p; exit $$?' TERM INT
+        while true; do
+          /usr/local/bin/lumen-backend api & p=$$!
+          wait $$p
+          echo "lumen-backend api ended with status $$?, starting it again" >&2
+          kill -9 -1 2>/dev/null  # what it left behind, as the end of the container would
+          sleep 2
+        done
     healthcheck:
       test: [CMD, /usr/local/bin/lumen-backend, probe, "http://127.0.0.1:8090/readyz", --status, "204"]
       interval: 5s

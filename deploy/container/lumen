@@ -254,6 +254,12 @@ case "$action" in
  install|start)
   if [ "$pull" = true ]; then compose pull; fi
   printf '%s\n' '4/4 · Dienste starten und prüfen …'
+  # worker and code-runtime keep the network api had when they started. After a stop or restart of api by hand they
+  # have none (code-runtime still reports healthy), the database keeps the clock lock of the cut-off worker, and `up`
+  # changes none of that. So unless all three run in one network, everything is stopped first; nothing is removed.
+  # if worker and code-runtime were also restarted by hand, a clock lock left behind goes unnoticed here.
+  net() { compose exec -T "$1" readlink /proc/self/ns/net 2>/dev/null; }
+  api_net=$(net api) && [ "$(net code-runtime)" = "$api_net" ] && [ "$(net worker)" = "$api_net" ] || compose stop
   compose up -d --wait --wait-timeout 180 || fail "Ein Dienst ist nicht gestartet; deine Daten bleiben erhalten. Die Ursache zeigt: ./lumen logs --directory \"$directory\". Steht oben port is already allocated oder address already in use, belegt ein anderes Programm den Port: dieses beenden und denselben Befehl noch einmal."
   probe
   printf 'Lumen Server ist bereit: %s\nDatenordner: %s\n' "$origin" "$directory"

@@ -181,9 +181,10 @@ def backup(args, *, keep_stopped=False):
             bundle = Path(temporary) / "bundle"
             bundle.mkdir(mode=0o700)
             # Stop all writers, including incoming backup uploads. Database stays up for pg_dump.
+            # code-runtime and worker use api's network: all three stop and start together.
             captured = False
             try:
-                compose("stop", "web", "worker", "api", "rest")
+                compose("stop", "web", "worker", "code-runtime", "api", "rest")
                 with (bundle / "database.dump").open("wb") as output:
                     compose("exec", "-T", "db", "pg_dump", "-U", "lumen", "-d", "lumen", "-Fc", output=output, reserve_bytes=reserve)
                 for name, (service, path) in VOLUMES.items():
@@ -205,7 +206,7 @@ def backup(args, *, keep_stopped=False):
                 captured = True
             finally:
                 if not keep_stopped or not captured:
-                    compose("start", "rest", "api", "worker", "web")
+                    compose("start", "rest", "api", "code-runtime", "worker", "web")
             try:
                 output = client(
                     "backup",
@@ -224,7 +225,7 @@ def backup(args, *, keep_stopped=False):
                 )
             except BaseException:
                 if keep_stopped:
-                    compose("start", "rest", "api", "worker", "web")
+                    compose("start", "rest", "api", "code-runtime", "worker", "web")
                 raise
     print("Encrypted server recovery snapshot saved and repository checked.")
     return snapshot

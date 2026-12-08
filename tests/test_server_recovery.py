@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
+import yaml
 
 spec = importlib.util.spec_from_file_location("recovery", Path(__file__).parents[1] / "deploy/recovery.py")
 recovery = importlib.util.module_from_spec(spec)
@@ -46,5 +47,12 @@ def test_snapshot_failure_restarts_stopped_services(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery, "compose", compose)
     with pytest.raises(RuntimeError):
         recovery.backup(SimpleNamespace(init=False))
-    assert calls[-1] == ("start", "rest", "api", "worker", "web")
+    # What uses api's network is cut off when only api restarts: it stops and starts with api.
+    services = yaml.safe_load((Path(__file__).parents[1] / "compose.yaml").read_text())["services"]
+    shared = {name for name, service in services.items() if service.get("network_mode") == "service:api"}
+    assert shared
+    for action in ("stop", "start"):
+        call = next(call for call in calls if call[0] == action)
+        assert {"api", *shared} <= set(call)
+    assert calls[-1] == ("start", "rest", "api", "code-runtime", "worker", "web")
     assert not list((tmp_path / ".runtime").glob("lumen-recovery-*"))
