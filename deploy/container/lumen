@@ -76,12 +76,19 @@ engine() {
 }
 case $(engine info --format '{{.Architecture}}') in x86_64|amd64) ;; *) fail 'Lumen braucht einen 64-Bit-Rechner mit Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht.';; esac
 # Checked before anything is built or downloaded. Compose asks for two processors (cpus: 2), and Docker's
-# own refusal says neither that nor what to do. The kernel check stays in the program (container-install preflight).
+# own refusal says neither that nor what to do.
 if [ "$kubernetes" = false ]; then
  case "$action" in install|start)
   [ "$(engine info --format '{{.NCPU}}')" -ge 2 ] || fail 'Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.'
   grep -qw avx2 /proc/cpuinfo || fail 'Dem Prozessor fehlt AVX2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
  esac
+ if [ "$action" = install ]; then
+  # Same rule and message as landlock_abi6 and preflight in rust/src/container_install.rs; change both together.
+  kernel=$(engine info --format '{{.KernelVersion}}')
+  minor=${kernel#*.}
+  [ "${kernel%%.*}" -gt 6 ] || { [ "${kernel%%.*}" -eq 6 ] && [ "${minor%%[!0-9]*}" -ge 12 ]; } ||
+   fail "Der Linux-Kern dieses Rechners ($kernel) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS."
+ fi
 fi
 temporary=
 temporary_images=

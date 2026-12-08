@@ -23,8 +23,7 @@ Voraussetzungen: Linux x86_64 mit mindestens zwei Prozessorkernen, AVX2 und
 Kern 6.12 oder neuer (Landlock ABI 6), Docker Engine, Docker Compose und zum Selberbauen
 Docker Buildx (Ubuntu: `docker-buildx`), Zugriff auf den lokalen Docker-Dienst und
 Internet für öffentliche Build-Abhängigkeiten. Vor
-dem Bauen prüft der Installer Kernzahl und AVX2; den Linux-Kern prüft er erst, wenn
-das Rust-Programm übersetzt ist, noch vor den übrigen Images. Python und Node
+dem Laden oder Bauen prüft der Installer Kernzahl, AVX2 und den Linux-Kern. Python und Node
 müssen auf dem Host nicht installiert sein.
 
 ```sh

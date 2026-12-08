@@ -28,8 +28,7 @@ Im geklonten Repository auf einem Linux-x86_64-Host mit mindestens zwei Prozesso
 ./lumen install --build
 ```
 
-Vor dem Bauen prüft der Installer Prozessorkerne und AVX2, den Linux-Kern erst,
-sobald das Rust-Programm übersetzt ist. Er zeigt den freien Docker-Speicher, baut
+Vor dem Bauen prüft der Installer Prozessorkerne, AVX2 und den Linux-Kern. Er zeigt den freien Docker-Speicher, baut
 die Lumen-Images und richtet Datenbank, Schlüssel und Datenordner ein. Nach
 erfolgreicher Prüfung öffnet er die Ersteinrichtung unter **http://localhost:18080**.
 Auf einem Server ohne grafische Sitzung zeigt er stattdessen den privaten Link.
