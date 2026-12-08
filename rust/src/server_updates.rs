@@ -31,7 +31,7 @@ pub(crate) const MAINTENANCE: &str =
 /// file it was built with, so an update through it can leave an installation behind. A change of that file that an
 /// installation should get adds a sentence here and raises LUMEN_SETTINGS_REVISION there.
 const SETTINGS: [&str; 1] = [
-    "Nach einem Absturz startet der Serverdienst allein neu, ohne dass Aufträge und Code die Verbindung verlieren.",
+    "Nach einem Absturz startet der Serverdienst allein neu, ohne dass Aufgaben und Code die Verbindung verlieren.",
 ];
 
 /// What the running installation lacks; `revision` is the number its compose file set, if it set one.
