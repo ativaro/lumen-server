@@ -30,8 +30,8 @@ Das Passwortfile benötigt Modus 0600. Es wird weder mitgesichert noch ausgegebe
 
 Die Sicherung wartet nicht auf unklar laufende Aufträge, sondern verlangt deren
 Abschluss oder bewusstes Anhalten. Während der lokalen Momentaufnahme sind Web,
-Worker, API und Backup-Eingang kurz gestoppt. Danach starten sie wieder, während
-das konsistente Paket verschlüsselt hochgeladen wird. Temporäre Klartextdateien
+Worker, Code-Rechner, API und Backup-Eingang kurz gestoppt. Danach starten sie
+wieder, während das konsistente Paket verschlüsselt hochgeladen wird. Temporäre Klartextdateien
 liegen nur im privaten Arbeitsverzeichnis und werden auch bei Fehlern entfernt.
 
 Auf einem frischen Docker-Host mit einer Kopie dieses Wiederherstellungswerkzeugs:
