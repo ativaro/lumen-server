@@ -15,40 +15,60 @@ const news = (entries: typeof about.news) => <ul className="update-news">{entrie
   <time dateTime={entry.date}>{new Date(entry.date+"T12:00").toLocaleDateString("en-GB",{day:"numeric",month:"long",year:"numeric"})}</time>
   <p>{entry.text}</p>
 </li>)}</ul>;
+// The update service's phase → the step above that is running.
+const running: Record<string,string> = {downloading:"downloading", waiting:"backing_up", backing_up:"backing_up", installing:"installing", recovering:"installing", opening:"opening"};
 
 export function ServerUpdates({active: visible = true}: {active?: boolean}) {
   const [status,setStatus] = useState<Status|null>(null), [error,setError] = useState(""), [sending,setSending] = useState(false);
   const [confirm,setConfirm] = useState<{action:"install"|"rollback";sequence:number;version:string}|null>(null);
   const [policy,setPolicy] = useState<{mode:string;hour:number}|null>(null);
   const pending = useRef(false);
+  // During a switch the server closes its web access, so no answer is expected then and not an error.
+  const [offline,setOffline] = useState(false), [switching,setSwitching] = useState(false);
+  const working = useRef(false);
+  function received(next:Status) {
+    setStatus(next);setOffline(false);working.current=!!next.busy;
+    if(!next.busy)setSwitching(false);
+  }
+  function failed(e:unknown) {
+    const code = (e as {status?:number}).status;
+    if(working.current && (code === undefined || code >= 500))setOffline(true);
+    else setError((e as Error).message);
+  }
   useEffect(() => {
     if (!visible) return;
     let active = true;
     async function load() {
       try {
         const next = await api<Status>("/server-updates");
-        if (active) {setStatus(next);setError("");}
-      } catch(e) {if(active)setError((e as Error).message);}
+        if (active) {received(next);setError("");}
+      } catch(e) {if(active)failed(e);}
     }
     void load();
     const timer = setInterval(() => {void load();}, 4000);
     return () => {active=false;clearInterval(timer);};
   }, [visible]);
-  async function send(body:object, path="", method="POST") {
+  async function send(body:{action?:string;sequence?:number;mode?:string;hour?:number}, path="", method="POST") {
     if(pending.current)return;
     pending.current=true;setSending(true);setError("");
-    try {await api("/server-updates"+path,body,method);setConfirm(null);setPolicy(null);setStatus(await api<Status>("/server-updates"));}
-    catch(e){setError((e as Error).message);}
+    try {
+      await api("/server-updates"+path,body,method);setConfirm(null);setPolicy(null);
+      if(body.action==="install"||body.action==="rollback"){setSwitching(true);working.current=true;}
+      received(await api<Status>("/server-updates"));
+    }
+    catch(e){failed(e);}
     finally{pending.current=false;setSending(false);}
   }
-  const busy = sending || status?.busy || ["recovery_failed", "opening_failed"].includes(status?.phase ?? "");
+  const busy = sending || switching || status?.busy || ["recovery_failed", "opening_failed"].includes(status?.phase ?? "");
+  // Right after the click the service may not have named a step yet; saving comes first.
+  const step = running[status?.phase ?? ""] ?? (switching ? "backing_up" : undefined);
   const available = status?.candidate && status.candidate.sequence !== status.current?.sequence;
   const downloaded = available && status.downloaded === status.candidate?.sequence;
   const selected = policy ?? {mode:status?.mode ?? "notify",hour:status?.hour ?? 3};
   return <div className="server-updates">
     <section className="panel form-panel">
       <div className="update-title"><ShieldCheck aria-hidden="true"/><div><h2>{tr("Lumen aktuell halten")}</h2><p>{tr("Geprüfte Versionen aus deiner privaten Lumen-Registry.")}</p></div></div>
-      {error && <p role="alert" className="error">{error} {status?.busy && tr("Während der Installation kann die Verbindung kurz unterbrochen sein. Diese Ansicht verbindet sich wieder.")}</p>}
+      {error && <p role="alert" className="error">{error}</p>}
       {!status && !error && <p role="status">{tr("Update-Dienst wird geladen …")}</p>}
       {status && !status.available && <>
         <p>{tr(status.manager === "helm" ? "Diese Installation wird über Helm oder GitOps aktualisiert. Änderungen bleiben beim zuständigen Cluster-Verwalter." : "Der Update-Dienst ist noch nicht eingerichtet. Einmalig am Server Paket-Zugang und den öffentlichen Lumen-Signierschlüssel hinterlegen.")}</p>
@@ -59,14 +79,14 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
         <div className="settings-row"><span><strong>{tr("Installierter Stand")}</strong><small>{status.current ? status.current.revision.slice(0,12) : tr("Installiert außerhalb des Updatekanals")}</small></span><span className="settings-tag">{status.current?.version ?? tr("Keine Releasekennung")}</span></div>
         <div className="settings-row"><span><strong>{available ? tr("Neue Version") : tr("Versionsprüfung")}</strong><small>{status.checked_at ? `${tr("Zuletzt geprüft")}: ${new Date(status.checked_at*1000).toLocaleString(locale())}` : tr("Noch nicht geprüft")}</small></span><span>{available ? status.candidate?.version : tr("Kein neuer Stand")}</span></div>
         {available && status.candidate?.notes && <p className="update-notes">{status.candidate.notes}</p>}
-        <p role="status" aria-live="polite">{tr(status.message)}</p>
+        <p role="status" aria-live="polite">{offline ? tr("Der Server wird gerade umgestellt und antwortet kurz nicht. Diese Ansicht verbindet sich von selbst wieder.") : tr(status.message)}</p>
         {status.held_sequence != null && status.held_sequence === status.candidate?.sequence && <p>{tr("Diese Version wird nach einem fehlgeschlagenen Update oder Rückwechsel nicht automatisch erneut installiert. Du kannst sie bewusst erneut versuchen oder auf die nächste Version warten.")}</p>}
-        {status.busy && <ol className="update-progress" aria-label={tr("Update-Fortschritt")}>{phases.map(([key,label])=><li key={key} aria-current={status.phase===key ? "step" : undefined}>{tr(label)}</li>)}</ol>}
+        {(switching || status.busy) && step && <ol className="update-progress" aria-label={tr("Update-Fortschritt")}>{phases.map(([key,label])=><li key={key} aria-current={step===key ? "step" : undefined}>{tr(label)}</li>)}</ol>}
         <div className="inline-actions">
           <button className="secondary" disabled={busy} onClick={()=>void send({action:"check"})}><RefreshCw size={16}/>{tr("Auf Updates prüfen")}</button>
           {available && !downloaded && <button className="secondary" disabled={busy} onClick={()=>void send({action:"download"})}><ArrowDownToLine size={16}/>{tr("Herunterladen")}</button>}
           {downloaded && <button className="primary" disabled={busy} onClick={()=>status.candidate && setConfirm({action:"install",sequence:status.candidate.sequence,version:status.candidate.version})}><Check size={16}/>{tr("Jetzt installieren")}</button>}
-          {status.rollback && <button className="secondary" disabled={busy} onClick={()=>status.previous && setConfirm({action:"rollback",sequence:status.previous.sequence,version:status.previous.version})}><RotateCcw size={16}/>{tr("Vorherige Version")}</button>}
+          {status.rollback && status.previous && <button className="secondary" disabled={busy} onClick={()=>status.previous && setConfirm({action:"rollback",sequence:status.previous.sequence,version:status.previous.version})}><RotateCcw size={16}/>{tr("Zurück zu")} {status.previous.version}</button>}
         </div>
         {confirm && <div className="update-confirm" role="group" aria-label={tr("Installation bestätigen")}>
           <h3>{confirm.action === "install" ? `${tr("Installieren")}: ${confirm.version}?` : `${tr("Zurück zu")}: ${confirm.version}?`}</h3>

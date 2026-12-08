@@ -9,6 +9,8 @@ Standard ist Benachrichtigen. Eine laufende Aufgabe verschiebt die Installation.
 Neue Versionen erscheinen einmal pro Release im vorhandenen Mitteilungseingang
 der aktiven Serveradministratoren. Persönliche Zustellregeln und die Ruhezeit gelten
 weiterhin. Nach einem fehlgeschlagenen Wechsel wird dieselbe Mitteilung aktualisiert.
+Ein bewusster Rückwechsel ist keine Störung: Zur verlassenen Version bleibt keine
+Mitteilung offen.
 
 Bei jeder Installationsart, auch Helm oder ohne eingerichteten Update-Dienst, zeigt
 dieselbe Seite unter „What’s new“ die englische Änderungsliste, die die installierte
@@ -145,6 +147,13 @@ python3 deploy/container_release.py --output /private/release-42 \
   --version 1.2.0 --sequence 42 --schema 1 --expires UNIX_ZEITPUNKT \
   --notes-file /private/release-notes.txt --signing-key /private/release.key
 ```
+
+Das REST-Abbild der Sicherung (`rest-server`, fester Digest in
+`deploy/container_release.py`) wird in dieselbe Registry übertragen wie die
+Lumen-Images; eine Anmeldung genügt für alle. Ein signiert erstelltes Paket
+enthält seine eigene Releasekennung (`installed-release.json`). Damit kennt der
+Update-Dienst den installierten Stand und bietet schon nach dem ersten Update
+den Rückweg an.
 
 Die Platzhalter müssen echte geprüfte Digests bzw. einen zukünftigen UTC-Zeitpunkt
 enthalten. Jede Änderung erhält eine höhere Sequenz, auch ein erneutes Release

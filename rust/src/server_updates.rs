@@ -207,6 +207,8 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
     let key = format!("server-update:{sequence}");
     let installed = status["current"]["sequence"].as_u64() == Some(sequence);
     let held = status["held_sequence"].as_u64() == Some(sequence);
+    // The administrator's own way back is no disturbance: nothing to report about the version left.
+    let chosen = held && status["held_by_choice"].as_bool() == Some(true);
     let mut tx = db.worker_transaction().await?;
     let admins: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE admin AND active")
         .fetch_all(&mut *tx)
@@ -216,7 +218,7 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
         let mut tx = db.worker_actor(user).await?;
         sqlx::query("UPDATE notifications SET resolved=true,read=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=$1 AND source_key LIKE 'server-update:%' AND source_key!=$2 AND NOT resolved")
             .bind(user).bind(&key).execute(tx.connection()).await?;
-        if installed {
+        if installed || chosen {
             sqlx::query("UPDATE notifications SET resolved=true,read=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=$1 AND source_key=$2 AND NOT resolved")
                 .bind(user).bind(&key).execute(tx.connection()).await?;
         } else {

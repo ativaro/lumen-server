@@ -155,6 +155,8 @@ if [ -e "$directory/updater-api/maintenance" ]; then
  case "$action" in install|start|stop) fail 'Ein Update oder eine Wiederherstellung läuft. Zuerst updates status prüfen.';; esac
 fi
 image_env="$package/images.env"
+# Package images that this call installs into the data folder.
+new_images=
 if [ -n "$source_root" ]; then
  image_env="$directory/images.env"
  if [ ! -e "$directory/.lumen-install.json" ] && [ -n "$(ls -A "$directory")" ]; then
@@ -163,6 +165,13 @@ if [ -n "$source_root" ]; then
  if [ "$action" = install ] && { [ "$build" = true ] || [ ! -f "$image_env" ]; }; then
   prepare_images
  fi
+elif [ -f "$directory/images.env" ] && { [ "$action" != install ] || [ -d "$directory/updater" ]; }; then
+ # The data folder records the running version and the update service writes it there. An older
+ # package must never roll that back.
+ image_env="$directory/images.env"
+ [ "$action" != install ] || printf '%s\n' 'Der Update-Dienst führt die Version; die Images dieses Pakets werden nicht übernommen.'
+elif [ "$action" = install ]; then
+ new_images="$package/images.env"
 fi
 read_images
 helper() {
@@ -204,14 +213,19 @@ esac
 helper check --host-dir "$directory"
 name=$(helper info --field name)
 origin=$(helper info --field origin)
-if [ -n "$temporary" ]; then
- for file in images.env images.previous.env .images.env.new; do
+pull=${new_images:+true}
+new_images=${temporary:-$new_images}
+if [ -n "$new_images" ]; then
+ for file in images.env images.previous.env .images.env.new installed-release.json; do
   [ ! -L "$directory/$file" ] || fail 'Ungültige Image-Konfiguration.'
  done
  if [ -f "$directory/images.env" ]; then cp -- "$directory/images.env" "$directory/images.previous.env"; fi
- cp -- "$temporary" "$directory/.images.env.new"
+ cp -- "$new_images" "$directory/.images.env.new"
  mv -- "$directory/.images.env.new" "$directory/images.env"
  image_env="$directory/images.env"
+ # A release package names what it installs; the update service reads that next to the images.
+ rm -f -- "$directory/installed-release.json"
+ if [ -z "$temporary" ] && [ -f "$package/installed-release.json" ]; then cp -- "$package/installed-release.json" "$directory/installed-release.json"; fi
 fi
 compose config --quiet
 for container in $(engine ps -aq --filter "label=com.docker.compose.project=$name"); do
@@ -219,7 +233,7 @@ for container in $(engine ps -aq --filter "label=com.docker.compose.project=$nam
 done
 case "$action" in
  install|start)
-  if [ "$action" = install ] && [ -z "$source_root" ]; then compose pull; fi
+  if [ "$pull" = true ]; then compose pull; fi
   printf '%s\n' '4/4 · Dienste starten und prüfen …'
   compose up -d --wait --wait-timeout 180 || fail 'Dienststart fehlgeschlagen. Daten bleiben erhalten; ./lumen logs zeigt die Ursache.'
   probe

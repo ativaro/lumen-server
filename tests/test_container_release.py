@@ -43,6 +43,25 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
         m.pack(tmp_path / "out", images, "b" * 40, updater)
 
 
+def test_signed_package_names_its_release_and_takes_every_lumen_image_from_one_registry(tmp_path):
+    import base64
+    import subprocess
+    key = tmp_path / "release.key"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
+    key.chmod(0o600)
+    api = "registry.test/lumen/server-api@sha256:" + "a" * 64
+    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("web", "db", "code_runtime")}
+    images.update(api=api, rest=m.rest_image(api))
+    assert images["rest"].startswith("registry.test/lumen/rest-server:") and "@sha256:" in images["rest"]
+    release = m.sign(images, "b" * 40, version="1.2", sequence=3, schema=1, expires=2**33, notes="n", signing_key=key)
+    result = m.pack(tmp_path / "out", images, "b" * 40, "registry.test/lumen/updater@sha256:" + "a" * 64, release)
+    with tarfile.open(result["archive"]) as archive:
+        packed = archive.extractfile("lumen-server/installed-release.json").read().decode()
+    assert packed == release
+    payload = json.loads(base64.b64decode(json.loads(packed)["payload"]))
+    assert (payload["version"], payload["sequence"], payload["images"]) == ("1.2", 3, images)
+
+
 @pytest.mark.parametrize(
     "value",
     [
