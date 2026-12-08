@@ -32,16 +32,22 @@ endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 [ -f "$directory/.lumen-install.json" ] || fail 'Zuerst Lumen installieren.'
 image_file="$directory/updater.image"
 [ -f "$image_file" ] || image_file="$package/updater.image"
-if [ ! -f "$image_file" ] && [ "$action" = configure ] && [ -n "$source_root" ]; then
- build_image="lumen-server-updater:building-$$"
- docker build -f "$source_root/deploy/Dockerfile.updater" -t "$build_image" "$source_root"
- identity=$(docker image inspect --format '{{.Id}}' "$build_image")
- image="lumen-server-updater:build-${identity#sha256:}"
- docker tag "$identity" "$image"
- docker image rm "$build_image" >/dev/null
- printf '%s\n' "$image" > "$directory/updater.image"
- image_file="$directory/updater.image"
-fi
+# configure and start set up the update service that this package or source brings; the other commands only talk to
+# the one that runs. A self-built one is built again (from Docker's cache while the source is unchanged).
+case "$action" in configure|start)
+ if [ -n "$source_root" ]; then
+  build_image="lumen-server-updater:building-$$"
+  docker build -f "$source_root/deploy/Dockerfile.updater" -t "$build_image" "$source_root"
+  identity=$(docker image inspect --format '{{.Id}}' "$build_image")
+  image="lumen-server-updater:build-${identity#sha256:}"
+  docker tag "$identity" "$image"
+  docker image rm "$build_image" >/dev/null
+  printf '%s\n' "$image" > "$directory/updater.image"
+  image_file="$directory/updater.image"
+ elif [ -f "$package/updater.image" ]; then
+  image_file="$package/updater.image"
+ fi;;
+esac
 [ -f "$image_file" ] || fail 'Updater-Image fehlt. Ein vollständiges Releasepaket verwenden oder im Quellrepository configure starten.'
 image=$(cat "$image_file")
 printf '%s\n' "$image" | grep -Eq '^(lumen-server-updater:build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' || fail 'Ungültiges Updater-Image.'
@@ -65,10 +71,22 @@ case "$action" in
   exec sh "$package/updates" start --directory "$directory";;
  start)
   [ -f "$directory/updater/config.json" ] || fail 'Zuerst updates configure ausführen.'
-  if [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)" != true ]; then
-   docker rm "$container" >/dev/null 2>&1 || true
-   docker run -d --name "$container" --restart unless-stopped --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges --log-opt max-size=10m --log-opt max-file=3 --tmpfs /tmp:mode=1777 -v /var/run/docker.sock:/var/run/docker.sock -v "$directory:$directory" -v "$directory/updater-api:/run/lumen-updater" "$image" serve "$directory" >/dev/null
+  state=$(docker inspect --format '{{.State.Status}} {{.Config.Image}}' "$container" 2>/dev/null || true)
+  if [ "$state" = "running $image" ]; then
+   printf '%s\n' 'Update-Dienst läuft bereits. Verwaltung: Einstellungen → Server → Updates.'
+   exit 0
   fi
+  if [ -n "$state" ]; then
+   # The service holds this lock while it switches or recovers; it is never replaced in the middle of that.
+   command -v flock >/dev/null 2>&1 || fail 'flock fehlt; den Update-Dienst nicht während eines Updatevorgangs ersetzen.'
+   exec 9>"$directory/updater-api/operation.lock"
+   flock -n 9 || fail 'Ein Updatevorgang läuft. Zuerst updates status prüfen.'
+   docker rm -f "$container" >/dev/null
+   # Released before the new service starts: it takes the lock itself.
+   exec 9>&-
+  fi
+  docker run -d --name "$container" --restart unless-stopped --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges --log-opt max-size=10m --log-opt max-file=3 --tmpfs /tmp:mode=1777 -v /var/run/docker.sock:/var/run/docker.sock -v "$directory:$directory" -v "$directory/updater-api:/run/lumen-updater" "$image" serve "$directory" >/dev/null
+  [ -z "$state" ] || printf '%s\n' 'Bisherigen Update-Dienst ersetzt.'
   printf '%s\n' 'Update-Dienst gestartet. Verwaltung: Einstellungen → Server → Updates.';;
  status|check|download)
   docker exec "$container" lumen-updater call "$directory" "{\"action\":\"$action\"}";;

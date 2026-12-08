@@ -369,7 +369,7 @@ impl Runtime {
         Ok(())
     }
 
-    async fn compose(&self, args: &[&str]) -> Result<String> {
+    fn compose_command(&self, args: &[&str]) -> Result<Vec<String>> {
         let env = self.root.join(".env");
         let images = self.root.join("images.env");
         let meta = root_metadata(&self.root)?;
@@ -387,7 +387,13 @@ impl Runtime {
             self.compose.to_str().unwrap(),
         ];
         command.extend(args);
-        self.docker(&command).await
+        Ok(command.into_iter().map(str::to_owned).collect())
+    }
+
+    async fn compose(&self, args: &[&str]) -> Result<String> {
+        let command = self.compose_command(args)?;
+        self.docker(&command.iter().map(String::as_str).collect::<Vec<_>>())
+            .await
     }
 
     pub async fn check(&self) -> Result<()> {
@@ -825,6 +831,60 @@ mod tests {
             .recovery_failure(&anyhow::anyhow!("synthetic failure"))
             .unwrap();
         assert_eq!(runtime.state.lock().unwrap().phase, "opening_failed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_operators_compose_file_is_loaded_like_the_launcher_loads_it() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root =
+            std::env::temp_dir().join(format!("lumen-update-override-{}", std::process::id()));
+        fs::create_dir_all(root.join("updater")).unwrap();
+        fs::write(
+            root.join(".lumen-install.json"),
+            serde_json::to_vec(&json!({"format":1,"host_dir":root,"name":"synthetic"})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("updater/config.json"),
+            serde_json::to_vec(&Config {
+                channel: "https://example.test/release.json".into(),
+                registry: "example.test/lumen".into(),
+                username: "synthetic".into(),
+                token: "synthetic".into(),
+                public_key: BASE64_STANDARD.encode([0; 32]),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let runtime = Runtime::open(root.clone(), PathBuf::from("/opt/lumen/compose.yaml")).unwrap();
+        let files = |command: Vec<String>| {
+            command
+                .windows(2)
+                .filter(|pair| pair[0] == "-f")
+                .map(|pair| pair[1].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            files(runtime.compose_command(&["config"]).unwrap()),
+            ["/opt/lumen/compose.yaml"]
+        );
+        let own = root.join("compose.override.yaml");
+        fs::write(&own, "services: {}\n").unwrap();
+        let command = runtime.compose_command(&["up", "-d"]).unwrap();
+        // The operator's file comes after the built-in one, so it adds to it; the subcommand stays last.
+        assert_eq!(
+            files(command.clone()),
+            ["/opt/lumen/compose.yaml", own.to_str().unwrap()]
+        );
+        assert_eq!(command[command.len() - 2..], ["up", "-d"]);
+        // Same rule as the launcher: a link or a folder is not an operator's file.
+        fs::remove_file(&own).unwrap();
+        std::os::unix::fs::symlink(root.join(".lumen-install.json"), &own).unwrap();
+        assert!(runtime.compose_command(&["config"]).is_err());
+        fs::remove_file(&own).unwrap();
+        fs::create_dir(&own).unwrap();
+        assert!(runtime.compose_command(&["config"]).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

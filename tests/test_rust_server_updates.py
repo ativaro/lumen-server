@@ -97,6 +97,23 @@ def test_the_socket_contract_is_fixed_and_unbound_operations_are_refused(control
         updater.close()
 
 
+def test_status_names_the_settings_an_update_left_behind(control, monkeypatch, isolated_database):
+    """The update service keeps its own compose file, also an old one: the app says what the installation lacks."""
+    monkeypatch.delenv("LUMEN_SETTINGS_REVISION", raising=False)
+    updater = Updater(control, lambda request: {"ok": True, "data": {"available": True, "phase": "complete"}})
+    try:
+        client, _ = admin()
+        behind = client.get("/api/server-updates").json()
+        assert behind["phase"] == "complete" and behind.get("settings_missing"), behind
+        shipped = re.search(r'LUMEN_SETTINGS_REVISION: "(\d+)"', (ROOT / "deploy/container/compose.yaml").read_text())[1]
+        # What this version ships, and a compose file newer than this version (after a way back): nothing is missing.
+        for revision in (shipped, str(int(shipped) + 1)):
+            monkeypatch.setenv("LUMEN_SETTINGS_REVISION", revision)
+            assert client.get("/api/server-updates").json() == {"available": True, "phase": "complete"}
+    finally:
+        updater.close()
+
+
 def test_refusals_carry_the_service_text_and_a_missing_service_is_unavailable(control, isolated_database):
     client, _ = admin()
     updater = Updater(control, lambda request: {"ok": False, "error": "Already busy"})

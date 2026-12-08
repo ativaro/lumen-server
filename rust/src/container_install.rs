@@ -777,6 +777,50 @@ mod tests {
     }
 
     #[test]
+    fn own_lines_in_env_stay_and_derived_lines_stay_checked() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        prepare(dir, prepared(dir)).ok().unwrap();
+        let derived = fs::read_to_string(dir.join(".env")).unwrap();
+        let checked = |text: String| {
+            fs::write(dir.join(".env"), text).unwrap();
+            check(dir, Some(&dir.to_string_lossy())).map(|_| ())
+        };
+        let own = "# operator\n\nLUMEN_JOB_CONCURRENCY=3\nLUMEN_STORAGE_ROOTS='{\"nas\":{\"title\":\"NAS\"}}'\n";
+        assert!(checked(format!("{derived}{own}")).is_ok());
+        assert!(checked(format!("{own}{derived}")).is_ok());
+        // The check must not rewrite what the operator added.
+        assert_eq!(fs::read_to_string(dir.join(".env")).unwrap(), format!("{own}{derived}"));
+        // A derived value set a second time wins in Compose, however the line is spelled.
+        for again in [
+            "LUMEN_PORT=\"1\"",
+            "LUMEN_PORT=\"8443\"",
+            "  export LUMEN_SECRET_KEY=x",
+            "LUMEN_BIND : 0.0.0.0",
+            "COMPOSE_PROJECT_NAME",
+            "LUMEN_API_IMAGE=example.test/other:1",
+            "export LUMEN_DB_IMAGE=example.test/other:1",
+        ] {
+            assert!(checked(format!("{derived}{again}\n")).is_err(), "{again}");
+        }
+        // Changed, removed or commented out stays a refusal.
+        for broken in [
+            derived.replace("LUMEN_PORT=\"8443\"", "LUMEN_PORT=\"9\""),
+            derived.replace("LUMEN_PORT=\"8443\"\n", ""),
+            derived.replace("LUMEN_PORT=", "#LUMEN_PORT="),
+            format!("{}LUMEN_OWN=1\n", derived.trim_end()),
+        ] {
+            assert!(
+                matches!(checked(broken.clone()), Err(Failure::Value(t)) if t.contains("geändert")),
+                "{broken}"
+            );
+        }
+        fs::write(dir.join(".env"), &derived).unwrap();
+        fs::set_permissions(dir.join(".env"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check(dir, Some(&dir.to_string_lossy())).is_err());
+    }
+
+    #[test]
     fn plain_http_is_only_for_this_machine() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
