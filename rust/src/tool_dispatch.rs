@@ -553,12 +553,16 @@ impl Tools {
                 }
             }
         }
-        // Others read the result of a project conversation and of a run of a project: no tool that
-        // carries anything of the person's own.
-        if !tool_contract::shared(name) && crate::project_chat::shared(tx, self.task).await? {
+        // Others read the result of a project conversation, of a run of a project and what is asked of
+        // Lumen in a chat: no tool that carries anything of the person's own.
+        if !tool_contract::shared(name)
+            && !crate::project_chat::readers(tx, self.task)
+                .await?
+                .allows(name)
+        {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "Dieses Gespräch gehört zu einem Projekt und kann von anderen gelesen werden. Was Persönliches der Person liest oder ändert, gibt es hier nicht.",
+                "Hier lesen andere mit (Projekt oder Chat). Was Persönliches der Person liest oder ändert, gibt es hier nicht; sie kann dich mit „Nur ich“ fragen.",
             ));
         }
         let role: Option<String> =

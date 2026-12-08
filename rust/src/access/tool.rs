@@ -364,7 +364,9 @@ impl ToolCall {
                     .await?;
             // A conversation others read is answered only by tools that carry nothing private.
             if !crate::tool_contract::shared(&self.name)
-                && crate::project_chat::shared(&mut self.request, id).await?
+                && !crate::project_chat::readers(&mut self.request, id)
+                    .await?
+                    .allows(&self.name)
             {
                 return Err(Error::Scope.into());
             }
@@ -508,6 +510,8 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_about" => ("tasks", false, &["tasks"]),
         "lumen_news_since" => ("tasks", true, &["tasks"]),
         "lumen_bookmarks_read" | "lumen_bookmarks_save" => ("tasks", true, &["tasks"]),
+        // Chat is a page of the browser (`chat::begin`): no device has this grant yet.
+        "lumen_chat_read" | "lumen_chat_write" => ("chat", true, &[]),
         "lumen_act" => ("tasks", true, &["tasks"]),
         "lumen_house_read" | "lumen_service_read" | "lumen_service_propose" => {
             ("services", true, &["services"])

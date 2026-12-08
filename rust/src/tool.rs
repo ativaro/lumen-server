@@ -427,6 +427,9 @@ pub(crate) async fn execute_with(
             crate::notification_tool::execute(database, &mut call, operation).await?
         }
         "lumen_about" => crate::about::execute(&mut call).await?,
+        "lumen_chat_read" | "lumen_chat_write" => {
+            crate::chat_tool::execute(database, &mut call, operation).await?
+        }
         "lumen_act" => {
             crate::acts::execute(database, &mut call, operation.ok_or_else(invalid)?).await?
         }

@@ -25,6 +25,7 @@ const names: Record<string, string> = {
   lumen_inbox_accounts: "Mailkonten prüfen", lumen_calendar_accounts: "Kalenderkonten prüfen",
   lumen_media_list: "Aufnahmen suchen", lumen_inbox_draft: "Mailentwurf vorbereiten",
   lumen_calendars_list: "Kalender suchen", lumen_calendar_propose: "Termin vorschlagen",
+  lumen_chat_read: "Chats lesen", lumen_chat_write: "Chatnachricht vorbereiten",
   lumen_vault_entries: "Tresoreinträge prüfen", lumen_vault_mcp_propose: "Dienstverbindung anfragen",
   lumen_vault_mcp_status: "Dienstfreigabe prüfen", lumen_web_search: "Im Web suchen", lumen_files_describe: "Bild auswerten", lumen_project_source_describe: "Projektbild auswerten", lumen_web_read: "Webseite lesen", lumen_wait: "Wartezeit ausführen",
   skill: "Anleitung verwenden", read:"Datei lesen", write:"Datei schreiben", edit:"Datei bearbeiten", apply_patch:"Änderungen anwenden", glob:"Dateien finden", grep:"Im Code suchen", bash:"Befehl ausführen", task:"Teilauftrag ausführen", webfetch:"Webseite lesen", websearch:"Im Web suchen",

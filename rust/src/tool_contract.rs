@@ -132,6 +132,12 @@ pub(crate) fn shared(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["shared"] == true)
 }
 
+/// Whether the tool works on a chat and, where a question stands in one, on that chat alone
+/// (`project_chat::Readers`).
+pub(crate) fn chat(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["chat"] == true)
+}
+
 /// Whether only the run that has the person's request may use the tool, never a subtask it handed work to
 /// (`subtask`). A subtask reads and thinks; its run acts. A subtask is never watched, so a tool that changes the
 /// person's data directly is not offered to it anyway (`acts::offered`: `effect` is `changes`). What this property
@@ -303,6 +309,7 @@ mod policy_tests {
                 "lumen_act",
                 "lumen_bookmarks_save",
                 "lumen_calendar_propose",
+                "lumen_chat_write",
                 "lumen_code_activation",
                 "lumen_code_control",
                 "lumen_code_prepare",

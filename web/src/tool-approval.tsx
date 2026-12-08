@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 
-// The one yes of a run for commands and file transfers on the person's own computer; the server asks only for that.
-type Preview = { id: string; tool: string; body: string; device_name: string };
+// The Yes a run asks for: one for the commands and file transfers on the person's own computer, and one for each
+// message into a chat. For a chat `device_name` is the name of the chat.
+type Preview = { id: string; tool: string; body: string; device_name: string; chat?: string | null };
 export function ToolApprovals({ task, writable }: { task: string; writable: boolean }) {
   const [rows, setRows] = useState<Preview[] | null>(null);
   const [error, setError] = useState("");
@@ -33,7 +34,15 @@ export function ToolApprovals({ task, writable }: { task: string; writable: bool
     {message && <p role="status">{message}</p>}
     {rows?.length === 0 && writable && !error && !message &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Anfragen und Freigaben")}</a>}
-    {rows?.map(row => <article key={row.id} className="panel approval-card">
+    {rows?.map(row => row.chat ? <article key={row.id} className="panel approval-card">
+      <h3>{tr("Nachricht in „{0}“ senden?").replace("{0}", () => row.device_name)}</h3>
+      <pre className="words" tabIndex={0} aria-label={tr("Nachricht")}>{row.body}</pre>
+      {writable && <div className="inline-actions">
+        <button className="primary" disabled={busy} onClick={() => answer(row.id, true)}>{tr("Einmal erlauben")}</button>
+        <button disabled={busy} onClick={() => answer(row.id, false)}>{tr("Ablehnen")}</button>
+      </div>}
+      <p className="muted">{tr("Mit deinem Ja steht genau dieser Text in deinem Namen im Chat, als von Lumen geschrieben.")}</p>
+    </article> : <article key={row.id} className="panel approval-card">
       <h3>{tr(row.tool === "lumen_files_transfer" ? "Dateiübertragung auf deinem Rechner erlauben?" : "Befehl auf deinem Rechner erlauben?")}</h3>
       <p>{tr("Rechner")}: <strong>{row.device_name}</strong></p>
       <pre tabIndex={0} aria-label={tr(row.tool === "lumen_files_transfer" ? "Datei" : "Befehl")}>{row.body}</pre>

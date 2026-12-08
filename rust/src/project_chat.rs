@@ -27,16 +27,44 @@ fn project(scope: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
-/// Whether others read what this task's conversation produces: a project conversation, or a run
-/// of a project, whose result goes into the project. Only tools that carry nothing of the
-/// person's own (`shared` in the contract) are offered to it and answer in it.
-pub(crate) async fn shared(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1) OR EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)",
+/// Who else reads what a task's conversation produces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Readers {
+    Nobody,
+    /// A project conversation, or a run of a project, whose result goes into the project.
+    Project,
+    /// A question that stands in this chat, asked of Lumen there (`chat_runs`).
+    Chat(Uuid),
+}
+impl Readers {
+    /// Where others read, only tools that carry nothing of the person's own (`shared` in the contract) are
+    /// offered and answer; the chat tools (`chat`) serve a question in a chat as well, for that chat alone.
+    pub(crate) fn allows(self, tool: &str) -> bool {
+        match self {
+            Self::Nobody => true,
+            Self::Project => crate::tool_contract::shared(tool),
+            Self::Chat(_) => crate::tool_contract::shared(tool) || crate::tool_contract::chat(tool),
+        }
+    }
+}
+
+pub(crate) async fn readers(tx: &mut RequestTransaction, task: Uuid) -> Result<Readers, ApiError> {
+    let (project, chat): (bool, Option<Uuid>) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1) OR EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1),(SELECT chat_id FROM chat_runs WHERE task_id=$1 AND message_id IS NOT NULL)",
     )
     .bind(task)
     .fetch_one(tx.connection())
-    .await?)
+    .await?;
+    Ok(match chat {
+        _ if project => Readers::Project,
+        Some(chat) => Readers::Chat(chat),
+        None => Readers::Nobody,
+    })
+}
+
+/// Whether others read what this task's conversation produces.
+pub(crate) async fn shared(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(readers(tx, task).await? != Readers::Nobody)
 }
 
 pub(crate) async fn lookup(

@@ -711,7 +711,7 @@ pub(crate) async fn notice(
         .bind(restarted)
         .fetch_all(tx.connection())
         .await?;
-    let decisions:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT id,confirmation->>'title',decision_state FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state <> 'pending' AND CASE WHEN $3 THEN decision_generation<=$2 ELSE decision_generation=$2 END ORDER BY created DESC,id DESC LIMIT 7")
+    let decisions:Vec<(Uuid,String,String,bool)>=sqlx::query_as("SELECT id,confirmation->>'title',decision_state,jsonb_exists(confirmation,'chat') FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state <> 'pending' AND CASE WHEN $3 THEN decision_generation<=$2 ELSE decision_generation=$2 END ORDER BY created DESC,id DESC LIMIT 7")
         .bind(task).bind(earlier).bind(restarted).fetch_all(tx.connection()).await?;
     // What the subtasks this run handed work to ended with: only the answer text of one that completed, the reason of
     // one that did not. After a wait the ones of the generation before; after a restart every one that ended since.
@@ -730,9 +730,14 @@ pub(crate) async fn notice(
     } else {
         "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     };
-    // The one yes of a run for commands and file transfers on her computer (`tool_approval`).
-    for (id, title, state) in decisions {
+    // Her yes to a message for a chat, or the one yes of a run for her computer (`tool_approval`).
+    for (id, title, state, chat) in decisions {
         let outcome = match state.as_str() {
+            "queued" if chat => {
+                "she allowed it and the message has been sent as it was. Do not send it again"
+            }
+            "expired" if chat => "no answer arrived within seven days; nothing was sent",
+            _ if chat => "she declined; nothing was sent. Do not ask again unless she wants it",
             "queued" => {
                 "she allowed commands and file transfers on her computer for this run. Her yes started nothing: if a call of lumen_computer_run or lumen_files_transfer asked and has not run since, make that same call again now; no command or file transfer of this run asks again"
             }
