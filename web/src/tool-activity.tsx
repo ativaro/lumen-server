@@ -15,7 +15,7 @@ const names: Record<string, string> = {
   lumen_tasks_list: "Aufträge prüfen", lumen_conversation_read: "Gespräche durchsuchen und lesen", lumen_project_read: "Projekt lesen",
   lumen_project_create_item: "Projektentwurf anlegen", lumen_routines_list: "Routinen prüfen",
   lumen_routine_preview: "Zeitplan prüfen", lumen_routine_prepare: "Routine vorbereiten", lumen_wake: "Wecken setzen", lumen_subtask: "Teilauftrag übergeben",
-  lumen_computer_run: "Befehl auf Lumens Rechner ausführen", lumen_computer_status: "Befehl auf Lumens Rechner prüfen", lumen_computer_stop: "Befehl auf Lumens Rechner beenden",
+  lumen_computer_run: "Befehl auf Lumens Rechner ausführen", lumen_computer_status: "Befehl auf Lumens Rechner prüfen", lumen_computer_stop: "Befehl auf Lumens Rechner beenden", lumen_files_transfer: "Datei übertragen",
   lumen_routine_history: "Routineverlauf prüfen", lumen_system_status: "Serverstatus prüfen", lumen_about: "Über Lumen nachschlagen", lumen_bookmarks_read: "Bookmarks lesen", lumen_bookmarks_save: "Bookmarks speichern",
   lumen_devices_list: "Geräte prüfen", lumen_desktop_wake: "Gerät aufwecken",
   lumen_backups_status: "Sicherungen prüfen", lumen_vault_status: "Tresorabgleich prüfen",

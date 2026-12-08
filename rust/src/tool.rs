@@ -116,7 +116,7 @@ struct Copy {
     folder_id: Option<Uuid>,
 }
 
-fn user_file(row: &Value) -> Result<(), ApiError> {
+pub(crate) fn user_file(row: &Value) -> Result<(), ApiError> {
     if row["purpose"] != "user" {
         return Err(ApiError(
             axum::http::StatusCode::CONFLICT,
@@ -202,6 +202,7 @@ pub(crate) async fn execute_with(
         )
         && !(call.name.starts_with("lumen_computer_")
             && crate::own_computer::elsewhere(&call.arguments).is_some())
+        && !(call.name == "lumen_files_transfer" && crate::file_transfer::paired(&call.arguments))
     {
         return Err(ApiError(
             axum::http::StatusCode::FORBIDDEN,
@@ -307,6 +308,11 @@ pub(crate) async fn execute_with(
             | "lumen_code_result"
     ) {
         return crate::code_tools::project(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
+    }
+    if call.name == "lumen_files_transfer" {
+        return crate::file_transfer::tool(database, call, input)
             .await
             .map(|value| (value, limit));
     }

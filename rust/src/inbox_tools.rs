@@ -94,13 +94,18 @@ async fn view(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiE
 }
 
 /// Attachment text through the shared isolated document reader, without a Drive copy.
-async fn attachment(db: &Database, mut call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
-    let args: Attachment = parse(&call.arguments)?;
-    if args.part >= 1000 || args.offset > 2_000_000 {
-        return Err(invalid());
-    }
-    let source =
-        crate::inbox_messages::reference(&mut call.request, args.message_id, false).await?;
+/// One attachment of a mail of hers into `output`: its name, MIME type, size and sum. The call's transaction ends
+/// before the mailbox is asked.
+pub(crate) async fn fetch(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+    message: Uuid,
+    part: usize,
+    output: std::fs::File,
+    limit: u64,
+) -> Result<Value, ApiError> {
+    let source = crate::inbox_messages::reference(&mut call.request, message, false).await?;
     call.finish().await?;
     let number = |key: &str| {
         source[key]
@@ -109,24 +114,19 @@ async fn attachment(db: &Database, mut call: ToolCall, proof: &[u8]) -> Result<V
             .ok_or_else(invalid)
     };
     let account = crate::drive_edit::id(&source, "account_id")?.ok_or_else(invalid)?;
-    let temporary = tokio::task::spawn_blocking(tempfile::tempfile)
-        .await
-        .map_err(|_| invalid())?
-        .map_err(crate::file_write::io_error)?;
-    let output = temporary.try_clone().map_err(crate::file_write::io_error)?;
     let page = crate::mail_transport::AttachmentPage {
         message: crate::mail_transport::MessagePage {
             folder: source["folder"].as_str().ok_or_else(invalid)?.into(),
             uid: number("uid")?,
             validity: number("validity")?,
         },
-        part: args.part,
+        part,
         output: crate::mail_transport::AttachmentOutput::File(output),
-        limit: crate::file_upload::quota()?.min(512 * 1024 * 1024),
+        limit,
     };
     let (mut tx, _, value) =
         request_as(db, Principal::Tool(proof), account, Read::Attachment(page)).await?;
-    let current = crate::inbox_messages::reference(&mut tx, args.message_id, false).await?;
+    let current = crate::inbox_messages::reference(&mut tx, message, false).await?;
     if ["account_id", "folder", "uid", "validity"]
         .iter()
         .any(|key| current[*key] != source[*key])
@@ -137,6 +137,21 @@ async fn attachment(db: &Database, mut call: ToolCall, proof: &[u8]) -> Result<V
         ));
     }
     tx.commit().await?;
+    Ok(value)
+}
+
+async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
+    let args: Attachment = parse(&call.arguments)?;
+    if args.part >= 1000 || args.offset > 2_000_000 {
+        return Err(invalid());
+    }
+    let temporary = tokio::task::spawn_blocking(tempfile::tempfile)
+        .await
+        .map_err(|_| invalid())?
+        .map_err(crate::file_write::io_error)?;
+    let output = temporary.try_clone().map_err(crate::file_write::io_error)?;
+    let limit = crate::file_upload::quota()?.min(512 * 1024 * 1024);
+    let value = fetch(db, call, proof, args.message_id, args.part, output, limit).await?;
     let name = value["name"].as_str().ok_or_else(invalid)?.to_owned();
     let reading = crate::document_source::capability(&json!({"name":name,"mime":value["mime"]}));
     if !reading.supported {
