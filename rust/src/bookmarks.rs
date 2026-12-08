@@ -11,7 +11,7 @@ use crate::{
 use axum::{
     Json,
     body::Body,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
@@ -45,6 +45,10 @@ const ADDRESS: ApiError = ApiError(
 );
 const GONE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Kachel gibt es nicht.");
 const NO_LOGO: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Kachel hat kein Logo.");
+const NO_SYSTEM: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "Dieses System gibt es in deiner Infrastruktur nicht.",
+);
 const SENTENCES: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "In einem Lauf, dem niemand zuschaut, schreibt Lumen auf Kacheln nur Sätze. Kacheln anlegen, ändern oder in den Papierkorb legen geht im Gespräch.",
@@ -67,6 +71,8 @@ struct Change {
     note: Option<String>,
     position: Option<i32>,
     trashed: Option<bool>,
+    /// The id of one of the person's Infrastructure systems the tile stands for; empty takes it off.
+    system: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,7 +133,7 @@ fn tile(SqlJson(row): SqlJson<Value>) -> Value {
     json!({"id": row["id"], "url": row["url"], "name": row["name"], "group": row["group_name"],
         "position": row["position"], "note": row["note"], "noted": row["noted"], "state": row["state"],
         "title": row["title"], "checked": row["checked"], "logo": !row["icon_type"].is_null(),
-        "trashed": !row["deleted"].is_null()})
+        "system": row["system_id"], "trashed": !row["deleted"].is_null()})
 }
 
 /// The person's tiles, or the ones in the trash.
@@ -156,6 +162,17 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
         if change.position.is_some_and(|p| !(0..=100_000).contains(&p)) {
             return Err(invalid());
         }
+        if let Some(system) = change.system.as_deref().filter(|id| !id.is_empty()) {
+            let own: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid())",
+            )
+            .bind(Uuid::parse_str(system).map_err(|_| NO_SYSTEM)?)
+            .fetch_one(tx.connection())
+            .await?;
+            if !own {
+                return Err(NO_SYSTEM);
+            }
+        }
         let id = if let Some(id) = change.id {
             let old: String =
                 sqlx::query_scalar("SELECT url FROM bookmarks WHERE id=$1 FOR UPDATE")
@@ -182,7 +199,7 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
         };
         // A new address is unchecked again and has no logo yet; a sentence carries the time it was written.
         let row = sqlx::query_scalar::<_, SqlJson<Value>>(
-            "UPDATE bookmarks SET url=coalesce($2,url),name=coalesce($3,name),group_name=coalesce($4,group_name),position=coalesce($5,position),note=coalesce($6,note),noted=CASE WHEN $6::text IS NULL THEN noted WHEN $6<>'' THEN clock_timestamp() END,state=CASE WHEN $2<>url THEN 'unchecked' ELSE state END,title=CASE WHEN $2<>url THEN '' ELSE title END,checked=CASE WHEN $2<>url THEN NULL ELSE checked END,icon=CASE WHEN $2<>url THEN NULL ELSE icon END,icon_type=CASE WHEN $2<>url THEN NULL ELSE icon_type END,deleted=CASE WHEN $7::boolean IS NULL THEN deleted WHEN $7 THEN coalesce(deleted,clock_timestamp()) END WHERE id=$1 RETURNING to_jsonb(bookmarks)-'icon'",
+            "UPDATE bookmarks SET url=coalesce($2,url),name=coalesce($3,name),group_name=coalesce($4,group_name),position=coalesce($5,position),note=coalesce($6,note),noted=CASE WHEN $6::text IS NULL THEN noted WHEN $6<>'' THEN clock_timestamp() END,state=CASE WHEN $2<>url THEN 'unchecked' ELSE state END,title=CASE WHEN $2<>url THEN '' ELSE title END,checked=CASE WHEN $2<>url THEN NULL ELSE checked END,icon=CASE WHEN $2<>url THEN NULL ELSE icon END,icon_type=CASE WHEN $2<>url THEN NULL ELSE icon_type END,deleted=CASE WHEN $7::boolean IS NULL THEN deleted WHEN $7 THEN coalesce(deleted,clock_timestamp()) END,system_id=CASE WHEN $8::text IS NULL THEN system_id ELSE nullif($8,'')::uuid END WHERE id=$1 RETURNING to_jsonb(bookmarks)-'icon'",
         )
         .bind(id)
         .bind(url.as_ref().map(reqwest::Url::as_str))
@@ -191,6 +208,7 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
         .bind(change.position)
         .bind(note)
         .bind(change.trashed)
+        .bind(change.system)
         .fetch_one(tx.connection())
         .await?;
         tiles.push(tile(row));
@@ -558,6 +576,36 @@ pub(crate) async fn save(
     Ok(Json(json!({"tiles": tiles})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Purged {
+    id: Option<Uuid>,
+}
+
+/// Deletes for good what is in the trash: the one tile named, else all of it. This is the person's own act on
+/// the page; Lumen's tool only moves tiles into the trash and back.
+pub(crate) async fn purge(
+    State(db): State<Database>,
+    Query(wanted): Query<Purged>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::DELETE, Scope::Area("tasks"))
+        .await?;
+    let removed = sqlx::query(
+        "DELETE FROM bookmarks WHERE deleted IS NOT NULL AND ($1::uuid IS NULL OR id=$1)",
+    )
+    .bind(wanted.id)
+    .execute(tx.connection())
+    .await?
+    .rows_affected();
+    if removed == 0 && wanted.id.is_some() {
+        return Err(GONE);
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"removed": removed})))
+}
+
 /// A tile's logo for its person, as an image only: opened by itself it runs nothing and loads nothing.
 pub(crate) async fn logo_image(
     State(db): State<Database>,
@@ -621,6 +669,7 @@ pub(crate) async fn tool(
                     group: None,
                     position: None,
                     trashed: None,
+                    system: None,
                 }
             )
         });

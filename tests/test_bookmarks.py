@@ -8,8 +8,10 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from psycopg.types.json import Jsonb
 
 import native_worker
 import tool_dispatch
@@ -335,11 +337,67 @@ def test_a_run_nobody_watches_writes_sentences_and_changes_nothing_else(isolated
     sentence = dict(id=tile["id"], note="Zweiter Satz.")
     for change in (dict(url="https://neu.example"), dict(id=tile["id"], name="Anders"), dict(id=tile["id"], url="https://neu.example"),
                    dict(id=tile["id"], group="Neu"), dict(id=tile["id"], position=3), dict(id=tile["id"], trashed=True),
-                   dict(id=tile["id"], note="x", trashed=False), dict(id=tile["id"])):
+                   dict(id=tile["id"], note="x", trashed=False), dict(id=tile["id"], system=""), dict(id=tile["id"])):
         status, text = refused(run, "lumen_bookmarks_save", dict(tiles=[sentence, change]))
         assert status == 403 and "nur Sätze" in text, (change, status, text)
     now, = page(owner)["tiles"]
     assert (now["note"], now["name"], now["url"], page(owner)["trash"]) == ("Letzte Sicherung heute 3 Uhr.", "Speicher", "https://speicher.example/", [])
+
+
+def purge(client, tile=None, **kwargs):
+    return client.delete(PAGE + "/trash" + (f"?id={tile['id']}" if tile else ""), **kwargs)
+
+
+def test_only_what_is_in_the_trash_is_deleted_for_good_and_only_by_its_person(isolated_database):
+    owner, user = account()
+    other, _ = account()
+    kept, one, two = saved(owner, *[dict(url=f"https://{name}.example") for name in ("bleibt", "eins", "zwei")])
+    theirs, = saved(other, dict(url="https://fremd.example"))
+    saved(other, dict(id=theirs["id"], trashed=True))
+    saved(owner, dict(id=one["id"], trashed=True), dict(id=two["id"], trashed=True))
+    # Not a tile on the page, not another account's, not without the session's proof; a wrong word is not „all“.
+    assert purge(owner, kept).status_code == 404 and purge(owner, theirs).status_code == 404
+    assert purge(owner, one, headers={"X-Lumen-CSRF": "wrong"}).status_code == 403
+    assert owner.delete(PAGE + "/trash?ids=" + one["id"]).status_code == 400
+    # Lumen's tool moves into the trash and back; it deletes nothing for good.
+    assert refused(native_worker.running_task(user), "lumen_bookmarks_save", dict(tiles=[dict(id=one["id"], deleted=True)])) is not None
+    assert len(page(owner)["trash"]) == 2
+    assert purge(owner, one).json() == dict(removed=1) and purge(owner, one).status_code == 404
+    assert [tile["id"] for tile in page(owner)["trash"]] == [two["id"]]
+    assert purge(owner).json() == dict(removed=1) and purge(owner).json() == dict(removed=0)
+    assert [tile["id"] for tile in page(owner)["tiles"]] == [kept["id"]] and page(owner)["trash"] == []
+    assert [tile["id"] for tile in page(other)["trash"]] == [theirs["id"]]
+
+
+def system(user):
+    """A synthetic system of the person in Infrastruktur."""
+    identity = uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,%s,'Speicherkammer','server')",
+                   (identity, user["id"], Jsonb(dict(hostname="speicherkammer.example"))))
+    return str(identity)
+
+
+def test_a_tile_names_one_of_the_persons_own_systems(isolated_database):
+    owner, user = account()
+    _, stranger = account()
+    nas, foreign = system(user), system(stranger)
+    tile, = saved(owner, dict(url="https://speicher.example", system=nas))
+    assert tile["system"] == nas and page(owner)["tiles"][0]["system"] == nas
+    # Only an own system; another change leaves it; an empty one takes the tile off it.
+    for wrong in (foreign, str(uuid4()), "kein-system"):
+        assert "Infrastruktur" in saved(owner, dict(id=tile["id"], system=wrong), status=400)["detail"], wrong
+    assert saved(owner, dict(id=tile["id"], name="Ablage"))[0]["system"] == nas
+    assert saved(owner, dict(id=tile["id"], system=""))[0]["system"] is None
+    chat = native_worker.running_task(user)
+    assert tool_dispatch.invoke(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=tile["id"], system=nas)]))["tiles"][0]["system"] == nas
+    assert tool_dispatch.invoke(chat, "lumen_bookmarks_read", {})["tiles"][0]["system"] == nas
+    assert refused(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=tile["id"], system=foreign)])) is not None
+    assert page(owner)["tiles"][0]["system"] == nas
+    # Removing the system keeps the tile.
+    with connection() as db:
+        db.execute("DELETE FROM infrastructure_systems WHERE id=%s", (nas,))
+    assert (page(owner)["tiles"][0]["system"], page(owner)["tiles"][0]["name"]) == (None, "Ablage")
 
 
 def test_the_two_tools_are_placed_like_a_record_and_a_read_of_foreign_text():
