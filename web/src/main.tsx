@@ -412,6 +412,8 @@ function App() {
     }
   }
   useEffect(()=>{lockInboxOffline();},[profile?.user.id]);
+  // What was written in Chat without a connection goes once Lumen is open again, whichever app shows.
+  useEffect(()=>{if(profile&&!desktop&&!mobile)void import("./chat").then(chat=>chat.resume(profile.user.id));},[profile?.user.id]);
   const [inboxOfflineFallback,setInboxOfflineFallback]=useState(false);
   async function load() {
     try {

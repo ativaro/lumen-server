@@ -7551,6 +7551,7 @@
   "Lösen: {0}": "Unpin: {0}",
   "Angeheftet": "Pinned",
   "angeheftet": "pinned",
+  "Wartet auf die Verbindung und geht dann von selbst raus.": "Waiting for the connection; it then goes by itself.",
   "Nachricht zurückgenommen": "Message taken back",
   "Nachricht ändern": "Change message",
   "Ändern abbrechen": "Cancel change",

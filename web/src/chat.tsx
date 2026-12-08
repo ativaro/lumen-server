@@ -5,7 +5,7 @@ import { api, csrf } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
 import { MakeDialog, Modal } from "./chat-make";
-import { createOutbox, type Outgoing } from "./chat-outbox";
+import { createOutbox, deviceStore, type Outgoing } from "./chat-outbox";
 import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
@@ -107,7 +107,8 @@ const sending = createOutbox<Sending>(
     if (entry.session !== csrf) throw new Error("");
     if (entry.attached) {
       entry.attached.upload ??= await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }));
-      sending.patch(entry.key, { progress: undefined });
+      // With its place in the Drive: after a reload the file is not put there a second time.
+      sending.patch(entry.key, { progress: undefined, attached: entry.attached });
     }
     return (await api<{ seq: number }>(`/chats/${entry.chat}/messages`, {
       text: entry.text, reply_to: entry.reply?.id ?? null, key: entry.key, file: entry.attached?.upload ?? null, voice: entry.attached?.voice ?? null,
@@ -121,7 +122,26 @@ const sending = createOutbox<Sending>(
       ? { gone: true, error: say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(locale()).format(gone)) }
       : { error: say("Nicht gesendet. {0}", (error as Error).message).trim() };
   },
+  {
+    // No answer at all, or only the gateway's: whether it arrived is open, and its key makes another try harmless.
+    is: error => error instanceof TypeError || (error as Error).name === "TimeoutError" || [502, 504].includes((error as { status?: number }).status ?? 0),
+    // The next try: once the device says it is online, else in a few seconds (the server may be what was away).
+    wait: () => new Promise<void>(done => {
+      const go = () => { if (!navigator.onLine) return; clearInterval(timer); removeEventListener("online", go); done(); };
+      const timer = setInterval(go, 5000);
+      addEventListener("online", go);
+    }),
+  },
+  deviceStore<Sending>(),
 );
+/** Sends what this person wrote in a page that is gone and that did not leave it. */
+export const resume = (owner: string) => sending.restore(owner);
+/** The words being written in a chat stay on this device until they are sent or emptied, also over a reload. */
+const draftKey = (me: string, chat: string) => `lumen:chat-draft:${me}:${chat}`;
+/** What this page has read, per account: a chat opened before shows at once, also without a connection.
+ *  the tab's memory only; a copy on the device is worth it once Lumen itself starts without a network. */
+const seen = new Map<string, { chats: Row[] | null; names: Record<string, string>; rooms: Map<string, Room> }>();
+const seenBy = (me: string) => seen.get(me) ?? seen.set(me, { chats: null, names: {}, rooms: new Map() }).get(me)!;
 
 type Arrival = "sent" | "delivered" | "read";
 /** How far a message got with everyone who is in the chat, has an account and could see it. With nobody left of those
@@ -177,8 +197,9 @@ function Pictures({ value, pick }: { value: string; pick: (icon: string) => void
 
 export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: string } }) {
   useLanguage();
-  const [chats, setChats] = useState<Row[] | null>(null);
-  const [names, setNames] = useState<Record<string, string>>({});
+  const kept = seenBy(me);
+  const [chats, setChats] = useState<Row[] | null>(kept.chats);
+  const [names, setNames] = useState<Record<string, string>>(kept.names);
   const [open, setOpen] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
   const [filter, setFilter] = useState<"all" | "groups">("all");
@@ -212,7 +233,6 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const picker = useRef<HTMLInputElement>(null);
   const current = useRef("");
   const shown = useRef<Room | null>(null);
-  const drafts = useRef(new Map<string, string>());
   // The references and the file picked for a chat wait there, like its words.
   const picked = useRef(new Map<string, Card[]>());
   const files = useRef(new Map<string, Waiting | null>());
@@ -248,6 +268,11 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     try {
       const next = await api<Room>("/chats/" + id + (last ? `?after=${last}&from=${have!.messages[0].seq}` : ""));
       if (current.current !== id) return;
+      // Removed and added again meanwhile: what the page still holds from before the new joining goes.
+      if (have && have.messages[0]?.seq <= (next.members.find(member => member.id === me)?.since ?? 0)) {
+        kept.rooms.delete(id); shown.current = null; setRoom(null); queue.current?.request();
+        return;
+      }
       const element = stream.current;
       if (!have || element && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
       named(next.names);
@@ -319,18 +344,27 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // What a closed dialog said does not stay under the chat.
   useEffect(() => { if (!dialog) setError(""); }, [dialog]);
 
-  /** What is written, picked and waiting in the open chat stays there until it is sent. */
+  useEffect(() => { kept.chats = chats; kept.names = names; if (room) kept.rooms.set(room.id, room); }, [chats, names, room]);
+  useEffect(() => {
+    if (!open) return;
+    try { if (text) localStorage.setItem(draftKey(me, open), text); else localStorage.removeItem(draftKey(me, open)); }
+    catch { /* A full store keeps the older draft. */ }
+  }, [open, text]);
+  /** What is picked and waiting in the open chat stays there until it is sent, like its words. */
   function keep() {
-    if (open) { drafts.current.set(open, text); picked.current.set(open, pending); files.current.set(open, waiting); edits.current.set(open, editing); }
+    if (open) { picked.current.set(open, pending); files.current.set(open, waiting); edits.current.set(open, editing); }
   }
-  function forget(id: string) { drafts.current.delete(id); picked.current.delete(id); files.current.delete(id); edits.current.delete(id); sending.drop(entry => entry.chat === id); setUnsaved(old => old.filter(row => row.chat !== id)); }
+  function forget(id: string) { localStorage.removeItem(draftKey(me, id)); kept.rooms.delete(id); picked.current.delete(id); files.current.delete(id); edits.current.delete(id); sending.drop(entry => entry.chat === id); setUnsaved(old => old.filter(row => row.chat !== id)); }
   function choose(id: string) {
     stopRecording("drop"); keep();
-    setText(drafts.current.get(id) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
+    setText(localStorage.getItem(draftKey(me, id)) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
     setEditing(edits.current.get(id) ?? null); setCaret(0); setShut(-1);
-    current.current = id; shown.current = null; place.current = "end";
-    setOpen(id); setRoom(null); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
+    const known = kept.rooms.get(id) ?? null;
+    current.current = id; shown.current = known; place.current = "end";
+    setOpen(id); setRoom(known); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
     void loadRoom();
+    // Another tab may have been closed since with something still waiting.
+    void sending.restore(me);
   }
   async function older() {
     const element = stream.current, first = room?.messages[0]?.seq;
@@ -380,7 +414,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   /** Words, a file, references or several of these: they leave the input at once and show in the chat as on their way. */
   function post(id: string, value: string, attached: Waiting | null, things: Card[] = []) {
     // A recording goes on its own and leaves the words being written where they are.
-    if (!attached?.voice) { drafts.current.delete(id); picked.current.delete(id); }
+    if (!attached?.voice) { localStorage.removeItem(draftKey(me, id)); picked.current.delete(id); }
     if (attached) files.current.delete(id);
     if (current.current === id) {
       if (!attached?.voice) { setText(""); setPending([]); }
@@ -412,12 +446,13 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (!editing || !view) return;
     const { entry, message, text: value, bare } = editing, words = value.trim();
     if (!words && !bare) return;
-    // One that has not left takes the new words along: refused, it goes again with its key; waiting its turn, it keeps
-    // its place. One on its way right now is changed once it is there: until then the input keeps the words.
+    // One that has not left takes the new words along: refused, it goes again with its key; waiting for its turn or a
+    // connection, it keeps its place. One on its way right now is changed once it is there: until then the input keeps
+    // the words.
     if (entry) {
       const at = unsent.findIndex(row => row.key === entry.key), change = { text: value, changed: entry.changed || words !== entry.text.trim() };
       if (unsent[at]?.error) sending.again(entry.key, { ...change, session: csrf });
-      else if (at >= 0 && waits(at)) sending.patch(entry.key, change);
+      else if (at >= 0 && (unsent[at].held || waits(at))) sending.patch(entry.key, change);
       else return;
     }
     setEditing(null); setError("");
@@ -529,14 +564,14 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // An entry leaves once the chat itself shows its message.
   const shownNow = (entry: Sending) => !!view && entry.chat === open && (stored.has(entry.key) || !!entry.seq && newest >= entry.seq);
   const unsent = view ? outgoing.filter(entry => entry.chat === open && !shownNow(entry)) : [];
-  // Behind one that did not go.
-  const waits = (at: number) => unsent.slice(0, at).some(row => row.error);
+  // Behind one that did not go, or that waits for a connection.
+  const waits = (at: number) => unsent.slice(0, at).some(row => row.error || row.held);
   useEffect(() => { sending.drop(shownNow); }, [queued, view]);
   // Without the event stream nobody says that something was stored.
   const storedKeys = outgoing.filter(entry => entry.seq).map(entry => entry.key).join();
   useEffect(() => { if (storedKeys && !liveConnected()) queue.current?.request(); }, [storedKeys]);
   // The words under a message that did not go grow at the end: whoever is there stays there.
-  const refusedKeys = unsent.filter(entry => entry.error).map(entry => entry.key).join();
+  const refusedKeys = unsent.filter(entry => entry.error || entry.held).map(entry => entry.key).join();
   useLayoutEffect(() => {
     const element = stream.current;
     if (element && refusedKeys && element.scrollHeight - element.scrollTop - element.clientHeight < 200) element.scrollTop = element.scrollHeight;
@@ -752,8 +787,9 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                     </span>
                   </div>
                 </div>
-                {/* What waits behind one that did not go can be changed or taken out; the one really on its way cannot. */}
-                {(entry.error || waits(index)) && <div className="ch-refused">
+                {/* What waits (for a connection or behind another) can be changed or taken out; what is really on its way cannot. */}
+                {(entry.error || entry.held || waits(index)) && <div className="ch-refused">
+                  {entry.held && !waits(index) && <span className="ch-held" role="status">{tr("Wartet auf die Verbindung und geht dann von selbst raus.")}</span>}
                   {entry.error && <>
                     <span role="alert">{entry.error}</span>
                     <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
