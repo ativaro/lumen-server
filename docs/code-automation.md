@@ -125,7 +125,8 @@ lehnen ein Wecken ab. Löschen in der Liste beendet es und hält einen eingereih
 (ausgeschaltet, Revision erhöht); `lumen_wake end` lässt den eigenen Lauf weiterlaufen. Ein angehaltenes
 Wecken lässt die Person mit „Weiterlaufen lassen“ weiterlaufen, das Modell kann das nicht. Ein beendetes
 Wecken bleibt zwei Tage, damit seine Läufe im Budget der letzten 24 Stunden zählen; die Uhr entfernt es
-dann und beendet auch Wecken mit abgelaufenem Enddatum oder gelöschtem Gespräch.
+dann, aber nicht, solange ein Lauf von ihm noch arbeitet oder auf das Ja wartet. Sie beendet auch Wecken
+mit abgelaufenem Enddatum oder gelöschtem Gespräch.
 
 **Rückweg.** Vor einem Rückbau auf ein älteres Programm müssen die Zeilen mit Herkunft „lumen“ entfernt
 werden (`DELETE FROM routines WHERE origin='lumen'`): Ein älteres Programm kennt `once` und `ended` nicht

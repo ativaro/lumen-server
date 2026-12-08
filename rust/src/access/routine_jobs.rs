@@ -67,7 +67,8 @@ impl Database {
 
     /// Wakes of Lumen's own: one whose end date has passed or whose conversation is gone ends (also
     /// an event wake, which no clock ever calls); one that ended more than two days ago goes, since
-    /// its runs count in the budget of the last 24 hours until then.
+    /// its runs count in the budget of the last 24 hours until then. It stays while a run of it still
+    /// works or waits for the person's yes: without its wake that run would no longer be one of theirs.
     pub(crate) async fn wake_purge(&self) -> Result<u64, crate::api::ApiError> {
         let swept = sqlx::query("UPDATE routines r SET ended=now(),next_run=NULL,pending='[]'::jsonb WHERE r.origin='lumen' AND r.ended IS NULL AND (r.until<now() OR NOT EXISTS(SELECT 1 FROM tasks t WHERE t.conversation_id=r.wake_conversation AND NOT t.dismissed))")
             .execute(&self.pool)
@@ -75,8 +76,9 @@ impl Database {
             .rows_affected();
         Ok(swept
             + sqlx::query(
-                "DELETE FROM routines WHERE origin='lumen' AND ended<now()-interval '2 days'",
+                "DELETE FROM routines r WHERE r.origin='lumen' AND r.ended<now()-interval '2 days' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.routine_id=r.id AND t.state<>ALL($1))",
             )
+            .bind(&crate::wake::TERMINAL[..])
             .execute(&self.pool)
             .await?
             .rows_affected())

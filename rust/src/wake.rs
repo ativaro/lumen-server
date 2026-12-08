@@ -47,7 +47,7 @@ const TEXT: usize = 1500;
 /// So viele Ereignisse aus der Ruhezeit warten höchstens auf den einen Lauf danach.
 const PENDING: usize = 20;
 const IDLE_REASON: &str = "Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.";
-const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
+pub(crate) const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 
 fn refuse(text: &'static str) -> ApiError {
     ApiError(StatusCode::UNPROCESSABLE_ENTITY, text)

@@ -756,3 +756,34 @@ def test_a_wake_waits_only_for_a_computer_of_hers_and_a_command_of_this_conversa
     with connection() as db:
         row = db.execute("SELECT trigger,once,awaits FROM routines WHERE id=%s", (wake["id"],)).fetchone()
     assert (row["trigger"], row["once"], row["awaits"]) == ("interval", False, None)
+
+
+def test_an_ended_wake_stays_while_its_run_waits_for_the_yes_or_still_works(rust_server):
+    owner, user, desk = person()
+    first = running_task(user, tools_enabled=True)
+    receipt(first, "lumen_web_read", {"url": "https://example.com"})
+    woken = woken_by(first)
+
+    def swept():
+        """Two days after its wake ended, the clock looks."""
+        with connection() as db:
+            db.execute("UPDATE routines SET ended=now()-interval '3 days',next_run=NULL WHERE id=%s",
+                       (woken["routine_id"],))
+        routine_tick(datetime.now(timezone.utc))
+        with connection() as db:
+            return db.execute("SELECT 1 FROM routines WHERE id=%s", (woken["routine_id"],)).fetchone() is None
+
+    with pc(rust_server, desk) as host:
+        refused(woken, desk["id"], NEEDS_YES)
+        parked(woken)
+        assert not swept()  # waiting for the yes
+        row, = asking(rust_server, owner, woken)
+        assert decide(rust_server, auth(owner), woken, row["id"], True).status_code == 200
+        assert not swept()  # queued again
+        task = resumed(woken)
+        assert not swept()  # running
+        assert run(task, desk["id"], "ls")["exit_code"] == 0  # the run is still one of theirs
+        assert [r["computer"]["command"] for r in host.requests] == ["ls"]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Antwort',lease_until=NULL WHERE id=%s", (task["id"],))
+    assert swept()
