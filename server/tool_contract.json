@@ -1761,6 +1761,164 @@
         "type": "object"
       }
     },
+    "lumen_files_transfer": {
+      "capability": "tasks",
+      "private": true,
+      "writes": true,
+      "external": true,
+      "reads_foreign": true,
+      "carries_out": false,
+      "from_outside": false,
+      "from_web": false,
+      "own_if": "store",
+      "native": true,
+      "parent_only": true,
+      "reads_private": true,
+      "effect": "sets_up",
+      "area": null,
+      "description": "Move a copy of a file from one place to another, byte for byte, without reading it: from the person's Drive, from an attachment of one of her mails, or from a computer, to Drive or to a computer. computer chooses the computer as in lumen_computer_run: empty is your own computer on the Lumen Server (paths inside this conversation's folder, relative or absolute), else one of her desktops (paths relative to her home, ~/ or absolute). Use it instead of encoding a file into a command or its output. Within Drive use lumen_drive_copy and lumen_drive_edit. The source stays, and nothing is ever replaced: if another file of that name is there, the call fails; choose another name. At most 256 MiB. The answer names where the file now lies, its size and sha256; claim nothing beyond that. To look into it afterwards: lumen_files_read for a file in Drive, a command for one on a computer. Her computer is reached by the rules of lumen_computer_run: her own conversation, her routines and wakes, only while she lets Lumen use it, and unwatched after foreign content one yes per run (after it, make the same call again). In a run nobody watches nothing is written into Drive. A file cannot be attached to a mail with this.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "title": "lumen_files_transferInput",
+        "properties": {
+          "from": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "place": {
+                    "const": "drive"
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The file in Drive."
+                  }
+                },
+                "required": [
+                  "place",
+                  "id"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "place": {
+                    "const": "mail"
+                  },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The mail's message_id."
+                  },
+                  "part": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 999,
+                    "description": "The attachment, as for lumen_inbox_attachment_read."
+                  }
+                },
+                "required": [
+                  "place",
+                  "id",
+                  "part"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "place": {
+                    "const": "computer"
+                  },
+                  "computer": {
+                    "type": "string",
+                    "default": "",
+                    "maxLength": 36,
+                    "description": "Empty: your own computer on the Lumen Server. Else the id of one of the person's desktops from lumen_devices_list."
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": "The file there."
+                  }
+                },
+                "required": [
+                  "place",
+                  "path"
+                ]
+              }
+            ]
+          },
+          "to": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "place": {
+                    "const": "drive"
+                  },
+                  "folder_id": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "A Drive folder (lumen_drive_folders); without it the top of Drive."
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Without it the file keeps its name."
+                  }
+                },
+                "required": [
+                  "place"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "place": {
+                    "const": "computer"
+                  },
+                  "computer": {
+                    "type": "string",
+                    "default": "",
+                    "maxLength": 36,
+                    "description": "Empty: your own computer on the Lumen Server. Else the id of one of the person's desktops from lumen_devices_list."
+                  },
+                  "path": {
+                    "type": "string",
+                    "default": "",
+                    "maxLength": 4096,
+                    "description": "A folder (closing slash, or one that exists), where the file keeps its name, or the new file's path. Empty: the folder of this conversation, on her computer her home. Missing folders on the Server's computer are made."
+                  }
+                },
+                "required": [
+                  "place"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      }
+    },
     "lumen_files_read": {
       "capability": "artifacts",
       "private": false,

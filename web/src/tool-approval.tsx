@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 
-// The one yes of a run for commands on the person's own computer; the server asks only for that.
-type Preview = { id: string; body: string; device_name: string };
+// The one yes of a run for commands and file transfers on the person's own computer; the server asks only for that.
+type Preview = { id: string; tool: string; body: string; device_name: string };
 export function ToolApprovals({ task, writable }: { task: string; writable: boolean }) {
   const [rows, setRows] = useState<Preview[] | null>(null);
   const [error, setError] = useState("");
@@ -34,14 +34,14 @@ export function ToolApprovals({ task, writable }: { task: string; writable: bool
     {rows?.length === 0 && writable && !error && !message &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Anfragen und Freigaben")}</a>}
     {rows?.map(row => <article key={row.id} className="panel approval-card">
-      <h3>{tr("Befehl auf deinem Rechner erlauben?")}</h3>
+      <h3>{tr(row.tool === "lumen_files_transfer" ? "Dateiübertragung auf deinem Rechner erlauben?" : "Befehl auf deinem Rechner erlauben?")}</h3>
       <p>{tr("Rechner")}: <strong>{row.device_name}</strong></p>
-      <pre tabIndex={0} aria-label={tr("Befehl")}>{row.body}</pre>
+      <pre tabIndex={0} aria-label={tr(row.tool === "lumen_files_transfer" ? "Datei" : "Befehl")}>{row.body}</pre>
       {writable && <div className="inline-actions">
         {!!row.body && <button className="primary" disabled={busy} onClick={() => answer(row.id, true)}>{tr("Für diesen Auftrag erlauben")}</button>}
         <button disabled={busy} onClick={() => answer(row.id, false)}>{tr("Ablehnen")}</button>
       </div>}
-      <p className="muted">{tr("Niemand schaut zu, und Lumen hat Fremdes gelesen. Dein Ja gilt für alle weiteren Befehle dieses Auftrags, auch auf anderen deiner Rechner.")}</p>
+      <p className="muted">{tr("Niemand schaut zu, und Lumen hat Fremdes gelesen. Dein Ja gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.")}</p>
     </article>)}
   </>;
 }

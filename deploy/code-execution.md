@@ -52,6 +52,24 @@ starten Befehle ohne Netz. Ein Befehl läuft, bis er endet, die Person den Auftr
 erneut. Der Ordner liegt auf dem Datenträger der Lumen-Daten und bleibt nach dem Löschen
 eines Gesprächs bestehen. Die Speichergrenze des Dienstes ist in den Compose-Dateien 2 GB.
 
+### Dateien wandern
+
+`lumen_files_transfer` (`rust/src/file_transfer.rs`) bringt eine Kopie einer Datei Byte für Byte von
+Drive, aus einem Mail-Anhang oder von einem Rechner nach Drive oder auf einen Rechner, höchstens
+256 MiB in einem Aufruf, und ersetzt nie eine vorhandene Datei. Beide Rechner beantworten dafür
+dieselben zwei Anfragen in Stücken von höchstens 512 KiB (`rust/src/computer_files.rs`):
+
+- `take` mit `job`, `path`, `offset`: Antwort `name`, `size`, `data` (Base64).
+- `put` mit `job`, `path`, `name`, `offset`, `data`, `size`, `sha256`: Antwort `written`, beim letzten
+  Stück nach geprüfter Summe `done` und `path`. Die Stücke sammeln sich in `.lumen-<job>.part` neben dem
+  Ziel. Nennt `path` einen Ordner, behält die Datei `name`. Liegt dort schon genau diese Datei, ist die
+  Antwort `done`; eine andere bleibt unberührt.
+
+Lumens Rechner nimmt nur Pfade im Ordner des Gesprächs und folgt keinem Link. Am Rechner der Person
+braucht es eine Lumen-Desktop-Fassung, die `take` und `put` kennt; eine ältere lehnt ab, ohne etwas
+auszuführen. Was vom eigenen Rechner der Person nach Drive wandert, zählt dort als ihres (wie die
+Ausgaben ihres Rechners), was aus einem Mail-Anhang oder von Lumens Rechner kommt, nicht.
+
 ### Am Rechner der Person
 
 Mit `computer` (Kennung eines Desktops aus `lumen_devices_list`) erreichen dieselben drei Werkzeuge
@@ -72,9 +90,10 @@ steuern“), und ihre eigenen Routinen und Wecken. Nicht: Teilaufträge, geteilt
 Code- und Projekt-Automationen, und kein Lauf ohne Zuschauer in einem Gespräch, in dem ein Programm
 in ihrem Namen einen Zug begonnen hat (es kann Lumen dort ein Wecken setzen lassen).
 
-**Ohne Zuschauer nach Fremdem** fragt der erste `lumen_computer_run` dort die Person (`tool_approval`):
+**Ohne Zuschauer nach Fremdem** fragt der erste `lumen_computer_run` oder `lumen_files_transfer` dort die
+Person (`tool_approval`):
 Der Aufruf wird nicht ausgeführt, der Lauf wartet bis zu 7 Tage, nach ihrem Ja ruft das Modell erneut
-auf. Das Ja gilt für alle weiteren Befehle dieses Laufs, die nächste Ausführung fragt wieder; nach
+auf. Das Ja gilt für alle weiteren Befehle und Dateiübertragungen dieses Laufs, die nächste Ausführung fragt wieder; nach
 Ablehnen oder Ablauf startet in diesem Lauf nichts und wird nicht erneut gefragt. Nachsehen und
 Beenden fragen nie. „Fremd“ ist hier enger als beim Abfluss
 (`outflow::foreign_here`, Zielbild-Entscheidung 58: Mail, Web, Dienstantwort, von anderen Geteiltes);
@@ -86,7 +105,7 @@ Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es i
 - `own_if: "store"`: Beim Lesen prüft der Server, ob alles Gezeigte sicher ihres ist, und vermerkt es
   am Beleg (`own:read`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; nichts aus der
   Inbox Übernommenes (Notiz, Projektaufgabe, Verknüpfung, gespeicherter Anhang: am Übergabebeleg
-  oder am Link zurück in die Inbox erkannt); keine kopierten Dateien; andere Läufe nur, wenn sie
+  oder am Link zurück in die Inbox erkannt); keine kopierten oder übertragenen Dateien; andere Läufe nur, wenn sie
   selbst nichts Fremdes gelesen haben. Ohne Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne
   `reads_foreign`, die Texte anderer zeigen können (Projekt, Gedächtnis, Haushalt, ein Hausschritt
   mit `lumen_act`).

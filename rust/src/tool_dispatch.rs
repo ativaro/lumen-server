@@ -234,6 +234,7 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_service_read" => ("tool", 45),
         // These wait for a computer and end that wait themselves, below this time.
         _ if name.starts_with("lumen_computer_")
+            || name == "lumen_files_transfer"
             || name.starts_with("lumen_code_process_")
             || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
         {
@@ -834,7 +835,9 @@ impl Tools {
             // The mailbox of the person's computer lives there too. The API waits as long as the call may.
             "tool"
                 if name.starts_with("lumen_computer_")
-                    && crate::own_computer::elsewhere(arguments).is_some() =>
+                    && crate::own_computer::elsewhere(arguments).is_some()
+                    || name == "lumen_files_transfer"
+                        && crate::file_transfer::paired(arguments) =>
             {
                 crate::worker::clock::internal(proof.clone(), seconds - 2, COMPUTER_DOWN).await?
             }

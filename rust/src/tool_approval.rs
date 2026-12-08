@@ -1,4 +1,5 @@
-//! The person's one yes per run before a command on her computer, where a yes is needed (`own_computer`).
+//! The person's one yes per run before a command or a file transfer on her computer, where a yes is needed
+//! (`own_computer::admit`).
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -20,11 +21,11 @@ const CHANGED: ApiError = ApiError(
 /// At most 500 characters each, or the worker's call replaces the text (`worker::clock::internal`).
 const ASKED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Noch nicht ausgeführt: Niemand schaut zu, und dieser Lauf oder sein Gespräch hat Fremdes gelesen. Die Person wird jetzt um ihr Ja für diesen Lauf gefragt, der Lauf wartet bis zu sieben Tage. Beende diesen Schritt. Nach ihrem Ja rufe lumen_computer_run erneut auf; es gilt für alle weiteren Befehle dieses Laufs. lumen_computer_status und lumen_computer_stop brauchen keines.",
+    "Noch nicht ausgeführt: Niemand schaut zu, und dieser Lauf oder sein Gespräch hat Fremdes gelesen. Die Person wird jetzt um ihr Ja für diesen Lauf gefragt, der Lauf wartet bis zu sieben Tage. Beende diesen Schritt. Nach ihrem Ja mache denselben Aufruf erneut; es gilt für alle weiteren Befehle und Dateiübertragungen dieses Laufs. lumen_computer_status und lumen_computer_stop brauchen keines.",
 );
 const REFUSED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Nicht ausgeführt: Die Person hat Befehle am Rechner für diesen Lauf nicht erlaubt (abgelehnt oder nicht beantwortet). Starte in diesem Lauf keinen Befehl dort und frage nicht erneut. Sag ihr, dass es nicht getan wurde.",
+    "Nicht ausgeführt: Die Person hat den Rechner für diesen Lauf nicht erlaubt (abgelehnt oder nicht beantwortet). Starte in diesem Lauf keinen Befehl dort, übertrage keine Datei dorthin oder von dort und frage nicht erneut. Sag ihr, dass es nicht getan wurde.",
 );
 
 #[derive(Deserialize)]
@@ -33,8 +34,8 @@ pub(crate) struct Answer {
     allow: bool,
 }
 
-/// What keeps this command from starting, if anything. Her yes holds for the whole run, whatever the command; a run
-/// is asked once. The call that asks records the request on its own receipt and ends refused, so that the run, once
+/// What keeps this command or transfer from starting, if anything. Her yes holds for the whole run, whatever it
+/// does there; a run is asked once. The call that asks records the request on its own receipt and ends refused, so that the run, once
 /// continued, makes the call again (a completed receipt would count as already done).
 pub(crate) async fn computer(
     call: &mut ToolCall,
@@ -43,7 +44,7 @@ pub(crate) async fn computer(
     name: &str,
 ) -> Result<Option<ApiError>, ApiError> {
     let (task, generation) = call.run().ok_or(crate::access::Error::Scope)?;
-    let states: Vec<String> = sqlx::query_scalar("SELECT decision_state FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND name='lumen_computer_run' AND decision_state IS NOT NULL")
+    let states: Vec<String> = sqlx::query_scalar("SELECT decision_state FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND name IN ('lumen_computer_run','lumen_files_transfer') AND decision_state IS NOT NULL")
         .bind(task)
         .fetch_all(call.request.connection())
         .await?;
@@ -55,8 +56,19 @@ pub(crate) async fn computer(
         return Ok(Some(REFUSED));
     }
     if !any("pending") {
-        let plan = json!({"title":format!("Befehl auf „{name}“ ausführen. Dein Ja gilt für alle weiteren Befehle dieses Auftrags."),
-            "body":call.arguments["command"],"device":computer,"name":name});
+        let (title, body) = if call.name == "lumen_files_transfer" {
+            (
+                format!("Datei von oder zu „{name}“ übertragen"),
+                crate::file_transfer::described(&call.arguments),
+            )
+        } else {
+            (
+                format!("Befehl auf „{name}“ ausführen"),
+                call.arguments["command"].clone(),
+            )
+        };
+        let plan = json!({"title":format!("{title}. Dein Ja gilt für alle weiteren Befehle dieses Auftrags und seine Dateiübertragungen dort."),
+            "body":body,"device":computer,"name":name});
         let count=sqlx::query("UPDATE assistant_tool_calls SET confirmation=$1,decision_state='pending',decision_generation=$2,decision_expires=clock_timestamp()+make_interval(days=>$3) WHERE id=$4 AND task_id=$5 AND actor_id=lumen_uid() AND state='started' AND confirmation IS NULL")
             .bind(SqlJson(&plan)).bind(generation).bind(crate::service_calls::RUN_WAITS_DAYS).bind(receipt).bind(task).execute(call.request.connection()).await?.rows_affected();
         if count != 1 {
@@ -71,7 +83,7 @@ pub(crate) async fn pending(
     task: Uuid,
 ) -> Result<Vec<SqlJson<Value>>, ApiError> {
     // One question per run: one answer settles every request of it.
-    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'title',confirmation->>'title','body',confirmation->>'body','device',confirmation->>'device','device_name',confirmation->>'name') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation ORDER BY c.created,c.id LIMIT 1").bind(task).fetch_all(tx.connection()).await?)
+    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title','body',confirmation->>'body','device',confirmation->>'device','device_name',confirmation->>'name') FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation ORDER BY c.created,c.id LIMIT 1").bind(task).fetch_all(tx.connection()).await?)
 }
 
 pub(crate) async fn listing(

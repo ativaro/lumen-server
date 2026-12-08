@@ -4,7 +4,8 @@
 //! person's own paired desktop, her normal session, through `mcp_desktop` (`paired`, below).
 //!
 //! `lumen-backend code-runtime` serves it beside the project runtime on `127.0.0.1:8034`, behind the same
-//! private capability; the tools `lumen_computer_*` reach it from a run. Processes and their kept output
+//! private capability; the tools `lumen_computer_*` reach it from a run, and `lumen_files_transfer` brings and
+//! fetches files of the folder (`take`, `put`; `computer_files`). Processes and their kept output
 //! are the project runtime's `Jobs`. A folder is `LUMEN_CODE_ROOT/.computer/<person>/<conversation>/`:
 //! `box/` is the only place a command may write (its working folder, HOME and TMPDIR), `jobs/` beside it
 //! keeps output and exit codes out of its reach.
@@ -15,16 +16,23 @@ use crate::{
         Failure, Outcome, evidence,
         workload::{Jobs, Launch},
     },
+    computer_files,
     mcp_desktop::Silence,
 };
 use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
+use rustix::{
+    fs::{Mode, OFlags, mkdirat, openat},
+    process::{Pid, Signal, WaitOptions, kill_process, waitpid},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::DirBuilderExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
     sync::{
@@ -161,7 +169,7 @@ fn launcher(next: Arc<Mutex<Option<Next>>>) -> Launch {
             std::thread::spawn(move || input.write_all(command.as_bytes()));
         }
         // The job's pump reads the one pipe both streams are written to.
-        child.stdout = Some(ChildStdout::from(std::os::fd::OwnedFd::from(reader)));
+        child.stdout = Some(ChildStdout::from(OwnedFd::from(reader)));
         next.group = Some(Pid::from_child(&child));
         Ok(child)
     })
@@ -253,6 +261,82 @@ fn written(desk: &Desk, identity: &str) -> Outcome<u64> {
     let (first, _) = read(desk, identity, 0)?;
     let kept = std::fs::metadata(desk.logs.join(format!("{identity}.log")))?.len();
     Ok(first["skipped"].as_u64().unwrap_or(0) + kept)
+}
+
+const OUTSIDE: &str =
+    "Auf Lumens Rechner liegen Dateien nur im Ordner dieses Gesprächs: Nenne den Pfad darin.";
+
+/// Where a path leads inside the folder: the open directory that holds the file, the file's name and its full
+/// path. Opened step by step without following a link: a command may have left links that point out of the
+/// folder, and this service stands outside the sandbox. `given` is the name of a new file where the path names a
+/// folder (nothing, a closing slash, or an existing one); only then are missing folders made.
+fn beneath(
+    root: &Path,
+    path: &str,
+    given: Option<&str>,
+) -> Result<(OwnedFd, String, String), &'static str> {
+    let rest = match path.strip_prefix(&*root.to_string_lossy()) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.trim_start_matches('/'),
+        _ if path.starts_with('/') => return Err(OUTSIDE),
+        _ if path == "~" => "",
+        _ => path.strip_prefix("~/").unwrap_or(path),
+    };
+    let mut parts: Vec<&str> = rest
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.contains(&"..") {
+        return Err(OUTSIDE);
+    }
+    let mut name = if rest.ends_with('/') {
+        None
+    } else {
+        parts.pop()
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut folder =
+        rustix::fs::open(root, flags, Mode::empty()).map_err(|_| computer_files::MISSING)?;
+    for part in &parts {
+        if given.is_some() {
+            // Already there is as good; anything else shows when it is opened.
+            let _ = mkdirat(&folder, *part, Mode::from_raw_mode(0o700));
+        }
+        folder =
+            openat(&folder, *part, flags, Mode::empty()).map_err(|_| computer_files::MISSING)?;
+    }
+    if given.is_some()
+        && let Some(last) = name
+        && let Ok(inner) = openat(&folder, last, flags, Mode::empty())
+    {
+        (folder, name) = (inner, None);
+        parts.push(last);
+    }
+    let name = name
+        .or(given)
+        .filter(|name| !matches!(*name, "" | "." | "..") && !name.contains('/'))
+        .ok_or(computer_files::MISSING)?;
+    parts.push(name);
+    let full = root.join(parts.join("/")).to_string_lossy().into_owned();
+    Ok((folder, name.to_owned(), full))
+}
+
+/// `take` and `put` in a folder of this computer.
+fn piece(root: &Path, operation: &str, body: &Value) -> Result<Value, &'static str> {
+    let text = |name: &str| body[name].as_str().unwrap_or_default();
+    let offset = body["offset"].as_u64().unwrap_or(0);
+    if operation == "take" {
+        let (folder, name, _) = beneath(root, text("path"), None)?;
+        return computer_files::take(&folder, &name, offset);
+    }
+    let (folder, name, full) = beneath(root, text("path"), Some(text("name")))?;
+    let data = STANDARD
+        .decode(text("data"))
+        .map_err(|_| computer_files::MISSING)?;
+    let size = body["size"].as_u64().unwrap_or(0);
+    let sha256 = text("sha256");
+    let mut answer = computer_files::put(&folder, &name, text("job"), offset, &data, size, sha256)?;
+    answer["path"] = json!(full);
+    Ok(answer)
 }
 
 fn unknown(failure: Failure) -> Failure {
@@ -586,6 +670,12 @@ impl Computer {
                     .ok_or_else(|| unknown(Failure::http(410, "")))?;
                 self.stop(&desk, job)
             }
+            "take" | "put" => {
+                let desk = self
+                    .desk(owner, conversation, operation == "put")?
+                    .ok_or_else(|| Failure::http(404, computer_files::MISSING))?;
+                piece(&desk.folder, operation, body).map_err(|why| Failure::http(409, why))
+            }
             _ => Err(Failure::http(404, "Unbekannte Rechnerfunktion.")),
         }
     }
@@ -695,15 +785,25 @@ const ABSENT: ApiError = ApiError(
 );
 const SILENT: &str = "Die Antwort vom Rechner fehlt, der Ausgang ist unklar. Wiederhole nichts blind: Sieh mit lumen_computer_status (computer und id) nach, ob der Befehl läuft oder geendet hat.";
 
-/// The same three tools on the person's own computer: in her own conversation while she watches, and in her own
-/// routines and wakes. Never in a subtask or for a member. The desktop answers; it keeps output and end of each
-/// command.
-async fn paired(
-    database: &Database,
-    mut call: ToolCall,
-    proof: &[u8],
+/// The receipt of a task's tool call, which also names what it starts on a computer.
+pub(crate) fn receipt(proof: &[u8]) -> Result<Uuid, ApiError> {
+    serde_json::from_slice::<Value>(proof)
+        .ok()
+        .and_then(|proof| Uuid::parse_str(proof["call"].as_str()?).ok())
+        .ok_or_else(invalid)
+}
+
+/// Whether this call may reach her computer `computer`: in her own conversation while she watches, and in her own
+/// routines and wakes, never in a subtask or for a member; the device it comes from may name that computer; and it
+/// is hers. Where nobody watches, the run read what is not hers and the call `asks`, her one yes for the run: while
+/// it is missing, the inner error, which the caller returns after committing the recorded request. Otherwise the
+/// conversation of the run.
+pub(crate) async fn admit(
+    call: &mut ToolCall,
+    receipt: Uuid,
     computer: Uuid,
-) -> Result<Value, ApiError> {
+    asks: bool,
+) -> Result<Result<Uuid, ApiError>, ApiError> {
     let task = call.task_id().ok_or_else(invalid)?;
     let user = call.request.session.id;
     // A shared project conversation was refused before (`ToolCall::workflow`); a subtask is never watched
@@ -728,28 +828,44 @@ async fn paired(
     }
     // A phone, or a desktop that means another one, needs the device-control right: the one rule for every
     // tool that names a device.
-    crate::ops_tools::target(&call, computer).map_err(|_| NO_RIGHT)?;
+    crate::ops_tools::target(call, computer).map_err(|_| NO_RIGHT)?;
     let Some(name) = crate::mcp_desktop::desktops(&mut call.request)
         .await?
         .remove(&computer)
     else {
         return Err(UNKNOWN_COMPUTER);
     };
-    let receipt = serde_json::from_slice::<Value>(proof)
-        .ok()
-        .and_then(|proof| Uuid::parse_str(proof["call"].as_str()?).ok())
-        .ok_or_else(invalid)?;
-    // Nobody watches and the run read what is not hers: her one yes for this run. Only starting asks, for looking
-    // and stopping take nothing out of what was read.
+    // Nobody watches and the run read what is not hers: her one yes for this run.
     if !watched
-        && call.name == "lumen_computer_run"
+        && asks
         && crate::outflow::foreign_here(&mut call.request, &[task]).await?
         && let Some(refusal) =
-            crate::tool_approval::computer(&mut call, receipt, computer, &name).await?
+            crate::tool_approval::computer(call, receipt, computer, &name).await?
     {
-        call.finish().await?;
-        return Err(refusal);
+        return Ok(Err(refusal));
     }
+    Ok(Ok(conversation))
+}
+
+/// The same three tools on the person's own computer (`admit`). The desktop answers; it keeps output and end of
+/// each command.
+async fn paired(
+    database: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+    computer: Uuid,
+) -> Result<Value, ApiError> {
+    let user = call.request.session.id;
+    let receipt = receipt(proof)?;
+    // Only starting asks, for looking and stopping take nothing out of what was read.
+    let asks = call.name == "lumen_computer_run";
+    let conversation = match admit(&mut call, receipt, computer, asks).await? {
+        Ok(conversation) => conversation,
+        Err(refusal) => {
+            call.finish().await?;
+            return Err(refusal);
+        }
+    };
     let arguments = &call.arguments;
     let wait = |fallback| arguments["wait"].as_u64().unwrap_or(fallback).min(WAIT);
     // The command's name on the computer is the tool call itself: asked twice, it starts once.
@@ -807,7 +923,7 @@ fn base() -> String {
         .unwrap_or_else(|| format!("http://127.0.0.1:{PORT}"))
 }
 
-async fn ask(operation: &str, body: &Value, seconds: u64) -> Result<Value, ApiError> {
+pub(crate) async fn ask(operation: &str, body: &Value, seconds: u64) -> Result<Value, ApiError> {
     let response = crate::code_preview::runtime_client()
         .post(format!("{}/{operation}", base()))
         .bearer_auth(crate::code_preview::runtime_token())

@@ -526,6 +526,8 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_computer_run" | "lumen_computer_status" | "lumen_computer_stop" => {
             ("tasks", true, &["tasks"])
         }
+        // Its places ask for their own grants on top (`file_transfer`).
+        "lumen_files_transfer" => ("tasks", true, &["tasks"]),
         "lumen_tasks_list"
         | "lumen_routine_preview"
         | "lumen_routine_prepare"

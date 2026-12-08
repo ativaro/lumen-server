@@ -357,9 +357,11 @@ mod devices_registry;
 // devices2
 mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 pub mod coderun;
+mod computer_files; // one file in pieces: what a computer answers
 mod device_actions;
 mod device_management;
 pub mod diagnostics;
+mod file_transfer; // a file from one of the person's places to another
 mod inbox_tools;
 mod media_tools; // r24: Audio Studio tools of the assistant
 pub mod migrate; // r24: native schema migrations and first-start files

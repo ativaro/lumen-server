@@ -535,7 +535,7 @@ pub(crate) async fn foreign_here(
 }
 
 /// Whether everything one finished read showed is surely the person's own: written under her name, kept where
-/// nobody else is a member, nothing taken over from a mail or another's chat message (`from_mail`), no file copied from elsewhere, and of
+/// nobody else is a member, nothing taken over from a mail or another's chat message (`from_mail`), no file copied from elsewhere or transferred from anywhere but her own computer (decision 58), and of
 /// another run only one that read nothing foreign itself. Judged when it is read and written on the receipt.
 /// What it cannot tell is not hers.
 pub(crate) async fn own_read(
@@ -605,6 +605,13 @@ pub(crate) async fn own_read(
         "lumen_project_tasks" => pieces.extend(rows(&result["items"]).map(|row| id(&row["id"]))),
         "lumen_project_task_read" => pieces.push(id(&arguments["item_id"])),
         "lumen_routine_history" => runs.extend(rows(result).map(|row| id(&row["id"]))),
+        // A transfer showed what its source holds: her own computer's as there (decision 58), a Drive file as
+        // any other; a mail and what lies on the Server's computer are not surely hers.
+        "lumen_files_transfer" => match arguments["from"]["place"].as_str() {
+            Some("computer") if crate::own_computer::elsewhere(&arguments["from"]).is_some() => {}
+            Some("drive") => shown[1].push(arguments["from"]["id"].as_str().unwrap_or_default()),
+            _ => return Ok(false),
+        },
         // A step in the house hands back what the service answered.
         "lumen_act" => return Ok(arguments["step"]["kind"] != "household"),
         _ => {}
@@ -627,7 +634,8 @@ pub(crate) async fn own_read(
     let sql = format!(
         "SELECT (SELECT count(*) FROM documents d WHERE d.id=ANY($1) AND {document})=cardinality($1::uuid[])
           AND (SELECT count(*) FROM files f WHERE f.id=ANY($2) AND f.author_id=lumen_uid() AND {file} AND f.purpose='user' AND f.saved_from IS NULL
-                 AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text)))=cardinality($2::uuid[])
+                 AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text))
+                 AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls m WHERE m.id IN (f.id,f.family) AND m.name='lumen_files_transfer' AND coalesce(m.arguments->'from'->>'computer','')=''))=cardinality($2::uuid[])
           AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry})=cardinality($3::uuid[])
           AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND p.owner_id=lumen_uid()
                  AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid()))=cardinality($4::uuid[])

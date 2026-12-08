@@ -310,6 +310,7 @@ mod policy_tests {
                 "lumen_computer_run",
                 "lumen_computer_stop",
                 "lumen_desktop_wake",
+                "lumen_files_transfer",
                 "lumen_inbox_calendar_edit",
                 "lumen_inbox_calendar_propose",
                 "lumen_inbox_draft",
