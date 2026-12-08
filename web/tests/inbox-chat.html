@@ -62,7 +62,7 @@ if(params.has('deny-sync')){const reconnect=document.createElement('button');rec
 const contacts=[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'+41 31 555 01 02',note:'Rückfrage zum Angebot.\n\nDen Termin gemeinsam abstimmen.',favorite:false,trashed:false}];
 const nativeFetch=window.fetch.bind(window),automations=new Map();
 const todos=params.has('task-automation')?[{id:'b8dd0c5c-407b-4d7a-af38-43cf3169d127',operation_id:'b8dd0c5c-407b-4d7a-af38-43cf3169d128',title:'Unterlagen für Freitag vorbereiten',due:'2026-11-06',body:params.has('long-task')?'Lang 📝\n\n'.repeat(1200):'Prüfe die offenen Punkte.\n\nStelle die nächsten Schritte zusammen.',done:false,trashed:false,state:'ready',revision:1,source_id:null}]:[];
-const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false;
+const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false,mailboxReads=0;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 let contactSource={connected:params.has('contacts-connected'),revision:1,pending:false,scanned:0,synced:null,error:''};
@@ -71,6 +71,19 @@ window.fetch=async(url,options={})=>{
  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
  const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=typeof options.body==='string'?JSON.parse(options.body):null;
  requests.push({path,method,body});document.getElementById('fixture-log').textContent=JSON.stringify(requests);
+ // ?stored=1: Lumen keeps the folder without its newest mail. The mailbox answers after `mailbox` ms, `broken` not at
+ // all until repaired, `busy` times it is taken by the background sync; `gone` has deleted the stored mail there.
+ if(params.has('stored')){
+  const rows=messages.map(({body,body_html,...row})=>row),refuse=(status,detail)=>new Response(JSON.stringify({detail}),{status});
+  if(path.endsWith('/sync')&&method==='GET')return response({revision:1,folders_total:1,folders_done:1,complete:true,limited:false,error:'',validity:'1',stale:false,checked_at:'2026-10-29T08:00:00+00:00',gone:[],messages:params.has('nothing-stored')?[]:rows});
+  if(path===`/api/inbox/accounts/${account}/messages`){
+   await new Promise(resolve=>setTimeout(resolve,Number(params.get('mailbox'))||0));
+   if(++mailboxReads<=Number(params.get('busy')||0))return refuse(429,'Eine Postfachanfrage läuft bereits.');
+   if(params.has('broken')&&!window.mailboxRepaired)return refuse(502,'Das Postfach konnte nicht gelesen werden. Prüfe Anmeldedaten, TLS und Erreichbarkeit.');
+   return response({messages:[{...rows[0],reference_id:'11111111-1111-4111-8111-111111111111',uid:9000,subject:'Eben angekommen'},...rows.slice(params.has('gone')?1:0)],before:null});
+  }
+  if(params.has('gone')&&path===`/api/inbox/messages/${id}`)return refuse(404,'Diese Nachricht ist nicht mehr vorhanden.');
+ }
  if(path.match(/\/images\/\d+$/))return new Response(Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0)),{headers:{'Content-Type':'image/png'}});
  if(path==='/api/inbox/recipients'){const query=(new URL(url,location.origin).searchParams.get('query')||'').toLowerCase();return response([...preferences.recipient_groups.filter(group=>group.name.toLowerCase().includes(query)).map(group=>({...group,email:'',source:'group'})),...[{name:'Lea Muster',email:'lea@nordlicht.example',source:'contact'},{name:'Lea Vertrieb',email:'sales@nordlicht.example',source:'mail'}].filter(row=>(row.name+' '+row.email).toLowerCase().includes(query))]);}
  if(path.match(/^\/api\/inbox\/drive\/[^/]+\/link$/)){const file=driveFiles.find(row=>path.includes(row.id));return response({url:location.origin+'/?app=reader&file='+file.id,name:file.name,id:file.id,revision:file.revision});}

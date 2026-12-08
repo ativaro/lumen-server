@@ -94,7 +94,7 @@ pub(crate) async fn status(
     let mut tx = account(&db, &headers, &Method::GET, id).await?;
     let mut result = public(&mut tx, id).await?;
     result.as_object_mut().ok_or_else(invalid)?.extend(
-        json!({"messages":[],"gone":[],"validity":null,"stale":false})
+        json!({"messages":[],"gone":[],"validity":null,"stale":false,"checked_at":null})
             .as_object()
             .ok_or_else(invalid)?
             .clone(),
@@ -102,6 +102,8 @@ pub(crate) async fn status(
     let snapshot: Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(f) FROM inbox_sync_folders f WHERE account_id=$1 AND folder=$2 AND uids IS NOT NULL").bind(id).bind(&page.folder).fetch_optional(tx.connection()).await?;
     if let Some(snapshot) = snapshot {
         let snapshot = snapshot.0;
+        // When the mailbox was last looked at: the page names it next to rows it shows before it has read anew.
+        result["checked_at"] = snapshot["checked_at"].clone();
         result["validity"] = json!(
             snapshot["validity"]
                 .as_i64()

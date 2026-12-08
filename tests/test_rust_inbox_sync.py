@@ -26,6 +26,8 @@ def test_native_sync_keeps_cursors_across_processes_and_uid_changes(imap_server,
         assert native_worker.mail_sync(cfg['id']) is True
     status=owner.get(path).json()
     assert status['complete'] and status['folders_total']==status['folders_done']==4
+    # The page shows these rows before it has read the mailbox, and names this time next to them.
+    assert len(status['messages'])==30 and status['checked_at']
     assert native_worker.mail_sync(cfg['id']) is False
     with connection(user['id']) as db:
         assert db.execute('SELECT count(*) n FROM inbox_message_states WHERE account_id=%s',(cfg['id'],)).fetchone()['n']==1000

@@ -14,7 +14,7 @@ import { InboxMailBody } from "./inbox-mail-body";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 import type { InboxMessageCache } from "./inbox-cache";
 import {inboxShortcut,adjacentMessage} from "./inbox-shortcuts";
-import { InboxSync,type InboxSyncState } from "./inbox-sync";
+import { InboxSync,folderState,type InboxSyncState } from "./inbox-sync";
 import {saveOfflineMail} from "./inbox-offline-store";
 import { InboxThread } from "./inbox-thread";
 import { InboxChat } from "./inbox-chat";
@@ -55,6 +55,10 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   const [filters,setFilters]=useState({sender:'',recipient:'',after_date:'',before_date:'',status:'any',flagged:false,scope:'all'}),[filterKey,setFilterKey]=useState('');
   const [folder, setFolder] = useState("INBOX"), [target, setTarget] = useState(""), [chooser, setChooser] = useState(false);
   const [busy, setBusy] = useState(false), [reading, setReading] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  // Where the listed rows stand. "pending": the mailbox has not answered yet; "failed": it did not. In both they are
+  // the stored state of `storedAt` and must not pass for the mailbox of now.
+  const [mailbox,setMailbox]=useState<"pending"|"read"|"failed">("pending"),[storedAt,setStoredAt]=useState("");
+  const answered=useRef(false);
   const [organizing, setOrganizing] = useState(false),[organizationRevision,setOrganizationRevision]=useState(0), [snooze, setSnooze] = useState(""), [followup, setFollowup] = useState(""), [waiting, setWaiting] = useState(false);
   const [preferences,setPreferences]=useState<InboxPreferencesValue|null>(null),[showImages,setShowImages]=useState(false);
   const [attachment,setAttachment]=useState<{id:number;name:string}|null>(null);
@@ -80,9 +84,12 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   useEffect(()=>{setLinks([]);if(!linkedMail||handoff)return;const c=new AbortController();void api<{items:MailLink[]}>("/inbox/messages/"+linkedMail+"/links",undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted)setLinks(value.items);}).catch(()=>{/* Links are an extra; the mail reads without them. */});return()=>c.abort();},[linkedMail,!!handoff]);
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
   async function load(cursor?: number | string, signal?: AbortSignal) {
-    if (!account) { setRows([]); setNext(null); return []; }
+    if (!account) { setRows([]); setNext(null); setMailbox("read"); return []; }
     const token = ++generation.current;
+    const wanted=()=>!signal?.aborted && token === generation.current;
+    if(!cursor){setMailbox("pending");setNext(null);}
     let items: InboxMessage[], more: typeof next;
+    try {
     if (organized) {
       const page = await api("/inbox/organized?view=" + (activeLabel?"label&label="+encodeURIComponent(activeLabel):box) + (cursor ? "&after=" + cursor : ""), undefined, undefined, signal);
       items = page.items.filter((m: InboxMessage) => m.account_id === account.id); more = page.next;
@@ -92,16 +99,21 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
       items=page.messages;more=page.next;setFolders(page.folders);folderAccount.current=account.id;
       if(page.truncated)setNotice(tr('Die Suche umfasst die ersten 200 Ordner.'));
     } else {
-      if (!chosenFolder) { setRows([]); setNext(null); return []; }
-      const page = await mailCache.provider(()=>api("/inbox/accounts/" + account.id + "/messages?folder=" + encodeURIComponent(String(chosenFolder)) +
+      if (!chosenFolder) { setRows([]); setNext(null); setMailbox("read"); return []; }
+      const read=()=>mailCache.provider(()=>api("/inbox/accounts/" + account.id + "/messages?folder=" + encodeURIComponent(String(chosenFolder)) +
         (cursor ? "&before=" + cursor : "&ahead=5") + (search ? "&search=" + encodeURIComponent(search) : "")+(folderAccount.current!==account.id?"&include_folders=true":""), undefined, undefined, signal));
+      // One mailbox session per person at a time: while the background sync holds it, wait and ask again.
+      let page;
+      for(let tries=0;;tries++){try{page=await read();break;}catch(e){if((e as {status?:number}).status!==429||tries>=30||!wanted())throw e;await new Promise(done=>setTimeout(done,1000));}}
       if(page.folders){setFolders(page.folders);folderAccount.current=account.id;if(page.truncated)setNotice(tr("Die Ordnerliste wurde begrenzt. Weitere Ordner im Mailprogramm verwalten."));}
       items = page.messages; more = page.before;
       // The first five mails come with the list from the same mailbox session and open at once.
       for(const message of (page.ahead||[]) as InboxMessage[])if(!mailCache.has(message.reference_id))mailCache.put(message);
     }
-    if (signal?.aborted || token !== generation.current) return [];
+    } catch (e) { if(!cursor&&wanted())setMailbox("failed"); throw e; }
+    if (!wanted()) return [];
     setAccessDenied(false);
+    if(!cursor){answered.current=true;setMailbox("read");setStoredAt(new Date().toISOString());}
     setRows(old => cursor ? [...old, ...items.filter(m => !old.some(o => o.reference_id === m.reference_id))] : items.map(m=>({...old.find(o=>o.reference_id===m.reference_id),...m}))); setNext(more);return items;
   }
   function failed(error:unknown){const e=error as Error&{status?:number};if(e.name==='AbortError')return;if([401,403,404].includes(e.status||0)){mailCache.clear();images.clear();setRows([]);setAccessDenied(true);setSelected(old=>composingRef.current&&old?{...old,body:undefined,body_html:undefined,attachments:[],external_images:[]}:null);}setError(e.message+(composingRef.current?" "+tr("Dein Text bleibt in diesem Fenster erhalten."):""));}
@@ -111,10 +123,13 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   }
   useEffect(() => {
     const c = new AbortController(); ++selection.current; setSelected(null); setMarked(new Set()); setRows([]); setNext(null); setError(""); setNotice("");
-    setBusy(true);
-    void (async()=>{
-      await load(undefined,c.signal);
-    })().then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) failed(e); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
+    setStoredAt(""); answered.current=false;
+    // What Lumen already keeps of this folder shows at once; the mailbox read below replaces it.
+    if(account&&chosenFolder&&!organized&&!search&&!filterKey)void folderState(account.id,String(chosenFolder),[],c.signal).then(value=>{
+      if(c.signal.aborted||answered.current||value.stale||!value.messages?.length)return;
+      setStoredAt(value.checked_at||"");setRows(old=>old.length?old:value.messages!);
+    }).catch(()=>{/* The mailbox read and the sync line say what is wrong. */});
+    void load(undefined,c.signal).then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) failed(e); });
     return () => { c.abort(); generation.current++; selection.current++; };
   }, [account?.id, box, chosenFolder, search,filterKey,activeLabel]);
   useEffect(()=>{if(initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}},[initialReference,account?.id]);
@@ -156,7 +171,11 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
         const result = await mailCache.provider(()=>api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action: "read", messages: [{ id: message.reference_id, revision: message.reference_revision }] }));
         if (token === selection.current && result.state === "accepted") update(result.results);
       }
-    } catch (e) { if(token===selection.current){if((e as {status:number}).status===409){mailCache.clear();images.clear();setSelected(null);setError((e as Error).message);}else failed(e);} }
+    } catch (e) { if(token===selection.current){const status=(e as {status:number}).status;
+      if(status===409){mailCache.clear();images.clear();setSelected(null);setError((e as Error).message);}
+      // A listed mail that is gone from the mailbox takes only itself with it; if the whole account is, the list read says so.
+      else if(status===404){mailCache.remove(item.reference_id);setSelected(null);onSelected?.(null);setError((e as Error).message);setRows(old=>old.filter(row=>row.reference_id!==item.reference_id));void load().catch(failed);}
+      else failed(e);} }
     finally { if (token === selection.current) setReading(false); }
   }
   // Read ahead: connecting to the mailbox costs about a second per read, so the mails most likely to be opened
@@ -167,7 +186,7 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   const asked=useRef(new Set<string>()),[aheadRound,setAheadRound]=useState(0);
   useEffect(()=>{asked.current=new Set();},[mailCache]);
   useEffect(()=>{
-    if(reading||locked||busy||accessDenied||!rows.length)return;
+    if(reading||locked||busy||accessDenied||mailbox!=="read"||!rows.length)return;
     const start=Math.max(0,rows.findIndex(row=>row.reference_id===selected?.reference_id));
     const near=[...rows.slice(start),...rows.slice(0,start).reverse()].slice(0,25).filter(row=>!mailCache.has(row.reference_id)&&!asked.current.has(row.reference_id));
     const batch=near.filter(row=>row.folder===near[0].folder&&row.validity===near[0].validity).slice(0,5);
@@ -179,7 +198,7 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
       return api<{messages:InboxMessage[]}>("/inbox/messages/ahead?ids="+batch.map(row=>row.reference_id).join(","));
     },true).then(value=>{if(!value)return;for(const message of value.messages)if(!mailCache.has(message.reference_id))mailCache.put(message);setAheadRound(round=>round+1);}).catch(e=>{if([401,403].includes(e.status)){mailCache.clear();images.clear();}});},200);
     return()=>{cancelled=true;clearTimeout(timer);};
-  },[selected?.reference_id,reading,locked,busy,accessDenied,rows,mailCache,aheadRound]);
+  },[selected?.reference_id,reading,locked,busy,accessDenied,mailbox,rows,mailCache,aheadRound]);
   const visible = rows.filter(m => (box !== "inbox" || !m.snoozed_until || new Date(m.snoozed_until) <= new Date()) &&
     (!organized || !query || (m.subject + " " + m.sender).toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   const messageIndex=visible.findIndex(row=>row.reference_id===selected?.reference_id);
@@ -218,6 +237,7 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   function applySaved(index:number){const saved=preferences?.saved_searches?.[index];if(!saved)return;const values=Object.fromEntries(Object.entries(saved.filters).filter(([key,value])=>value!==null&&key!=='cursor'&&key!=='query'&&value!==''));setFilters({sender:'',recipient:'',after_date:'',before_date:'',status:'any',flagged:false,...values,scope:values.folder?'folder':'all'} as typeof filters);setQuery(String(saved.filters.query||''));setSearch(String(saved.filters.query||''));setFilterKey(JSON.stringify(values));setActiveLabel('');}
   async function saveSearch(){if(!account||!searchName.trim())return;const prefs=await api<InboxPreferencesValue>('/inbox/preferences');const saved=await api<InboxPreferencesValue>('/inbox/preferences',{...prefs,saved_searches:[...(prefs.saved_searches||[]),{name:searchName.trim(),account_id:account.id,filters:{...(filterKey?JSON.parse(filterKey):{}),query:search}}]},'PUT');setPreferences(saved);setSearchName('');setSavingSearch(false);setNotice(tr('Suche gespeichert.'));}
   const selectedItems = rows.filter(m => marked.has(m.reference_id));
+  const stand=tr("Gespeicherter Stand")+(storedAt?" ("+mailDate(storedAt)+")":"")+".";
   function spamButton(items: InboxMessage[]) {
     const spam = account?.preferences.spam_folder;
     const restore = !!spam && items.every(item => item.folder === spam);
@@ -250,9 +270,9 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
       {(['after_date','before_date'] as const).map(key=><label key={key}>{tr(key==='after_date'?'Ab Datum':'Vor Datum')}<input type="date" value={filters[key]} onChange={e=>setFilters({...filters,[key]:e.target.value})}/></label>)}
       <label>{tr('Lesestatus')}<select value={filters.status} onChange={e=>setFilters({...filters,status:e.target.value})}><option value="any">{tr('Alle')}</option><option value="unread">{tr('Ungelesen')}</option><option value="read">{tr('Gelesen')}</option></select></label><label className="check"><input type="checkbox" checked={filters.flagged} onChange={e=>setFilters({...filters,flagged:e.target.checked})}/>{tr('Nur markierte')}</label>
       <button className="primary" disabled={busy||locked}>{tr("Suchen")}</button></div></details></>}</form></div>
-        <div className="li-list-head"><h2>{activeLabel||tr(boxNames[box] || "Mailordner")}</h2>{account&&<InboxSync generation={manualSync} account={account.id} folder={String(chosenFolder||folder)} visible={rows.map(item=>item.reference_id)} canCreate={canCreate} apply={synced} failed={failed}/>}
+        <div className="li-list-head"><h2>{activeLabel||tr(boxNames[box] || "Mailordner")}</h2>{account&&<InboxSync live={mailbox==="read"} generation={manualSync} account={account.id} folder={String(chosenFolder||folder)} visible={rows.map(item=>item.reference_id)} canCreate={canCreate} apply={synced} failed={failed}/>}
           <details className="li-list-more" {...menu}><summary aria-label={tr("Mehr zur Liste")} title={tr("Mehr zur Liste")}><MoreHorizontal size={17}/></summary><div className="li-message-menu" onClick={chosen}>
-            <button disabled={busy || !account} onClick={() => void act(async()=>{await load();if(canCreate){await api("/inbox/accounts/"+account!.id+"/sync",{});setManualSync(v=>v+1);}})}><RefreshCw size={16}/>{tr("Aktualisieren")}</button>
+            <button disabled={busy || mailbox==="pending" || !account} onClick={() => void act(async()=>{await load();if(canCreate){await api("/inbox/accounts/"+account!.id+"/sync",{});setManualSync(v=>v+1);}})}><RefreshCw size={16}/>{tr("Aktualisieren")}</button>
             <button onClick={()=>setShortcutsOpen(true)}><Keyboard size={16}/>{tr("Tastenkürzel")}</button>
             {(search||filterKey)&&<button disabled={busy||locked} onClick={()=>setSavingSearch(v=>!v)}><Search size={16}/>{tr('Suche speichern')}</button>}
             {!(search||filterKey||activeLabel)&&<label>{tr("Mailordner")}<select value={folder} disabled={busy||locked} onChange={e => setFolder(e.target.value)}>{!folders.length && <option value="INBOX">{tr("Posteingang")}</option>}{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}
@@ -268,13 +288,14 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
           <button disabled={busy || !account?.preferences.trash_folder} onClick={() => void act(() => change("move", selectedItems, account?.preferences.trash_folder || undefined))}><Trash2 size={16}/>{tr("Papierkorb")}</button></div>
         </div>}
         {chooser && !!marked.size && <div className="li-notice"><label>{tr("Zielordner")}<select value={target} onChange={e => setTarget(e.target.value)}><option value="">{tr("Ordner wählen")}</option>{folders.map(f => <option value={f.id} key={f.id}>{f.name}</option>)}</select></label><button disabled={busy || !target || !marked.size} onClick={() => void act(() => change("move", selectedItems, target))}>{tr("Auswahl verschieben")}</button></div>}
-        {busy && (!rows.length ? <Loading label="Postfach wird aktualisiert …"/> : <p role="status">{tr("Postfach wird aktualisiert …")}</p>)}
+        {(busy||mailbox==="pending") && (!rows.length ? <Loading label="Postfach wird aktualisiert …"/> : <p role="status">{mailbox==="pending"&&stand+" "}{tr("Postfach wird aktualisiert …")}</p>)}
+        {mailbox==="failed" && <div className="li-notice" role="status"><p>{tr("Postfach nicht aktualisiert.")}{!!rows.length&&" "+stand+" "+tr("Neue Nachrichten können fehlen.")}</p><button disabled={busy||locked} onClick={()=>{setError("");void load().catch(failed);}}><RefreshCw size={16}/>{tr("Erneut versuchen")}</button></div>}
         {visible.map(m => <div className={"li-message-row" + (m.reference_id === selected?.reference_id ? " active" : "") + (m.unread ? " unread" : "")} key={m.reference_id}>
-          <label className="li-pick"><span className="li-avatar" aria-hidden="true">{initial(m.sender)}</span><input type="checkbox" aria-label={tr("Auswählen") + ": " + m.subject} checked={marked.has(m.reference_id)} disabled={busy||locked} onChange={e => setMarked(old => { const result = new Set(old); e.target.checked ? result.add(m.reference_id) : result.delete(m.reference_id); return result; })}/></label>
+          <label className="li-pick"><span className="li-avatar" aria-hidden="true">{initial(m.sender)}</span><input type="checkbox" aria-label={tr("Auswählen") + ": " + m.subject} checked={marked.has(m.reference_id)} disabled={busy||locked||mailbox==="pending"} onChange={e => setMarked(old => { const result = new Set(old); e.target.checked ? result.add(m.reference_id) : result.delete(m.reference_id); return result; })}/></label>
           <button className="li-message-open" aria-pressed={selected?.reference_id === m.reference_id} disabled={busy||locked} onClick={() => void open(m)}><span title={m.sender}>{person(m.sender)}</span><strong title={m.subject} className={m.unread ? "unread" : ""}>{m.subject || tr("Ohne Betreff")}</strong><small>{mailDate(m.sent)}{(search||filterKey)?' · '+(folders.find(f=>f.id===m.folder)?.name||m.folder):''}</small></button>
-          <button className="li-icon" aria-label={tr(m.favorite ? "Favorit aufheben" : "Als Favorit markieren")} aria-pressed={m.favorite} disabled={busy||locked} onClick={() => void act(() => change(m.favorite ? "unstar" : "star", [m]))}><Star size={15} fill={m.favorite ? "currentColor" : "none"}/></button>
+          <button className="li-icon" aria-label={tr(m.favorite ? "Favorit aufheben" : "Als Favorit markieren")} aria-pressed={m.favorite} disabled={busy||locked||mailbox==="pending"} onClick={() => void act(() => change(m.favorite ? "unstar" : "star", [m]))}><Star size={15} fill={m.favorite ? "currentColor" : "none"}/></button>
         </div>)}
-        {!busy && !visible.length && account && <p className="li-empty">{tr(search ? "Keine passenden Nachrichten." : "Hier sind keine Nachrichten.")}</p>}
+        {!busy && mailbox==="read" && !visible.length && account && <p className="li-empty">{tr(search ? "Keine passenden Nachrichten." : "Hier sind keine Nachrichten.")}</p>}
         {next !== null && <button disabled={busy||locked} onClick={() => void act(() => load(next))}>{tr("Mehr laden")}</button>}
       </section>
       <fieldset disabled={chatDirty||accessDenied} className="panel inbox-reading" aria-label={tr("Nachricht")}>
