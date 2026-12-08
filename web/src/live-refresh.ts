@@ -7,9 +7,10 @@ export function invalidateLive(kind: string) { for (const listener of listeners)
 export function liveChanged(value: boolean, kind?: string) {
   const opened = value && !connected;
   connected = value;
-  // A running answer says "task.changed" over and over, and a notification changes only itself: neither takes
-  // anything away. Anything else, or what happened while the stream was away, may have.
-  if (opened || kind && !/^(task\.(changed|created)|notification\.)/.test(kind)) forgetReads();
+  // A running answer says "task.changed" over and over, a notification changes only itself, and a message in a chat
+  // ("chat.changed", often in a busy house) changes only the chat, which is never kept: none of these takes anything
+  // from a kept list. Anything else, or what happened while the stream was away, may have.
+  if (opened || kind && !/^(task\.(changed|created)|notification\.|chat\.)/.test(kind)) forgetReads();
   if (opened || kind) for (const listener of listeners) listener(kind);
 }
 export function liveRefresh(refresh: () => void, interval: number, accepts: (kind: string) => boolean, checkAuthority = false) {

@@ -75,8 +75,8 @@ for (let n = 0; n < 70; n++) await readRequest('/documents?q=' + n, answer([n]))
 assert.equal(lastRead('/documents?q=9'), undefined); assert.deepEqual(lastRead('/documents?q=69'), [69]);
 
 liveChanged(true); await keep();
-for (const kind of ['task.changed', 'task.created', 'notification.changed']) liveChanged(true, kind);
-assert.ok(lastRead('/bookmarks'), 'progress of a running answer takes nothing');
+for (const kind of ['task.changed', 'task.created', 'notification.changed', 'chat.changed']) liveChanged(true, kind);
+assert.ok(lastRead('/bookmarks'), 'progress of a running answer and a chat message take nothing');
 for (const kind of ['file.trashed', 'document.deleted', 'task.completed', 'drive.share_changed', 'reset']) {
   await keep(); liveChanged(true, kind); assert.equal(lastRead('/bookmarks'), undefined, kind);
 }
