@@ -153,10 +153,13 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
     } else {
         "default"
     };
-    let (name, lock) = if kind == "memory_learning" {
-        ("lumen.memory.learn", Some(format!("memory:{actor}")))
-    } else {
-        ("lumen.execute", None)
+    // Lumen's own speech models run one at a time on a server and a second run of them fails (`taskexec_audio`): the
+    // queue's lock holds the next task back instead, so that it waits visibly and takes no place.
+    let (name, lock) = match kind.as_str() {
+        "memory_learning" => ("lumen.memory.learn", Some(format!("memory:{actor}"))),
+        "transcription" => ("lumen.execute", Some("speech-recognition".to_owned())),
+        "speech" => ("lumen.execute", Some("speech-synthesis".to_owned())),
+        _ => ("lumen.execute", None),
     };
     let mut queued = receipt(tx, task, generation, queue, name).await?;
     if queued.is_none() {
@@ -650,6 +653,18 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     }
 }
 
+/// Hands out new work the moment it is entered (`lumen_outbox`, migration 289); the clock's tick finds the same work
+/// without a notification. The row locks of the dispatch keep both from handing out one task twice.
+pub(crate) async fn dispatch(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = shared.outbox.notified() => {}
+            _ = stopped.wait_for(|stop| *stop) => break,
+        }
+        report("outbox", dispatch_outbox(&shared.db).await);
+    }
+}
+
 /// Discover uploads even if nobody has opened Photos; a finished photo job wakes it early.
 pub(crate) async fn photos(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
     while !*stopped.borrow() {
@@ -728,7 +743,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .next()
                 .and_then(|v| v.parse().ok())
                 .ok_or("Invalid task step")?;
-            crate::taskexec::execute(db, task, generation)
+            crate::taskexec::execute(db, task, generation, ())
                 .await
                 .map_err(failed)?;
             json!({"ran": "native"})
@@ -745,7 +760,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .next()
                 .and_then(|v| v.parse().ok())
                 .ok_or("Invalid task step")?;
-            crate::taskexec_learning::job(db, task, generation)
+            crate::taskexec_learning::job(db, task, generation, ())
                 .await
                 .map_err(failed)?;
             json!({"ran": "native"})

@@ -133,3 +133,28 @@ def test_dispatch_waits_for_a_locked_queue_row_and_then_commits(queued_task):
     native_worker.dispatch()
     holder.join()
     assert snapshot(queued_task)[0] is True
+
+
+def test_a_second_task_for_the_speech_model_waits_under_its_lock(isolated_database, drive_tools):
+    """One recognition and one synthesis at a time: with several jobs at once the next one stays queued instead of
+    failing beside the first, and every other task passes it."""
+    with connection() as db:
+        native_worker.apply_schema(db)
+    client, _ = account()
+    tasks = []
+    for kind in ("transcription", "transcription", "speech", "assistant"):
+        response = client.post("/api/tasks", json={"prompt": "Synthetic queue contract", "idempotency_key": str(uuid4())})
+        assert response.status_code == 200, response.text
+        tasks.append(response.json()["id"])
+        with connection() as db:
+            db.execute("UPDATE tasks SET kind=%s WHERE id=%s", (kind, tasks[-1]))
+    assert native_worker.dispatch() == 4
+    claimed = []
+    with connection() as db:
+        worker = db.execute("INSERT INTO procrastinate_workers DEFAULT VALUES RETURNING id").fetchone()["id"]
+        while job := db.execute("SELECT args->>'task_id' AS task FROM procrastinate_fetch_job_v2(ARRAY['default']::varchar[], %s)",
+                                (worker,)).fetchone():
+            if not job["task"]:
+                break
+            claimed.append(job["task"])
+    assert claimed == [tasks[0], tasks[2], tasks[3]]

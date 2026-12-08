@@ -1147,8 +1147,9 @@ impl Body {
         Ok(())
     }
 
-    /// Follow-ups of a published answer; their failures never change the task.
-    async fn after(&self) {
+    /// Follow-ups of a published answer; their failures never change the task. `place` is the job's place in the queue:
+    /// it is given back before the learning pass, so that learning holds no next question.
+    async fn after(&self, place: impl Send) {
         let task = self.row();
         if task["photo_background"] == true || task["inbox_notice"] == true {
             return;
@@ -1183,6 +1184,7 @@ impl Body {
             if !learns {
                 return Ok(());
             }
+            drop(place);
             if let Err(error) = crate::taskexec_learning::learn(&self.db, &row).await {
                 crate::worker::log("memory.learning.failed", &error.0.as_u16().to_string());
             }
@@ -1437,8 +1439,13 @@ async fn paused(db: &Database, id: Uuid, generation: i32) -> Result<(), ApiError
     Ok(())
 }
 
-/// Queue body `lumen.execute`.
-pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<(), ApiError> {
+/// Queue body `lumen.execute`. `place` is the job's place in the queue (`Body::after` gives it back).
+pub(crate) async fn execute(
+    db: &Database,
+    id: Uuid,
+    generation: i32,
+    place: impl Send,
+) -> Result<(), ApiError> {
     let Some(row) = stored(db, id).await? else {
         return Ok(());
     };
@@ -1562,7 +1569,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     .await;
     let settled = match ran {
         Ok(true) => {
-            body.after().await;
+            body.after(place).await;
             Ok(())
         }
         Ok(false) => Ok(()),

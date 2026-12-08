@@ -21,7 +21,9 @@ use tokio::{
     time::Instant,
 };
 
-static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(4)));
+/// Engine processes one process of Lumen keeps at most; the worker's pool and its queue count with the same number.
+pub(crate) const ENGINES: usize = 4;
+static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(ENGINES)));
 pub(crate) const FAILED: ApiError = ApiError(lumen_engine::FAILED.0, lumen_engine::FAILED.1);
 
 fn private_dir(path: &Path) -> Result<(), ApiError> {

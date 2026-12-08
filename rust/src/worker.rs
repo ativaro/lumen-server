@@ -24,6 +24,8 @@ pub(crate) struct Shared {
     pub(crate) db: Database,
     pub(crate) url: String,
     pub(crate) photos: Notify,
+    /// New work waits in the outbox (`lumen_outbox`).
+    pub(crate) outbox: Notify,
 }
 
 fn required(name: &str) -> Result<String, Box<dyn Error>> {
@@ -95,6 +97,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             db,
             url,
             photos: Notify::new(),
+            outbox: Notify::new(),
         });
         let result = clock::once(&shared, step).await;
         shared.db.close().await;
@@ -116,9 +119,11 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         db,
         url,
         photos: Notify::new(),
+        outbox: Notify::new(),
     });
     let mut running = vec![
         tokio::spawn(clock::run(shared.clone(), stopped.clone())),
+        tokio::spawn(clock::dispatch(shared.clone(), stopped.clone())),
         tokio::spawn(clock::photos(shared.clone(), stopped.clone())),
         tokio::spawn(encoder::supervise(stopped.clone())),
     ];

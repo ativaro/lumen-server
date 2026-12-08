@@ -15,8 +15,8 @@ gewählte Quellen und erzeugen einen persönlichen Gesprächsauftrag.
 
 - `/api/me` und `/bridge/me` liefern Kontodaten und `can_create`, keine globale
   Bereichsauswahl. Ressourcen liefern ihr eigenes `can_write`.
-- Öffentliche Neuanlagen verwenden keine `workspace_id`. Fortsetzungen und
-  Bearbeitungen lösen Ziel und Rechte aus der konkreten Ressourcen-ID auf.
+- Fortsetzungen und Bearbeitungen lösen Ziel und Rechte aus der konkreten
+  Ressourcen-ID auf.
 - Unbekannte Abfrageparameter wählen kein Ziel und werden wie überall behandelt.
   Alte gespeicherte Schreibanfragen dürfen nur ihre unveränderten Receipts
   wiederholen oder die Gleichheit mit einem bereits ressourcenseitig bestimmten
@@ -32,10 +32,10 @@ Migration 105 trennt Projektidentität und Mitgliedschaften vom Speicher;
 und prüft weiterhin Album- und Originalrechte. Keine Originale werden allein
 wegen dieser Umstellung gelöscht oder in ein anderes Konto verschoben.
 
-Migration 159 hat die früheren Bereichstabellen und ihre Spalten entfernt;
-Besitz und Rechte laufen über `data_owner`. Unveränderliche Receipts
-(`legacy_*`-Spalten), verschlüsselte Konfigurationen und alte lokale
-Warteschlangen können noch frühere Kennungen enthalten; sie wählen kein Ziel.
+Migration 159 hat die früheren Bereichstabellen und ihre Spalten entfernt,
+Migration 194 die letzten Übergangsspalten; Besitz und Rechte laufen über
+`data_owner`. Verschlüsselte Konfigurationen und alte lokale Warteschlangen
+können noch frühere Kennungen enthalten; sie wählen kein Ziel.
 
 Alte Desktop-Drive-Bindungen eines ganzen Bereichs ohne konkrete Ordner-ID werden
 angehalten. Dateien, Staging und Queue bleiben erhalten. Sie dürfen nicht durch

@@ -1,10 +1,11 @@
 //! Queue owners. Every Procrastinate task name used by Lumen is claimed here; nothing else
 //! consumes `procrastinate_jobs`. Every body is native.
 use super::{Shared, log};
+use crate::engine_process::ENGINES;
 use crate::queue::{Claim, Error, Outcome, Queue};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use uuid::Uuid;
 
 pub(crate) struct Spec {
@@ -70,6 +71,18 @@ pub(crate) fn specs() -> Vec<Spec> {
     ]
 }
 
+/// A job's place among the jobs its queue answers at once. Dropping it lets the next one start.
+struct Place {
+    permit: Option<OwnedSemaphorePermit>,
+    wake: Arc<Notify>,
+}
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.permit = None;
+        self.wake.notify_waiters();
+    }
+}
+
 enum Result_ {
     Done,
     Failed,
@@ -87,7 +100,7 @@ fn task_args(claim: &Claim) -> Option<(Uuid, i64)> {
     Some((id, generation))
 }
 
-async fn body(shared: &Shared, claim: &Claim) -> Result_ {
+async fn body(shared: &Shared, claim: &Claim, place: impl Send) -> Result_ {
     match claim.task() {
         "lumen.execute" => {
             let Some((task, generation)) = task_args(claim) else {
@@ -96,7 +109,7 @@ async fn body(shared: &Shared, claim: &Claim) -> Result_ {
             let Ok(generation) = i32::try_from(generation) else {
                 return Result_::Failed;
             };
-            match crate::taskexec::execute(&shared.db, task, generation).await {
+            match crate::taskexec::execute(&shared.db, task, generation, place).await {
                 Ok(()) => Result_::Done,
                 Err(_) => Result_::Failed,
             }
@@ -108,7 +121,7 @@ async fn body(shared: &Shared, claim: &Claim) -> Result_ {
             else {
                 return Result_::Failed;
             };
-            match crate::taskexec_learning::job(&shared.db, task, generation).await {
+            match crate::taskexec_learning::job(&shared.db, task, generation, place).await {
                 Ok(()) => Result_::Done,
                 Err(_) => Result_::Failed,
             }
@@ -193,7 +206,13 @@ async fn acknowledge(queue: &Queue, claim: &Claim, result: Result_, delete: bool
 }
 
 /// One claim: abort before the body if requested, heartbeat while it runs, then acknowledge.
-pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete: bool) {
+pub(crate) async fn process(
+    shared: &Shared,
+    queue: &Queue,
+    claim: Claim,
+    delete: bool,
+    place: impl Send,
+) {
     match queue.checkpoint(&claim).await {
         Ok(checkpoint) if checkpoint.cancelled() => {
             if let Err(error) = checkpoint.finish_with(Outcome::Aborted, delete).await {
@@ -207,7 +226,7 @@ pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete
             return;
         }
     }
-    let work = body(shared, &claim);
+    let work = body(shared, &claim, place);
     tokio::pin!(work);
     let result = loop {
         tokio::select! {
@@ -225,6 +244,7 @@ pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete
 async fn consume(
     shared: Arc<Shared>,
     spec: &'static Spec,
+    places: Arc<Semaphore>,
     wake: Arc<Notify>,
     mut stopped: watch::Receiver<bool>,
 ) {
@@ -244,9 +264,24 @@ async fn consume(
             }
         }
         let current = queue.as_ref().expect("connected queue");
-        let idle = match current.claim().await {
-            Ok(Some(claim)) => {
-                process(&shared, current, claim, spec.delete).await;
+        // Created before the look into the queue: what arrives during it still wakes this consumer.
+        let woken = wake.notified();
+        // Without a free place nothing is claimed; the consumer only keeps its registration.
+        let claimed = match places.clone().try_acquire_owned() {
+            Ok(permit) => current.claim().await.map(|claim| {
+                claim.map(|claim| {
+                    let place = Place {
+                        permit: Some(permit),
+                        wake: wake.clone(),
+                    };
+                    (claim, place)
+                })
+            }),
+            Err(_) => Ok(None),
+        };
+        let idle = match claimed {
+            Ok(Some((claim, place))) => {
+                process(&shared, current, claim, spec.delete, place).await;
                 if spec.queue == "photo-previews" {
                     shared.photos.notify_one();
                 }
@@ -272,7 +307,7 @@ async fn consume(
         };
         if idle {
             tokio::select! {
-                _ = wake.notified() => {}
+                _ = woken => {}
                 _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                 _ = stopped.wait_for(|stop| *stop) => break,
             }
@@ -297,24 +332,29 @@ pub(crate) async fn drain(
         .map_err(|e| format!("{e:?}"))?;
     let mut processed = 0;
     while let Some(claim) = queue.claim().await.map_err(|e| format!("{e:?}"))? {
-        process(shared, &queue, claim, spec.delete).await;
+        process(shared, &queue, claim, spec.delete, ()).await;
         processed += 1;
     }
     queue.close().await.map_err(|e| format!("{e:?}"))?;
     Ok(processed)
 }
 
-async fn listen(url: String, wake: Arc<Notify>, mut stopped: watch::Receiver<bool>) {
+/// The worker's one listener: queued jobs wake the consumers, new work in the outbox its dispatch.
+async fn listen(shared: Arc<Shared>, wake: Arc<Notify>, mut stopped: watch::Receiver<bool>) {
     while !*stopped.borrow() {
-        if let Ok(mut listener) = sqlx::postgres::PgListener::connect(&url).await
-            && listener.listen("procrastinate_any_queue_v1").await.is_ok()
+        if let Ok(mut listener) = sqlx::postgres::PgListener::connect(&shared.url).await
+            && listener
+                .listen_all(["procrastinate_any_queue_v1", "lumen_outbox"])
+                .await
+                .is_ok()
         {
             loop {
                 tokio::select! {
-                    notice = listener.recv() => {
-                        if notice.is_err() { break; }
-                        wake.notify_waiters();
-                    }
+                    notice = listener.recv() => match notice {
+                        Ok(notice) if notice.channel() == "lumen_outbox" => shared.outbox.notify_one(),
+                        Ok(_) => wake.notify_waiters(),
+                        Err(_) => break,
+                    },
                     _ = stopped.wait_for(|stop| *stop) => return,
                 }
             }
@@ -332,16 +372,22 @@ pub(crate) async fn start(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, Box<dyn std::error::Error>> {
     let wake = Arc::new(Notify::new());
     let mut running = vec![tokio::spawn(listen(
-        shared.url.clone(),
+        shared.clone(),
         wake.clone(),
         stopped.clone(),
     ))];
     let specs: &'static [Spec] = Box::leak(specs().into_boxed_slice());
     for spec in specs {
-        for _ in 0..spec.concurrency {
+        let places = Arc::new(Semaphore::new(spec.concurrency));
+        // The queue of conversations has one consumer more than places: while a job learns from its answer, that one
+        // answers the next. Never more jobs than there are engines.
+        // at the highest concurrency (= ENGINES) learning keeps its place, as before.
+        let spare = usize::from(spec.queue == "default" && spec.concurrency < ENGINES);
+        for _ in 0..spec.concurrency + spare {
             running.push(tokio::spawn(consume(
                 shared.clone(),
                 spec,
+                places.clone(),
                 wake.clone(),
                 stopped.clone(),
             )));

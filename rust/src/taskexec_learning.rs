@@ -278,8 +278,14 @@ pub(crate) async fn learn(db: &Database, task: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Queue body `lumen.memory.learn`: a learning-only task of a paired conversation.
-pub(crate) async fn job(db: &Database, task: Uuid, generation: i32) -> Result<(), ApiError> {
+/// Queue body `lumen.memory.learn`: a learning-only task of a paired conversation. `place` is the job's place in the
+/// queue: nobody waits for a learning pass, so it is given back before it starts.
+pub(crate) async fn job(
+    db: &Database,
+    task: Uuid,
+    generation: i32,
+    place: impl Send,
+) -> Result<(), ApiError> {
     let mut tx = db.worker_transaction().await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE tasks t SET state='completed',updated=now() WHERE id=$1 AND generation=$2 AND state='queued' AND target='server' AND kind='memory_learning' RETURNING to_jsonb(t)")
         .bind(task).bind(generation).fetch_optional(&mut *tx).await?;
@@ -287,6 +293,7 @@ pub(crate) async fn job(db: &Database, task: Uuid, generation: i32) -> Result<()
     let Some(SqlJson(row)) = row else {
         return Ok(());
     };
+    drop(place);
     let state = if learn(db, &row).await.is_ok() {
         "skipped"
     } else {
