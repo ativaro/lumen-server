@@ -27,6 +27,19 @@ const REJECTED: &str = "Der Updater hat den Auftrag abgewiesen.";
 pub(crate) const MAINTENANCE: &str =
     "Lumen wird aktualisiert. Bitte anschließend erneut versuchen.";
 
+/// What `deploy/container/compose.yaml` brought, one sentence per revision of it. The update service runs the compose
+/// file it was built with, so an update through it can leave an installation behind. A change of that file that an
+/// installation should get adds a sentence here and raises LUMEN_SETTINGS_REVISION there.
+const SETTINGS: [&str; 1] = [
+    "Nach einem Absturz startet der Serverdienst allein neu, ohne dass Aufträge und Code die Verbindung verlieren.",
+];
+
+/// What the running installation lacks; `revision` is the number its compose file set, if it set one.
+fn missing_settings(revision: Option<String>) -> &'static [&'static str] {
+    let revision = revision.and_then(|r| r.parse::<usize>().ok()).unwrap_or(0);
+    SETTINGS.get(revision..).unwrap_or_default()
+}
+
 fn socket() -> PathBuf {
     std::env::var_os("LUMEN_UPDATER_SOCKET")
         .unwrap_or_else(|| "/run/lumen-updater/control.sock".into())
@@ -92,7 +105,13 @@ pub(crate) async fn status(
         );
         return Ok(Json(json!({"available": false, "manager": manager})));
     }
-    Ok(Json(exchange(json!({"action": "status"})).await?))
+    // Said by the application, not the update service: an old service stays old.
+    let mut status = exchange(json!({"action": "status"})).await?;
+    let missing = missing_settings(std::env::var("LUMEN_SETTINGS_REVISION").ok());
+    if let Some(status) = status.as_object_mut().filter(|_| !missing.is_empty()) {
+        status.insert("settings_missing".into(), json!(missing));
+    }
+    Ok(Json(status))
 }
 
 /// Who updates an installation without the Docker update service: a Kubernetes pod (the kubelet
@@ -307,7 +326,29 @@ pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error
 
 #[cfg(test)]
 mod tests {
-    use super::manager;
+    use super::{SETTINGS, manager, missing_settings};
+
+    #[test]
+    fn a_changed_compose_file_needs_a_settings_revision() {
+        let compose = include_str!("../../deploy/container/compose.yaml");
+        let shipped = format!("LUMEN_SETTINGS_REVISION: \"{}\"\n", SETTINGS.len());
+        assert!(compose.contains(&shipped), "{shipped}");
+        let digest: String = ring::digest::digest(&ring::digest::SHA256, compose.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest, "8fa00ae13ae362430089825931ba69c39b0345dd36d131844c356487235883b9",
+            "deploy/container/compose.yaml changed. An update through the update service does not bring it: \
+             add a sentence to SETTINGS and raise LUMEN_SETTINGS_REVISION (not for a comment), then record the \
+             new checksum here."
+        );
+        assert_eq!(missing_settings(None).len(), SETTINGS.len());
+        assert_eq!(missing_settings(Some("x".into())).len(), SETTINGS.len());
+        assert!(missing_settings(Some(SETTINGS.len().to_string())).is_empty());
+        assert!(missing_settings(Some("999".into())).is_empty());
+    }
 
     #[test]
     fn a_cluster_installation_is_never_offered_the_docker_updater() {

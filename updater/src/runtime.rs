@@ -369,9 +369,12 @@ impl Runtime {
         Ok(())
     }
 
+    /// The built-in topology plus the operator's `compose.override.yaml`, as `./lumen` loads them: their own mounts
+    /// and settings survive a switch. The file is the host operator's; no release can bring or change it.
     fn compose_command(&self, args: &[&str]) -> Result<Vec<String>> {
         let env = self.root.join(".env");
         let images = self.root.join("images.env");
+        let own = self.root.join("compose.override.yaml");
         let meta = root_metadata(&self.root)?;
         let mut command = vec![
             "compose",
@@ -386,6 +389,10 @@ impl Runtime {
             "-f",
             self.compose.to_str().unwrap(),
         ];
+        if let Ok(info) = fs::symlink_metadata(&own) {
+            ensure!(info.is_file(), "Ungültige Betreiber-Konfiguration.");
+            command.extend(["-f", own.to_str().unwrap()]);
+        }
         command.extend(args);
         Ok(command.into_iter().map(str::to_owned).collect())
     }
@@ -610,6 +617,11 @@ impl Runtime {
 
     async fn switch_release(&self, release: Release, held_sequence: Option<u64>) -> Result<()> {
         self.verify_installation().await?;
+        // A compose file this service cannot read (the operator's may name files it does not see) says so
+        // while everything still runs.
+        self.compose(&["config", "--quiet"])
+            .await
+            .context("Der Update-Dienst kann compose.override.yaml oder .env nicht verwenden.")?;
         self.verify_maintenance_protocol().await?;
         let before = read_images(&self.root.join("images.env"))?;
         self.change(|s| {
@@ -857,7 +869,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::open(root.clone(), PathBuf::from("/opt/lumen/compose.yaml")).unwrap();
+        let runtime =
+            Runtime::open(root.clone(), PathBuf::from("/opt/lumen/compose.yaml")).unwrap();
         let files = |command: Vec<String>| {
             command
                 .windows(2)

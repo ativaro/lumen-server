@@ -12,7 +12,8 @@ ausführen, danach unter **Einstellungen → Server → Updates** prüfen,
 herunterladen oder mit Sicherung installieren. Bei einem eigenen Datenordner
 `--directory` ergänzen. Der getrennte Rust-Dienst verwendet den privaten
 Forgejo-Kanal und überlebt Neustarts der Anwendung. Automatische Installation
-ist zunächst ausgeschaltet. [Einrichtung und Rückweg](../../docs/server-updates.md).
+ist zunächst ausgeschaltet. [Einrichtung und Rückweg](../../docs/server-updates.md);
+[was ein Update nicht mitbringt](../../docs/server-updates.md#was-ein-update-nicht-mitbringt).
 
 Kubernetes bleibt unter Helm/GitOps-Verwaltung; dort wird kein Docker-Updater
 mit zusätzlichen Clusterrechten installiert.

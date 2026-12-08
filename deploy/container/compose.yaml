@@ -68,6 +68,8 @@ services:
       LUMEN_RUST_LISTEN: 0.0.0.0:8090
       # Login budgets believe X-Forwarded-For only from Caddy.
       FORWARDED_ALLOW_IPS: ${LUMEN_PROXY_WEB:?}
+      # Which settings this file brings (rust/src/server_updates.rs): the update service runs its own, older copy.
+      LUMEN_SETTINGS_REVISION: "1"
     networks:
       private: {}
       outside: {}

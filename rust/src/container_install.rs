@@ -3,7 +3,8 @@
 //! The launcher runs this once per action in a throwaway container with the install folder mounted at
 //! `/install`, no network and only the chown capabilities. It writes `.lumen-install.json` (the committed
 //! private metadata), the derived `.env` and the data folders. Files written by the former Python helper
-//! stay valid: `.env` must match byte for byte, the metadata is checked by its key set.
+//! stay valid: every derived line of `.env` must still be there byte for byte, the metadata is checked by its
+//! key set. The operator may add own lines to `.env`.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -489,21 +490,27 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
         ("LUMEN_PROXY_API", at(3).to_string()),
     ]);
     // Python's json.dumps(v, ensure_ascii=False) quoting, which serde_json matches for these strings.
-    let content: String = env
+    let derived: Vec<(&str, String)> = env
         .iter()
-        .map(|(k, v)| format!("{k}={}\n", Value::from(v.as_str())))
+        .map(|(k, v)| (*k, format!("{k}={}", Value::from(v.as_str()))))
         .collect();
     let path = state.join(".env");
     match fs::symlink_metadata(&path) {
         Ok(info) => {
-            if !info.is_file() || info.mode() & 0o077 != 0 || fs::read(&path)? != content.as_bytes()
-            {
+            if !info.is_file() || info.mode() & 0o077 != 0 {
                 return refuse(
-                    "Bestehende Konfiguration wurde geändert; keine Schlüssel überschrieben.",
+                    "Bestehende Konfiguration wurde geändert; keine Schlüssel überschrieben. .env muss eine eigene Datei mit Rechten 600 sein.",
                 );
             }
+            check_env(&String::from_utf8_lossy(&fs::read(&path)?), &derived)?;
         }
-        Err(_) => write_private(&path, content.as_bytes(), uid, gid)?,
+        Err(_) => {
+            let content: String = derived
+                .iter()
+                .map(|(_, line)| format!("{line}\n"))
+                .collect();
+            write_private(&path, content.as_bytes(), uid, gid)?
+        }
     }
     for (folder, owner) in FOLDERS {
         let path = state.join(folder);
@@ -533,6 +540,45 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
     own(state, uid, gid)?;
     read(state)
+}
+
+/// The variable a line of `.env` sets, read as Compose reads it: `export NAME=…`, `NAME : …` and a bare `NAME`.
+fn env_name(line: &str) -> &str {
+    let line = line.trim_start();
+    let line = line
+        .strip_prefix("export")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(line, str::trim_start);
+    line.split(['=', ':']).next().unwrap_or_default().trim_end()
+}
+
+/// The operator may add own lines to `.env`. Every derived line stays there unchanged and is set only once, and
+/// no line sets an image: Compose would take the later value, and the images belong to `images.env`.
+// line by line; a line inside an own multi-line quoted value that looks like one of these is refused too.
+fn check_env(text: &str, derived: &[(&str, String)]) -> Result<(), Failure> {
+    if let Some(name) = text
+        .lines()
+        .map(env_name)
+        .find(|name| name.starts_with("LUMEN_") && name.ends_with("_IMAGE"))
+    {
+        return Err(Failure::Value(format!(
+            "{name} gehört nicht in .env, die Images stehen in images.env. Die Zeile aus .env entfernen."
+        )));
+    }
+    for (key, line) in derived {
+        let set: Vec<&str> = text.lines().filter(|l| env_name(l) == *key).collect();
+        if set.len() > 1 {
+            return Err(Failure::Value(format!(
+                "{key} steht mehr als einmal in .env. Die selbst ergänzte Zeile entfernen."
+            )));
+        }
+        if set != [line.as_str()] {
+            return Err(Failure::Value(format!(
+                "Bestehende Konfiguration wurde geändert ({key} in .env); keine Schlüssel überschrieben."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// After the start: the actual web page answers through Caddy. Runs in the web container's network
@@ -790,7 +836,10 @@ mod tests {
         assert!(checked(format!("{derived}{own}")).is_ok());
         assert!(checked(format!("{own}{derived}")).is_ok());
         // The check must not rewrite what the operator added.
-        assert_eq!(fs::read_to_string(dir.join(".env")).unwrap(), format!("{own}{derived}"));
+        assert_eq!(
+            fs::read_to_string(dir.join(".env")).unwrap(),
+            format!("{own}{derived}")
+        );
         // A derived value set a second time wins in Compose, however the line is spelled.
         for again in [
             "LUMEN_PORT=\"1\"",

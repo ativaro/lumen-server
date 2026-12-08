@@ -75,7 +75,8 @@ nicht ins API-Ergebnis. Der letzte fehlgeschlagene Unterprozess hinterlegt eine
 gekürzte Diagnose unter `updater/diagnostic.json` (nur am Host lesbar, Modus 0600).
 Registry-Token, Basic-Anmeldung und Installationsgeheimnisse werden dabei entfernt.
 
-Der Updater verwendet die fest eingebaute Compose-Topologie. Änderungen an dieser
+Der Updater verwendet die fest eingebaute Compose-Topologie und dazu, wie `./lumen`,
+die `compose.override.yaml` des Betreibers im Datenordner. Änderungen an der
 Topologie und am Updater selbst erfolgen bewusst über den Host-Installer; ein
 App-Release darf dem privilegierten Dienst keine neuen Mounts oder Befehle geben.
 Vor einem Wechsel prüft er, dass die installierte API das Wartungsprotokoll
@@ -87,6 +88,48 @@ Der Docker-Dienst übernimmt dort keine konkurrierende Cluster-Verwaltung.
 Externe Speicherziele werden nicht umgeschrieben. Die automatische Rückkehr setzt
 voraus, dass Releases mit unveränderter Datenvertragsnummer dort keine inkompatiblen
 Änderungen vornehmen. Ein solcher Wechsel benötigt eine eigene Betriebsfreigabe.
+
+## Was ein Update nicht mitbringt
+
+Ein Update tauscht die Images. Die `compose.yaml` im Update-Dienst und der Dienst
+selbst bleiben auf ihrem Stand, und `.env` wird nicht ergänzt. Bringt eine Version
+neue Einstellungen in der `compose.yaml` mit, nennt die Updates-Seite sie unter
+„Die Version läuft, diese Einstellungen noch nicht“. Am Server mit dem Paket oder
+Quellstand dieser Version ausführen:
+
+```sh
+./lumen install --directory /srv/lumen
+./lumen updates start --directory /srv/lumen
+```
+
+`install` (ohne `--build`) startet die Dienste mit der neuen `compose.yaml` und
+behält die installierten Images. `updates start` ersetzt einen angehaltenen oder
+anderen Update-Dienst und lässt einen passenden laufen; während eines
+Updatevorgangs bricht es ab. Im Quellrepository baut es das Image vorher (der
+Docker-Buildcache wird verwendet), im Paket lädt Docker das neue Image mit der
+Anmeldung des Hosts (`docker login`). Nur den neueren Stand nehmen: Ein älteres
+Paket ersetzt auch einen neueren Dienst.
+
+Die Nummer der Einstellungen steht als `LUMEN_SETTINGS_REVISION` in
+`deploy/container/compose.yaml`, der Satz je Nummer in `rust/src/server_updates.rs`.
+Eine geänderte `compose.yaml` lässt dort einen Test fehlschlagen, bis Nummer und
+Satz entschieden sind.
+
+### Eigene `compose.override.yaml`
+
+Der Update-Dienst lädt `<Datenordner>/compose.override.yaml` wie `./lumen`; eigene
+Einbindungen und Einstellungen bleiben bei Update, Rückwechsel und
+Wiederherstellung erhalten. Ein Update-Dienst von früher kennt die Datei nicht,
+bis `updates start` ihn ersetzt hat. Der Dienst läuft in einem Container, der vom
+Host nur den Datenordner sieht:
+
+- Absolute Pfade verwenden; `~` und `${HOME}` zeigen dort woandershin.
+- Dateien, die Compose selbst liest (`env_file`, `extends`), gehören in den Datenordner.
+- Eigene zusätzliche Dienste startet der Update-Dienst nicht.
+- Kann er die Datei nicht lesen, bricht das Update ab, bevor etwas angehalten wird.
+- Fehlt beim Starten die Quelle einer Einbindung mit `create_host_path: false`,
+  schlägt das Update fehl und auch die Wiederherstellung; der Zugang bleibt
+  geschlossen, bis die Quelle wieder da ist und der Update-Dienst neu gestartet wurde.
 
 ## Umsetzung und Prüfung
 
@@ -183,6 +226,7 @@ Wartungssperre und Mitteilung),
 cargo test --locked --manifest-path updater/Cargo.toml
 cargo clippy --locked --manifest-path updater/Cargo.toml --all-targets -- -D warnings
 python -m pytest tests/test_rust_server_updates.py tests/test_container_release.py
+python -m pytest tests/test_source_installer.py
 npm --prefix web run build
 ```
 

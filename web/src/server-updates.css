@@ -8,7 +8,10 @@
 .update-notes { white-space: pre-wrap; line-height: 1.6; }
 .update-progress { display: flex; flex-wrap: wrap; gap: 12px 28px; padding-left: 20px; color: var(--muted); }
 .update-progress [aria-current="step"] { color: var(--accent); font-weight: 600; }
-.update-confirm { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
+.update-confirm, .update-behind { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
+.update-behind { margin-top: 0; line-height: 1.6; }
+.update-behind h3 { margin-top: 0; }
+.update-behind code { display: block; margin-top: 4px; }
 .update-news { display: grid; gap: 16px; max-width: 75ch; margin: 0; padding: 0; list-style: none; line-height: 1.6; overflow-wrap: anywhere; }
 .update-news time { color: var(--muted); font-size: 12px; }
 .update-news p { margin: 4px 0 0; }

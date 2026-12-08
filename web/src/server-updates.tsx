@@ -6,7 +6,7 @@ import about from "../../server/lumen_about.json";
 import "./server-updates.css";
 
 type Release = {sequence:number; version:string; revision:string; schema:number; notes:string};
-type Status = {available:boolean; manager:string; phase?:string; message?:string; current?:Release; previous?:Release; candidate?:Release; downloaded?:number; checked_at?:number; mode?:string; hour?:number; rollback?:boolean; snapshot?:string; held_sequence?:number; busy?:boolean};
+type Status = {available:boolean; manager:string; phase?:string; message?:string; current?:Release; previous?:Release; candidate?:Release; downloaded?:number; checked_at?:number; mode?:string; hour?:number; rollback?:boolean; snapshot?:string; held_sequence?:number; busy?:boolean; settings_missing?:string[]};
 const phases = [
   ["downloading", "Herunterladen"], ["backing_up", "Sichern"], ["installing", "Installieren"], ["opening", "Öffnen"],
 ];
@@ -81,6 +81,13 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
         <div className="settings-row"><span><strong>{available ? tr("Neue Version") : tr("Versionsprüfung")}</strong><small>{status.checked_at ? `${tr("Zuletzt geprüft")}: ${new Date(status.checked_at*1000).toLocaleString(locale())}` : tr("Noch nicht geprüft")}</small></span><span>{available ? status.candidate?.version : tr("Kein neuer Stand")}</span></div>
         {available && status.candidate?.notes && <p className="update-notes">{status.candidate.notes}</p>}
         <p role="status" aria-live="polite">{offline ? tr("Der Server wird gerade umgestellt und antwortet kurz nicht. Diese Ansicht verbindet sich von selbst wieder.") : tr(status.message)}</p>
+        {!offline && status.settings_missing && <div className="update-behind" role="group" aria-labelledby="update-behind-title">
+          <h3 id="update-behind-title">{tr("Die Version läuft, diese Einstellungen noch nicht")}</h3>
+          <ul>{status.settings_missing.map(text => <li key={text}>{tr(text)}</li>)}</ul>
+          <p>{tr("Ein Update über diese Seite bringt sie nicht mit. Am Server mit dem Paket oder Quellstand dieser Version ausführen:")}</p>
+          <code>./lumen install --directory {tr("DATENORDNER")}</code>
+          <code>./lumen updates start --directory {tr("DATENORDNER")}</code>
+        </div>}
         {status.held_sequence != null && status.held_sequence === status.candidate?.sequence && <p>{tr("Diese Version wird nach einem fehlgeschlagenen Update oder Rückwechsel nicht automatisch erneut installiert. Du kannst sie bewusst erneut versuchen oder auf die nächste Version warten.")}</p>}
         {(switching || status.busy) && step && <ol className="update-progress" aria-label={tr("Update-Fortschritt")}>{phases.map(([key,label])=><li key={key} aria-current={!offline && step===key ? "step" : undefined}>{tr(label)}</li>)}</ol>}
         <div className="inline-actions">
