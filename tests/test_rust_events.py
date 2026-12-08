@@ -239,6 +239,65 @@ def test_native_stream_keeps_an_event_below_others_it_has_already_examined(rust_
         assert arrives(lines) == own
 
 
+@pytest.mark.parametrize("how", ["shared", "moved", "folder-moved", "restored"])
+def test_native_stream_brings_what_a_drive_change_makes_visible(rust_server, how):
+    """The upload is older than the right to see it, and the stream has examined it by then: sharing, a move into a
+    shared folder and a restore wake the stream to read from its place again (migration 287)."""
+    import json
+    import time
+
+    owner, _ = account()
+    reader, person = account()
+
+    def share(kind, item):
+        owner.post(f"/api/drive/shares/{kind}/{item['id']}",
+                   json={"email": person["email"], "revision": item["revision"]}).raise_for_status()
+
+    def change(path, item, **fields):
+        result = owner.patch(f"/api/{path}/{item['id']}", json={
+            "revision": item["revision"], "name": item["name"], **fields})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    def folder(name):
+        return owner.post("/api/file-folders", json={"name": name}).json()
+
+    def upload():
+        return owner.post("/api/files", data={"folder": own["id"]}, files={"file": ("Beleg.txt", b"content")}).json()
+
+    shared, own = folder("Geteilt"), folder("Eigen")
+    if how in ("moved", "folder-moved"):
+        share("folder", shared)
+    if how == "restored":  # in a shared folder, but in the bin: not to be seen
+        file = change("files", upload(), folder_id=own["id"], trashed=True)
+        share("folder", own)
+    with rust_server.stream("GET", "/api/events/stream", headers=auth(reader), params={"tail": "true"}) as response:
+        lines = response.iter_lines()
+        assert "keepalive" in read_frame(lines)
+        time.sleep(0.5)  # a new server's listener is up, and its first wake behind the stream
+        if how == "restored":
+            folder("Später")  # somebody else's event after the upload: the stream examines up to here
+        else:
+            file = upload()
+        time.sleep(0.5)  # the stream has looked and found nothing of this person's
+        if how == "shared":
+            share("file", file)
+        elif how == "moved":
+            change("files", file, folder_id=shared["id"])
+        elif how == "folder-moved":
+            change("file-folders", own, parent_id=shared["id"])
+        else:
+            change("files", file, folder_id=own["id"], trashed=False)
+        # Without the wake the next frame is a later event or, after a quiet while, only a sign of life.
+        for _ in range(5):
+            frame = read_frame(lines)
+            assert "data: " in frame, "the earlier upload never came"
+            row = json.loads(frame.split("data: ", 1)[1])
+            if row["kind"] == "file.created":
+                break
+        assert row["kind"] == "file.created" and row["payload"]["id"] == file["id"]
+
+
 @pytest.mark.parametrize("last", ["-1", "1.0", "bogus", str(2**63)])
 def test_native_stream_rejects_bad_headers(rust_server, last):
     owner, _ = account()
