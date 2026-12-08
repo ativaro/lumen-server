@@ -18,7 +18,7 @@ import { TaskCenter } from "./task-center";
 import {lockInboxOffline} from "./inbox-offline-store";
 import { Media } from "./media";
 import { Dictation } from "./dictation";
-import { tr, useLanguage, LanguageSwitch } from "./i18n";
+import { tr, useLanguage, LanguageSwitch, textsReady } from "./i18n";
 import { NativeSystem } from "./native-apps";
 import { Translate } from "./translate";
 import type { ResourceKind } from "./project-collections";
@@ -1392,8 +1392,8 @@ function Composer({
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(
+void textsReady.then(() => createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />
   </React.StrictMode>,
-);
+));

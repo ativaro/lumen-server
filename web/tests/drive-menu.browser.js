@@ -79,6 +79,7 @@ async page => {
   await page.screenshot({path:'output/playwright/drive-capability-'+phase+'-graphite-wide.png'});
   await page.evaluate(()=>{document.documentElement.dataset.theme='atelier';});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
+  await page.waitForFunction(()=>document.documentElement.lang==='en');
   await settleTheme();
   await page.screenshot({path:'output/playwright/drive-capability-'+phase+'-atelier-en-wide.png'});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('de');

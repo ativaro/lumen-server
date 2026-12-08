@@ -6,6 +6,7 @@ import '@fontsource/dm-sans/600.css';
 import './style.css';
 import './appearance.css';
 import {api,setCsrf} from './api';
+import {textsReady} from './i18n';
 import './panorama.css';
 import './inbox.css';
 import {MailText,type MailTextHandle} from './mail-text';
@@ -66,4 +67,4 @@ function OfflineEditor({value,manifest,update,writing}:{value:OfflineDraft;manif
  <footer className="li-compose-footer"><span role="status">{status}</span><button disabled={busy} onClick={()=>void sync()}>{busy?'Wird geprüft …':'Als Serverentwurf abgleichen'}</button></footer>{error&&<p className="error" role="alert">{error}</p>}{conflict&&<div className="li-notice"><p>Dein lokales Original bleibt unverändert erhalten. Du kannst es online mit der Serverfassung vergleichen oder eine eigene Textkopie anlegen. Eine Textkopie enthält keine Formatierung, Antwortverknüpfung oder Anhänge.</p><button disabled={busy} onClick={()=>void copyText()}>Nur Text als neuen Entwurf</button></div>}
  </section>;
 }
-createRoot(document.getElementById('root')!).render(<OfflineInbox/>);
+void textsReady.then(()=>createRoot(document.getElementById('root')!).render(<OfflineInbox/>));
