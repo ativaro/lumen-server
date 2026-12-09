@@ -834,7 +834,8 @@ function App() {
   return (
     <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
-      {!desktop && !mobile && <Search key={profile.user.id} me={profile.user.id} />}
+      {/* Also without the header (iPhone presentation): the chat's own "Suchen" opens it there. */}
+      {!desktop && <Search key={profile.user.id} me={profile.user.id} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
