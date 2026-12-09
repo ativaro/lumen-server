@@ -10,15 +10,20 @@ use std::{str::FromStr, time::Duration};
 use uuid::Uuid;
 
 impl Database {
-    /// A connection of its own to listen on, outside the request pool: for push work and for open event streams.
-    pub(crate) async fn push_listener(&self) -> Result<(PgPool, PgListener), Error> {
+    /// A connection of its own, outside the request pool: for the listeners and the sender of the commit hints.
+    pub(crate) async fn side_pool(&self) -> Result<PgPool, Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(&self.storage_url)?
             .disable_statement_logging();
-        let pool = PgPoolOptions::new()
+        Ok(PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(2))
             .connect_with(options)
-            .await?;
+            .await?)
+    }
+
+    /// A connection of its own to listen on, outside the request pool: for push work and for open event streams.
+    pub(crate) async fn push_listener(&self) -> Result<(PgPool, PgListener), Error> {
+        let pool = self.side_pool().await?;
         let listener = PgListener::connect_with(&pool).await?;
         Ok((pool, listener))
     }
