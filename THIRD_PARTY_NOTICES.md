@@ -284,6 +284,14 @@ Q4_K_M backbone / Q8_0 projector conversion at immutable revision
 Lumen does not modify weights or bundle personal voice recordings. The model is
 installed separately by the administrator, not part of the runtime image.
 
+## Synthetic reference voices
+
+`rust/src/podcast/host-a.wav` and `rust/src/podcast/host-b.wav` are two short mono recordings (22.05 kHz, 16 bit) that the
+backend embeds and hands to the optional Qwen3-TTS synthesis above as fixed voice references for narration with several speakers. They are
+synthetic reference speech generated with eSpeak NG, voices `en+m3` and `en+f3`. eSpeak NG is licensed GPL-3.0-or-later;
+source: https://github.com/espeak-ng/espeak-ng. This repository contains only the two generated audio files, not the eSpeak NG
+program or its source, and nothing from it is downloaded or linked at build or run time.
+
 ## Browser Vault
 
 KdbxWeb 2.1.1 (MIT), hash-wasm 4.12.0 (MIT; Argon2 derived from Go crypto,
