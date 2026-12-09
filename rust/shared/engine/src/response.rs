@@ -78,6 +78,8 @@ struct Text {
     order: Vec<String>,
     latest: Option<String>,
     seen: HashSet<String>,
+    /// The event stream reported the session idle: the next poll is due now.
+    idle: bool,
     /// The first line of the engine's last `session.error` for this session.
     said: Option<String>,
 }
@@ -167,6 +169,12 @@ impl Text {
         match event["type"].as_str() {
             Some("message.updated") => self.info(&data["info"], session),
             Some("message.part.updated") => self.part(&data["part"], session)?,
+            // The engine is done with the prompt. The poll still decides what that means.
+            Some("session.status")
+                if data["sessionID"] == session && data["status"]["type"] == "idle" =>
+            {
+                self.idle = true;
+            }
             Some("session.error") if data["sessionID"] == session => {
                 self.said = data["error"]["data"]["message"]
                     .as_str()
@@ -243,7 +251,8 @@ fn provider_message(info: &Value) -> Value {
 ///
 /// With a `deadline` the reply ends there; without one (`None`) the observer ends it, which sees
 /// every message poll, or the engine by giving up (`Observer::abandoned`). The polls decide
-/// completion, so a failed one ends the reply.
+/// completion, so a failed one ends the reply. With `streaming`, the engine's idle event brings the
+/// next poll forward, so a finished reply does not wait out the poll interval.
 pub async fn response<O: Observer>(
     engine: &Client,
     session: &str,
@@ -382,7 +391,7 @@ pub async fn response<O: Observer>(
                         for frame in parser.push(&bytes,false).map_err(|_|FAILED)? {
                             if let Some(value)=crate::frames::event(frame,&[],|s|Ok::<_,Error>(s.to_owned())).map_err(|_|FAILED)?.1 {state.event(&value,session)?;}
                         }
-
+                        if std::mem::take(&mut state.idle) {next_poll=Instant::now();}
                     }
                     _=>{stream=None;next_poll=Instant::now();reconnect=Instant::now()+Duration::from_millis(500);}
                 }
