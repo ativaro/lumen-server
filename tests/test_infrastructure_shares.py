@@ -14,7 +14,7 @@ from database import connection
 from test_auth import account
 from test_infrastructure import (ORIGINS, SECRET, administrator, call, device as device, enter_api, enter_ssh, guide,  # noqa: F401
                                  order, propose_in_task, refusal, run, sectioned, settled, shown_plan, start, target as target, value)
-from test_native_tools import offered, rpc
+from test_native_tools import offered
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -429,7 +429,7 @@ def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but
     def drafting(name, seen, edit):
         def respond(task, context, check, progress):
             native = task["_native"]
-            seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+            seen["names"] = offered(native)
             lines = f"Zweck: {name}.\n\n- liest: `uname -s`\n- ändert: `touch /tmp/{name}`\n"
             seen["created"] = value(call(native, "lumen_notes_create", dict(title=name, body=sectioned(lines, system["name"]), collection=system["collection"]), 20))
             seen["elsewhere"] = refusal(call(native, "lumen_notes_create", dict(title="X", body="Y", collection="Privat"), 21))
