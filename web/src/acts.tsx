@@ -21,7 +21,7 @@ const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Ja ä
 /** What a step in an area can be: the only kinds `lumen_act` knows. */
 const STEPS: Record<string, string> = {
   household: "Schalten, mit Zurücknehmen", mail: "Labels, Favorit und Nachfassen setzen, nie senden oder löschen",
-  calendar: "Termine bleiben Vorschläge, die dein Ja einträgt", tasks: "Erinnerungen anlegen", notes: "Neue Notizen in „Von Lumen“ anlegen",
+  calendar: "Termine bleiben Vorschläge, die dein Ja einträgt", tasks: "Aufgaben und Erinnerungen anlegen", notes: "Neue Notizen in „Von Lumen“ anlegen",
   files: "Eine Datei in einen Ordner kopieren",
 };
 const hour = (h: number) => String(h).padStart(2, "0") + ":00";
@@ -34,6 +34,7 @@ function stepLine(step: Record<string, unknown>) {
     case "note": return `${tr("Notiz")} „${text(step.title)}“ ${tr("in „Von Lumen“")}: ${text(step.body).slice(0, 160)}`;
     case "reminder": return `${tr("Erinnerung")} „${text(step.title)}“, ${new Date(text(step.due)).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })}`;
     case "mail_sort": { const c = (step.changes ?? {}) as Record<string, unknown>; return [Array.isArray(c.labels) ? tr("Labels") + ": " + c.labels.join(", ") : "", c.favorite === true ? tr("als Favorit") : c.favorite === false ? tr("nicht mehr Favorit") : "", c.followup_at ? tr("nachfassen am") + " " + new Date(text(c.followup_at)).toLocaleDateString(locale()) : "", c.wait_for_reply === true ? tr("wartet auf Antwort") : ""].filter(Boolean).join(" · "); }
+    case "task": return `${tr("Aufgabe")} „${text(step.title)}“${step.due ? `, ${tr("fällig am")} ${new Date(text(step.due) + "T00:00").toLocaleDateString(locale())}` : ""}`;
     case "file": return `${tr("Kopie")} „${text(step.name)}“`;
     case "household": return `${tr("Zurücknehmen")}: ${text(step.undo_title)}`;
     default: return "";

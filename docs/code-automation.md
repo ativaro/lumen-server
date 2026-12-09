@@ -138,8 +138,8 @@ origin='lumen' AND ended IS NULL AND trigger IN ('computer.back','command.done')
 **Werkzeug.** `action` ist `set`, `change` oder `end`. Der Start ist genau eines aus `at` (ein
 Zeitpunkt mit Zeitzone, höchstens ein Jahr voraus; danach ist das Wecken beendet), `every`
 (`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Benachrichtigungen; kein Abstand
-im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `external`,
-`computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
+im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `mail.received`,
+`external`, `computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
 und unsichtbare Zeichen werden abgelehnt), `bis` ein Enddatum. `change` und `end` betreffen nur Wecken des eigenen
 Gesprächs. Die Antwort nennt in Worten, wann sich Lumen wieder meldet. Das Werkzeug gibt es nur in
 persönlichen Gesprächen.
@@ -184,11 +184,27 @@ Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 | Abstand | Zwei Starts in einem Gespräch liegen mindestens 15 Minuten auseinander; läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. |
 | Kette | Die Kette des setzenden Laufs wird mit dem Wecken gespeichert; Länge (32) und Rückkopplung gelten, auch wenn Wecken einander setzen. Zusätzlich Burst-Schutz und kein zweiter Lauf neben einem laufenden. |
 | Obergrenze | Höchstens 20 gleichzeitig bestehende Wecken je Person; mit den beendeten der letzten zwei Tage höchstens 100 Zeilen, damit eine Setzen-und-Beenden-Schleife nicht unbegrenzt Zeilen erzeugt. |
-| Leerlauf | Hat ein Wecken zwölfmal in Folge einen Lauf ausgelöst, der nichts gemeldet und nichts geändert hat (kein abgeschlossener schreibender Werkzeugaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer), startet das nächste nicht: Es wird angehalten und die Person erfährt es einmal. Stilles Beobachten soll möglich sein; der Budgetanteil begrenzt es. |
+| Leerlauf | Nur für Wecken nach der Uhr (`at`, `every`): Ein Wecken auf ein Ereignis läuft nur, wenn etwas kam, und bleibt dann meist zu Recht still. Hat ein Wecken nach der Uhr zwölfmal in Folge einen Lauf ausgelöst, der nichts gemeldet und nichts geändert hat (kein abgeschlossener schreibender Werkzeugaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer), startet das nächste nicht: Es wird angehalten und die Person erfährt es einmal. Stilles Beobachten soll möglich sein; der Budgetanteil begrenzt es. |
 | Rechte | Beim Start gelten die Rechte von dann: ein gesperrtes Konto oder eine Rolle ohne Schreibrecht startet nichts. Der Auftragstext bekommt keine Rechte, die ein gewöhnlicher Lauf ohne Zuschauer nicht hat. |
 
 Ein Wecken mit `on: external` braucht Adresse und Schlüssel; die Person richtet sie in der Liste ein
 (**Schlüssel einrichten**). Bis dahin kommt kein Ereignis an.
+
+## Neues weckt Lumen (08.12.2026)
+
+Eine Routine der Person (`trigger`) und ein Wecken (`on`) starten auf `mail.received`, wie auf `document.changed`
+und `file.created` (`routine_jobs::ARRIVALS`; Mail zählt wie unten: nur was im Eingang wirklich neu ankam). Ob die
+Mail etwas bedeutet, entscheidet das Modell am Auftragstext der Person; der Server liest keinen Inhalt. Bei jedem
+dieser drei Auslöser steht unter dem Auftragstext, was seit dem letzten Lauf kam: Art und Kennungen, höchstens 50,
+dazu `weitere` mit der Anzahl der nicht genannten. Eine weitere Quelle ist ein Eintrag in `ARRIVALS`, ihr Wortlaut
+für die Person und ihr Wert im Werkzeugvertrag.
+
+Wie schnell: Die Mail wird im Abrufabstand der Person gesehen (Inbox-Einstellungen, Standard 5 Minuten; bei „Nur
+manuell“ erst beim Abrufen), danach sieht die Uhr alle 15 Sekunden nach. Mehrere Mails bis dahin ergeben einen
+Lauf; solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für den folgenden. Für ein Wecken gelten
+dazu Ruhezeit, 15 Minuten Abstand je Gespräch und der halbe Tagesanteil; eine Routine der Person kennt davon nur
+das Tagesbudget und den Burst-Schutz. Der Lauf ist ein gewöhnlicher Lauf ohne Zuschauer: Ändern kann er nur über
+`lumen_act`, und nach gelesener Mail wartet jeder Schritt auf das Ja.
 
 ## Nur wenn es Neues gibt (05.12.2026)
 
@@ -198,8 +214,8 @@ Person sieht: `document.changed` (ohne Gedächtnis), `file.created`, `file.updat
 `calendar.changed` und `mail.received` (nur Post, die im Eingang wirklich neu ankam, nicht die Erstbefüllung und
 nicht jeder Abgleich). Was die Routine selbst bewirkt hat (`automation_origin`), zählt nicht. Ohne Neues entsteht
 kein Auftrag und kein Platz im Budget wird belegt. Der erste Start eines Tages (Zeitzone der Routine) läuft immer,
-ebenso der nach einem gescheiterten Lauf. Was neu ist (Art und Kennungen, höchstens 50) steht als Daten unter dem
-Auftragstext. Speichert ein Programm eine Routine ohne das Feld, bleibt der Haken erhalten.
+ebenso der nach einem gescheiterten Lauf. Was neu ist (Art und Kennungen, höchstens 50, dazu die Anzahl der
+weiteren) steht als Daten unter dem Auftragstext. Speichert ein Programm eine Routine ohne das Feld, bleibt der Haken erhalten.
 
 ## API and deployment
 

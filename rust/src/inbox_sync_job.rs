@@ -36,7 +36,8 @@ async fn snapshot(
 }
 /// The mail of a fresh look at a folder that really arrived: in the inbox, a number above every one the look before
 /// saw, in a mailbox that still numbers the same way. The first filling of a folder (no look before), a new
-/// numbering and a later look at the same mail are none.
+/// numbering and a later look at the same mail are none. Oldest first: a look lists newest first, but the events
+/// have to say in which order the mail came, for a run is told the newest of them (`routine_jobs`).
 // the inbox only; a rule of the mail server that delivers straight into another folder tells nobody.
 // Add the special use of folders (RFC 6154) if that is needed.
 fn arrived<'a>(previous: &Value, validity: i64, mail: &'a Value) -> Vec<&'a Value> {
@@ -47,11 +48,14 @@ fn arrived<'a>(previous: &Value, validity: i64, mail: &'a Value) -> Vec<&'a Valu
         return vec![];
     };
     let highest = seen.keys().filter_map(|uid| uid.parse::<i64>().ok()).max();
-    mail.as_array()
+    let mut new: Vec<&Value> = mail
+        .as_array()
         .into_iter()
         .flatten()
         .filter(|mail| mail["uid"].as_i64() > highest.or(Some(0)))
-        .collect()
+        .collect();
+    new.sort_by_key(|mail| mail["uid"].as_i64());
+    new
 }
 pub(crate) async fn process(db: &Database, selected: Option<Uuid>) -> Result<bool, ApiError> {
     let Some((id, actor)) = db.inbox_sync_candidate(selected).await? else {
@@ -280,7 +284,7 @@ mod tests {
         assert!(numbers(&json!({"folder":"INBOX","validity":null,"uids":null}), 7).is_empty());
         assert_eq!(
             numbers(&json!({"folder":"INBOX","validity":7,"uids":{}}), 7),
-            [6, 4, 3]
+            [3, 4, 6]
         );
     }
 }

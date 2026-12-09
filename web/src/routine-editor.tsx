@@ -12,7 +12,7 @@ const clocks: Record<string, [string, string]> = { morning: ["07:00", "*"], work
 const starts = [
   ["morning", "Jeden Morgen · 7 Uhr"], ["workday", "Werktags · 8 Uhr"], ["evening", "Jeden Abend · 21 Uhr"], ["sunday", "Sonntagabend · 18 Uhr"],
   ["daytime", "Stündlich · 8 bis 21 Uhr"],
-  ["external", "Wenn mein Haus etwas meldet"], ["document.changed", "Wenn sich eine Notiz ändert"], ["file.created", "Wenn eine neue Datei kommt"],
+  ["external", "Wenn mein Haus etwas meldet"], ["document.changed", "Wenn sich eine Notiz ändert"], ["file.created", "Wenn eine neue Datei kommt"], ["mail.received", "Wenn neue Mail kommt"],
   ["other", "Andere Zeit …"],
 ];
 const days = [["*", "Jeden Tag"], ["1-5", "Montag bis Freitag"], ["1", "Montags"], ["0", "Sonntags"]];

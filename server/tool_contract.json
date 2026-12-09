@@ -6677,7 +6677,7 @@
       "reads_private": true,
       "effect": "proposes",
       "area": "tasks",
-      "description": "Save a PAUSED assistant routine with approved note sources. trigger: schedule (cron, timezone), external (an outside service such as a home automation reports an event; the user gets address and key on the routine's page), document.changed or file.created. only_new (with schedule): leave out a start when nothing new arrived since the last run in notes, files, projects, calendars or mail; the first start of a day always runs. User enables it in Routines after review. No automatic activation; never claim an active reminder.",
+      "description": "Save a PAUSED assistant routine with approved note sources. trigger: schedule (cron, timezone), external (an outside service such as a home automation reports an event; the user gets address and key on the routine's page), document.changed, file.created or mail.received (new mail in an inbox; the run gets the ids of everything new since its last run, mail read with lumen_inbox_read, and judges itself whether it matters). only_new (with schedule): leave out a start when nothing new arrived since the last run in notes, files, projects, calendars or mail; the first start of a day always runs. User enables it in Routines after review. No automatic activation; never claim an active reminder.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6699,7 +6699,8 @@
               "schedule",
               "external",
               "document.changed",
-              "file.created"
+              "file.created",
+              "mail.received"
             ],
             "title": "Trigger",
             "type": "string"
@@ -7422,7 +7423,7 @@
       "reads_private": true,
       "effect": "sets_up",
       "area": null,
-      "description": "Set, change or end a Wecken: a later start of your own work in THIS conversation (\"look again tomorrow at 7\", \"every morning\", \"when a note changes\"). The person does not approve each Wecken. action=set needs titel (the name of the Wecken in the person's list: one line, at most 80 characters, say what it watches or does), auftrag (the text your woken run receives, at most 1500 characters of plain text; the run continues this conversation, so it sees it, but write the task so that it stands on its own; it is shown to the person word for word) and exactly one of: at (one moment, ISO 8601 with time zone, at most a year ahead), every ({minutes} at least 15, or {cron} with five fields in the person's time zone) or on (document.changed, file.created, external; external needs an address and key the person sets up under Routinen, Von Lumen gesetzt; computer.back and command.done below). on computer.back with computer starts your run once, when that desktop of the person is there and Lumen may use it: for work asked of it while it was not available. on command.done with command_id (and computer, if the command runs there) starts your run once, when that command no longer runs, however it ended (a restart of the computer ends it too): read its end with lumen_computer_status before you say anything about it. Both happen once and wait at most for bis; write into auftrag what to do then and, if the person waits to hear of it, that you send it with lumen_notification_send. bis is an optional end date after which the Wecken ends by itself. action=change replaces titel, auftrag, the start or bis (bis null removes it) of a Wecken of this conversation; action=end ends one; id comes from the answer of set or from lumen_routines_list (origin lumen). Rules that hold for every Wecken: it counts in the automatic budget, waits for the person's quiet time, starts at most every 15 minutes per conversation, stops after twelve runs in a row without a notice or another finished change (setting or changing a Wecken does not count), and at most 20 exist at once; together the wakes use at most half of the daily budget. Setting a Wecken or changing its text after you read content that is not the person's is marked for the person and reported to them with the wording. A woken run stays quiet unless it uses lumen_notification_send. The answer says in plain words when Lumen reports again: tell the person that. Never claim a Wecken you did not set.",
+      "description": "Set, change or end a Wecken: a later start of your own work in THIS conversation (\"look again tomorrow at 7\", \"every morning\", \"when a note changes\"). The person does not approve each Wecken. action=set needs titel (the name of the Wecken in the person's list: one line, at most 80 characters, say what it watches or does), auftrag (the text your woken run receives, at most 1500 characters of plain text; the run continues this conversation, so it sees it, but write the task so that it stands on its own; it is shown to the person word for word) and exactly one of: at (one moment, ISO 8601 with time zone, at most a year ahead), every ({minutes} at least 15, or {cron} with five fields in the person's time zone) or on (document.changed, file.created, mail.received, external; external needs an address and key the person sets up under Routinen, Von Lumen gesetzt; computer.back and command.done below). on mail.received starts your run when new mail arrived in an inbox of the person, within minutes of her mail interval; use it for \"when ... comes by mail\": you get the ids of everything new since your last run (read mail with lumen_inbox_read), you judge yourself whether it matters, and stay quiet if it does not. on computer.back with computer starts your run once, when that desktop of the person is there and Lumen may use it: for work asked of it while it was not available. on command.done with command_id (and computer, if the command runs there) starts your run once, when that command no longer runs, however it ended (a restart of the computer ends it too): read its end with lumen_computer_status before you say anything about it. Both happen once and wait at most for bis; write into auftrag what to do then and, if the person waits to hear of it, that you send it with lumen_notification_send. bis is an optional end date after which the Wecken ends by itself. action=change replaces titel, auftrag, the start or bis (bis null removes it) of a Wecken of this conversation; action=end ends one; id comes from the answer of set or from lumen_routines_list (origin lumen). Rules that hold for every Wecken: it counts in the automatic budget, waits for the person's quiet time, starts at most every 15 minutes per conversation (what arrives meanwhile goes into the next run together), a Wecken by the clock (at, every) stops after twelve runs in a row without a notice or another finished change (setting or changing a Wecken does not count), and at most 20 exist at once; together the wakes use at most half of the daily budget. Setting a Wecken or changing its text after you read content that is not the person's is marked for the person and reported to them with the wording. A woken run stays quiet unless it uses lumen_notification_send. The answer says in plain words when Lumen reports again: tell the person that. Never claim a Wecken you did not set.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7477,6 +7478,7 @@
             "enum": [
               "document.changed",
               "file.created",
+              "mail.received",
               "external",
               "computer.back",
               "command.done"
@@ -7680,7 +7682,7 @@
       "reads_private": false,
       "effect": "steps",
       "area": null,
-      "description": "One step in an area of the person, in a run nobody watches (a routine, an event, a clock); a conversation the person watches has the tools themselves. A new file or folder in her Drive from her own routines and wakes is no step: use the offered Drive tool or lumen_files_transfer. Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now, only while the person has switched on that Lumen may act on its own and the run has read nothing that is not the person's (then the step waits for her yes). Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
+      "description": "One step in an area of the person, in a run nobody watches (a routine, an event, a clock); a conversation the person watches has the tools themselves. A new file or folder in her Drive from her own routines and wakes is no step: use the offered Drive tool or lumen_files_transfer. Kinds: note (a new note in the collection „Von Lumen“), reminder (a personal reminder at a time), task (an Aufgabe in her Inbox; source_id is the reference id of the mail it comes from), mail_sort (labels, favorite, follow-up, snooze or waiting for a reply of one mail; it never moves, sends or deletes), file (a copy of a Drive file in a folder), household (one call of a tool of the person's house, with the call that takes it back). The area's level decides, not you: nur lesen refuses the step, mit Ja ändern stores exactly this step as a decision for the person, ohne Rückfrage takes it now, only while the person has switched on that Lumen may act on its own and the run has read nothing that is not the person's (then the step waits for her yes). Every step leaves its receipt and a way back, and Lumen shows it under Heute itself, so write no notice of your own about it. Sending, buying and deleting are no step. A retry returns the stored step.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7747,6 +7749,38 @@
                   "kind",
                   "title",
                   "due"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 12000
+                  },
+                  "due": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "A day, YYYY-MM-DD."
+                  },
+                  "source_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The reference id of the mail the Aufgabe comes from."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "title"
                 ]
               },
               {

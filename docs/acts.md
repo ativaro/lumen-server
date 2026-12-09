@@ -335,7 +335,8 @@ Ja ändern“; nichts wird ohne Zutun der Person lockerer. Der Kalender kennt ke
 Termine bleiben Vorschläge.
 
 Was ein Schritt sein kann (`lumen_act`), ist fest: eine Notiz in der Sammlung „Von Lumen“, eine
-Erinnerung, das Sortieren einer Mail (Labels, Favorit, Nachfassen, Zurückstellen, Warten auf
+Erinnerung, eine Aufgabe der Inbox (Bereich Aufgaben, mit der Mail, aus der sie kommt; „Zurücknehmen“ legt sie
+in den Papierkorb), das Sortieren einer Mail (Labels, Favorit, Nachfassen, Zurückstellen, Warten auf
 Antwort), die Kopie einer Drive-Datei in einen Ordner, ein Aufruf eines Werkzeugs des Hauses.
 Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie.
 
