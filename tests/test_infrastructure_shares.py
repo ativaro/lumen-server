@@ -319,7 +319,7 @@ def test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_
         assert db.execute("SELECT dismissed FROM infrastructure_advisories WHERE id=%s", (meldung,)).fetchone()["dismissed"]
 
 
-def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_of_the_owners(monkeypatch, target, rust_server):
+def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_private_of_the_owners(monkeypatch, target, rust_server):
     """The run of someone who looks after a Bestand is the owner's, begun by that person: it works at the Bestand, finds and opens no
     other conversation of the owner and teaches the owner nothing."""
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
@@ -392,7 +392,8 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_of
 
     asked = finished(asking(changer, prompt="Wie steht es?"), look)
     assert "durchsucht und öffnet keine anderen Gespräche" in seen["search"] and "durchsucht und öffnet keine anderen Gespräche" in seen["other"]
-    assert "lumen_infrastructure_read" in seen["names"] and not seen["names"] & {"lumen_inbox_search", "lumen_notes_read", "lumen_memory_list"}
+    assert {"lumen_infrastructure_read", "lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"} <= seen["names"]
+    assert not seen["names"] & {"lumen_inbox_search", "lumen_notes_search", "lumen_memory_list"}
     assert (asked["initiator_id"], asked["watched"], taught(asked)) == (changing["id"], True, 0)
     followed = changer.get(f"/api/infrastructure/runs/{asked['id']}{at}")
     assert (followed.json()["state"], followed.json()["result"]) == ("completed", "Alles läuft."), followed.text
@@ -400,3 +401,100 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_of
     again = finished(asking(changer, prompt="Und warum?", parent_id=str(asked["id"])), quiet)
     assert (again["conversation_id"], taught(again)) == (asked["conversation_id"], 0)
     assert asking(changer, prompt="Und dort?", parent_id=str(private["id"])).status_code == 404
+
+
+def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but_a_person_releases_it(monkeypatch, target, rust_server):
+    """09.12.2026: a Mitbetreuerin with „mit Ja ändern“ or „verwalten“ may have a task drafted. The run is the owner's, so is the note: it is made in
+    the owner's account, in the collection of the app, and the run reads and writes nowhere else of the owner's. A draft holds nothing; no tool
+    releases it, and „mit Ja ändern“ has no release in the app either."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    assert enter_ssh(owner, target)[1].status_code == 200
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    changer, changing = named("Bo Bauer")
+    reader, reading = named("Ali Demir")
+    stranger, _ = named("Fremd")
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="change")).status_code == 200
+    assert owner.post(SHARES, json=dict(email=reading["email"], role="read")).status_code == 200
+    at = f"?owner={user['id']}"
+    private = owner.post("/api/documents", json=dict(kind="note", title="Privat", body="Zitronenfalter", ai_allowed=True)).json()
+    profile = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
+    steckbrief = owner.get("/api/documents/" + profile["id"]).json()
+
+    def asking(client, name, systems=None):
+        return client.post("/api/infrastructure/tasks" + at, json=dict(kind="draft", prompt=name, systems=systems or [system["id"]], idempotency_key=str(uuid4())))
+
+    def drafting(name, seen, edit):
+        def respond(task, context, check, progress):
+            native = task["_native"]
+            seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+            lines = f"Zweck: {name}.\n\n- liest: `uname -s`\n- ändert: `touch /tmp/{name}`\n"
+            seen["created"] = value(call(native, "lumen_notes_create", dict(title=name, body=sectioned(lines, system["name"]), collection=system["collection"]), 20))
+            seen["elsewhere"] = refusal(call(native, "lumen_notes_create", dict(title="X", body="Y", collection="Privat"), 21))
+            seen["read_draft"] = value(call(native, "lumen_notes_read", {"id": seen["created"]["id"]}, 22))
+            seen["read_private"] = refusal(call(native, "lumen_notes_read", {"id": private["id"]}, 23))
+            if edit:
+                seen["edit"] = value(call(native, "lumen_notes_propose_edit", dict(id=profile["id"], revision=steckbrief["revision"], title=steckbrief["title"],
+                                                                                  body=steckbrief["body"] + f"\nGesehen von {name}.", reason="Synthetic reason."), 24))
+                seen["edit_private"] = refusal(call(native, "lumen_notes_propose_edit", dict(id=private["id"], revision=private["revision"], title="Privat", body="x", reason="r"), 25))
+            check()
+            return "Entworfen."
+        return respond
+
+    def drafted(name, edit=False):
+        """The draft run of Bo, who looks after the Bestand, to its end; what the run saw and tried."""
+        answer = asking(changer, name)
+        assert answer.status_code == 200, answer.text
+        seen = {}
+        monkeypatch.setattr(native_worker, "respond", drafting(name, seen, edit))
+        _, task = run(answer.json()["id"])
+        assert task["state"] == "completed", task["error"]
+        assert [str(task[key]) for key in ("actor_id", "initiator_id")] == [str(user["id"]), str(changing["id"])]
+        return seen, task
+
+    # Without a role there is no Bestand, with „lesen“ no run of any kind.
+    assert asking(stranger, "Fremd").status_code == 404 and asking(reader, "Lesen").status_code == 403
+
+    # „mit Ja ändern“: the draft is made, in the owner's account and her collection, and the run reaches nothing else of hers.
+    seen, task = drafted("Wartung", edit=True)
+    assert {"lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"} <= seen["names"]
+    assert not seen["names"] & {"lumen_notes_search", "lumen_inbox_search", "lumen_memory_list", "lumen_memory_propose"}
+    assert seen["created"]["created"] is True and "Sammlung eines eingetragenen Systems" in seen["elsewhere"]
+    assert seen["read_draft"]["title"] == "Wartung" and "liest Notizen nur in der Sammlung" in seen["read_private"]
+    assert "Sammlung eines eingetragenen Systems" in seen["edit_private"]
+    page = owner.get("/api/infrastructure").json()
+    draft = guide(page, "Wartung")
+    assert (draft["id"], draft["state"], draft["drafted"]) == (seen["created"]["id"], "draft", True)
+    assert owner.get("/api/documents/" + draft["id"]).status_code == 200 and changer.get("/api/documents/" + draft["id"]).status_code in (403, 404)
+    with connection() as db:
+        edits = db.execute("SELECT author_id,document_id FROM proposals WHERE task_id=%s", (task["id"],)).fetchall()
+    assert [(str(row["author_id"]), str(row["document_id"])) for row in edits] == [(str(user["id"]), profile["id"])] and seen["edit"]
+    # Nothing was released by the run, and the Mitbetreuerin has no release in the app: only a person who manages, or the owner, gives it.
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM infrastructure_guides WHERE note_id=%s", (draft["id"],)).fetchone()["n"] == 0
+    release = lambda client, at_: client.post("/api/infrastructure/guides" + at_, json=dict(system_id=system["id"], note_id=draft["id"], hash=draft["hash"]))  # noqa: E731
+    assert [release(client, at).status_code for client in (reader, changer)] == [403, 403] and release(stranger, at).status_code == 404
+    assert release(owner, "").status_code == 200
+    assert guide(owner.get("/api/infrastructure").json(), "Wartung")["state"] == "approved"
+
+    # „verwalten“ drafts the same way.
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="manage")).status_code == 200
+    seen, task = drafted("Aufraeumen")
+    assert seen["created"]["created"] is True and guide(owner.get("/api/infrastructure").json(), "Aufraeumen")["state"] == "draft"
+
+    # The run of the owner herself reads as in any run: her own note outside the collection too.
+    mine = {}
+
+    def own(task, context, check, progress):
+        mine["read"] = value(call(task["_native"], "lumen_notes_read", {"id": private["id"]}, 20))
+        check()
+        return "Gelesen."
+
+    monkeypatch.setattr(native_worker, "respond", own)
+    started = owner.post("/api/infrastructure/tasks", json=dict(kind="ask", prompt="Lies.", idempotency_key=str(uuid4())))
+    assert started.status_code == 200, started.text
+    _, task = run(started.json()["id"])
+    assert task["state"] == "completed" and mine["read"]["body"] == "Zitronenfalter", task["error"]
+

@@ -123,7 +123,7 @@ type Proposal = { id: string; system_id: string; guide: string; line: string; re
   standing_id: string | null;
   // A plan has several steps that run in order after one yes; a single line is a plan of one step.
   // A restore point made first is `before`, a line of the way back `back` (of an action or of a plan).
-  // `free`: the line stands in no approved task; Lumen found it in the vendor's page `source`.
+  // `free`: the line stands in no approved task; Lumen wrote it, with the page it read for it in `source`, or without (shown „ohne Quelle“).
   steps: { kind: "reads" | "changes"; line: string; hash: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back";
     free: boolean; source?: string | null }[] };
 // A plan whose change comes from an approved task bears its name; one whose change stands in no task is Lumen's plan.
@@ -278,7 +278,7 @@ const hostOf = (url: string) => { try { return new URL(url).host; } catch { retu
 const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts: für einen Plan, oder im Voraus als Dauerfreigabe, die nur du im Browser erteilst.",
   "Eine Dauerfreigabe gilt für genau den Inhalt einer Aufgabe, den du gelesen hast, in einem Fenster oder bei einem Störfall, für die Systeme, die du wählst, höchstens so oft wie festgelegt und bis zu ihrem Ablauf. Jeder Lauf prüft vorher, legt einen Sicherungspunkt an, ändert und prüft nach; schlägt das fehl, geht Lumen den Rückweg, hält an, und die Dauerfreigabe ruht. Löschen, Bereitstellen, Aktionen im Bestand und Aufgaben zu Konten, Passwörtern, Zugriffen und Schlüsseln gehen nie per Dauerfreigabe.",
-  "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit einem Plan, dem du Ja sagst. Zeilen, die in keiner freigegebenen Aufgabe stehen, findet Lumen in der Doku des Herstellers; der Plan nennt für jede die Quelle. Den Rumpf eines Aufrufs siehst du wörtlich in seiner Zeile; ein anderer Rumpf ist ein anderer Plan und braucht ein neues Ja.",
+  "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit einem Plan, dem du Ja sagst. Zeilen, die in keiner freigegebenen Aufgabe stehen, schreibt Lumen selbst; hat es dafür eine Seite gelesen, nennt der Plan sie als Quelle, sonst steht dort „ohne Quelle“. Den Rumpf eines Aufrufs siehst du wörtlich in seiner Zeile; ein anderer Rumpf ist ein anderer Plan und braucht ein neues Ja.",
   "Jede Änderung braucht genau ein Ja im Browser: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach sieben Tagen; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
   "Eine Aktion im Bestand (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems, Bereitstellen eine Zeile aus der Aufgabe „Bereitstellen“. Dein Klick auf „Ausführen“ oder „Anlegen“ ist das Ja für genau diese Zeilen; Lumen setzt nur den Namen des Bausteins und deine Angaben ein und liest danach den Betrieb. Löschen verlangt den Namen des Bausteins und geht nur einzeln.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
@@ -1747,7 +1747,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
     return <ol className="infra-steps infra-plan">{shown.steps.map((step, index) => { const source = shown.sources.find(row => row.url === step.source);
       return <li key={index} className={step.kind === "changes" ? "changes" : undefined}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
       <div><code className="infra-cmd">{step.line}</code>
-        {step.role ? <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : shown.action ? "Rückweg, nur wenn die Nachprüfung fehlschlägt" : "Rückweg, nur wenn ab der Änderung ein Schritt nicht gut ausgeht")}{step.free && source ? <> · {tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a> ({host(source.url)})</> : null}</small>
+        {step.role ? <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : shown.action ? "Rückweg, nur wenn die Nachprüfung fehlschlägt" : "Rückweg, nur wenn ab der Änderung ein Schritt nicht gut ausgeht")}{step.free ? source ? <> · {tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a> ({host(source.url)})</> : <> · {tr("ohne Quelle")}</> : null}</small>
           : step.free ? <small className="infra-free">{tr("aus keiner freigegebenen Aufgabe")} · {source ? <>{tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a> ({host(source.url)})</> : tr("ohne Quelle")}</small>
           : mixed ? <small>{tr("aus der freigegebenen Aufgabe")} „{step.guide}“</small> : null}
         {!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}

@@ -20,6 +20,7 @@ const TARGET_DENIED: &str =
 
 pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
     let args: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    crate::infrastructure_guides::note_read_scope(call, args.id).await?;
     read_note(call, args.id).await
 }
 async fn read_note(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {

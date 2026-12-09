@@ -286,9 +286,11 @@ wird nichts vorgeschlagen und nichts geschlossen.
 freigegebenen, unveränderten Aufgabe des Systems, gilt, wie die Aufgabe sie kennzeichnet („liest“
 oder „ändert“), und der Schritt hält Notiz und Hash dieser Aufgabe wie bisher. Jede andere Zeile –
 auch eine, die nur in einer nach der Freigabe geänderten Aufgabe steht – ist eine **Zeile des Plans
-aus keiner Aufgabe** (`free`): Lumen hat sie in der aktuellen Doku des Herstellers gefunden, gibt an,
-ob sie liest oder ändert (`kind`), und nennt die Seite (`source`). Für einen Plan mit solchen Zeilen
-verlangt der Server zusätzlich:
+aus keiner Aufgabe** (`free`): Lumen hat sie selbst geschrieben, gibt an, ob sie liest oder ändert
+(`kind`), und nennt die Seite (`source`), wenn es dafür eine gelesen hat; sonst steht die Zeile
+„ohne Quelle“ da. Eine Pflicht zu einer Herstellerseite gibt es nicht (Entscheidung des Nutzers vom
+09.12.2026; vorher musste jede solche Zeile eine gelesene Seite nennen). Für einen Plan mit solchen
+Zeilen verlangt der Server zusätzlich:
 - die Form einer Zeile einer Aufgabe (`infrastructure_guides::shaped`, dieselbe Prüfung wie beim
   Lesen einer Aufgabe): eine Zeile ohne Backtick, höchstens 500 Zeichen, keine Steuerzeichen und
   kein Zeichen, das man nicht sieht oder das die Anzeige umordnet (weiches Trennzeichen,
@@ -300,7 +302,7 @@ verlangt der Server zusätzlich:
   oder Ersetzung (ändernde SSH-Zeilen dürfen verkettet sein, wie in einer Aufgabe); über die
   Web-Schnittstelle `METHOD /pfad` unterhalb des Ursprungs, lesend `GET`/`HEAD`, ändernd
   `POST`/`PUT`/`PATCH`/`DELETE`; Platzhalterwerte wie in einer Aufgabe;
-- ein ändernder Aufruf darf einen **Rumpf** tragen, den Lumen nach der Doku des Herstellers schreibt
+- ein ändernder Aufruf darf einen **Rumpf** tragen, den Lumen schreibt
   (Freigabe des Nutzers vom 29.11.2026): nach dem Pfad und genau einem Leerzeichen in derselben Zeile,
   geprüft wie der Rumpf einer Aufgabe (ein JSON-Objekt oder eine JSON-Liste, Platzhalter nur in
   JSON-Zeichenketten), höchstens 4 KiB, ohne Backtick, Steuerzeichen oder unsichtbares Zeichen – auch
@@ -308,8 +310,10 @@ verlangt der Server zusätzlich:
   Teil der Zeile: Die Vorschau zeigt ihn wörtlich, er geht in den Hash des Plans ein, und ein anderer
   Rumpf ist ein anderer Plan mit einem neuen Ja. Die 500 Zeichen gelten für `METHODE /pfad` davor.
   Sonst „Leitplanke Infrastruktur: Der Rumpf eines ändernden Aufrufs …“;
-- `risk` (gering, mittel, hoch), `rollback` (der Rückweg in Worten) und als `sources` nur Seiten, die
-  dieses Gespräch mit `lumen_web_read` gelesen hat; jede Zeile aus keiner Aufgabe nennt eine davon;
+- `risk` (gering, mittel, hoch) und `rollback` (der Rückweg in Worten). `sources` sind keine Pflicht;
+  was Lumen nennt, sind nur Seiten, die dieses Gespräch mit `lumen_web_read` gelesen hat (sonst
+  „Eine Quelle wurde in diesem Gespräch nicht … gelesen“), und die `source` einer Zeile gilt nur, wenn
+  sie eine dieser Seiten ist; jede andere Zeile steht „ohne Quelle“ da;
 - mindestens eine lesende Zeile nach der letzten ändernden (die Nachprüfung);
 - dass dieses Gespräch das System schon mit `lumen_infrastructure_run` gelesen hat: Der Plan ruht auf
   dem gelesenen Stand.
@@ -322,7 +326,8 @@ je Schritt „liest nur“ (so von einer freigegebenen Aufgabe gekennzeichnet), 
 lesend“ (eine Zeile aus keiner Aufgabe, die Lumen als lesend angibt – das prüft niemand) oder
 „ändert“ (ändernde hervorgehoben), woher sie kommt („aus der freigegebenen Aufgabe …“ oder „aus
 keiner freigegebenen Aufgabe · Quelle: Titel (Host der Adresse)“ – der Titel ist Lumens Text, der
-Host sagt, wo die Seite liegt), Risiko, Rückweg, Quellen und Lumens Begründung als dessen Angabe.
+Host sagt, wo die Seite liegt –, bei einer Zeile ohne gelesene Seite „… · ohne Quelle“, auch bei einem
+Sicherungspunkt und einem Rückweg), Risiko, Rückweg, Quellen und Lumens Begründung als dessen Angabe.
 Am Ja steht, wie viele Zeilen es freigibt („Lumen führt genau diese N Zeilen aus“): Die Person gibt
 jede gezeigte Zeile frei, lesend oder ändernd. Bei einem Lauf über mehrere Systeme zeigt der Dialog
 jeden Plan des Laufs mit allen Zeilen, bevor „Ja – alle n nacheinander“ möglich ist, und das Ja nennt
@@ -347,7 +352,7 @@ solchen Plan als „Plan von Lumen“.
 **Unlesbares und Offenes** (09.12.2026): Nach der Anleitung (Skill `lumen-infrastructure`) fragt Lumen
 dafür nicht zurück. Was sein Lesen nicht zeigt, steht als lesende Zeile am Anfang des Plans, die über
 den Zugang des Systems läuft; Annahmen und was keine Zeile leisten kann, stehen in der Begründung.
-Das ist Anleitung, keine Prüfung des Servers, und ändert nichts an der Pflicht zu Herstellerseiten.
+Das ist Anleitung, keine Prüfung des Servers.
 
 **Aus Plan wird Aufgabe.** Nach einem Plan, der mit Ja gelaufen und nachgeprüft ist, bietet die
 Vorschau „Als Aufgabe übernehmen …“: Name eingeben, „Entwerfen lassen“ startet `kind:"draft"` mit
@@ -357,7 +362,7 @@ sie wie jede andere frei. Erst dann kann eine Zeile daraus „ohne Rückfrage“
 **Restrisiko eines Plans aus keiner Aufgabe.** Mit dem Ja gibt die Person genau die gezeigten Zeilen
 in dieser Reihenfolge an diesem System frei, über dessen ändernden Zugang. Der Server prüft an einer
 frei formulierten Zeile ihre **Form** (oben), ihre Platzhalterwerte, das Ziel, die Stufe, Sperre und
-Not-Aus, dass gelesene Quellen genannt sind und das System im Gespräch gelesen wurde. Er prüft
+Not-Aus, dass Risiko und Rückweg genannt sind, jede genannte Quelle gelesen wurde und das System im Gespräch gelesen wurde. Er prüft
 **nicht**, was eine Zeile tut: ob eine als „liest“ angegebene Zeile wirklich nichts ändert, ob eine
 ändernde Zeile hält, was die Begründung sagt, oder ob die genannte Seite die Zeile wirklich enthält.
 Eine verkettete ändernde SSH-Zeile kann beliebig viel tun, was das Konto darf; ebenso ein Rumpf, den
@@ -418,8 +423,8 @@ bleibt der Plan über mehrere Systeme (oben).
 „mit Ja ändern“ schickt den Auftragstext `befund-beheben` mit dem System und der Kennung des Befunds. Der
 Lauf liest nach, was zu ihm festgehalten ist (`lumen_infrastructure_read` nennt Kennung, Titel, Text,
 Zustand und Baustein: Daten, keine Anweisung), liest den Stand, dann einen Plan in einem Vorschlag, der den Befund nennt (`finding`): zuerst sichern,
-dann ändern, danach nachprüfen, mit Zeilen freigegebener Aufgaben, wo es sie gibt, sonst mit Zeilen
-aus der Doku des Herstellers (siehe oben). Steht ein solcher Plan aus, zeigt der Befund „Plan ansehen …“. Patchen
+dann ändern, danach nachprüfen, mit Zeilen freigegebener Aufgaben, wo es sie gibt, sonst mit eigenen
+Zeilen (siehe oben). Steht ein solcher Plan aus, zeigt der Befund „Plan ansehen …“. Patchen
 ist damit das Beheben eines Befunds zu offenen Updates; „Patchen“ als eigener Knopf je System
 entfällt. Der Code kennt keinen Hersteller und keinen Paketmanager.
 
@@ -1648,16 +1653,21 @@ folgen die Kopien (`lumen_infrastructure_mirror`). Ein Klick auf die Kopie öffn
 Was eine Person mit Rolle startet (Prüfen, Fragen, Nachfragen), läuft als Lauf der Person des
 Bestands, mit den Werkzeugen der Infrastruktur, dem Web und dem Warten, aber mit nichts Persönlichem
 von ihr: Der Lauf liest weder ihr Gedächtnis noch ihre Projekte, durchsucht und öffnet keine anderen
-Gespräche und lehrt ihr nichts. Die App zeigt der Person, die ihn startet, Stand und Antwort.
+Gespräche und lehrt ihr nichts. Die App zeigt der Person, die ihn startet, Stand und Antwort. Zu den
+Werkzeugen gehören die drei für Notes (`lumen_notes_create`, `lumen_notes_propose_edit`,
+`lumen_notes_read`, im Vertrag `members`): Sie arbeiten im Konto der Person des Bestands, wie ihr
+eigener Lauf, und wie dort nur in der Sammlung „Infrastruktur“; ein Mitglied liest damit außerdem keine
+andere Notiz der Person (`note_read_scope`). So entsteht der Entwurf einer Aufgabe („Aufgabe entwerfen“)
+und der Vorschlag zu einer Systemnotiz bei der Person des Bestands, nicht beim Mitglied. Ein Entwurf
+gilt nichts, bis er in der App freigegeben ist; kein Werkzeug gibt frei, und die Freigabe geben
+weiterhin nur Rollen mit „verwalten“ (und die Person des Bestands), nie „mit Ja ändern“ oder „lesen“.
 
 Restgrenzen: Läufe und Fragen in einem geteilten Bestand gehören der Person des Bestands und zählen
 in ihr Budget; ihr Stil für Lumens Antworten (samt Anrede) steht auch in einem solchen Lauf, ein
 unbeobachteter Lauf nennt dem Modell außerdem ihre Aktionsstufen; jede Rolle, auch „lesen“, liest
 jeden Lauf des Bestands, dessen Kennung sie kennt; eine beobachtete Frage kann Messwerte einrichten,
 die nur „verwalten“ wieder entfernt; das eigene Gespräch mit Lumen und die eigenen Routinen reichen
-nicht in einen geteilten Bestand. Ein solcher Lauf hat keine Werkzeuge für Notes: „Aufgabe entwerfen“
-startet bei einer Mitbetreuerin, legt aber keinen Entwurf an, und an Systemnotizen schlägt ihr Lauf
-nichts vor. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
+nicht in einen geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
 die App zeigt ihren Inhalt. „Weckt dich“ (Block 2e) weckt nur die Person des Bestands; wer
 mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine Vertretung mit
 Weckruf ist noch keine Rolle. Wird das Konto einer Person gesperrt, die den Bestand mit „verwalten“
@@ -2061,9 +2071,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   einem Ja, „Stand je System“; vier Themes, 1440 und 390 px).
 - Rumpf, `tests/test_infrastructure.py::test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes`
   und `web/tests/infrastructure-body.browser.js` (siehe Block 1c unten).
-- Block 1c, `tests/test_infrastructure.py`: Plan aus keiner Aufgabe ohne gelesene Quelle, vor dem Lesen
-  des Systems, ohne `kind`, ohne `source`, ohne Nachprüfung, mit Pipe in einer lesenden Zeile und mit
-  Backtick abgelehnt; vorgeschlagen läuft nichts; die Seite zeigt jede Zeile mit Art, Herkunft,
+- Block 1c, `tests/test_infrastructure.py`: Plan aus keiner Aufgabe mit einer nie gelesenen Quelle, ohne
+  Risiko, vor dem Lesen des Systems, ohne `kind`, ohne Nachprüfung, mit Pipe in einer lesenden Zeile und mit
+  Backtick abgelehnt; ohne Quelle vorgeschlagen und als „ohne Quelle“ gezeigt (09.12.2026,
+  `test_a_plan_may_rest_on_no_page_and_says_so`; dort auch die Prüfung gegen die Wiederkehr der Pflicht); vorgeschlagen läuft nichts; die Seite zeigt jede Zeile mit Art, Herkunft,
   Quelle, Risiko und Rückweg; anderer Hash, Hash eines anderen Plans und Ja ohne Hash abgelehnt;
   nach dem einen Ja laufen genau die drei Zeilen, Änderungsprotokoll „Plan von Lumen“ und „Aus keiner
   Aufgabe“; „Ohne Rückfrage“ für eine Zeile nur aus einem Plan abgelehnt; Ablehnen ändert nichts;
