@@ -5,7 +5,7 @@ import {tr} from './i18n';
 import { InChat } from "./chat-links";
 import type {Project,ProjectReference,ResourceKind} from './project-collections';
 import {ProjectTasks} from './project-tasks';
-import {ProjectConversation} from './project-conversation';
+import {ProjectConversation,ProjectDictation} from './project-conversation';
 import {ProjectSources,excludeKey,linkKey,sourceKey,type ChangeSource,type ProjectSource} from './project-sources';
 import {isDesktopPresentation} from './app-routes';
 import './project-notebook.css';
@@ -50,6 +50,7 @@ type Props={
 };
 export function ProjectJournal(p:Props){
  const {project,links,busy,editable,question,setQuestion,focus,setFocus,view,setView,chat}=p;
+ const [voiceBusy,setVoiceBusy]=useState(false);
  const [sources,setSources]=useState<ProjectSource[]>([]),[next,setNext]=useState<number|null>(null),[revision,setRevision]=useState(project.revision);
  // `selection` null reads all sources except `excluded`; a list names at most 20 chosen sources.
  const [selection,setSelection]=useState<string[]|null>(null),[excluded,setExcluded]=useState<string[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[retry,setRetry]=useState(0);
@@ -141,7 +142,7 @@ export function ProjectJournal(p:Props){
       <h3>{tr('Im Projekt gespeichert')}</h3>{results.map(resource)}{!results.length&&<p className="muted">{tr('Deine erste Ausarbeitung erscheint hier automatisch.')}</p>}{(p.hasMore||convNext!==null)&&<button disabled={busy} onClick={()=>{if(p.hasMore)p.more();void moreConversations();}}>{tr('Weitere Inhalte')}</button>}
     </section>:<section className="lpn-conversation" aria-label={tr('Mit dem Projekt sprechen')}>
       {chat?<ProjectConversation task={chat} changed={p.changedChat} close={()=>{p.closeChat();if(chat.project_context?.format)setView('results');}} dirty={p.chatDirty} project={project} createdTask={p.createdTask} research={topic=>{p.closeChat();setFormat('research');setFocus(topic);setView('results');}} previewSource={source=>setPreview({...source,title:sources.find(s=>s.id===source.id&&s.kind===source.kind)?.title||tr('Quelle'),eligible:true,reason:''})} regenerate={()=>{if(!ready)return;const output=chat.project_context?.format;p.ask(output?tr("Erstelle diese Ausarbeitung mit dem aktuellen ausgewählten Quellenstand neu."):tr("Prüfe und aktualisiere die bisherige Antwort anhand des aktuellen ausgewählten Quellenstands."),{...options,...(output?{format:output,...(output==='living'?{previous_output:chat.id}:{}),length:chat.project_context?.length,purpose:output==='research'?'research':'analysis'}:{})});}}/>:<><div className="lpn-intro"><small className="lpj-eyebrow">{tr('DEIN PROJEKT VERSTEHEN')}</small><h2>{tr('Was möchtest du herausfinden?')}</h2><p>{project.notes||tr('Frag Lumen nach deinen Quellen. Aussagen bleiben mit ihren Belegen nachvollziehbar.')}</p></div>
-      <form className="lpj-composer" onSubmit={e=>{e.preventDefault();submit();}}><label className="sr-only" htmlFor="project-question">{tr('Frage zum Projekt')}</label><textarea id="project-question" rows={3} maxLength={12000} disabled={busy} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={tr('Frag etwas zu deinen Quellen …')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit();}}}/><div><small>{reading}</small><button className="primary" disabled={!ready||!question.trim()} type="submit"><ArrowUp size={16}/>{tr(busy?'Wird gesendet …':'Senden')}</button></div></form>
+      <form className="lpj-composer" onSubmit={e=>{e.preventDefault();submit();}}><label className="sr-only" htmlFor="project-question">{tr('Frage zum Projekt')}</label><textarea id="project-question" rows={3} maxLength={12000} disabled={busy||voiceBusy} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={tr('Frag etwas zu deinen Quellen …')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit();}}}/><div><small>{reading}</small><ProjectDictation disabled={busy} field="project-question" onBusy={setVoiceBusy} onText={text=>setQuestion((question?question+'\n':'')+text)}/><button className="primary" disabled={!ready||voiceBusy||!question.trim()} type="submit"><ArrowUp size={16}/>{tr(busy?'Wird gesendet …':'Senden')}</button></div></form>
       <div className="lpn-suggestions">{['Was sind die wichtigsten Erkenntnisse?','Wo widersprechen sich die Quellen?','Welche Fragen bleiben offen?'].map(text=><button key={text} disabled={!ready} onClick={()=>p.ask(tr(text),options)}>{tr(text)}</button>)}</div><h3>{tr('Bisherige Gespräche')}</h3>{conversations.map(resource)}{!conversations.length&&<p className="muted">{tr('Hier beginnt dein erstes Gespräch zu diesem Projekt.')}</p>}{convNext!==null&&<button disabled={busy} onClick={()=>void moreConversations()}>{tr('Weitere Gespräche laden')}</button>}</>}
     </section>}
    </div>

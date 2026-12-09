@@ -43,6 +43,7 @@ async page => {
  const content=page.getByRole('article',{name:'Projektinhalt',exact:true}),question=content.getByRole('textbox',{name:'Frage zum Projekt',exact:true});
  await question.waitFor();assert(await content.getByRole('button',{name:'Senden',exact:true}).isDisabled(),'Empty question can be sent');
  await question.press('Enter');assert(!writes.length,'Empty Enter created task');
+ assert(await content.getByRole('button',{name:'Diktieren',exact:true}).isVisible(),'The first project question has no dictation');
  const text='Welche Quellen stehen zur Verfügung?';await question.fill(text);await question.press('Shift+Enter');assert((await question.inputValue()).endsWith('\n'),'Shift+Enter did not keep newline');await question.fill(text);
  for(const failure of [409,403]){
   status=failure;await content.getByRole('button',{name:'Senden',exact:true}).click();
