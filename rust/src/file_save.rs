@@ -203,7 +203,8 @@ pub(crate) async fn save(
             sqlx::query("SAVEPOINT save_file_name")
                 .execute(tx.connection())
                 .await?;
-            let saved = match file_copy::insert(&mut tx, copy, name, &original, &target).await {
+            let saved = match file_copy::insert(&mut tx, copy, name, None, &original, &target).await
+            {
                 Ok(row) => row,
                 Err(error) => {
                     let collision = error
@@ -230,7 +231,7 @@ pub(crate) async fn save(
                         .map(|v| format!(".{v}").chars().take(15).collect::<String>())
                         .unwrap_or_default();
                     let name = format!("{stem} · {}{suffix}", &copy.to_string()[..8]);
-                    file_copy::insert(&mut tx, copy, &name, &original, &target)
+                    file_copy::insert(&mut tx, copy, &name, None, &original, &target)
                         .await
                         .map_err(insert_error)?
                 }
