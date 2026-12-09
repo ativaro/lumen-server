@@ -203,8 +203,14 @@ async fn marker(
         .await?;
     Ok(())
 }
-async fn put(db: &Database, target: String, key: String, text: String) -> Result<(), ApiError> {
-    let _slot = db.upload_slot()?;
+/// `_slot`: the caller waited for its turn while it held no transaction.
+async fn put(
+    db: &Database,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    target: String,
+    key: String,
+    text: String,
+) -> Result<(), ApiError> {
     let file = tokio::task::spawn_blocking(move || {
         let mut file = tempfile::tempfile().map_err(crate::file_write::io_error)?;
         file.write_all(text.as_bytes())
@@ -279,6 +285,7 @@ pub(crate) async fn write_pending(
     // The committed task pins its original target through a lost acknowledgement or retry.
     put(
         db,
+        db.upload_slot().await?,
         current["body_target"].as_str().ok_or(DAMAGED)?.into(),
         current["body_key"].as_str().ok_or(DAMAGED)?.into(),
         body.body,
@@ -360,6 +367,7 @@ async fn edit_in(
     let key = prior["object_key"].as_str().ok_or(DAMAGED)?;
     marker(&mut tx, destination, key, false).await?;
     tx.commit().await?;
+    let slot = db.upload_slot().await?;
     let mut tx = begin(db, headers, &Method::PUT).await?;
     lock(&mut tx, format!("inbox-task-edit:{id}")).await?;
     let current = row(&mut tx, id).await?;
@@ -380,7 +388,7 @@ async fn edit_in(
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='100s'")
         .execute(tx.connection())
         .await?;
-    put(db, destination.into(), key.into(), body.body).await?;
+    put(db, slot, destination.into(), key.into(), body.body).await?;
     let saved=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET title=$2,due=$3::text::date,source_id=$4,body_target=$5,body_key=$6,body_size=$7,body_sha256=$8,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
         .bind(id).bind(body.title).bind(body.due).bind(body.source_id).bind(destination).bind(key).bind(prior["body_size"].as_i64().ok_or(DAMAGED)? as i32).bind(prior["body_sha256"].as_str().ok_or(DAMAGED)?).fetch_one(tx.connection()).await?.0;
     sqlx::query("UPDATE inbox_task_edits SET state='published' WHERE id=$1")

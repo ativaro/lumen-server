@@ -157,7 +157,7 @@ pub(crate) async fn begin(
         .await?
         .commit()
         .await?;
-    let slot = database.upload_slot()?;
+    let slot = database.upload_slot().await?;
     let bytes = tokio::time::timeout(
         Duration::from_secs(60),
         axum::body::to_bytes(request.into_body(), 8192),
@@ -254,7 +254,7 @@ pub(crate) async fn append(
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v >= 0)
         .ok_or_else(crate::api::invalid)?;
-    let slot = database.upload_slot()?;
+    let slot = database.upload_slot().await?;
     let data = tokio::time::timeout(
         Duration::from_secs(60),
         axum::body::to_bytes(request.into_body(), CHUNK),
@@ -310,7 +310,7 @@ pub(crate) async fn finish(
         .await?
         .commit()
         .await?;
-    let slot = database.upload_slot()?;
+    let slot = database.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {

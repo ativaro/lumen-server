@@ -98,10 +98,7 @@ pub(crate) async fn check(
         && is_photo(tx, &transfer.owner, folder).await?;
     lock_area(tx, photo).await?;
     // Share mutations use this same owner lock; retain it through chunk fsync/publication.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(transfer.owner.key())
-        .execute(tx.connection())
-        .await?;
+    tx.transfer_turn(&transfer.owner.key()).await?;
     crate::file_upload::lock_project_owner(tx, &transfer.owner).await?;
     let saved: Option<Json<Value>> =
         sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 FOR SHARE")

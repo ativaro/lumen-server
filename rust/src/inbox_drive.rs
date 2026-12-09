@@ -149,7 +149,7 @@ pub(crate) async fn attach(
         ));
     }
     tx.commit().await?;
-    let slot = db.upload_slot()?;
+    let slot = db.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(std::time::Duration::from_secs(240), async {

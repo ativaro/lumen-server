@@ -380,4 +380,5 @@ mod taskexec_photo; // r24: photo previews, edits, text recognition, analysis an
 mod taskexec_routine; // r24: what the run of a flow plan or of a project leaves behind
 mod tool_dispatch; // r24: task-bound tool dispatcher of the native worker
 mod tool_remote; // r24: remote MCP connections of a native task run
+mod waiting; // a bounded line before password checks and file transfers
 mod web_tools; // r24: public web reader, search and weather tools // r24: host, app, device and backup tools of the assistant // r24: Inbox read tools of the assistant // code-runtime: the project runtime service
