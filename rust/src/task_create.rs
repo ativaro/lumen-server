@@ -50,6 +50,10 @@ struct Intent {
     photo_recipe: Option<Value>,
     #[serde(default = "automatic")]
     speech_language: String,
+    /// What the maker of the task knows about its text (`outflow::stated`): set by `media` for an Audio
+    /// Studio script, never by a request.
+    #[serde(skip)]
+    said: Option<Value>,
 }
 fn assistant() -> String {
     "assistant".into()
@@ -63,10 +67,11 @@ fn automatic() -> String {
 
 impl Intent {
     fn audio(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "transcription" | "speech" | "radio_script" | "meeting_summary"
-        )
+        matches!(self.kind.as_str(), "transcription" | "speech")
+    }
+    /// What the Audio Studio asks for: its two media kinds, and a script.
+    fn studio(&self) -> bool {
+        self.audio() || self.said.is_some()
     }
     fn photo(&self) -> bool {
         matches!(
@@ -88,8 +93,6 @@ impl Intent {
                     | "photo_import"
                     | "transcription"
                     | "speech"
-                    | "radio_script"
-                    | "meeting_summary"
             )
             || self.persona_choice.as_deref().is_some_and(|s| {
                 !matches!(
@@ -207,12 +210,7 @@ impl Intent {
                 "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.",
             ));
         }
-        if self.model.is_some()
-            && (!matches!(
-                self.kind.as_str(),
-                "assistant" | "radio_script" | "meeting_summary"
-            ) || self.target != "server")
-        {
+        if self.model.is_some() && (self.kind != "assistant" || self.target != "server") {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Dieses Servermodell ist nicht verfügbar.",
@@ -498,20 +496,6 @@ async fn submit_to(
     if project.is_none() {
         crate::task_sources::validate(tx, &sources, &intent.context_ids, &owner, origin).await?;
     }
-    if matches!(intent.kind.as_str(), "radio_script" | "meeting_summary") {
-        let invalid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=ANY($1) AND kind!='note')",
-        )
-        .bind(&intent.context_ids)
-        .fetch_one(tx.connection())
-        .await?;
-        if invalid {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Diese Quelle ist keine für Lumen freigegebene Notiz.",
-            ));
-        }
-    }
     if intent.kind == "transcription" {
         let row: sqlx::types::Json<Value> =
             sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 FOR SHARE")
@@ -599,6 +583,9 @@ async fn submit_to(
         .bind(intent.media_file).bind(intent.photo_recipe.as_ref().map(sqlx::types::Json))
         .bind(intent.photo_import_id)
         .execute(tx.connection()).await?;
+    if let Some(said) = &intent.said {
+        crate::outflow::stated(tx, id, said.clone()).await?;
+    }
     if let Some(project) = &project {
         crate::project_chat::inherit(tx, id, project, &intent.attachments, origin, false).await?;
     }
@@ -1135,11 +1122,13 @@ async fn admit_value(
 pub(crate) async fn media(
     db: &Database,
     headers: &axum::http::HeaderMap,
-    value: Value,
+    mut value: Value,
 ) -> Result<Response, ApiError> {
+    let said = value.as_object_mut().and_then(|value| value.remove("said"));
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.said = said;
     intent.validate()?;
-    if !intent.audio() {
+    if !intent.studio() {
         return Err(invalid());
     }
     admit(db, headers, intent, Submitter::Media).await
@@ -1323,14 +1312,15 @@ pub(crate) async fn audio_file(
 pub(crate) const AUDIO_FILE_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=ANY($1)";
 pub(crate) const AUDIO_MEDIA_AREA: &str = "SELECT CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END FROM files WHERE id=$1 AND NOT trashed";
 
-/// Bind a new Audio Studio task to its original device grant and recheck it as its producer.
+/// Bind a new transcription or speech task to its original device grant and recheck it as its producer.
+/// A script is an ordinary task and is bound like one.
 async fn audio_bind(
     tx: &mut RequestTransaction,
     id: Uuid,
     audio: Option<(Uuid, i32)>,
     intent: &Intent,
 ) -> Result<(), ApiError> {
-    let Some((device, revision)) = audio else {
+    let Some((device, revision)) = audio.filter(|_| intent.audio()) else {
         return Ok(());
     };
     let bound: Option<i32> = sqlx::query_scalar("SELECT lumen_audio_task($1)")
@@ -1690,7 +1680,7 @@ async fn project_inputs(
     } else {
         None
     };
-    if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "audio" || !intent.audio())
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app != "audio" || !intent.studio())
         && scope.is_none()
     {
         return Err(crate::access::Error::Scope.into());

@@ -50,7 +50,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p==='/api/project-collections')return Response.json({items:projects.map(({material,...row})=>row),next_offset:null});
  if(p.startsWith('/api/project-collections/')&&p.endsWith('/links')){const body=json(init),row=projects.find(row=>row.id===p.split('/')[3]);
   row.material=method==='DELETE'?row.material.filter(m=>m.id!==body.resource_id):[...row.material,{kind:body.kind,id:body.resource_id}];row.revision++;return Response.json({...row,material:undefined});}
- if(p==='/api/media/script'){const row={id:crypto.randomUUID(),title:'Besprechung zusammenfassen',prompt:'Zusammenfassen',kind:'meeting_summary',state:'queued',revision:1,created:new Date().toISOString(),asked:0,error:null,result:null,attachments:[],answer:summary};tasks=[row,...tasks];return Response.json(row);}
+ if(p==='/api/media/script'){const row={id:crypto.randomUUID(),title:'Besprechung zusammenfassen',prompt:'Zusammenfassen',kind:'assistant',engine_trace:{audio:'meeting'},state:'queued',revision:1,created:new Date().toISOString(),asked:0,error:null,result:null,attachments:[],answer:summary};tasks=[row,...tasks];return Response.json(row);}
  if(p.startsWith('/api/media/records/')){const row=records.find(row=>row.id===id);if(method!=='GET')Object.assign(row,json(init),{revision:row.revision+1});return Response.json(row);}
  if(p==='/api/files'){if(method==='GET')return Response.json(files.filter(row=>row.name===url.searchParams.get('name')));
   const row={id:crypto.randomUUID(),...audio(init.body.get('file').name),created:new Date().toISOString()};files=[row,...files];return Response.json(row);}

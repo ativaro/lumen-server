@@ -1317,17 +1317,6 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             )
             .await
         }
-        "lumen_media_script" => {
-            if a.get("attachments")
-                .as_array()
-                .is_some_and(|refs| refs.iter().any(|reference| reference["kind"] == "file"))
-            {
-                caller.identity.require(db, "artifacts").await?;
-            }
-            // Unset optional fields arrive as null; the producer knows only present ones.
-            let args = Value::Object(a.0.into_iter().filter(|(_, v)| !v.is_null()).collect());
-            reader(db, caller, "tasks", "lumen_paired_media_script", args, None).await
-        }
         "lumen_speak" => reader(db, caller, "tasks", name, Value::Object(a.0), None).await,
         "lumen_inbox_read"
         | "lumen_inbox_attachment_read"
@@ -1517,7 +1506,7 @@ mod tests {
 
     #[test]
     fn catalogue_and_coercion_match_the_published_schema() {
-        assert_eq!(TOOLS.len(), 80);
+        assert_eq!(TOOLS.len(), 79);
         let tool = TOOLS
             .iter()
             .find(|t| t["name"] == "lumen_server_submit")

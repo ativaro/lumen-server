@@ -257,7 +257,6 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
 | `lumen_calendar_propose` | bereitet vor | `lumen_calendar_propose` | Vorschlag | nur oberhalb „nur lesen“ |
 | `lumen_media_library` | liest | `lumen_media_library` | liest | liest mit Gerätefreigabe |
 | `lumen_media_transcribe` | ändert | `lumen_paired_media_transcribe` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_media_script` | ändert | `lumen_paired_media_script` | wirkte sofort | abgelehnt, Serverauftrag möglich |
 | `lumen_household_entries` | liest | `lumen_household_entries` | liest | liest mit Gerätefreigabe |
 | `lumen_household_save` | ändert | `lumen_household_save` | wirkte sofort | abgelehnt, Serverauftrag möglich |
 | `lumen_speak` | ändert | `lumen_speak` | wirkte sofort | abgelehnt, Serverauftrag möglich |

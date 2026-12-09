@@ -267,7 +267,7 @@ A tool call through this access belongs to no task and nobody watches it (since 
 `access::Database::reader_tool`, [Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)):
 `acts::offered` judges it as it judges a run nobody watches, so a tool that changes at once is refused
 with the way out (a conversation on the Server, or `lumen_server_submit`), a preparation stays while
-its area is not „nur lesen“, and reading stays. The table of all 80 tools is in `docs/acts.md`.
+its area is not „nur lesen“, and reading stays. The table of all 79 tools is in `docs/acts.md`.
 
 `lumen_server_open_artifact` and the HTTP file-opening request share the native
 single-file handler. It checks the original result reader, personal ownership,

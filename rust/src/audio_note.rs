@@ -147,7 +147,7 @@ pub(crate) async fn note(
     // The note may be named after the summary; its first line always names the recording.
     let (name, content) = match body.summary {
         Some(task) => {
-            let result: Option<String> = sqlx::query_scalar("SELECT result FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND kind='meeting_summary' AND state='completed' AND NOT dismissed")
+            let result: Option<String> = sqlx::query_scalar("SELECT result FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND (kind IN ('radio_script','meeting_summary') OR jsonb_exists(engine_trace,'audio')) AND state='completed' AND NOT dismissed")
                 .bind(task).fetch_optional(tx.connection()).await?.flatten();
             let result = result.filter(|r| !r.trim().is_empty()).ok_or(ApiError(
                 StatusCode::NOT_FOUND,

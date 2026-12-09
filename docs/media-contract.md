@@ -19,9 +19,11 @@ Keine heimliche Mikrofonaufnahme oder automatische Übertragung an Anbieter.
    unbestätigte Aufnahme. Quellenfreigaben werden bei Ausführung erneut geprüft.
 
 Im Gespräch startet `lumen_media_transcribe` einen dauerhaften Auftrag und liefert
-dessen ID. `lumen_media_result` liest später Status und fertiges Transkript oder
-Hörskript mit der Medienfreigabe und den weiterhin gültigen Quellrechten. Laufende
+dessen ID. `lumen_media_result` liest später Status und fertiges Transkript
+mit der Medienfreigabe und den weiterhin gültigen Quellrechten. Laufende
 Aufträge liefern keinen fertigen Text; lange Ergebnisse haben `next_offset`.
+Zusammenfassung und Hörskript schreibt Lumen im Gespräch selbst; die Knöpfe im
+Audio Studio legen dafür gewöhnliche Aufträge an (`docs/audio-desktop-boundary.md`).
 Das LLM kann so das Ergebnis selbst verwenden, ohne erneute Transkription oder
 manuelles Kopieren. Es wartet dafür nicht innerhalb derselben Modellrunde auf
 einen nachgelagerten Auftrag. Private Ergebnisse bleiben privat.

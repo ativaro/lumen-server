@@ -29,8 +29,10 @@ pub(crate) const APP: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
 );
-const KINDS: &str =
-    "kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT dismissed";
+/// The jobs of the Audio Studio: transcriptions, speech and the scripts it asked for (ordinary tasks,
+/// `engine_trace.audio`). `radio_script` and `meeting_summary` are the scripts of earlier versions, kept
+/// readable; nothing creates them.
+const KINDS: &str = "(kind IN ('transcription','speech','radio_script','meeting_summary') OR jsonb_exists(engine_trace,'audio')) AND NOT dismissed";
 
 /// The former path grant: Audio Studio sessions only; Mobile only with the listed areas.
 pub(crate) async fn begin(

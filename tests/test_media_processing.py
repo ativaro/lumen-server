@@ -92,14 +92,14 @@ def test_processing_is_not_available_to_another_desktop_app(isolated_database, m
 
 # Restored after the R26 cleanup: these tests exercise the native owner.
 
-@pytest.mark.parametrize('mode,kind', [('meeting', 'meeting_summary'), ('radio', 'radio_script')])
-def test_selected_model_is_persisted_replayed_and_bound_to_the_original_device(native_models, mode, kind):
+@pytest.mark.parametrize('mode', ['meeting', 'radio'])
+def test_selected_model_is_persisted_replayed_and_kept_on_the_original_device(native_models, mode):
     audio_session = native_models
     body = dict(mode=mode, text='Synthetic input', model=NATIVE[0], idempotency_key=str(uuid4()))
     created = audio_session.client.post('/api/media/script', json=body)
     assert created.status_code == 200, created.text
     task = created.json()
-    assert task['model'] == NATIVE[0] and task['kind'] == kind
+    assert task['model'] == NATIVE[0] and task['kind'] == 'assistant' and task['engine_trace']['audio'] == mode
     assert audio_session.client.post('/api/media/script', json=body).json()['id'] == task['id']
     changed = audio_session.client.post('/api/media/script', json={**body, 'model': NATIVE[1]})
     assert changed.status_code == 409, changed.text
@@ -107,7 +107,7 @@ def test_selected_model_is_persisted_replayed_and_bound_to_the_original_device(n
         row = db.execute('SELECT * FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert row['actor_id'] == UUID(str(audio_session.user['id']))
         assert row['tool_device_id'] == UUID(audio_session.device_id)
-        assert row['model'] == NATIVE[0] and row['tools_enabled'] is False
+        assert row['model'] == NATIVE[0] and row['tools_enabled'] is True
 
 
 
@@ -168,24 +168,3 @@ def test_processing_failure_does_not_remove_the_audio_library(isolated_database,
     assert secret not in result.text
     library = audio_session.client.get('/api/media/library')
     assert library.status_code == 200 and library.json() == []
-
-
-
-@pytest.mark.parametrize('audio_session', ['desktop'], indirect=True)
-@pytest.mark.parametrize('original_model', [None, 'fixture/one'])
-def test_audio_task_model_mutation_invalidates_the_original_contract(native_models, original_model):
-    audio_session = native_models
-    body = dict(mode='meeting', text='Synthetic input', model=original_model, idempotency_key=str(uuid4()))
-    response = audio_session.client.post('/api/media/script', json=body)
-    assert response.status_code == 200, response.text
-    identity = response.json()['id']
-    assert audio_session.client.get('/api/tasks/' + identity).status_code == 200
-    with connection() as db:
-        if original_model is None:
-            unchanged = db.execute("""SELECT a.contract_hash=sha256(convert_to(jsonb_build_array(
-                t.actor_id,lumen_data_key(t.data_owner),t.tool_device_id,t.kind,t.prompt,t.request_hash,t.idempotency_key,
-                t.media_file,t.speech_language,t.context_ids,t.attachments)::text,'UTF8')) AS unchanged
-                FROM tasks t JOIN audio_desktop_tasks a ON a.task_id=t.id WHERE t.id=%s""", (identity,)).fetchone()
-            assert unchanged['unchanged'], 'Existing default-model task proofs must retain their original hash'
-        db.execute('UPDATE tasks SET model=%s WHERE id=%s', (MODELS[1]['id'], identity))
-    assert audio_session.client.get('/api/tasks/' + identity).status_code == 403

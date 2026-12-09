@@ -187,7 +187,7 @@ def test_an_old_notice_of_a_routine_still_opens_its_run(isolated_database, rust_
     assert opened.status_code == 200 and opened.json()["result"] == "Ein offener Punkt."
 
 
-def test_audio_studio_script_is_a_plain_model_run(monkeypatch, isolated_database, rust_server):
+def test_an_audio_studio_script_is_an_ordinary_run_with_the_order_of_its_button(monkeypatch, isolated_database, rust_server):
     from uuid import uuid4
 
     seen = []
@@ -199,12 +199,23 @@ def test_audio_studio_script_is_a_plain_model_run(monkeypatch, isolated_database
 
     monkeypatch.setattr(native_worker, "respond", respond)
     client, user = account()
-    queued = client.post("/api/media/script", json=dict(mode="radio", text="Selected words", idempotency_key=str(uuid4())))
+    queued = client.post("/api/media/script", json=dict(mode="radio", text="Selected words", minutes=7,
+                                                        idempotency_key=str(uuid4())))
     assert queued.status_code == 200, queued.text
     identity = queued.json()["id"]
     assert native_worker.step(f"execute:{identity}:1") == {"ran": "native"}
     with connection() as db:
-        task = db.execute("SELECT state,result,kind FROM tasks WHERE id=%s", (identity,)).fetchone()
-    assert task == dict(state="completed", result="Synthetic radio script", kind="radio_script")
+        task = db.execute("SELECT state,result,kind,tools_enabled,engine_trace FROM tasks WHERE id=%s", (identity,)).fetchone()
+    assert (task["state"], task["result"], task["kind"], task["tools_enabled"]) == ("completed", "Synthetic radio script", "assistant", True)
+    # Of its text nothing is the person's own word here (she added no instruction), and the handed-in text is content.
+    assert {key: task["engine_trace"][key] for key in ("audio", "words", "foreign")} == dict(audio="radio", words="", foreign=True)
     ((prompt, tools),) = seen
-    assert "Selected words" in prompt and not tools
+    assert "Selected words" in prompt and "ungefähr 7 Minuten" in prompt and tools
+    # It is a conversation of hers and a job of the Audio Studio at once.
+    assert [row["id"] for row in client.get("/api/conversations").json()["items"]] == [identity]
+    assert [row["id"] for row in client.get("/api/media/tasks").json()] == [identity]
+    # A repeat runs the same text and stays a job of the Audio Studio.
+    again = client.post(f"/api/tasks/{identity}/rerun",
+                        json=dict(revision=client.get("/api/tasks/" + identity).json()["revision"], request_id=str(uuid4())))
+    assert again.status_code == 200, again.text
+    assert again.json()["engine_trace"]["audio"] == "radio" and again.json()["engine_trace"]["foreign"] is True

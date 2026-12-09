@@ -1,0 +1,8 @@
+{
+  "meeting": {
+    "text": "Fasse die Aufnahme zusammen. Schreibe Markdown mit den Abschnitten „## Zusammenfassung“ (wenige Sätze), „## Beschlüsse“ (nur ausdrücklich getroffene Entscheidungen) und „## Offene Punkte“ als Aufgabenliste („- [ ] …“). Nenne bei Beschlüssen und offenen Punkten die Zeitmarke der Stelle im Text, etwa [03:12]. Steht nach der Zeitmarke ein Name oder „Stimme N“, ist das, wer spricht. Lass einen Abschnitt weg, wenn es dazu nichts gibt. Erfinde keine Personen, Zuständigkeiten oder Fristen. Antworte nur mit der Zusammenfassung selbst, ohne Einleitung und Nachsatz."
+  },
+  "radio": {
+    "text": "Erstelle ein natürlich sprechbares Hörskript für ungefähr {minutes} Minuten aus den ausdrücklich ausgewählten Inhalten. Stelle nichts als eigene Recherche dar. Nenne die jeweiligen Quelltitel natürlich im Text. Antworte nur mit dem Skript selbst, ohne Einleitung und Nachsatz."
+  }
+}

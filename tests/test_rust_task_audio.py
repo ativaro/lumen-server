@@ -32,10 +32,10 @@ def configured(request, monkeypatch, tmp_path):
     return request.getfixturevalue("rust_server")
 
 
-@pytest.mark.parametrize("kind", ["transcription", "speech", "radio_script", "meeting_summary"])
+@pytest.mark.parametrize("kind", ["transcription", "speech"])
 def test_native_typed_task_matches_original_receipt(configured, kind):
     owner, user = account()
-    extra = {"speech_language": "de"} if kind in ("transcription", "speech") else {}
+    extra = {"speech_language": "de"}
     if kind == "transcription":
         uploaded = owner.post("/api/files", files={"file": ("selected.wav", wav(), "audio/wav")}).json()
         extra["media_file"] = uploaded["id"]
@@ -70,17 +70,6 @@ def test_native_transcription_availability_type_foreign_and_changed_language(con
     assert admitted.status_code == 200, admitted.text
 
 
-@pytest.mark.parametrize("kind", ["radio_script", "meeting_summary"])
-def test_native_audio_context_ids_require_notes(configured, kind):
-    owner, _ = account()
-    note = owner.post("/api/documents", json={"kind":"note", "title":"Selected", "body":"Only this", "ai_allowed":True}).json()
-    response = configured.post("/api/tasks", headers=auth(owner), json=body(kind=kind, context_ids=[note["id"]]))
-    assert response.status_code == 200, response.text
-    memory = owner.post("/api/documents", json={"kind":"memory", "title":"Memory", "body":"Not a note", "ai_allowed":True}).json()
-    denied = configured.post("/api/tasks", headers=auth(owner), json=body(kind=kind, context_ids=[memory["id"]]))
-    assert denied.status_code == 403, denied.text
-
-
 def test_native_audio_mobile_requires_current_audio_and_file_grants(configured):
     from test_mobile_scopes import paired_mobile
     owner, user, mobile, device = paired_mobile()
@@ -96,10 +85,19 @@ def test_native_audio_mobile_requires_current_audio_and_file_grants(configured):
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 1
 
 
-@pytest.mark.parametrize("changes", [{"kind":"speech", "speech_language":"auto"}, {"kind":"speech", "speech_language":"de", "prompt":" "}, {"kind":"speech", "speech_language":"de", "prompt":"a"*18001}, {"kind":"speech", "speech_language":"de", "parent_id":str(uuid4())}, {"kind":"transcription"}, {"kind":"meeting_summary", "target":str(uuid4())}])
+@pytest.mark.parametrize("changes", [{"kind":"speech", "speech_language":"auto"}, {"kind":"speech", "speech_language":"de", "prompt":" "}, {"kind":"speech", "speech_language":"de", "prompt":"a"*18001}, {"kind":"speech", "speech_language":"de", "parent_id":str(uuid4())}, {"kind":"transcription"}])
 def test_native_typed_task_invalid_combinations_do_not_queue(configured, changes):
     owner, user = account()
     response = configured.post("/api/tasks", headers=auth(owner), json=body(**changes))
     assert response.status_code == 400, response.text
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 0
+
+
+@pytest.mark.parametrize("kind", ["radio_script", "meeting_summary"])
+def test_the_former_script_kinds_are_no_longer_created(configured, kind):
+    owner, user = account()
+    response = configured.post("/api/tasks", headers=auth(owner), json=body(kind=kind))
+    assert response.status_code == 422, response.text
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM tasks WHERE actor_id=%s", (user["id"],)).fetchone()["n"] == 0

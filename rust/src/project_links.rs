@@ -67,7 +67,7 @@ pub(crate) async fn replace(
             ("file","SELECT id FROM files WHERE id=ANY($1) AND purpose='user' AND current AND NOT trashed"),
             ("note","SELECT id FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted"),
             ("conversation","SELECT DISTINCT conversation_id FROM tasks WHERE conversation_id=ANY($1) AND kind='assistant' AND NOT dismissed"),
-            ("task","SELECT id FROM tasks WHERE id=ANY($1) AND kind!='assistant' AND NOT dismissed"),
+            ("task","SELECT id FROM tasks WHERE id=ANY($1) AND (kind!='assistant' OR jsonb_exists(engine_trace,'audio')) AND NOT dismissed"),
             ("project_task","SELECT id FROM project_items WHERE id=ANY($1) AND kind!='project'"),
         ] {
             let ids=added.iter().filter(|(k,_)|k==kind).map(|(_,id)|*id).collect::<Vec<_>>();

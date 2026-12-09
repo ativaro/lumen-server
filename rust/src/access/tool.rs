@@ -85,7 +85,6 @@ impl Database {
                     | "lumen_code_preview"
                     | "lumen_media_library"
                     | "lumen_paired_media_transcribe"
-                    | "lumen_paired_media_script"
                     | "lumen_speak"
                     | "lumen_web_search"
                     | "lumen_web_read"
@@ -481,13 +480,13 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_inbox_search"
         | "lumen_inbox_thread"
         | "lumen_inbox_attachment_read" => ("inbox", true, &["inbox"]),
-        "lumen_media_list" | "lumen_media_script" | "lumen_media_result" | "lumen_media_speak" => {
+        "lumen_media_list" | "lumen_media_result" | "lumen_media_speak" => {
             ("media", true, &["media"])
         }
         "lumen_media_transcribe" => ("media", true, &["media", "drive"]),
         // r24: the paired MCP names keep their former device capabilities
         "lumen_media_library" | "lumen_paired_media_transcribe" => ("artifacts", true, &[]),
-        "lumen_paired_media_script" | "lumen_speak" => ("tasks", true, &[]),
+        "lumen_speak" => ("tasks", true, &[]),
         "lumen_tool_read" => ("code", true, &[]),
         "lumen_code_list"
         | "lumen_code_read"

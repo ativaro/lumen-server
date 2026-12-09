@@ -688,7 +688,7 @@ pub(crate) async fn repeated(
     carries: bool,
 ) -> Result<(), ApiError> {
     let mut said = Map::new();
-    for key in ["words", "web", "foreign"] {
+    for key in ["words", "web", "foreign", "audio"] {
         if let Some(value) = row["engine_trace"].get(key).filter(|_| same_text) {
             said.insert(key.into(), value.clone());
         }

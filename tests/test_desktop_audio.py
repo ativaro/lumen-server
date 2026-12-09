@@ -116,36 +116,41 @@ def test_recording_bound_before_bytes_and_publication(audio):
     assert not list((audio.root / 'scratch').iterdir())
 
 
-def test_media_task_immutable_replay_worker_and_cancel(audio, monkeypatch):
-    from task_oracle import get_task
-    from test_desktop_compose_pause import principal
+def test_the_audio_window_starts_reads_and_cancels_its_own_script_and_no_other_task(audio):
     task, payload = script(audio)
+    assert task['kind'] == 'assistant' and task['engine_trace']['audio'] == 'meeting'
+    assert task['tool_device_id'] == audio.device['id']
     assert audio.client.post('/api/media/script', json=payload).json()['id'] == task['id']
     with connection() as db:
-        proof = db.execute('SELECT * FROM audio_desktop_tasks').fetchone()
-        assert str(proof['device_id']) == audio.device['id']
+        # An ordinary task: no binding of its own, one start.
+        assert not db.execute('SELECT 1 FROM audio_desktop_tasks').fetchone()
         assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 1
-    assert audio.client.get('/api/tasks/' + task['id']).status_code == 200
+    assert [row['id'] for row in audio.client.get('/api/media/tasks').json()] == [task['id']]
+    for path in ('', '/history', '/events', '/tools'):
+        response = audio.client.get('/api/tasks/' + task['id'] + path)
+        assert response.status_code == 200, (path, response.text)
     cancelled = audio.client.post('/api/tasks/' + task['id'] + '/cancel', json={})
-    assert cancelled.status_code == 200 and cancelled.json()['state'] == 'cancelled'
+    assert cancelled.status_code == 200 and cancelled.json()['state'] == 'cancelled', cancelled.text
     other, _ = account()
     assert other.get('/api/tasks/' + task['id']).status_code == 404
     normal = audio.owner.post('/api/tasks', json={'prompt': 'General', 'idempotency_key': str(uuid4())}).json()
     assert audio.client.get('/api/tasks/' + normal['id']).status_code == 404
     assert audio.client.get('/api/tasks/' + normal['id'] + '/history').status_code == 404
-    actor = principal(audio.client)
-    with connection(audio.user['id']) as db:
-        assert get_task(UUID(task['id']), actor, transaction=db)['state'] == 'cancelled'
+    # Its continuation is a conversation of the person, not a job of the window.
+    next_turn = audio.owner.post('/api/tasks', json={'prompt': 'Shorter', 'parent_id': task['id'], 'idempotency_key': str(uuid4())})
+    assert next_turn.status_code == 200, next_turn.text
+    assert audio.client.get('/api/tasks/' + next_turn.json()['id']).status_code == 404
 
 
-
-
-
-
-
-
-
-
+def test_a_script_of_the_audio_window_runs_with_the_sources_its_device_may_read(audio, monkeypatch):
+    note = audio.owner.post('/api/documents', json={'kind': 'note', 'title': 'Chosen', 'body': 'Chosen note', 'ai_allowed': True}).json()
+    task, _ = script(audio, attachments=[{'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'}])
+    prompts = []
+    monkeypatch.setattr(task_execution, 'respond', lambda row, context, *args: prompts.append(context) or 'Synthetic summary')
+    task_execution.execute(task['id'])
+    done = audio.client.get('/api/tasks/' + task['id']).json()
+    assert done['state'] == 'completed' and done['result'] == 'Synthetic summary', done
+    assert 'Explicit note source, id ' + note['id'] in prompts[0]
 
 
 @pytest.mark.parametrize('change', ['csrf', 'origin', 'grant', 'expired'])

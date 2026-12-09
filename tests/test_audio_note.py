@@ -79,6 +79,32 @@ def test_note_takes_lumens_summary_as_written(audio):
         assert note(audio.owner, saved, summary=str(task["id"])).status_code == 404
 
 
+def test_note_takes_a_text_of_the_audio_studio_and_no_other_task(audio):
+    saved = record(audio)
+    ordered = {}
+    for mode in ("meeting", "radio"):
+        response = audio.owner.post("/api/media/script", json={"mode": mode, "text": "[00:00] Wort.", "idempotency_key": str(uuid4())})
+        assert response.status_code == 200, response.text
+        ordered[mode] = response.json()["id"]
+    plain = native_worker.running_task(audio.user, state="completed", result="Antwort")["id"]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='## Zusammenfassung' WHERE id=ANY(%s)", (list(ordered.values()),))
+    assert note(audio.owner, saved, summary=str(plain)).status_code == 404
+    # Which button ordered the text is the page's business: the server takes either.
+    assert note(audio.owner, saved, summary=ordered["radio"]).status_code == 200
+    created = note(audio.owner, saved, summary=ordered["meeting"])
+    assert created.status_code == 200, created.text
+    assert stored(created.json()["id"])["body"].endswith("## Zusammenfassung\n")
+    # Her project takes the job the way the Audio Studio of the phone pins it.
+    project = audio.owner.post("/api/project-collections", json={"id": str(uuid4()), "title": "Küche"}).json()
+    linked = audio.owner.post("/api/project-collections/" + project["id"] + "/links",
+                              json={"revision": project["revision"], "kind": "task", "resource_id": ordered["meeting"]})
+    assert linked.status_code == 200, linked.text
+    refused = audio.owner.post("/api/project-collections/" + project["id"] + "/links",
+                               json={"revision": linked.json()["revision"], "kind": "task", "resource_id": str(plain)})
+    assert refused.status_code == 404, refused.text
+
+
 def test_recording_is_project_material_only_for_those_who_may_see_both(audio):
     saved = record(audio)
     project = audio.owner.post("/api/project-collections", json={"id": str(uuid4()), "title": "Küche"}).json()

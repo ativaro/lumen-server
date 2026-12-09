@@ -13,7 +13,7 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/tool_contract.json server/native_skills.json \
-    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json server/lumen_about.json server/infrastructure_orders.json ./server/
+    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \

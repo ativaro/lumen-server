@@ -81,7 +81,7 @@ def test_catalogue_and_protocol_keep_the_recorded_wire_answers(rust_server):
         golden.write_text(json.dumps(actual, indent=1, ensure_ascii=False, sort_keys=True) + '\n')
     assert actual == json.loads(golden.read_text())
     assert post(rust_server, device, {'jsonrpc': '2.0', 'method': 'notifications/initialized'}).status_code == 202
-    assert len(post(rust_server, device, messages[3]).json()['result']['tools']) == 80
+    assert len(post(rust_server, device, messages[3]).json()['result']['tools']) == 79
 
 
 def test_bearer_and_transport_checks_precede_any_tool(rust_server):
@@ -322,27 +322,19 @@ def test_native_media_tools_read_with_the_grants_and_queue_nothing(rust_server):
 
     owner, _ = account()
     device = pair(owner, ['tasks'])
-    args = {'request_id': 'radio-1', 'mode': 'radio', 'text': 'Synthetic selected text'}
-    # Nobody watches this access: a script is a job with a file of hers as its result, and it is refused (as `lumen_media_*` in a run
+    # Nobody watches this access: speech is a job with a file of hers as its result, and it is refused (as `lumen_media_*` in a run
     # nobody watches); the way to it is a task of the server (`lumen_server_submit`) or a conversation there.
-    refused(call(rust_server, device, 'lumen_media_script', args))
     refused(call(rust_server, device, 'lumen_speak', {'request_id': 'speak-1', 'text': 'Hallo', 'language': 'de'}))
     with connection() as db:
-        assert db.execute("SELECT count(*) n FROM tasks WHERE kind='radio_script'").fetchone()['n'] == 0
-    assert call(rust_server, device, 'lumen_media_script', {**args, 'minutes': 21})['isError']
-    # The library and file sources need the artifacts grant, as before.
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
+    # The library needs the artifacts grant, as before.
     file = owner.post('/api/files', files={'file': ('recording.wav', wav(), 'audio/wav')}).json()
-    ref = {'id': file['id'], 'kind': 'file', 'revision': file['version'], 'mode': 'reference'}
-    chosen = {'request_id': 'radio-2', 'mode': 'radio', 'attachments': [ref]}
     assert call(rust_server, device, 'lumen_media_library')['isError']
-    assert call(rust_server, device, 'lumen_media_script', chosen)['isError']
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['tasks', 'artifacts']}).raise_for_status()
     [listed] = blocks(call(rust_server, device, 'lumen_media_library'))
     assert listed['id'] == file['id'] and 'area' not in listed
-    refused(call(rust_server, device, 'lumen_media_script', chosen))
     other = pair(account()[0], ['tasks', 'artifacts'])
     assert blocks(call(rust_server, other, 'lumen_media_library')) == []
-    assert call(rust_server, other, 'lumen_media_script', chosen)['isError']
 
 
 def test_native_code_tools_share_discovery_drafts_and_leave_starting_to_the_person(rust_server):

@@ -27,7 +27,7 @@ Quellstand 21.10.2026. Noch kein Installations- oder Produktionsbeleg.
 - Ergebnisse/Abbruch erscheinen im bestehenden Detaildialog innerhalb Audio Studio.
   Die normale Browser-Navigation bleibt erhalten. Abgelaufene einzelne Quellen machen
   nicht die gesamte eingebettete Aufgabenliste unbenutzbar.
-- `lumen_media_script`, `lumen_media_transcribe` und `lumen_media_speak` nutzen dieselben
+- `lumen_media_transcribe` und `lumen_media_speak` nutzen dieselben
   Producer und Grants. Der normale `lumen-audio`-Skill ist discoverable; Lernskills bleiben
   unverändert. Die Tools starten weder Mikrofon noch Wiedergabe und warten nicht auf ein
   weiteres Modell, während sie selbst den Worker belegen.
@@ -155,7 +155,8 @@ Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert
   vorhandenen Kopien bleiben unverändert dort und erscheinen jetzt als eigene Aufnahme.
 - „Notiz anlegen“ (`POST /api/media/records/{id}/note`, Revision, `request_id`, optional `summary`,
   `marks`, `collection`): eine neue Notiz in Notes mit dem ganzen Text oder mit Lumens Zusammenfassung
-  (Auftrag `meeting_summary`: Zusammenfassung, Beschlüsse, offene Punkte als Aufgabenliste). Die erste
+  (die Seite bietet dafür das Ergebnis aus „Zusammenfassen“ an: Zusammenfassung, Beschlüsse, offene Punkte als
+  Aufgabenliste; der Server nimmt jeden Text des Studios und fragt nicht, welcher Knopf ihn bestellt hat). Die erste
   Zeile verweist auf die Aufnahme (`?app=media&record=<id>`); Zeitmarken werden auf Wunsch Links zur
   Stelle (`&t=<Sekunden>`), sonst entfallen sie. „Link öffnen“ in Notes folgt dem Verweis. Nur im Browser
   oder auf Mobile mit Notes-Recht, nicht in der eigenen Desktop-App-Sitzung des Audio Studios.
@@ -181,3 +182,24 @@ Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert
   SHA-256); eine ältere Einrichtung holt nur dieses nach. `GET /api/speech/status` und `/api/media/processing`
   nennen `speakers`. Ohne Modell bleibt der Text ohne Stimmen; scheitert die Unterscheidung, ebenso (Serverlog
   `speakers.failed`).
+
+## Zusammenfassung und Hörskript sind gewöhnliche Aufträge (08.12.2026)
+
+Ersetzt, was oben für Skripte eine eigene Auftragsart voraussetzt. Quellstand.
+
+- `POST /api/media/script` (Anfrage unverändert) legt einen Auftrag der Art `assistant` an. Sein Auftragstext
+  kommt aus `server/audio_orders.json` je `mode` (je Name nur `text`; der Server fragt nirgends, welcher es ist); Lauf, Werkzeuge, Rechte, Gedächtnis, Lernen und das Gespräch
+  sind die jedes Auftrags. `tasks.engine_trace.audio` (`meeting`/`radio`) sagt nur, dass das Audio Studio ihn
+  angelegt hat: Der Lauf liest es nicht.
+- Auch die eigene App-Sitzung `audio` legt so einen Auftrag an. Er trägt ihr Gerät: Seine Werkzeuge gelten nach
+  den Freigaben dieses Geräts (Aufgaben plus je Werkzeug dessen Bereich), nicht nur nach „Medien“; mit dem
+  Schlüssel der Person geöffnet, gilt er als von ihr begleitet. Die Sitzung liest Auftrag, Ergebnis, Verlauf und
+  Werkzeugschritte jedes Auftrags aus dem Studio (auch aus Browser und Mobile gestarteter; nicht der
+  Fortsetzungen) und kann ihn abbrechen, aber nichts erlauben. Die Bindung an Freigaberevision und Eingaben
+  (`audio_desktop_tasks`) haben nur Spracherkennung und Vertonung.
+- Vom Text des Auftrags gelten für die Leitplanke Abfluss nur die Worte aus „Mit Lumen nacharbeiten“ als die
+  der Person; ein übergebener Text zählt wie ein Anhang als fremder Inhalt.
+- Ein Skript-Werkzeug gibt es nicht mehr: Im Gespräch schreibt Lumen Zusammenfassung oder Skript selbst.
+- `radio_script` und `meeting_summary` sind Aufträge früherer Versionen: lesbar, nichts legt sie an. Sind sie
+  beendet oder angehalten, meldet ihre Zeile `can_control: false`, sodass keine Oberfläche „Erneut ausführen“
+  anbietet.

@@ -148,7 +148,8 @@ def test_mobile_events_file_areas_and_current_task_sources(rust_server):
         "/api/media/script", json=dict(mode="radio", text="Text", idempotency_key=str(uuid4()))
     ).json()
     with connection() as db:
-        db.execute("UPDATE tasks SET media_file=%s WHERE id=%s", (ids["user"], job["id"]))
+        # An audio job (here a script of an earlier version): its events belong to the media area.
+        db.execute("UPDATE tasks SET kind='radio_script',tools_enabled=false,media_file=%s WHERE id=%s", (ids["user"], job["id"]))
     for grants in [["tasks", "media", "photos"], ["notes", "tasks"], ["tasks", "media", "drive"]]:
         scopes(owner, device, grants)
         start = event(user, "irrelevant", {})

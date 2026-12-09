@@ -95,7 +95,9 @@ def test_media_script_sources_and_model_context_are_explicit(monkeypatch, tmp_pa
     )
     task_execution.execute(task.json()["id"])
     result = a.get("/api/tasks/" + task.json()["id"]).json()
-    assert result["state"] == "completed" and prompts[0][1] == ""
+    # An ordinary run with tools: it is told the time like every such run, and handed no source beyond the text.
+    context = prompts[0][1].strip()
+    assert result["state"] == "completed" and context.startswith("Now: ") and "\n" not in context, context
     assert "Selected public text" in prompts[0][0]["prompt"] and "Never share" not in str(prompts)
 
 
@@ -127,37 +129,19 @@ def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):
     assert a.get("/api/tasks/" + task["id"]).json()["state"] == "failed" and sent == []
 
 
-def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_path):
-    import tool_dispatch
-    from paired_mcp import token_user, unwatched
-    from paired_mcp import caller, lumen_media_script
-
+def test_a_script_over_a_file_is_an_ordinary_run_that_reads_the_file_with_its_tools(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, u = account()
-    file = a.post(
-        "/api/files",
-        data={},
-        files={"file": ("chosen.txt", b"Chosen source only", "text/plain")},
-    ).json()
-    device = a.post("/api/devices", json={"name": "Task-only", "capabilities": ["tasks"]}).json()
-    marker = caller.set(token_user(device["token"]))
+    file = a.post("/api/files", data={}, files={"file": ("chosen.txt", b"Chosen source only", "text/plain")}).json()
     ref = {"id": file["id"], "kind": "file", "revision": file["version"], "mode": "reference"}
-    try:
-        with pytest.raises(Exception) as denied:
-            lumen_media_script(str(uuid4()), "radio", attachments=[ref])
-        assert denied.value.status_code == 403
-        a.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks", "artifacts"]})
-        # Nobody watches the paired access: the job is refused there; a conversation she watches starts it with her artifact permission.
-        unwatched(lumen_media_script, str(uuid4()), "radio", attachments=[ref])
-    finally:
-        caller.reset(marker)
-    task = tool_dispatch.invoke(task_execution.running_task(u), "lumen_media_script", {"mode": "radio", "attachments": [ref]})
+    task = a.post("/api/media/script", json={"mode": "radio", "attachments": [ref], "idempotency_key": str(uuid4())})
+    assert task.status_code == 200, task.text
     prompts = []
-    monkeypatch.setattr(task_execution, "respond", lambda task, context, *args: prompts.append(context) or "Synthetic script"
-    )
-    task_execution.execute(task["id"])
-    assert "Chosen source only" in prompts[0]
-    assert a.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
+    monkeypatch.setattr(task_execution, "respond", lambda task, context, *args: prompts.append(context) or "Synthetic script")
+    task_execution.execute(task.json()["id"])
+    # Like every run with tools it gets the reference, not the content.
+    assert "Explicit file source, id " + file["id"] in prompts[0] and "Chosen source only" not in prompts[0]
+    assert a.get("/api/tasks/" + task.json()["id"]).json()["state"] == "completed"
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
