@@ -12,7 +12,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_native_tools import rpc
+from test_native_tools import offered as reachable, rpc
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 from test_taskexec import note, submit
 
@@ -200,7 +200,7 @@ def test_a_subtask_gets_the_memory_that_fits_its_order(model):
 
 
 def offered(task):
-    return {tool["name"] for tool in rpc(task["_native"], "tools/list", {}, 1).json()["result"]["tools"]}
+    return reachable(task["_native"])
 
 
 def foreign(identity):

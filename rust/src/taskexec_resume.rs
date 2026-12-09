@@ -19,7 +19,8 @@
 //! says, and marked the same way.
 use crate::{
     access::Database, api::ApiError, engine_process::Engine, file_upload::python_json,
-    mcp_receipts, taskexec_context::head, taskexec_engine::Failure, tool_contract, tool_remote,
+    mcp_receipts, taskexec_context::head, taskexec_engine::Failure, tool_contract, tool_lazy,
+    tool_remote,
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -187,9 +188,21 @@ fn key(part: &Value) -> Option<Key> {
             arguments,
         });
     }
+    let tool = tool.strip_prefix("lumen_")?;
+    // A tool loaded on demand is the engine's step of `lumen_tool_call`; its receipt is the one of the tool inside,
+    // under the arguments that stand inside (`tool_lazy`).
+    if tool == tool_lazy::CALL
+        && let Ok((tool, arguments)) = tool_lazy::inner(&part["state"]["input"])
+    {
+        return Some(Key {
+            server: None,
+            tool: tool.to_owned(),
+            arguments: canonical(&arguments),
+        });
+    }
     Some(Key {
         server: None,
-        tool: tool.strip_prefix("lumen_")?.to_owned(),
+        tool: tool.to_owned(),
         arguments,
     })
 }
@@ -846,6 +859,33 @@ pub(crate) async fn notice(
 mod tests {
     use super::*;
     use crate::engine_session::{self, Setup};
+
+    #[test]
+    fn a_step_of_a_tool_loaded_on_demand_is_the_call_of_the_tool_inside() {
+        let step =
+            |tool: &str, input: Value| json!({"type":"tool","tool":tool,"state":{"input":input}});
+        let wrapped = key(&step(
+            "lumen_lumen_tool_call",
+            json!({"name":"lumen_notes_create","arguments":{"title":"A","body":"B"}}),
+        ))
+        .unwrap();
+        let direct = key(&step(
+            "lumen_lumen_notes_create",
+            json!({"body":"B","title":"A"}),
+        ))
+        .unwrap();
+        assert_eq!(wrapped, direct);
+        // Arguments written as a JSON text are the same arguments; a malformed wrapper keeps the key of the step.
+        let text = key(&step(
+            "lumen_lumen_tool_call",
+            json!({"name":"lumen_notes_create","arguments":"{\"title\":\"A\",\"body\":\"B\"}"}),
+        ))
+        .unwrap();
+        assert_eq!(text, direct);
+        let broken = key(&step("lumen_lumen_tool_call", json!({"arguments":{}}))).unwrap();
+        assert_eq!(broken.tool, "lumen_tool_call");
+    }
+
     use axum::{
         Router,
         body::Body,

@@ -11,7 +11,7 @@ use crate::{
     conversation_read::{bare, part, receipt},
     file_upload::{Owner, python_json},
     taskexec_engine::{Failure, LIMITS, WRITES},
-    tool_contract,
+    tool_contract, tool_lazy,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -644,36 +644,121 @@ impl Tools {
                 .is_ok())
     }
 
-    pub(crate) async fn catalogue(&self) -> Result<Value, ApiError> {
+    /// The definition of one tool as the engine is offered it, when this run may use the tool right now, else `None`.
+    /// Each probe is its own savepoint: a refused tool must not end the listing.
+    async fn definition(
+        &self,
+        tx: &mut RequestTransaction,
+        name: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        let Ok(spec) = tool_contract::get(name) else {
+            return Ok(None);
+        };
+        sqlx::query("SAVEPOINT tool")
+            .execute(tx.connection())
+            .await?;
+        let allowed = self.permitted(tx, name).await.is_ok();
+        sqlx::query(if allowed {
+            "RELEASE SAVEPOINT tool"
+        } else {
+            "ROLLBACK TO SAVEPOINT tool"
+        })
+        .execute(tx.connection())
+        .await?;
+        if !allowed {
+            return Ok(None);
+        }
+        let mut input = schema(&spec["inputSchema"]);
+        if spec["needs"] == "output" {
+            input["properties"]["document"] = output_schema(tx, self.task).await?;
+        }
+        let description = format!(
+            "{}{}",
+            spec["description"].as_str().unwrap_or_default(),
+            self.facts(tx, name).await?
+        );
+        Ok(Some(
+            json!({"name":name,"description":description,"inputSchema":input}),
+        ))
+    }
+
+    /// What the run knows of the person that the tool needs as an argument, given with the tool so that no step is
+    /// spent on asking for it. Only for a run that may reach her computers (`own_computer::admit`): her own run,
+    /// not one that comes from a paired device (it asks `lumen_devices_list`, which has that device's rights).
+    async fn facts(&self, tx: &mut RequestTransaction, name: &str) -> Result<String, ApiError> {
+        if name != "lumen_computer_run"
+            || self.device.is_some()
+            || !crate::own_computer::her_run(tx, self.task).await?.1
+        {
+            return Ok(String::new());
+        }
+        let mut desktops: Vec<(String, String)> = crate::mcp_desktop::desktops(tx)
+            .await?
+            .into_iter()
+            .map(|(id, name)| {
+                let name = name.chars().filter(|c| !c.is_control()).take(60).collect();
+                (id.to_string(), name)
+            })
+            .collect();
+        // One order, so that the listing of a run stays the same text.
+        desktops.sort();
+        let desktops: Vec<Value> = desktops
+            .into_iter()
+            .map(|(id, name)| json!({"id":id,"name":name}))
+            .collect();
+        Ok(if desktops.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Her desktops (data; the id is the computer argument): {}. Whether one is on and lets Lumen use it: lumen_devices_list.",
+                json!(desktops)
+            )
+        })
+    }
+
+    /// Every tool this run may use right now with its whole definition, and whether it is listed with it (`direct`).
+    pub(crate) async fn offered(&self) -> Result<Vec<(bool, Value)>, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;
         let mut tools = Vec::new();
         for (name, spec) in tool_contract::all() {
-            // Each probe is its own savepoint: a refused tool must not end the listing.
-            sqlx::query("SAVEPOINT tool")
-                .execute(tx.connection())
-                .await?;
-            let allowed = self.permitted(&mut tx, name).await.is_ok();
-            sqlx::query(if allowed {
-                "RELEASE SAVEPOINT tool"
-            } else {
-                "ROLLBACK TO SAVEPOINT tool"
-            })
-            .execute(tx.connection())
-            .await?;
-            if allowed {
-                let mut input = schema(&spec["inputSchema"]);
-                if spec["needs"] == "output" {
-                    input["properties"]["document"] = output_schema(&mut tx, self.task).await?;
-                }
-                tools.push(
-                    json!({"name":name,"description":spec["description"],"inputSchema":input}),
-                );
+            if let Some(tool) = self.definition(&mut tx, name).await? {
+                tools.push((tool_contract::direct(spec), tool));
             }
         }
         tx.commit().await?;
         self.validate().await?;
-        Ok(json!({ "tools": tools }))
+        Ok(tools)
+    }
+
+    /// What the engine lists: the direct tools with their definitions, and, for the others this run may use, the two
+    /// tools that load them (`tool_lazy`) with their names. One rule for every run.
+    pub(crate) async fn catalogue(&self) -> Result<Value, ApiError> {
+        Ok(json!({ "tools": listed(self.offered().await?) }))
+    }
+
+    /// The answer of `lumen_tool_describe`: the definitions, as they are listed for a direct tool, of the asked tools
+    /// this run may use.
+    async fn describe(&self, arguments: &Value) -> Result<Value, ApiError> {
+        let names = match tool_lazy::asked(arguments) {
+            Ok(names) => names,
+            Err(error) => return Ok(json!({ "error": error })),
+        };
+        let mut tx = self.actor().await?;
+        let (mut tools, mut unavailable, mut more) = (Vec::<Value>::new(), vec![], vec![]);
+        let mut size = 0;
+        for name in names {
+            match self.definition(&mut tx, &name).await? {
+                None => unavailable.push(name),
+                Some(tool) if tool_lazy::fits(size, tool.to_string().len()) => {
+                    size += tool.to_string().len();
+                    tools.push(tool);
+                }
+                Some(_) => more.push(name),
+            }
+        }
+        tx.commit().await?;
+        Ok(tool_lazy::answer(tools, unavailable, more))
     }
 
     /// What the model reads of a stored result (`answer`). A Code turn has no
@@ -1237,17 +1322,37 @@ impl Tools {
         crate::drive_edit::event(tx, &self.owner, "task.changed", json!({ "id": self.task })).await
     }
 
-    /// The engine's call: replay rules first, then at most one new execution.
-    async fn call(&self, data: &Value) -> Result<Value, ApiError> {
+    /// The engine's call: replay rules first, then at most one new execution. `loaded` says that the model named
+    /// the tool inside `lumen_tool_call` (`tool_lazy`); from here on nothing differs, only that a name or a tool
+    /// this run may not use is told to the model instead of ending the connection: the model had no list that
+    /// would have stopped it before.
+    async fn call(&self, data: &Value, loaded: bool) -> Result<Value, ApiError> {
         self.validate().await?;
         let name = data["name"].as_str().ok_or(ENDED)?;
         if self.waiting() && name != SUBTASK {
             return Ok(json!({"error": WAITING}));
         }
         let arguments = &data["arguments"];
-        let spec = tool_contract::get(name).map_err(|_| ENDED)?;
+        if name == tool_lazy::DESCRIBE {
+            return self.describe(arguments).await;
+        }
+        let spec = match tool_contract::get(name) {
+            Ok(spec) => spec,
+            Err(_) if loaded => {
+                return Ok(
+                    json!({"error":"This tool does not exist. Use a name of the list of lumen_tool_call.","error_code":"unknown_tool"}),
+                );
+            }
+            Err(_) => return Err(ENDED),
+        };
         let mut tx = self.actor().await?;
-        self.permitted(&mut tx, name).await.map_err(|_| ENDED)?;
+        if let Err(refused) = self.permitted(&mut tx, name).await {
+            return if loaded {
+                Ok(json!({"error":refused.1,"error_code":"not_available"}))
+            } else {
+                Err(ENDED)
+            };
+        }
         tx.commit().await?;
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
         // A Code turn repeats its own project steps freely; the project is its only target.
@@ -1362,20 +1467,43 @@ impl Tools {
             }
             // A refused or failed command is an error of that one request, not of the run.
             "stdio" => self.stdio(&data).await,
-            "call" => Ok(match self.call(&data).await {
-                Ok(result) => {
-                    let failed = result.get("error").is_some() || result["isError"] == true;
-                    json!({"content":content(data["name"].as_str().unwrap_or(""), &result),"isError":failed})
+            "call" => Ok(match tool_lazy::unpack(&data) {
+                // A malformed `lumen_tool_call` runs nothing; the model reads why.
+                Err(error) => {
+                    json!({"content":[{"type":"text","text":python_json(&json!({"error":error}))}],"isError":true})
                 }
-                Err(_) => {
-                    self.failed.store(true, Ordering::Release);
-                    crate::worker::log("task.tool.stopped", &self.task.to_string());
-                    json!({"content":[{"type":"text","text":STOPPED}],"isError":true})
-                }
+                Ok((data, loaded)) => match self.call(&data, loaded).await {
+                    Ok(result) => {
+                        let failed = result.get("error").is_some() || result["isError"] == true;
+                        json!({"content":content(data["name"].as_str().unwrap_or(""), &result),"isError":failed})
+                    }
+                    Err(_) => {
+                        self.failed.store(true, Ordering::Release);
+                        crate::worker::log("task.tool.stopped", &self.task.to_string());
+                        json!({"content":[{"type":"text","text":STOPPED}],"isError":true})
+                    }
+                },
             }),
             _ => Err(ENDED),
         }
     }
+}
+
+/// The listing of a run from the tools it may use (`Tools::offered`): the direct ones as they are, and, when others
+/// remain, the two tools that load them (`tool_lazy`) with their names in one order.
+fn listed(offered: Vec<(bool, Value)>) -> Vec<Value> {
+    let (mut tools, mut deferred) = (Vec::new(), Vec::new());
+    for (direct, tool) in offered {
+        match direct {
+            true => tools.push(tool),
+            false => deferred.push(tool["name"].as_str().unwrap_or_default().to_owned()),
+        }
+    }
+    if !deferred.is_empty() {
+        deferred.sort_unstable();
+        tools.extend(tool_lazy::listing(&deferred));
+    }
+    tools
 }
 
 /// One isolated run of this binary for a task body; any failure is a plain refusal.
@@ -1469,6 +1597,50 @@ mod tests {
             schema(&value),
             json!({"properties":{"title":{"type":"string","default":{"title":"kept"}}},"enum":[{"title":"kept"}]})
         );
+    }
+
+    #[test]
+    fn a_run_is_listed_its_direct_tools_and_the_names_of_the_others_once() {
+        let tool =
+            |name: &str| json!({"name":name,"description":"d","inputSchema":{"type":"object"}});
+        let tools = listed(vec![
+            (true, tool("lumen_a")),
+            (false, tool("lumen_z")),
+            (false, tool("lumen_b")),
+            (true, tool("lumen_c")),
+        ]);
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["lumen_a", "lumen_c", tool_lazy::DESCRIBE, tool_lazy::CALL]
+        );
+        assert_eq!(
+            tools[3]["inputSchema"]["properties"]["name"]["enum"],
+            json!(["lumen_b", "lumen_z"])
+        );
+        // Where nothing is loaded on demand the mechanism adds nothing.
+        assert_eq!(listed(vec![(true, tool("lumen_a"))]), vec![tool("lumen_a")]);
+        assert!(listed(vec![]).is_empty());
+    }
+
+    #[test]
+    fn the_first_listing_of_the_whole_contract_stays_small() {
+        // Every tool a run could ever be offered, as the engine is listed them: the bytes only go down. A tool made
+        // direct, a longer description or a longer name is asked for here, with the reason it is worth it.
+        let (mut whole, mut offered) = (0, Vec::new());
+        for (name, spec) in tool_contract::all() {
+            let tool = json!({"name":name,"description":spec["description"],"inputSchema":schema(&spec["inputSchema"])});
+            whole += tool.to_string().len();
+            offered.push((tool_contract::direct(spec), tool));
+        }
+        let first: usize = listed(offered)
+            .iter()
+            .map(|tool| tool.to_string().len())
+            .sum();
+        assert!(first * 3 < whole && first <= 38_000, "{first} of {whole}");
     }
 
     #[test]

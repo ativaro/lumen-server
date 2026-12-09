@@ -27,6 +27,17 @@ def running(client, user):
         ).fetchone()
 
 
+def offered(native, identity=1):
+    """The names of every tool the run may use: the listed ones and those that `lumen_tool_call` carries
+    (`rust/src/tool_lazy.rs`; the two tools of that mechanism are not counted)."""
+    tools = rpc(native, "tools/list", identity=identity).json()["result"]["tools"]
+    names = {tool["name"] for tool in tools}
+    for tool in tools:
+        if tool["name"] == "lumen_tool_call":
+            names |= set(tool["inputSchema"]["properties"]["name"]["enum"])
+    return names - {"lumen_tool_call", "lumen_tool_describe"}
+
+
 def rpc(native, method, params=None, identity=1, token=None, timeout=5.0):
     return httpx.post(
         native["url"],

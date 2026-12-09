@@ -14,7 +14,7 @@ import native_worker
 import tool_dispatch
 from database import connection
 from test_auth import account
-from test_native_tools import rpc
+from test_native_tools import offered, rpc
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_run_continuity import folder, keep, session, settle, step
@@ -60,7 +60,7 @@ def test_a_task_with_services_is_an_ordinary_run_with_their_tools(monkeypatch, i
 
     def script(task, context, check, progress):
         seen["task"] = sorted(key for key in task if key.startswith("_service"))
-        seen["tools"] = {tool["name"] for tool in rpc(task["_native"], "tools/list").json()["result"]["tools"]}
+        seen["tools"] = offered(task["_native"])
         seen["remote"] = task["_native"]["remote_mcp"]
         return "Synthetic answer"
 
@@ -238,7 +238,7 @@ def test_a_tool_of_services_the_task_does_not_have_is_not_run_and_ends_its_conne
     seen = {}
 
     def script(task, context, check, progress):
-        seen["names"] = {tool["name"] for tool in rpc(task["_native"], "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(task["_native"])
         seen["called"] = call(task["_native"], "lumen_service_read", dict(service_id=str(uuid4()), operation="status"), 2)
         check()
         return "Never published"
