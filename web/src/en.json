@@ -2004,6 +2004,7 @@
   "Nächster Schritt": "Next step",
   "Bitte 1–20 unterschiedliche Notizen wählen.": "Please select 1–20 different notes.",
   "Neu laden": "Reload",
+  "Diese Ansicht konnte nicht angezeigt werden.": "This view could not be shown.",
   "Erneut laden": "Reload",
   "Erinnerung aktualisieren": "Update memory",
   "Freigegebener Eintrag nicht gefunden.": "Approved entry not found.",
@@ -7682,6 +7683,5 @@
   "auf deine Bitte": "at your request",
   "auf Bitte von {0}": "at the request of {0}",
   "Chats lesen": "Read chats",
-  "Chatnachricht vorbereiten": "Prepare a chat message",
-  "Diese Ansicht konnte nicht angezeigt werden.": "This view could not be shown."
+  "Chatnachricht vorbereiten": "Prepare a chat message"
 }
