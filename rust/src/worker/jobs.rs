@@ -19,12 +19,17 @@ pub(crate) struct Spec {
 /// Retries of an explicitly retryable job, and of jobs whose body never answered.
 pub(crate) const ATTEMPTS: i32 = 3;
 
+/// Runs at once at most (`LUMEN_JOB_CONCURRENCY`). Every place takes about half a GiB of the worker's memory and holds
+/// two of the database's connections.
+// a ceiling against a typo, not a capacity statement: above it PostgreSQL's 100 connections come first.
+const PLACES: usize = 16;
+
 pub(crate) fn specs() -> Vec<Spec> {
     let default = std::env::var("LUMEN_JOB_CONCURRENCY")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1)
-        .clamp(1, 4);
+        .clamp(1, PLACES);
     vec![
         Spec {
             queue: "default",
@@ -381,7 +386,10 @@ pub(crate) async fn start(
         let places = Arc::new(Semaphore::new(spec.concurrency));
         // The queue of conversations has one consumer more than places: while one runs a learning pass, which holds no
         // place, another answers the next question. Never more jobs than there are engines.
-        // at the highest concurrency (= ENGINES) learning keeps its place, as before.
+        // from ENGINES places on learning keeps its place, as before.
+        if spec.queue == "default" {
+            crate::engine_process::widen(spec.concurrency);
+        }
         let spare = usize::from(spec.queue == "default" && spec.concurrency < ENGINES);
         for _ in 0..spec.concurrency + spare {
             running.push(tokio::spawn(consume(

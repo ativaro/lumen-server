@@ -294,6 +294,7 @@ pub(crate) async fn queue(db: &Database, task: &Value) -> Result<(), ApiError> {
         Some(format!("memory:{actor}")),
         &format!("learn:{id}:{generation}"),
         json!({"task_id": id, "generation": generation}),
+        0,
     )
     .await?;
     tx.commit().await?;

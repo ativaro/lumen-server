@@ -87,6 +87,13 @@ capabilities:
   value: /compose-scratch/private
 - name: FORWARDED_ALLOW_IPS
   value: 127.0.0.1
+{{- /* An installation that set it through extraEnv keeps its own value; the name never appears twice. */ -}}
+{{- $own := false }}
+{{- range .Values.extraEnv }}{{- if eq .name "LUMEN_JOB_CONCURRENCY" }}{{- $own = true }}{{- end }}{{- end }}
+{{- if not $own }}
+- name: LUMEN_JOB_CONCURRENCY
+  value: {{ .Values.jobConcurrency | quote }}
+{{- end }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}

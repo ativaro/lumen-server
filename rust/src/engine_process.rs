@@ -21,9 +21,14 @@ use tokio::{
     time::Instant,
 };
 
-/// Engine processes one process of Lumen keeps at most; the worker's pool and its queue count with the same number.
+/// Engine processes one process of Lumen keeps at most; the worker's pool and its queue count with the same number. A
+/// worker whose queue of runs has more places than this keeps one engine per place (`widen`).
 pub(crate) const ENGINES: usize = 4;
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(ENGINES)));
+/// Called once by the worker as it starts that queue.
+pub(crate) fn widen(places: usize) {
+    SLOTS.add_permits(places.saturating_sub(ENGINES));
+}
 pub(crate) const FAILED: ApiError = ApiError(lumen_engine::FAILED.0, lumen_engine::FAILED.1);
 /// In the profile of a run's own engine: Lumen's system text (`Engine::instruct`).
 const INSTRUCTIONS: &str = "config/lumen-system.md";
@@ -954,6 +959,30 @@ mod tests {
         .unwrap();
         assert!(lay(&sdk, &profile).is_err());
         assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_queue_with_more_places_keeps_as_many_engines() {
+        if child(
+            "engine_process::tests::a_queue_with_more_places_keeps_as_many_engines",
+            "#!/bin/sh\nexec sleep 30\n",
+        )
+        .is_none()
+        {
+            return;
+        }
+        widen(ENGINES + 1);
+        let runtime = Runtime {
+            native: None,
+            vision: false,
+        };
+        let start = || Engine::spawn_runtime(uuid::Uuid::new_v4(), &configuration(), &runtime).ok();
+        let engines: Vec<_> = (0..ENGINES + 1).filter_map(|_| start()).collect();
+        assert_eq!(engines.len(), ENGINES + 1);
+        assert!(start().is_none());
+        for engine in engines {
+            engine.close().await;
+        }
     }
 
     #[tokio::test]

@@ -370,7 +370,8 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   the person's Yes stops further subtasks as it stops every call. Depth one, and no number of subtasks of their own:
   what bounds them are the rules of every run and task (40 writes of a run; 20 open tasks and 100 new ones an hour per
   account; the daily budget below). They queue like any task and run as many at once as the worker has places
-  (`LUMEN_JOB_CONCURRENCY`, at most 4). A run that waits holds no place, so that runs waiting for their subtasks never
+  (`LUMEN_JOB_CONCURRENCY`, at most 16). The one queue takes what a person began or started by hand before what Lumen
+  began on its own, a subtask as its main run. A run that waits holds no place, so that runs waiting for their subtasks never
   keep those from running, even with one place. The clock (`subtask::tick`, every two seconds) queues the run in its
   next generation as soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run
   that ended (the person stopped it, it failed, it was interrupted). One that fails or is stopped leaves the others
