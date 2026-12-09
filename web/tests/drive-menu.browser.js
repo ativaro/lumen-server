@@ -47,6 +47,7 @@ async page => {
     }
     if(p==='/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(p==='/api/me') return route.fulfill({json:{user:{id:'drive-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'drive-fixture',admin:true},can_create:true}});
+    if(p==='/api/chats/linked') return route.fulfill({json:{places:[],chats:[],names:{}}});
     if(p==='/api/drive/browse') return route.fulfill({json:{items:files,folders,next_offset:null,matches:[]}});
     if(p==='/api/files-storage') return route.fulfill({json:{used:2000,limit:100000,files:2000,application:0}});
     if(p==='/api/photos/settings') return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[{id:'photos',folder_id:'pictures',enabled:true,available:true,can_manage:true,revision:1}],can_create:true}});
@@ -70,6 +71,8 @@ async page => {
   const drive=page.getByRole('region',{name:'Lumen Drive',exact:true}), row=name=>drive.locator('.lf-row').filter({has:page.getByRole('button',{name:new RegExp('^'+name)})});
   await drive.getByRole('button',{name:/^Workshopnotizen.md/}).click();
   await drive.locator('.lf-inspector h2').getByText('Workshopnotizen.md',{exact:true}).waitFor();
+  await drive.locator('.lf-inspector').getByRole('region',{name:'In Chat & Meet',exact:true}).waitFor();
+  assert(reads.includes('/api/chats/linked'),'the selected file is asked where Chat & Meet names it');
   await page.evaluate(()=>document.fonts.ready);
   const fonts = await page.evaluate(async () => {
     await Promise.all([400,500,600].map(weight=>document.fonts.load(weight+' 14px "DM Sans"')));
@@ -87,14 +90,25 @@ async page => {
   await settleTheme();
   if(phase==='before') return {phase,passed:true,fonts,fontResponses};
   const menu=page.getByRole('menu');
+  // A file's Lumen actions sit in one group of its menu, closed until asked for.
+  const lumen=menu.locator('summary'), actions=menu.locator('details [role="menuitem"]');
+  const ready=()=>page.waitForFunction(()=>{const items=[...document.querySelectorAll('.lf-menu details [role="menuitem"]')];return items.length===6&&items.every(item=>!item.disabled);});
+  const enabled=()=>actions.evaluateAll(items=>items.length===6&&items.every(item=>!item.disabled));
+  const disabled=()=>actions.evaluateAll(items=>items.length===6&&items.every(item=>item.disabled));
   const contentBefore=reads.filter(p=>p.endsWith('/content')).length;
   const firstCapability=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability');
   await row('Workshopnotizen.md').click({button:'right'}); await menu.waitFor(); await firstCapability;
-  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  await ready();
   assert(reads.filter(p=>p.endsWith('/content')).length===contentBefore&&!reads.some(p=>p==='/api/context/preview'),'capability has no content/preview side effect');
   assert(await menu.getByRole('menuitem',{name:'Eigenschaften',exact:true}).count()===1,'properties reachable');
   assert((await menu.getByRole('menuitem').allTextContents()).at(-1)==='Eigenschaften','properties last');
-  assert(await menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true}).count()===1,'supported explicit summary');
+  await lumen.click();
+  assert((await menu.getByRole('group',{name:'Mit Lumen …',exact:true}).getByRole('menuitem').allTextContents()).join('|')==='Besprechen|Zusammenfassen|Analysieren|Erklären|Übersetzen|Beschreiben','supported explicit Lumen actions');
+  await lumen.focus(); await page.keyboard.press('ArrowLeft');
+  assert(await actions.first().isHidden()&&await lumen.evaluate(e=>e===document.activeElement),'ArrowLeft closes the Lumen group');
+  await page.keyboard.press('ArrowRight');
+  assert(await menu.getByRole('menuitem',{name:'Besprechen',exact:true}).evaluate(e=>e===document.activeElement),'ArrowRight opens the group on its first action');
+  await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('End'); assert(await menu.getByRole('menuitem',{name:'Eigenschaften',exact:true}).evaluate(e=>e===document.activeElement),'End to properties');
   await page.keyboard.press('Home'); assert(await menu.getByRole('menuitem').first().evaluate(e=>e===document.activeElement),'Home to first');
   await page.keyboard.press('Escape'); await menu.waitFor({state:'hidden'});
@@ -138,8 +152,8 @@ async page => {
   await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
   assert(await menu.getByRole('menuitem',{name:'Umbenennen',exact:true}).count()===0,'read-only mutation hidden');
   assert(await menu.getByRole('menuitem',{name:'In Papierkorb',exact:true}).count()===0,'read-only trash hidden');
-  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
-  assert(await menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true}).isEnabled(),'PDF uses common metadata capability');
+  await ready();
+  assert(await enabled(),'PDF uses common metadata capability');
   await page.keyboard.press('Escape');
   await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click(); await menu.getByRole('menuitem',{name:'In Papierkorb',exact:true}).click();
   await drive.getByRole('button',{name:/^Papierkorb/}).click(); await row('Workshopnotizen.md').waitFor();
@@ -157,7 +171,7 @@ async page => {
   await row('Archiv.bin').getByRole('button',{name:/^Aktionen für/}).click(); await menu.getByRole('menuitem',{name:'Verschieben',exact:true}).click();
   const move=page.getByRole('dialog',{name:'Datei verschieben',exact:true}); await move.getByRole('combobox',{name:'Zielordner',exact:true}).selectOption('pictures'); await move.getByRole('button',{name:'Verschieben',exact:true}).click(); await move.waitFor({state:'hidden'});
   assert(files.find(f=>f.id==='unknown').folder_id==='pictures','move binds exact file');
-  await drive.getByRole('button',{name:'Alle auswählen',exact:true}).click(); assert(await drive.locator('.lf-selection').getByRole('button',{name:'In Papierkorb',exact:true}).isDisabled(),'mixed rights batch disabled');
+  await drive.getByRole('button',{name:'Diese Seite auswählen',exact:true}).click(); assert(await drive.locator('.lf-selection').getByRole('button',{name:'In Papierkorb',exact:true}).isDisabled(),'mixed rights batch disabled');
   await drive.locator('.lf-selection').getByRole('button',{name:'Aufheben',exact:true}).click();
   await row('Umbenannt.md').getByRole('checkbox').check(); await row('Archiv.bin').getByRole('checkbox').check();
   await drive.locator('.lf-selection').getByRole('button',{name:'Verschieben',exact:true}).click();
@@ -183,31 +197,31 @@ async page => {
   assert(await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).evaluate(e=>e===document.activeElement),'dialog returns to exact opener');
   // Capability is metadata-only; its reply never grants access or starts a task.
   const capabilityContentBefore=reads.filter(p=>p.endsWith('/content')).length;
-  const summary=menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true});
   await row('Angebote.docx').getByRole('button',{name:/^Aktionen für/}).click();
-  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
-  assert(await summary.isEnabled(),'Office uses common capability'); await page.keyboard.press('Escape');
+  await ready();
+  assert(await enabled(),'Office uses common capability'); await page.keyboard.press('Escape');
   await row('Archiv.bin').getByRole('button',{name:/^Aktionen für/}).click();
   await menu.getByText('Dieser Dateityp ist nicht als Textquelle unterstützt.',{exact:true}).waitFor();
-  assert(await summary.isDisabled(),'unsupported format fails closed'); await page.keyboard.press('Escape');
+  assert(await disabled(),'unsupported format fails closed'); await page.keyboard.press('Escape');
   for(const status of [403,409]) {
     capabilityBehavior.set('pdf',{status,reason:'Quellenprüfung '+status});
     await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
-    await menu.getByText('Quellenprüfung '+status,{exact:true}).waitFor(); assert(await summary.isDisabled(),'HTTP '+status+' fails closed'); await page.keyboard.press('Escape');
+    await menu.getByText('Quellenprüfung '+status,{exact:true}).waitFor(); assert(await disabled(),'HTTP '+status+' fails closed'); await page.keyboard.press('Escape');
   }
   capabilityBehavior.set('pdf',{offline:true}); await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
-  await menu.locator('#drive-source-capability').filter({hasText:/Keine Verbindung zum Server\./}).waitFor(); assert(await summary.isDisabled(),'offline fails closed'); await page.keyboard.press('Escape');
+  await menu.locator('summary small').filter({hasText:/Keine Verbindung zum Server\./}).waitFor(); assert(await disabled(),'offline fails closed'); await page.keyboard.press('Escape');
   capabilityBehavior.set('pdf',{ref:{id:'not-the-current-file'}}); await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
-  await menu.getByText('Die Quellenprüfung passt nicht mehr zur gewählten Datei.',{exact:true}).waitFor(); assert(await summary.isDisabled(),'wrong ref fails closed'); await page.keyboard.press('Escape');
+  await menu.getByText('Die Quellenprüfung passt nicht mehr zur gewählten Datei.',{exact:true}).waitFor(); assert(await disabled(),'wrong ref fails closed'); await page.keyboard.press('Escape');
   capabilityBehavior.delete('pdf');
   let releaseCapability;
   capabilityBehavior.set('text-a',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
   const delayed=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='text-a');
   await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click(); await delayed;
-  assert(await summary.isDisabled(),'pending probe cannot send');
-  await row('Raumplan.pdf').click({button:'right'}); await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  assert(await disabled(),'pending probe cannot send');
+  // A's open menu covers the middle of B's row; its left edge stays reachable.
+  await row('Raumplan.pdf').click({button:'right',position:{x:24,y:20}}); await ready();
   releaseCapability(); capabilityBehavior.delete('text-a');
-  await menu.getByText('Raumplan.pdf',{exact:true}).waitFor(); assert(await summary.isEnabled(),'late A cannot replace current B'); await page.keyboard.press('Escape');
+  await menu.getByText('Raumplan.pdf',{exact:true}).waitFor(); assert(await enabled(),'late A cannot replace current B'); await page.keyboard.press('Escape');
   assert(reads.filter(p=>p.endsWith('/content')).length===capabilityContentBefore,'menus do not read selected or alternate file contents');
   await page.setViewportSize({width:1440,height:1200});
   capabilityBehavior.set('pdf',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
@@ -218,8 +232,8 @@ async page => {
   await drive.getByRole('button',{name:'Aktualisieren',exact:true}).click(); await menu.waitFor({state:'hidden'});
   const newVersionProbe=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='pdf'&&req.postDataJSON().revision===3);
   await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click(); await newVersionProbe;
-  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;}); oldReply();
-  assert(await summary.isEnabled(),'old version reply cannot replace current version'); await page.keyboard.press('Escape');
+  await ready(); oldReply();
+  assert(await enabled(),'old version reply cannot replace current version'); await page.keyboard.press('Escape');
   capabilityBehavior.set('pdf',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
   const scopeProbe=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='pdf');
   await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click(); await scopeProbe;
@@ -232,17 +246,19 @@ async page => {
   await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Gespräche',exact:true}).click();
   releaseCapability();capabilityBehavior.delete('text-a');
   assert(await menu.count()===0,'unmounted source cannot retain menu');
-  await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Drive',exact:true}).click(); await row('Umbenannt.md').waitFor();
+  // With Gespräche open the bar has no room for Drive at this width; it waits under "Alle Apps".
+  await page.locator('.header-navigation').getByRole('button',{name:'Alle Apps',exact:true}).click();
+  await page.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Drive',exact:true}).click(); await row('Umbenannt.md').waitFor();
   assert(await menu.count()===0,'unmount reply cannot reopen menu');
   // Every theme, language and viewport uses actual app tokens, including menus near a viewport edge.
-  const themes={graphite:'#222529',glass:'#20343f',atelier:'#f2efe8',midnight:'#10151f'};
+  const themes={graphite:'#222529',glass:'#202c34',atelier:'#f2efe8',midnight:'#10151f'};
   for(const [theme,color] of Object.entries(themes)) {
     await page.evaluate(t=>{document.documentElement.dataset.theme=t;},theme);
     for(const width of [320,390,768,1440]) {
       await page.setViewportSize({width,height:844});
       await row('Umbenannt.md').getByRole('button',{name:/^Aktionen für/}).click();
       await settleTheme();
-      await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+      await ready();
       await page.waitForFunction(()=>{const menu=document.querySelector('.lf-menu'),r=menu?.getBoundingClientRect();return r&&r.x>=0&&r.y>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight;});
       const bounds=await menu.boundingBox(); assert(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=width+1&&bounds.y+bounds.height<=844,'menu fits '+theme+'/'+width);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no horizontal overflow '+theme+'/'+width);
@@ -256,9 +272,10 @@ async page => {
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
   await page.setViewportSize({width:390,height:844});
   await row('Umbenannt.md').getByRole('button',{name:/^Actions for/}).click();
-  await menu.getByRole('menuitem',{name:'Summarize with Lumen',exact:true}).waitFor();
+  await lumen.click();
+  await menu.getByRole('group',{name:'With Lumen…',exact:true}).getByRole('menuitem',{name:'Summarize',exact:true}).waitFor();
   await menu.getByRole('menuitem',{name:'Share',exact:true}).waitFor();
-  await menu.getByText('Opens a draft. You send it yourself.',{exact:true}).waitFor();
+  await menu.getByText('Opens a draft. You choose when to send.',{exact:true}).waitFor();
   await page.screenshot({path:'output/playwright/drive-capability-after-atelier-en-menu.png'});
   await menu.getByRole('menuitem',{name:'Properties',exact:true}).click();
   await page.getByRole('dialog',{name:'Properties',exact:true}).waitFor();
@@ -266,13 +283,13 @@ async page => {
   await page.screenshot({path:'output/playwright/drive-capability-after-atelier-en-small.png'});
   await page.keyboard.press('Escape'); await page.setViewportSize({width:1440,height:1200});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('de');
-  await row('Angebote.docx').getByRole('button',{name:/^Aktionen für/}).click(); await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
-  await summary.click();
+  await row('Angebote.docx').getByRole('button',{name:/^Aktionen für/}).click(); await ready();
+  await lumen.click(); await menu.getByRole('menuitem',{name:'Zusammenfassen',exact:true}).click();
   await page.getByRole('textbox',{name:'Nachricht an Lumen',exact:true}).waitFor();
   assert((await page.getByRole('textbox',{name:'Nachricht an Lumen',exact:true}).inputValue()).includes('Bitte fasse diese Datei zusammen.'),'explicit source opens unsent draft');
   assert(!writes.some(w=>w.p==='/api/tasks'||w.p.endsWith('/questions'))&&!reads.some(p=>p==='/api/context/preview'),'capability and explicit draft do not execute or preview source');
   await page.getByRole('button',{name:'Kontext anhängen',exact:true}).click();
-  await page.getByText('Angebote.docx · Verknüpfung · Version 2',{exact:true}).waitFor();
+  await page.getByText('Angebote.docx · Verknüpfung · v2',{exact:true}).waitFor();
   assert(!errors.length,'runtime errors '+errors.join('; '));
   return {passed:true,phase,fonts,fontResponses,themes:4,widths:[320,390,768,1440],languages:['de','en'],synthetic:true,backend:'mocked',writes:writes.length,capabilityReads:capabilityReads.length,checks:['exact-target','keyboard','focus','outside-close','rights','CAS','busy','favorite','trash-restore','single-move','batch','small-properties','share-in-properties','resize','versions','activity','bounds','capability-four-fields','metadata-only','PDF-Office-text','unsupported','403-409-offline','mismatched-ref','late-A-B','version-scope-change','unmount','unsent-draft'],errors};
 }

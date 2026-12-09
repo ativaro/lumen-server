@@ -1087,7 +1087,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
         {needs.length + needed.length > 0 && <details className="infra-more"><summary>{tr("Zusammenhänge")} <small>{needs.length + needed.length}</small></summary>
           {needs.length > 0 && <><p><strong>{tr("Braucht")}</strong></p>
             <p className="infra-links">{needs.map(row => row.id ? <button key={row.name} type="button" className="infra-inline" onClick={() => openPart(row.id!)}>{row.name}</button> : <span key={row.name}>{row.name}</span>)}</p></>}
-          {needed.length > 0 && <><p><strong>{tr("Wird gebraucht von")} {needed.length === 1 ? tr("1 Teil") : `${needed.length} ${tr("Teilen")}`}</strong></p>
+          {needed.length > 0 && <><p><strong>{tr("Wird gebraucht von")} {needed.length === 1 ? tr("1 Teil") : tr("{0} Teilen").replace("{0}", String(needed.length))}</strong></p>
             <p className="infra-links">{needed.slice(0, 12).map(row => <button key={row.id} type="button" className="infra-inline" onClick={() => openPart(row.id)}>{row.name}</button>)}{needed.length > 12 && <span>…</span>}</p>
             <p className="muted">{tr("Fällt dieses Teil aus oder wird es geändert, betrifft das diese Teile.")}</p></>}</details>}
         <p className="muted infra-note">{tr("Zuletzt eingelesen")} {when(thing.seen)}.</p>

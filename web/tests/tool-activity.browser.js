@@ -1,6 +1,6 @@
 async page => {
  const origin=new URL(page.url()).origin;
- if(origin!=='http://127.0.0.1:18791')throw Error('Private synthetic fixture only');
+ if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private synthetic fixture only');
  const checks=[],errors=[];
  const assert=(value,label)=>{checks.push({label,passed:!!value});if(!value)throw Error(label);};
  page.on('pageerror',error=>errors.push(error.message));
